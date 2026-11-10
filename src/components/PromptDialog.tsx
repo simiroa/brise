@@ -166,7 +166,7 @@ export function PromptDialog({
   const primaryBtnClass = danger ? "btn btn-danger" : "btn btn-primary";
 
   return (
-    <ModalShell title={title} onClose={onCancel} width={width}>
+    <ModalShell title={title} onClose={onCancel} width={width} compact={mode !== "input"}>
       {description && (
         <p style={{ fontSize: "var(--text-md)", color: "var(--muted)", margin: "0 0 16px" }}>{description}</p>
       )}

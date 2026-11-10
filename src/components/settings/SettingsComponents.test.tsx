@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useSettingsStore } from "../../stores/settings";
 import { SwitchGrid, type SwitchGridItem } from "./SwitchGrid";
-import { MetricTileGroup, MetricTile, type MetricTileItem } from "./MetricTileGroup";
 import { StorageGauge } from "./StorageGauge";
 
 describe("Settings Common Components", () => {
@@ -21,70 +20,6 @@ describe("Settings Common Components", () => {
       expect(grid.style.flexDirection).toBe("column");
       expect(grid.style.gridTemplateColumns).toBe("");
       expect(screen.getByLabelText("시스템 부팅 시 자동으로 앱을 실행합니다.")).toBeTruthy();
-    });
-  });
-
-  describe("MetricTileGroup & MetricTile", () => {
-    it("renders 3-column metric tiles with icons, values, labels, and subtexts", () => {
-      const tiles: MetricTileItem[] = [
-        {
-          id: "days",
-          icon: <span data-testid="tile-icon-days">📅</span>,
-          value: 9,
-          label: "사용일",
-          subtext: "기록 시작 후 경과 일수",
-        },
-        {
-          id: "notes",
-          icon: <span data-testid="tile-icon-notes">📝</span>,
-          value: "30",
-          label: "노트",
-        },
-        {
-          id: "attachments",
-          icon: <span data-testid="tile-icon-att">📎</span>,
-          value: 19,
-          label: "첨부파일",
-          testId: "custom-att-tile",
-        },
-      ];
-
-      render(<MetricTileGroup tiles={tiles} />);
-
-      const group = screen.getByTestId("metric-tile-group");
-      expect(group.style.gridTemplateColumns).toBe("repeat(3, minmax(0, 1fr))");
-
-      expect(screen.getByTestId("metric-tile-days")).toBeTruthy();
-      expect(screen.getByTestId("tile-icon-days")).toBeTruthy();
-      expect(screen.getByText("9")).toBeTruthy();
-      expect(screen.getByText("사용일")).toBeTruthy();
-      expect(screen.getByText("기록 시작 후 경과 일수")).toBeTruthy();
-
-      expect(screen.getByTestId("metric-tile-notes")).toBeTruthy();
-      expect(screen.getByText("30")).toBeTruthy();
-      expect(screen.getByText("노트")).toBeTruthy();
-
-      // Custom test ID preserved
-      expect(screen.getByTestId("custom-att-tile")).toBeTruthy();
-      expect(screen.getByText("19")).toBeTruthy();
-      expect(screen.getByText("첨부파일")).toBeTruthy();
-    });
-
-    it("renders standalone MetricTile component", () => {
-      const tile: MetricTileItem = {
-        id: "total_cap",
-        icon: <span>⚡</span>,
-        value: 24,
-        label: "전체 기능",
-        subtext: "모든 AI 기능의 합계입니다.",
-      };
-
-      render(<MetricTile tile={tile} />);
-
-      expect(screen.getByTestId("metric-tile-total_cap")).toBeTruthy();
-      expect(screen.getByText("24")).toBeTruthy();
-      expect(screen.getByText("전체 기능")).toBeTruthy();
-      expect(screen.getByText("모든 AI 기능의 합계입니다.")).toBeTruthy();
     });
   });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSettingsStore, normalizeDashboardTabs } from "../../stores/settings";
 import { DashboardTabsSection } from "./DashboardTabsSection";
@@ -18,6 +18,7 @@ describe("DashboardTabsSection (W7 §7.3 / W23-a)", () => {
     callMock.mockReset().mockResolvedValue({ ok: true });
     useSettingsStore.setState({
       dashboardTabs: normalizeDashboardTabs([]),
+      dashboardStartMode: "last",
       statusAddLocked: false,
     });
   });
@@ -29,8 +30,8 @@ describe("DashboardTabsSection (W7 §7.3 / W23-a)", () => {
     expect(screen.queryByTestId("dashboard-tabs-down-board")).toBeNull();
     expect(screen.getByTestId("dashboard-tabs-item-board")).toBeTruthy();
     // The chips themselves are buttons, not switches — the switches here are the tab sub-group rows
-    // (kanban: status lock · card thumb · card date, graph: hide isolated).
-    expect(screen.queryAllByRole("switch")).toHaveLength(4);
+    // (kanban: status lock · card date, graph: hide isolated — card thumb retired 2026-11-10).
+    expect(screen.queryAllByRole("switch")).toHaveLength(3);
   });
 
   it("clicking a chip disables that tab and persists", async () => {
@@ -42,13 +43,22 @@ describe("DashboardTabsSection (W7 §7.3 / W23-a)", () => {
     expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { dashboard_tabs: tabs } });
   });
 
-  it("ArrowRight on a chip swaps tab order and persists", () => {
+  it("disabling the last enabled tab is prevented with warning notice", async () => {
+    useSettingsStore.setState({
+      dashboardTabs: [
+        { id: "brief", enabled: true },
+        { id: "calendar", enabled: false },
+        { id: "timeline", enabled: false },
+        { id: "map", enabled: false },
+        { id: "board", enabled: false },
+        { id: "graph", enabled: false },
+      ],
+    });
     render(<DashboardTabsSection />);
-    fireEvent.keyDown(screen.getByTestId("dashboard-tabs-item-board"), { key: "ArrowRight" });
+    await userEvent.click(screen.getByTestId("dashboard-tabs-item-brief"));
 
-    const tabs = useSettingsStore.getState().dashboardTabs;
-    expect(tabs.map((t) => t.id)).toEqual(["calendar", "board", "timeline", "map", "graph"]);
-    expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { dashboard_tabs: tabs } });
+    expect(useSettingsStore.getState().dashboardTabs[0].enabled).toBe(true);
+    expect(screen.getByTestId("dashboard-tabs-last-notice").textContent).toBeTruthy();
   });
 
   it("owns the status add-lock toggle, moved here from the region page (D10)", async () => {
@@ -59,14 +69,12 @@ describe("DashboardTabsSection (W7 §7.3 / W23-a)", () => {
     expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { status_add_locked: true } });
   });
 
-  it("renders the N/M caption, and the preview OUTSIDE the tabs card (owner 2026-09-15)", async () => {
+  it("renders the N/M caption; 칩 줄은 프레임 없이, 미리보기는 DashboardSection 소유(W5)", async () => {
     render(<DashboardTabsSection />);
     const card = screen.getByTestId("settings-dashboard-tabs");
     // 2026-10-28: 칩 줄은 프레임(카드) 없이, 미리보기는 맨 아래.
     expect(card.classList.contains("card")).toBe(false);
-    const preview = screen.getByTestId("settings-dashboard-mini-preview");
-    expect(card.contains(preview)).toBe(false);
-    expect(card.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByTestId("settings-dashboard-mini-preview")).toBeNull();
 
     const total = useSettingsStore.getState().dashboardTabs.length;
     expect(screen.getByTestId("settings-dashboard-tabs-caption").textContent).toBe(`${total}/${total} tabs active`);
@@ -85,13 +93,27 @@ describe("DashboardTabsSection (W7 §7.3 / W23-a)", () => {
     expect(screen.queryByTestId("settings-dashboard-board-group")).toBeNull();
   });
 
-  it("첫 번째로 켜진 탭에 '시작 화면' 배지가 붙고, 순서를 바꾸면 따라간다", () => {
+  it("시작 규칙이 '첫 번째 탭'이면 첫 번째로 켜진 탭에 '시작 화면' 배지가 붙고, 첫 탭을 끄면 다음 탭으로 이동한다", async () => {
+    useSettingsStore.setState({ dashboardStartMode: "first" });
     render(<DashboardTabsSection />);
     const badge = screen.getByTestId("dashboard-tabs-start-badge");
-    expect(screen.getByTestId("dashboard-tabs-item-board").contains(badge)).toBe(true);
-    fireEvent.keyDown(screen.getByTestId("dashboard-tabs-item-board"), { key: "ArrowDown" });
+    expect(screen.getByTestId("dashboard-tabs-item-brief").contains(badge)).toBe(true);
+    await userEvent.click(screen.getByTestId("dashboard-tabs-item-brief"));
     const moved = screen.getByTestId("dashboard-tabs-start-badge");
     expect(screen.getByTestId("dashboard-tabs-item-calendar").contains(moved)).toBe(true);
+  });
+
+  it("시작 규칙이 '마지막에 본 탭'(기본)이면 배지가 없다 — 시작 화면이 매번 달라서", () => {
+    render(<DashboardTabsSection />);
+    expect(screen.queryByTestId("dashboard-tabs-start-badge")).toBeNull();
+  });
+
+  it("시작 탭 규칙 선택이 dashboard_start_mode 로 저장된다", async () => {
+    render(<DashboardTabsSection />);
+    await userEvent.click(screen.getByRole("button", { name: "Start tab" }));
+    await userEvent.click(screen.getByRole("option", { name: "First tab" }));
+    expect(useSettingsStore.getState().dashboardStartMode).toBe("first");
+    expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { dashboard_start_mode: "first" } });
   });
 
 
@@ -103,9 +125,10 @@ describe("DashboardTabsSection (W7 §7.3 / W23-a)", () => {
 
     await userEvent.click(screen.getByTestId("settings-graph-hide-isolated"));
     expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { graph_hide_isolated: true } });
-    await userEvent.click(screen.getByTestId("settings-board-card-thumb"));
-    expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { board_card_thumb: false } });
-    expect(useSettingsStore.getState().boardCardDate).toBe(true);
+    await userEvent.click(screen.getByTestId("settings-board-card-date"));
+    expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { board_card_date: false } });
+    // 카드 썸네일 설정은 은퇴했다(GRILL-2026-11-10 Q1) — 행이 다시 생기지 않는다.
+    expect(screen.queryByTestId("settings-board-card-thumb")).toBeNull();
   });
 
   it("타임라인 탭을 끄면 그 설정 카드도 사라진다", async () => {

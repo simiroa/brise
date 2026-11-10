@@ -24,6 +24,7 @@
 import { withExportDir } from "../../lib/exportDir";
 import { getNodesBounds, type Node } from "@xyflow/react";
 import { t } from "../../i18n/t";
+import { todayIso } from "../../lib/dateUtils";
 import { call, emitNotice } from "../../lib/invoke";
 import { useNotesStore } from "../../stores/notes";
 import type { ExportDiagramPngOutput } from "../../lib/commands.gen";
@@ -37,12 +38,14 @@ const MAX_SIDE = 4000;
 /** Retina-ish. 1× labels look soft next to the crisp box borders. */
 const PIXEL_RATIO = 2;
 
-/** `YYYY-MM-DD`, the same slice the backup filename uses (DataManagementSection). */
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
+/** 내용 폭·높이(다이어그램 px) → 내보내기 배율. 긴 변이 MAX_SIDE 를 넘으면 그만큼 줄이고, 아니면 1:1. */
+export function exportScale(w: number, h: number): number {
+  const longest = Math.max(w, h);
+  return longest > MAX_SIDE ? MAX_SIDE / longest : 1;
 }
 
-export function pngFilename(date = today()): string {
+
+export function pngFilename(date = todayIso()): string {
   return `brise-diagram-${date}.png`;
 }
 
@@ -59,14 +62,16 @@ async function renderPng(host: HTMLElement, nodes: Node[], background: string): 
   if (!viewport || nodes.length === 0) return null;
 
   const bounds = getNodesBounds(nodes);
-  const width = Math.min(Math.round(bounds.width) + PAD * 2, MAX_SIDE);
-  const height = Math.min(Math.round(bounds.height) + PAD * 2, MAX_SIDE);
+  // 큰 관계도는 잘라 내지 않고 비율을 줄여 전체가 들어가게 한다(잘리면 말없이 일부만 저장되던 결함).
+  const scale = exportScale(bounds.width, bounds.height);
+  const width = Math.round(bounds.width * scale) + PAD * 2;
+  const height = Math.round(bounds.height * scale) + PAD * 2;
 
   // The arrowheads live in FlowCanvas's own <defs>, which is a SIBLING of the viewport — every
   // `marker-end: url(#brise-flow-arrow)` in the clone would dangle and the PNG would come out with
   // lines but no arrows. Cheapest honest fix: lend the viewport a copy for the duration of the
   // capture. The duplicate id is live for those few ms only, and both copies are identical.
-  const defs = host.querySelector(".diagram-flow-defs");
+  const defs = host.querySelector(".diagram-flow-defs, .react-flow__marker");
   const lent = defs ? viewport.appendChild(defs.cloneNode(true) as HTMLElement) : null;
 
   // The lent <defs> is given back the instant the raster exists — the save that follows is an IPC
@@ -84,9 +89,9 @@ async function renderPng(host: HTMLElement, nodes: Node[], background: string): 
       style: {
         width: `${width}px`,
         height: `${height}px`,
-        // Diagram coords → image coords at 1:1. Not getViewportForBounds: we sized the image to fit
-        // the content, so there is nothing left to zoom to, and zoom 1 keeps the text crisp.
-        transform: `translate(${PAD - bounds.x}px, ${PAD - bounds.y}px)`,
+        // Diagram coords → image coords. 1:1 unless the content exceeds MAX_SIDE (then `scale` < 1).
+        // Not getViewportForBounds: we sized the image to fit the content. xyflow's viewport has transform-origin 0 0.
+        transform: `translate(${PAD - bounds.x * scale}px, ${PAD - bounds.y * scale}px) scale(${scale})`,
       },
     });
   } finally {

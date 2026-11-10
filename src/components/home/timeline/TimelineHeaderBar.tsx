@@ -166,7 +166,7 @@ export const TimelineHeaderBar = memo(function TimelineHeaderBar({
                 whiteSpace: "nowrap",
               }}
             >
-              {t("home.timeline_loading")}
+              {t("common.loading")}
             </span>
           )}
           {error && (

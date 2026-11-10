@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { shouldShowBriefing, localDayOf, type BriefingAutoSettings } from "./shouldShowBriefing";
+import { briefModeFor, shouldShowBriefing, localDayOf, type BriefingAutoSettings } from "./shouldShowBriefing";
 
 const base: BriefingAutoSettings = { enabled: true, when: "time", time: "08:00", lastShown: "" };
 const at = (y: number, mo: number, d: number, h: number, mi = 0) => new Date(y, mo - 1, d, h, mi);
@@ -133,3 +133,20 @@ describe("runBriefingAutoShow", () => {
     expect(callMock).not.toHaveBeenCalled();
   });
 });
+
+describe("briefModeFor — 탭의 저녁 회고 모드 (W11 N4)", () => {
+  const at = (h: number, m = 0) => new Date(2026, 10, 8, h, m);
+  const on = { enabled: true, eveningEnabled: true, eveningTime: "20:00" };
+  it("저녁 회고 옵트인 + 지정 시각부터 3시간 안이면 recap", () => {
+    expect(briefModeFor(at(19, 59), on)).toBe("morning");
+    expect(briefModeFor(at(20, 0), on)).toBe("recap");
+    expect(briefModeFor(at(22, 59), on)).toBe("recap");
+    expect(briefModeFor(at(23, 0), on)).toBe("morning");
+  });
+  it("꺼져 있거나 시각이 깨졌으면 morning", () => {
+    expect(briefModeFor(at(21), { ...on, eveningEnabled: false })).toBe("morning");
+    expect(briefModeFor(at(21), { ...on, enabled: false })).toBe("morning");
+    expect(briefModeFor(at(21), { ...on, eveningTime: "xx" })).toBe("morning");
+  });
+});
+

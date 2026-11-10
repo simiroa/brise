@@ -3,9 +3,9 @@
   "kind": "bundle",
   "authority": "ci-linux",
   "toolchain": {
-    "node": "v24.20.0",
+    "node": "v24.15.0",
     "rollup": "4.62.2",
-    "vite": "7.3.6",
+    "vite": "7.3.7",
     "esbuild": "0.28.1"
   },
   "roots": {
@@ -44,13 +44,13 @@
     ]
   },
   "updated": {
-    "date": "2026-10-28",
-    "commit": "e3612361",
-    "reason": "2026-10-28 설정 디자인 웨이브 누적: ko/en/fr 설정·검색 i18n 키 약 130개(+8KB ko), settings 스토어 키 16개, App.tsx 용량 알림 훅, 글꼴 미리보기 index; 설정 창 부팅은 -40KB(펫·페르소나 지연)"
+    "date": "2026-11-11",
+    "commit": "fa2c3ca5",
+    "reason": "미푸시 커밋 누적(브리프 히어로 날씨 아이콘 8종·모션 4종·칸반 카드 펼침 등, 다른 세션) + 세컨드 브레인 역할 W2 의 'AI가 바꿈' 띠(AiChangedBand·NoteChangeList·brainChanges, 제목줄). 설정 창 부팅에는 역할 화면이 들어가지 않는다(지연 청크)."
   },
   "metrics": {
     "bundle.boot_main_css_kb": {
-      "value": 158.05957,
+      "value": 152.753906,
       "unit": "KB",
       "direction": "lower",
       "tolerance": {
@@ -60,7 +60,7 @@
       "gate": true
     },
     "bundle.boot_main_js_kb": {
-      "value": 1653.194336,
+      "value": 1781.478516,
       "unit": "KB",
       "direction": "lower",
       "tolerance": {
@@ -70,7 +70,7 @@
       "gate": true
     },
     "bundle.boot_mobile_js_gzip_kb": {
-      "value": 393.038086,
+      "value": 438.567383,
       "unit": "KB",
       "direction": "lower",
       "tolerance": {
@@ -80,7 +80,7 @@
       "gate": false
     },
     "bundle.boot_mobile_js_kb": {
-      "value": 1189.795898,
+      "value": 1315.99707,
       "unit": "KB",
       "direction": "lower",
       "tolerance": {
@@ -90,7 +90,7 @@
       "gate": true
     },
     "bundle.boot_settings_window_js_kb": {
-      "value": 939.746094,
+      "value": 969.301758,
       "unit": "KB",
       "direction": "lower",
       "tolerance": {
@@ -100,7 +100,7 @@
       "gate": true
     },
     "bundle.chunk_count": {
-      "value": 371,
+      "value": 422,
       "unit": "count",
       "direction": "lower",
       "tolerance": {
@@ -110,7 +110,7 @@
       "gate": false
     },
     "bundle.locale_ko_kb": {
-      "value": 284.035156,
+      "value": 327.047852,
       "unit": "KB",
       "direction": "lower",
       "tolerance": {
@@ -120,7 +120,7 @@
       "gate": false
     },
     "bundle.total_js_kb": {
-      "value": 15745.777344,
+      "value": 16241.714844,
       "unit": "KB",
       "direction": "lower",
       "tolerance": {

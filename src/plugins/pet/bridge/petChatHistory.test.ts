@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   applyHistory,
+  parsePetMessageMeta,
   rememberChatExtras,
   resetChatExtrasCache,
   visibleChatText,
@@ -26,6 +27,15 @@ function extra(
 describe("applyHistory", () => {
   beforeEach(() => {
     resetChatExtrasCache();
+  });
+
+  it("keeps the section chip's done state across a refetch and forgets it once undone", () => {
+    const done = { noteId: "n1", sectionId: "s1" };
+    rememberChatExtras({ role: "assistant", text: "답", createdAt: "t2", sectionInserted: true, sectionDone: done });
+    const msgs = [msg("user", "q", "t1"), msg("assistant", "답", "t2")];
+    expect(applyHistory(msgs, [])[1].sectionDone).toEqual(done);
+    rememberChatExtras({ role: "assistant", text: "답", createdAt: "t2", sectionInserted: false, sectionDone: undefined });
+    expect(applyHistory(msgs, [])[1].sectionDone).toBeUndefined();
   });
 
   it("keeps search hits and plan chips when history timestamps differ", () => {
@@ -179,5 +189,33 @@ describe("visibleChatText", () => {
     expect(visibleChatText({ role: "user", text: "LONG PROMPT" }, presets)).toBe("이 노트 설명");
     expect(visibleChatText({ role: "user", text: "그냥 질문" }, presets)).toBe("그냥 질문");
     expect(visibleChatText({ role: "assistant", text: "LONG PROMPT" }, presets)).toBe("LONG PROMPT");
+  });
+});
+
+describe("parsePetMessageMeta web_sources", () => {
+  it("restores web sources and drops entries without a url", () => {
+    const meta = JSON.stringify({ web_sources: [{ title: "기사", url: "https://news.test/a" }, { title: "x" }] });
+    expect(parsePetMessageMeta(meta).webSources).toEqual([{ title: "기사", url: "https://news.test/a" }]);
+  });
+});
+
+describe("parsePetMessageMeta capability", () => {
+  it("restores capability and stale_knowledge", () => {
+    expect(parsePetMessageMeta(JSON.stringify({ action: "need_capability", capability: "realtime" }))).toMatchObject({ action: "need_capability", capability: "realtime" });
+    expect(parsePetMessageMeta(JSON.stringify({ stale_knowledge: true })).staleKnowledge).toBe(true);
+    expect(parsePetMessageMeta(JSON.stringify({ stale_knowledge: "yes" })).staleKnowledge).toBeUndefined();
+  });
+});
+
+describe("parsePetMessageMeta views", () => {
+  it("restores views and views_truncated, drops malformed entries", () => {
+    const meta = JSON.stringify({
+      views: [{ tool: "tag_counts", data: { tags: [{ tag: "a", count: 1 }] } }, { tool: "x" }, { data: {} }, "junk"],
+      views_truncated: true,
+    });
+    const out = parsePetMessageMeta(meta);
+    expect(out.views).toEqual([{ tool: "tag_counts", data: { tags: [{ tag: "a", count: 1 }] } }]);
+    expect(out.viewsTruncated).toBe(true);
+    expect(parsePetMessageMeta(JSON.stringify({ views: "nope" })).views).toBeUndefined();
   });
 });

@@ -1,0 +1,42 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > code_block 1`] = `
+"\`\`\`md
+코드 속 [^x] 와 <span data-cite="k"></span>
+\`\`\`"
+`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > date_island 1`] = `"약속 <span data-date="d-1">내일</span>"`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > footnote_island 1`] = `"앞 <span data-footnote="att-1">각주 글</span> 뒤"`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > inline_code 1`] = `"인라인 \`[^y]\` 코드."`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > link_note 1`] = `"[노트](note://abc) 와 \\[^링크\\]"`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > plain 1`] = `
+"그냥 문단.
+
+둘째 문단에 **굵게** 와 *기울임*."
+`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > table 1`] = `
+"| 가      | 나   |
+| ------ | --- |
+| \\[^1\\] | 셀   |"
+`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > task_list 1`] = `
+"- [ ] 할 일 \\[^z\\]
+- [x] 끝"
+`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > user_footnote_key_like_uuid 1`] = `"열쇠처럼 생긴 글\\[^0d8f1e2a-1111-2222-3333-444455556666\\] 도 글자 그대로."`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > user_footnote_paired 1`] = `
+"본문에 각주\\[^1\\] 가 있다.
+
+\\[^1\\]: 사용자가 쓴 정의 줄"
+`;
+
+exports[`K4 왕복 가드 — 인용 노드 도입 전후 바이트 동일 > user_footnote_unpaired 1`] = `"짝 없는 각주\\[^메모\\] 표시와 \\[^ 공백\\] 모양."`;

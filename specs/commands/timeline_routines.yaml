@@ -6,7 +6,7 @@
 # 리사이즈하지 않는다(v1 — SSOT: specs/db/schemas/timeline_routines.sql 헤더).
 commands:
   timeline_routine_list:
-    http: false   # 로컬 UI 설정 성격 — sync API에 노출하지 않는다(collect_source_list와 동일 판단).
+    http: true   # 읽기 전용 — 폰 브리프의 시간 블록 띠(W11). 만들기·고치기·지우기는 http:false 그대로(D22).
     input:
       workspace_id: "uuid|omit=active"
     output:

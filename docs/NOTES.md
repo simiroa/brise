@@ -70,8 +70,10 @@ export interface Section {
 ```
 
 - **`text`** (기본): TipTap 에디터가 렌더하는 산문. `body_md`는 마크다운.
-- **`diagram`**: mermaid 소스 텍스트가 `body_md`에 그대로 저장된다 — Tiptap/mdSerialize 경로를
-  절대 타지 않는다(`src/components/diagram/DiagramSection.tsx`가 대신 렌더).
+- **`diagram`**: 관계도 v2 JSON(`{v:2, nodes[{id,label,parent?,link?,color?,collapsed?}], edges, pos?}`)이 `body_md`에
+  저장된다 — Tiptap/mdSerialize 경로를 절대 타지 않는다(`src/components/diagram/DiagramSection.tsx`가 대신 렌더).
+  텍스트 투영(`text.ts` 들여쓰기 문법, 줄 끝 `^id`)이 사람·AI 의 편집 문법이고 Mermaid 는 가져오기/내보내기 출입구뿐이다
+  (`docs/PLAN-2026-10-30-diagram-rewrite.md`). v1(옛 형식) 본문은 빈 관계도로 열린다(마이그레이션 없음).
 - **`sheet`**: `body_md`가 시트 JSON 한 덩어리(`specs/features/sheet.md` §body_md JSON 스키마 v1).
   마찬가지로 Tiptap 경로를 타지 않는다(`src/components/sheet/SheetSection.tsx`). 셀 단위 패치는
   전용 커맨드 `sheet_set_cells`.
@@ -408,7 +410,7 @@ reloadActive: async () => {
 
 `previewItem`(`src/stores/ui.ts`)으로 선택된 대상을 좌측 프리뷰 패널이 렌더한다.
 `src/components/preview/` 아래에 대상별 컴포넌트가 나뉜다: `SectionPreview.tsx`(섹션 본문 —
-text는 TipTap read view, diagram은 mermaid 렌더, sheet는 `SheetPreview`), `SourcePreview.tsx`(원문
+text는 TipTap read view, diagram은 v2 정적 SVG(`diagram/staticSvg.tsx`), sheet는 `SheetPreview`), `SourcePreview.tsx`(원문
 사료), `ImagePreview.tsx`/`DocPreview.tsx`/`LinkReaderPreview.tsx`/`FootnotePreview.tsx`(첨부 종류별),
 `InternalNotePreview.tsx`/`NotePreview.tsx`(내부 링크·직접 메모), `RegionPreview.tsx`(지역).
 
@@ -543,6 +545,17 @@ TipTap 인스턴스를 재생성(destroy)한다 — 비동기 콜백 뒤 `editor
   (`folder_create`/`folder_rename`/`folder_set_open`/`folder_set_color`/`folder_set_icon`/
   `folder_set_rules`)는 `specs/commands/notes.yaml`에, 트리 행 렌더는
   `src/components/leftpanel/notetree/`(`index.tsx`, `TreeListRow.tsx`) 담당.
+- **하위 폴더**(2026-10-29, SSOT `docs/PLAN-2026-10-29-subfolders.md`): `folders.parent_id`, 깊이 1단, 모든 폴더에 허용.
+  불변식(자기 부모 금지·부모는 최상위·같은 노트북·자식 있는 폴더는 자식 불가)은 DB 트리거가 지키고 위반은
+  `folder_nesting:` VALIDATION. 하위 폴더가 있는 폴더는 지울 수 없다. `folder_set_parent`(메뉴) 또는
+  데스크톱 트리 끌어 놓기로 넣고 빼고 순서를 바꾼다 — `folder_move { id, parent_id, before_id }` 한 트랜잭션, 행 위 25%=앞·아래 25%=뒤·가운데=안
+  (`noteDrag.folderDropZone`), position 은 노트북 전체를 트리 순서 0..N 으로 다시 매기고 바뀐 행만 `updated_at`. 끌고 접힌 폴더 위에
+  600ms 머물면 하위 폴더가 있을 때 펼친다(노트 드래그도). 에디터 제목 아래 폴더칩 메뉴는 계층+검색(`FolderBadge`).
+  세컨드 브레인을 S6 전에 켜 둔 노트북은 부팅 때 한 번 묶음 폴더로 맞춘다(`brain::fit_legacy_bundles`, 포인터가 빈 노트북만).
+  묶음 잠금(0-10): 묶음 폴더는 맨 아래 고정·끌리지 않음, 안의 자료·기록·위키는 밖으로 못 나가고 묶음엔 그 셋만 — `folders::guard_brain_bundle` 이 서버에서, `folderScope.isBrainLocked` 가 화면에서.
+  사용자가 고른 폴더 범위(폴더 정돈·지도 필터·폴더 내보내기·접힌 부모 노트 수)는 하위 폴더를 포함하고
+  (`folders::with_children`, `note_query` 의 `include_children`), 트리 적재는 폴더마다 자기 노트만 읽는다.
+  검색·AI 제외는 부모에게서 상속하고(`folders::effective_exclusions`) 지침(`rules`)은 상속하지 않는다.
 - **태그**: 노트당 다대다(`note_tags`), `note_set_tags`로 전체 교체(없는 이름은 자동 생성, 고아
   태그는 정리). 태그 색상/병합/이름변경/삭제는 `tag_set_color`/`tag_merge`/`tag_rename`/`tag_delete`
   (모두 `specs/commands/notes.yaml`), 노트북별 집계는 `tag_counts`/`tag_colors`.
@@ -573,7 +586,7 @@ SSOT 참고):
 | 컬럼 | 의미 |
 |---|---|
 | `id`, `note_id`, `name`, `position` | 기본 |
-| `body_md`(NOT NULL DEFAULT '') | 저장 포맷은 항상 markdown(단, kind='diagram'/'sheet'는 각각 mermaid 소스/시트 JSON). 텍스트 섹션의 마크다운에는 마크다운이 못 쓰는 서식이 **HTML 조각**으로 섞인다: 글자색 `<span style>`, 정렬·들여쓰기 문단 `<p data-brise-align>`(양쪽 정렬 포함), 각주·날짜 `<span data-*>`, 그리고 병합·셀 배경·여러 블록 셀·서식 문단이 있는 표는 GFM 대신 **한 줄짜리 `<table>` 조각**(그 밖의 표는 GFM 그대로 — `tableColwidth.ts`, PLAN-2026-10-07-doc-import-export W0). 조각이 든 본문은 폰에서 읽기 전용(`canEditBodyOnMobile`) |
+| `body_md`(NOT NULL DEFAULT '') | 저장 포맷은 항상 markdown(단, kind='diagram'/'sheet'는 각각 관계도 v2 JSON/시트 JSON). 텍스트 섹션의 마크다운에는 마크다운이 못 쓰는 서식이 **HTML 조각**으로 섞인다: 글자색 `<span style>`, 정렬·들여쓰기 문단 `<p data-brise-align>`(양쪽 정렬 포함), 각주·날짜 `<span data-*>`, 그리고 병합·셀 배경·여러 블록 셀·서식 문단이 있는 표는 GFM 대신 **한 줄짜리 `<table>` 조각**(그 밖의 표는 GFM 그대로 — `tableColwidth.ts`, PLAN-2026-10-07-doc-import-export W0). 조각이 든 본문은 폰에서 읽기 전용(`canEditBodyOnMobile`) |
 | `kind`(v26/v57, CHECK IN `('text','diagram','sheet')`, DEFAULT 'text') | 섹션 타입 |
 | `updated_at`(v24, NULL 허용) | Sync LWW용 |
 
@@ -595,6 +608,14 @@ rel_path NOT NULL) OR (그 외 kind AND rel_path NOT NULL AND url NULL)`.
 
 ### `tags` / `note_tags`
 `tags(id, name COLLATE NOCASE UNIQUE, color_hue?, updated_at?)`, `note_tags(note_id, tag_id)` 복합 PK.
+
+### 지식 봉투 — `note_knowledge` / `note_verifications` / `note_citations` (V107, 2026-11-03)
+노트의 출처·생성자·확인·수명·한 줄 설명(PLAN-2026-11-02-knowledge-envelope K1, `specs/db/schemas/knowledge.sql`). 관문은 `repo/knowledge.rs` 하나.
+- **생성자**(`generated_by`): 섹션 본문이 쓰일 때 같은 트랜잭션에서 다시 계산 — AI 쓰기 `brise/<설정 모델>`, 수집 `process:collect`, 보고서 `process:report`, 사람 편집은 AI 섹션이 하나도 안 남았을 때만 `human:local`. 행이 없으면 섹션 `ai_origin` 으로 계산.
+- **확인**: 더보기 [확인] = 사람 검토됨. 확인 대상 해시(위키 주제 = 요약만)가 바뀌면 "확인 뒤 바뀜"(확인은 유지). 사람이 쓴 노트는 등급 대상이 아니라 [확인]이 없다.
+- **수명**(초안·현재·지난) — 칸반 상태와 다른 축. "지난"이면 대체한 노트를 고를 수 있고, 대체된 노트 머리에 새 판 링크 줄 하나.
+- **출처**: `note://` 출처는 내부 링크 첨부와 한 경로(`knowledge::cite_note`·첨부 삭제·저널 되돌리기가 함께 넣고 뺀다). 수집 노트는 원본 URL.
+- 화면에 신뢰 칩 없음(R7). 세 표 모두 번들 왕복(가져오기 네 경로 + 복제).
 
 ## 4. 핵심 코드 경로
 

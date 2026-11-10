@@ -48,13 +48,13 @@
       (function () {
         try {
           var STORAGE_KEY = "brise_appearance_seed_v1";
-          var CANVAS_BASE = { dark: "#171b1a", light: "#f4efe3" };
+          var CANVAS_BASE = { dark: "#191919", light: "#f4efe3" };
           // 테마색(PLAN-2026-09-12 §2/E1) — 배경 채도가 향하는 색. tokens.css 의 --theme 과 같다.
-          var THEME_COLOR = { dark: "#9cc5a4", light: "#33573a" };
+          var THEME_COLOR = { dark: "#abb7c2", light: "#3a444d" };
           var DEFAULT_THEME = "dark";
-          var DEFAULT_BG_TONE = 0;
+          var DEFAULT_BG_TONE = 10;
           var DEFAULT_BG_DIM = 0;
-          var DEFAULT_BG_SAT = 0;
+          var DEFAULT_BG_SAT = 100;
           var BG_TONE_MIN = -10;
           var BG_TONE_MAX = 10;
 
@@ -111,7 +111,7 @@
           // 세 단계: 밝기(tintCanvas) → 채도(saturateCanvas, 테마색 쪽으로) → 어둡기(mixHex).
           // 채도 0 이면 가운데 단계가 입력을 그대로 돌려주므로 기본값 사용자에겐 무연산이다.
           function bootCanvasColor(canvasHex, themeHex, bgTone, bgDim, bgSat) {
-            var BG_SAT_MAX_CHROMA = 0.0226;
+            var BG_SAT_MAX_CHROMA = 0.0208;
             function hexToRgb(h) {
               var n = parseInt(h.slice(1), 16);
               return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
@@ -229,10 +229,10 @@
       /* W15: 위 스크립트가 세팅한 data-theme/--boot-bg 를 첫 페인트에 즉시 반영한다.
          color-scheme 은 tokens.css 의 :root[data-theme='light'] 규칙과 같은 신호를 그 스크립트
          실행 이전에도 보장한다(폼 컨트롤/스크롤바가 처음부터 맞는 라이트/다크로 뜬다).
-         폴백 색(#171b1a)은 DEFAULT_APPEARANCE_SEED(다크)와 반드시 같아야 한다 — 위 드리프트 주석. */
+         폴백 색(#191919)은 DEFAULT_APPEARANCE_SEED(다크)와 반드시 같아야 한다 — 위 드리프트 주석. */
       :root { color-scheme: dark; }
       :root[data-theme='light'] { color-scheme: light; }
-      html, body { background-color: var(--boot-bg, #171b1a); }
+      html, body { background-color: var(--boot-bg, #191919); }
       /* 부팅 중엔 전환 효과를 끈다 — 시드 → 저장값 → 아크릴 확정으로 CSS 변수가 몇 번 바뀌는데,
          버튼·칩 수십 곳의 transition(background/color/border) 이 그때마다 화면 전체를 짧게 페이드시켜
          "스타일이 입혀지는" 것처럼 보였다. 해제는 stores/settings.ts::applySurfaceEffectAfterShow

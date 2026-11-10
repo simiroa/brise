@@ -56,6 +56,31 @@ pub fn collect_history(
 }
 
 #[derive(Serialize)]
+pub struct CollectRecentResult {
+    pub items: Vec<crate::repo::briefing::CollectedRecentNote>,
+}
+
+/// 챗 읽기 도구 `collected_recent` 와 같은 질의(repo::briefing::collected_recent) — AI 제외 폴더·휴지통·다른 노트북 제외.
+// sync-ok: collected_at 부분 인덱스 + LIMIT ≤30 — 가벼운 읽기 한 번.
+#[tauri::command(rename_all = "snake_case")]
+pub fn collected_recent(
+    state: State<AppState>,
+    workspace_id: Option<String>,
+    since: Option<String>,
+    source: Option<String>,
+    limit: Option<i64>,
+) -> Result<CollectRecentResult, AppError> {
+    let conn = state.db.lock();
+    let ws = match workspace_id {
+        Some(w) => w,
+        None => folders::active_workspace_id(&conn)?,
+    };
+    Ok(CollectRecentResult {
+        items: crate::repo::briefing::collected_recent(&conn, &ws, since.as_deref(), source.as_deref(), limit.unwrap_or(10))?,
+    })
+}
+
+#[derive(Serialize)]
 pub struct OkResult {
     pub ok: bool,
 }
@@ -108,9 +133,9 @@ pub fn collect_source_run_now(
             .ok_or_else(|| AppError::NotFound(format!("collect source not found: {id}")))?
     };
     let result = crate::collect::collect_source(&source, &rt, state.data_dir.clone());
-    let (outcome, note_ids) = {
+    let (outcome, note_ids, run_id) = {
         let mut conn = state.db.lock();
-        crate::collect::finish_run_now_collecting_notes(&mut conn, &source, result)?
+        crate::collect::finish_run_now_collecting_notes(&mut conn, &source, result, "manual")?
     };
     // post_process="summary" 후처리 — 러너(run_one)와 같은 훅. 전역 락은 이미 놓았고(§2.2), AI 호출은
     // 초 단위라 별도 스레드에서 돌려 "지금 실행" 토스트를 기다리게 하지 않는다. 실패는 조용히 로그만.
@@ -128,6 +153,7 @@ pub fn collect_source_run_now(
                     &ctx,
                     &source,
                     note_id,
+                    run_id.as_deref(),
                 );
             }
         });
@@ -538,14 +564,23 @@ pub async fn collect_source_add_nl(
 
     let (provider, ep) = ai::resolve_provider_and_endpoint(&creds.provider, creds.endpoint)?;
     let transport = ai::RealTextTransport::new(crate::commands::ai::fallback_model_setting(&state));
-    let (kind, name, config) = resolve_source_draft(
-        &trimmed, provider, ep, creds.api_key, creds.model, creds.ai_enabled, &transport,
+    let (kind, name, config) = crate::repo::ai::call_log::with_call_ctx(
+        crate::repo::ai::call_log::CallCtx { op: Some("collect:add_nl".into()), caller: None, note_id: None, request_id: None },
+        resolve_source_draft(&trimmed, provider, ep, creds.api_key, creds.model, creds.ai_enabled, &transport),
     )
     .await?;
     // ADD_NL_SYSTEM_PROMPT tells the model a channel URL is still kind="youtube" — the actual
     // youtube adapter (collect::ytdlp) is single-video-only and hangs for its 60s timeout on a
     // channel URL. Fix the wiring here, before the draft is persisted.
     let (kind, name, config) = rewrite_youtube_channel_draft(kind, name, config).await?;
+    // Q7 — 피드(rss·유튜브 채널→rss)는 저장 전에 한 번 실제로 가져와 검증한다. 실패하면 아무것도 저장 안 함.
+    if kind == "rss" {
+        let url = serde_json::from_str::<serde_json::Value>(&config)
+            .ok()
+            .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        crate::collect::rss::verify_feed_url(&url).await?;
+    }
 
     // Source creation and the audit record are one logical write. A successful external AI
     // registration must never be returned while its required ai_history row is missing.
@@ -1165,7 +1200,7 @@ mod add_nl_tests {
 
 // ── collect_get_stats (commands/collect.yaml) ──────────────────────────────────────────────
 // 수집 탭 상단 "이번 주 AI 호출" 카드. ai_usage 테이블을 action_type·provider 별로 그룹핑해서
-// 수집 경로(link_suggest·link_preview·collect_post_process)만 보여준다. 다른 AI 호출
+// 수집 경로(link_suggest·link_preview)만 보여준다(수집 후처리 카드 collect_post_process 는 W6 에서 폐지). 다른 AI 호출
 // (organize·translate 등) 은 AiHistoryPanel.tsx 가 이미 보여주므로 중복 노출하지 않는다.
 #[derive(Serialize)]
 pub struct CollectProviderStat {
@@ -1189,7 +1224,7 @@ pub struct CollectStatsResult {
 
 /// 수집 경로로 한정하는 action_type 화이트리스트 — collect_get_stats 가 노이즈를 거른다.
 /// 새 수집-관련 action_type 이 생기면 여기에 추가.
-const COLLECT_ACTION_TYPES: &[&str] = &["link_suggest", "link_preview", "collect_post_process"];
+const COLLECT_ACTION_TYPES: &[&str] = &["link_suggest", "link_preview"];
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn collect_get_stats(
@@ -1209,7 +1244,7 @@ pub fn collect_get_stats(
         let now = chrono::Local::now().date_naive();
         (now - chrono::Duration::days(7)).format("%Y-%m-%d").to_string()
     });
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::util::today_local_iso();
 
     let placeholders = COLLECT_ACTION_TYPES.len();
     let qmarks = std::iter::repeat("?").take(placeholders).collect::<Vec<_>>().join(",");
@@ -1350,7 +1385,7 @@ mod collect_stats_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = db::bootstrap(dir.path()).unwrap();
         let ws = "ws1";
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let today = crate::util::today_local_iso();
         // 수집 외 action_type 은 결과에서 제외되어야 한다(노이즈).
         seed_usage(&conn, ws, &today, "organize", "ollama", 100);
         seed_usage(&conn, ws, &today, "translate", "ollama", 100);

@@ -25,6 +25,7 @@ import { useSettingsStore } from "../stores/settings";
 import { QuoteLine, NOTE_QUOTES_PACK_ID } from "./QuoteLine";
 
 beforeEach(() => {
+  localStorage.clear(); // 오늘의 한 문장은 하루 고정(localStorage) — 테스트끼리 새지 않게
   silentMock.mockReset();
   fallbackMock.mockReset();
   openMock.mockClear();
@@ -84,3 +85,19 @@ describe("QuoteLine — 번들 팩·끔", () => {
     expect(screen.queryByTestId("brf-quote")).toBeNull();
   });
 });
+
+describe("QuoteLine — 오늘의 한 문장은 하루 고정 (W11 N5c)", () => {
+  it("다시 마운트해도 같은 문장이고, 새로고침만 새로 뽑는다", async () => {
+    let n = 0;
+    silentMock.mockImplementation(async () => ({ quote: { note_id: `n${++n}`, title: "T", text: `문장 ${n}` } }));
+    const first = render(<QuoteLine />);
+    expect((await screen.findByTestId("brf-quote-text")).textContent).toContain("문장 1");
+    first.unmount();
+    render(<QuoteLine />);
+    await waitFor(() => expect(screen.getByTestId("brf-quote-text").textContent).toContain("문장 1"));
+    expect(n).toBe(1); // 조회도 하지 않았다
+    fireEvent.click(screen.getByTestId("brf-quote-refresh"));
+    await waitFor(() => expect(screen.getByTestId("brf-quote-text").textContent).toContain("문장 2"));
+  });
+});
+

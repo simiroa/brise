@@ -21,5 +21,9 @@
   "folder_excluded_both": "Exclu de la recherche · lecture par l’IA interdite",
   "notes_fallback": "Notes",
   "empty_workspace": "Aucune note pour l'instant. Ajoutez un dossier avec + ci-dessus, puis créez une note.",
-  "backup_nudge_message": "Cette mise à jour réécrit le formatage des anciennes notes à la prochaine modification. Pensez à faire une sauvegarde d'abord."
+  "backup_nudge_message": "Cette mise à jour réécrit le formatage des anciennes notes à la prochaine modification. Pensez à faire une sauvegarde d'abord.",
+  "parent_folder": "Dossier parent",
+  "parent_folder_none": "Aucun (niveau supérieur)",
+  "parent_folder_has_children": "Un dossier qui contient des sous-dossiers ne peut pas être placé dans un autre dossier",
+  "folder_excluded_inherited": "exclu par le dossier parent"
 }

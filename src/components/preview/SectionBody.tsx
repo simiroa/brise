@@ -1,6 +1,6 @@
 import type { Section } from "../../lib/commands.gen";
-import { parseDiagramJson } from "../diagram/diagramSchema";
-import { DiagramStaticSvg } from "../diagram/diagramStaticSvg";
+import { parseMap } from "../diagram/model";
+import { DiagramStaticSvg } from "../diagram/staticSvg";
 import { SheetPreview } from "../sheet/SheetPreview";
 import { MarkdownBody } from "./MarkdownBody";
 import { t } from "../../i18n/t";
@@ -12,7 +12,7 @@ import { t } from "../../i18n/t";
  */
 export function SectionBody({ section }: { section: Pick<Section, "kind" | "body_md"> }) {
   if (section.kind === "diagram") {
-    const model = parseDiagramJson(section.body_md);
+    const model = parseMap(section.body_md);
     return (
       <div data-testid="section-preview-diagram" style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
         <div style={{ display: "flex", gap: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--muted)" }}>
@@ -20,7 +20,7 @@ export function SectionBody({ section }: { section: Pick<Section, "kind" | "body
           <span>•</span>
           <span>{t("editor.diagram_count_edges", { n: model?.edges.length ?? 0 })}</span>
         </div>
-        {/* 축소 렌더 — 캔버스와 같은 배치·색(diagramStaticSvg). */}
+        {/* 축소 렌더 — 캔버스와 같은 배치·색(staticSvg). */}
         {model && <DiagramStaticSvg model={model} fit />}
       </div>
     );

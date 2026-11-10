@@ -3,7 +3,7 @@ import { useSearchStore, type DateRangeKey } from "../stores/search";
 import { useTaxonomyStore } from "../stores/taxonomy";
 import { useNotesStore } from "../stores/notes";
 import { resolveTagCounts, resolveAllTags } from "../lib/tagCounts";
-import { BUILT_IN_STATUSES } from "../lib/status";
+import { BUILT_IN_STATUSES, builtInStatusLabel, statusColorVar, useStatusStyle } from "../lib/status";
 import { callSilent } from "../lib/invoke";
 import { folderColorCss } from "../lib/ui";
 import { t } from "../i18n/t";
@@ -42,6 +42,7 @@ export function MobileFilterSheet({ onClose }: MobileFilterSheetProps) {
   const dateRange = useSearchStore((s) => s.dateRange);
   const setDateRangeFilter = useSearchStore((s) => s.setDateRangeFilter);
   const customStatuses = useTaxonomyStore((s) => s.statuses);
+  const style = useStatusStyle();
   const regions = useTaxonomyStore((s) => s.regions);
   const regionFilter = useSearchStore((s) => s.regionFilter);
   const setRegionFilter = useSearchStore((s) => s.setRegionFilter);
@@ -122,8 +123,8 @@ export function MobileFilterSheet({ onClose }: MobileFilterSheetProps) {
                 data-testid={`mobile-filter-status-${def.key}`}
                 onClick={() => toggleStatusFilter(def.key)}
               >
-                <span className="mobile-filter-pill-dot" style={{ background: def.colorVar }} />
-                {t(def.labelKey)}
+                <span className="mobile-filter-pill-dot" style={{ background: statusColorVar(def.key, style) }} />
+                {builtInStatusLabel(def.key, style)}
               </button>
             );
           })}
@@ -137,7 +138,7 @@ export function MobileFilterSheet({ onClose }: MobileFilterSheetProps) {
                 data-active={active}
                 onClick={() => toggleStatusFilter(s.id)}
               >
-                <span className="mobile-filter-pill-dot" style={{ background: "var(--accent)" }} />
+                <span className="mobile-filter-pill-dot" style={{ background: statusColorVar(s.id, style) }} />
                 {s.name}
               </button>
             );

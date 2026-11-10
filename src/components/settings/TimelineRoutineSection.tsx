@@ -6,8 +6,9 @@ import { SettingsTable, SettingsTableRow } from "./SettingsTable";
 import { Badge } from "./Badge";
 import { IconClock, IconEdit, IconEraser, IconPalette, IconPlus, IconTrash } from "../icons";
 import { IconAction } from "./IconAction";
-import { FormError, FormField, FormStack, FormToggleRow, WeekdayMaskField } from "./FormField";
+import { FORM_MODAL_WIDTH, FormError, FormFooter, FormGrid, FormRow, FormSpan, FormToggleRow, WeekdayMaskField } from "./FormField";
 import { ModalShell } from "../ModalShell";
+import { TimeField } from "../TimeField";
 import { PromptDialog } from "../PromptDialog";
 import { folderColorCss } from "../../lib/ui";
 import { weekdayShortLabels } from "../home/dateFmt";
@@ -18,7 +19,7 @@ import type { TimelineRoutine, TimelineRoutineListOutput } from "../../lib/comma
 /**
  * 시간축 배경 루틴(그릴 2026-09-13 W3) — 노트에 안 묶이는 "출퇴근"류 매주 반복 일정을 Settings에서
  * 등록한다. 저장은 `timeline_routines` 테이블(specs/db/schemas/timeline_routines.sql) 하나이고,
- * `DayDetailPanel.tsx` 의 시간축이 요일이 맞는 행만 배경 띠로 그린다(v1: 클릭·드래그 없음).
+ * 브리프 탭의 시간축(`briefing/TodayAxisPane` → `DayAxis.tsx`)이 요일이 맞는 행만 배경 띠로 그린다(v1: 클릭·드래그 없음). 달력 탭·사이드바 달력의 날짜 상세에는 시간축이 없다(PLAN-2026-11-08 W7).
  *
  * **`repo::routine`/캔버스 위젯의 습관 체크트래커와 이름이 비슷하지만 다른 기능이다** — 혼동 금지
  * (CLAUDE.md, specs/commands/timeline_routines.yaml 헤더).
@@ -275,9 +276,11 @@ export function TimelineRoutineSection() {
           onClose={closeForm}
           // 저장 중엔 Escape·바깥 클릭으로 닫히지 않는다(취소 버튼도 꺼진다).
           busy={formSaving}
-          width={480}
+          width={FORM_MODAL_WIDTH}
           footer={
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-3)" }}>
+            <FormFooter
+              end={
+                <>
               <button
                 type="button"
                 className="btn"
@@ -296,11 +299,13 @@ export function TimelineRoutineSection() {
               >
                 {formSaving ? t("note.saving") : t("common.save")}
               </button>
-            </div>
+                </>
+              }
+            />
           }
         >
-          <FormStack>
-            <FormField label={t("settings.timeline_routine_title_label")}>
+          <FormGrid>
+            <FormRow as="label" label={t("settings.timeline_routine_title_label")}>
               <input
                 type="text"
                 className="field"
@@ -309,7 +314,7 @@ export function TimelineRoutineSection() {
                 data-testid="timeline-routine-title-input"
                 autoFocus
               />
-            </FormField>
+            </FormRow>
 
             <WeekdayMaskField
               label={t("settings.timeline_routine_weekday_label")}
@@ -319,27 +324,25 @@ export function TimelineRoutineSection() {
               testIdPrefix="timeline-routine-weekday-"
             />
 
-            <div style={{ display: "flex", gap: "var(--space-5)" }}>
-              <FormField label={t("settings.timeline_routine_start_label")} style={{ flex: 1 }}>
-                <input
-                  type="time"
-                  className="field"
+            <FormRow label={t("settings.timeline_routine_start_label")}>
+                <TimeField
+                  immediate
                   value={formState.startTime}
-                  onChange={(e) => setFormState((p) => ({ ...p, startTime: e.target.value }))}
+                  onCommit={(v) => setFormState((p) => ({ ...p, startTime: v }))}
                   data-testid="timeline-routine-start-input"
+                  ariaLabel={t("settings.timeline_routine_start_label")}
                 />
-              </FormField>
-              <FormField label={t("settings.timeline_routine_end_label")} style={{ flex: 1 }}>
-                <input
-                  type="time"
-                  className="field"
+              <span aria-hidden style={{ color: "var(--muted)" }}>~</span>
+                <TimeField
+                  immediate
                   value={formState.endTime}
-                  onChange={(e) => setFormState((p) => ({ ...p, endTime: e.target.value }))}
+                  onCommit={(v) => setFormState((p) => ({ ...p, endTime: v }))}
                   data-testid="timeline-routine-end-input"
+                  ariaLabel={t("settings.timeline_routine_end_label")}
                 />
-              </FormField>
-            </div>
+            </FormRow>
 
+            <FormSpan>
             <div style={{ display: "flex", alignItems: "center", gap: "var(--space-5)" }}>
               <span
                 aria-hidden="true"
@@ -402,23 +405,29 @@ export function TimelineRoutineSection() {
                 />
               </div>
             </div>
+            </FormSpan>
 
-            <FormToggleRow
-              label={t("settings.timeline_routine_skip_holidays")}
-              checked={formState.skipHolidays}
-              onChange={(next) => setFormState((p) => ({ ...p, skipHolidays: next }))}
-              data-testid="timeline-routine-skip-holidays"
-            />
+            <FormSpan>
+              <FormToggleRow
+                label={t("settings.timeline_routine_skip_holidays")}
+                checked={formState.skipHolidays}
+                onChange={(next) => setFormState((p) => ({ ...p, skipHolidays: next }))}
+                data-testid="timeline-routine-skip-holidays"
+              />
+            </FormSpan>
 
-            {formError && <FormError data-testid="timeline-routine-form-error">{formError}</FormError>}
-          </FormStack>
+            {formError && (
+              <FormSpan>
+                <FormError data-testid="timeline-routine-form-error">{formError}</FormError>
+              </FormSpan>
+            )}
+          </FormGrid>
         </ModalShell>
       )}
 
       {pendingDelete && (
         <PromptDialog
-          title={t("settings.timeline_routine_delete_title")}
-          description={t("settings.timeline_routine_delete_confirm", { name: pendingDelete.title })}
+          title={t("settings.timeline_routine_delete_title", { name: pendingDelete.title })}
           mode="confirm"
           danger
           confirmLabel={t("common.delete")}

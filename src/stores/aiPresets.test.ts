@@ -14,7 +14,7 @@ vi.mock("../lib/invoke", () => ({
 
 import { useAiPresetsStore, visiblePresets, menuActionPresets, sidebarChatPresets, templateActionPresets, SIDEBAR_SAVE_MEMO_ID, builtinDefaults, isActionSlot } from "./aiPresets";
 import { runAiAction } from "./runAiAction";
-import { AI_METADATA_FIELDS, DIAGRAM_PROGRESS_PROMPT_NO_LAYOUT_V1, METADATA_PROMPT, TEXT_PROMPT_LEGACY_HTML_V1, isAgentPlanPreset, type AiActionPreset } from "./aiPrompts";
+import { AI_METADATA_FIELDS, DIAGRAM_PROMPT, METADATA_PROMPT, TEXT_PROMPT_LEGACY_HTML_V1, isAgentPlanPreset, type AiActionPreset } from "./aiPrompts";
 import { useAiStore } from "./ai";
 import { askAiBuiltinTiles } from "../components/ai/askAiPresets";
 import { useAiInstructionsStore } from "./aiInstructions";
@@ -92,8 +92,9 @@ describe("aiPresets store — built-ins, edit/reset/delete/reorder persistence",
     expect(diagram.name).toBe(askAiBuiltinTiles().find((p) => p.id === "diagram")!.name);
     expect(diagram.prompt.length).toBeGreaterThan(0);
 
-    const progress = list.find((p) => p.id === "diagram_progress")!;
-    expect(progress.kind).toBe("tool");
+    // 전체 정리(O3 ③)는 입력 없는 도구 타일, 진행 상황 갱신은 폐기(PLAN-2026-10-30 R8).
+    expect(list.find((p) => p.id === "diagram_tidy")?.kind).toBe("tool");
+    expect(list.some((p) => p.id === "diagram_progress")).toBe(false);
 
     const sheetSum = list.find((p) => p.id === "sheet_sum")!;
     expect(sheetSum.kind).toBe("sheet");
@@ -213,17 +214,18 @@ describe("aiPresets store — built-ins, edit/reset/delete/reorder persistence",
     expect(custom?.name).toContain("목록");
   });
 
-  it("load() migrates diagram_progress to tool preset", async () => {
+  it("load() drops the retired diagram_progress builtin and fills in diagram_tidy", async () => {
     callMock.mockResolvedValueOnce({
       settings: {
         ai_action_presets: [
-          { id: "diagram_progress", name: "진행", prompt: DIAGRAM_PROGRESS_PROMPT_NO_LAYOUT_V1, kind: "diagram" as const, isBuiltin: true, hidden: false },
+          { id: "diagram_progress", name: "진행", prompt: "", kind: "tool" as const, isBuiltin: true, hidden: false, order: 0 },
         ],
       },
     });
     await useAiPresetsStore.getState().load();
     const list = useAiPresetsStore.getState().list;
-    expect(list.find((p) => p.id === "diagram_progress")?.kind).toBe("tool");
+    expect(list.some((p) => p.id === "diagram_progress")).toBe(false);
+    expect(list.find((p) => p.id === "diagram_tidy")?.kind).toBe("tool");
   });
 
   // 일회 이관(2026-09-28 검토에서 고침) — 예전엔 이관 결과를 저장하지 않아 매 로드마다 다시 돌았고, 파서가
@@ -291,6 +293,14 @@ describe("aiPresets store — built-ins, edit/reset/delete/reorder persistence",
 
   // 입력창 없이 바로 실행하는 표면(모바일 AI 시트·사이드바 챗) — 2026-09-28 검토: 목록이 타일 문장이 된 뒤 챗 전용
   // 빌트인이 사라지고({{text}} 가 그대로 가는 타일이 떴고), 관계도·시트는 규칙 없이 돌았다.
+  it("옛 형식(JSON IR)으로 저장된 관계도 지침 재정의는 읽을 때 새 텍스트 문법 기본값이 된다 — 저장값은 그대로", () => {
+    useAiInstructionsStore.setState({ instructions: { diagram: "관계도 JSON IR v1 규칙", diagram_edit: "MY EDIT RULES" }, loaded: true });
+    const menu = menuActionPresets(builtinDefaults());
+    expect(menu.find((p) => p.id === "diagram")?.prompt).toBe(DIAGRAM_PROMPT);
+    expect(menu.find((p) => p.id === "diagram_edit")?.prompt).toBe("MY EDIT RULES");
+    expect(useAiInstructionsStore.getState().instructions.diagram).toBe("관계도 JSON IR v1 규칙");
+  });
+
   it("direct-run surfaces keep the runnable actions: chat built-ins, engine rules with the user's override, hiding via the list", () => {
     useAiInstructionsStore.setState({ instructions: { diagram: "MY DIAGRAM RULES" }, loaded: true });
     const list = builtinDefaults().map((p) => (p.id === "organize" ? { ...p, hidden: true } : p));

@@ -35,6 +35,8 @@ import {
   registerSectionInserter,
   getPendingAiInsertId,
   setPendingAiInsertId,
+  formatDiagramAsContext,
+  diagramFromSource,
 } from "./aiSectionBridge";
 import { t } from "../i18n/t";
 
@@ -177,5 +179,29 @@ describe("insertAiSection — W5 ai_origin provenance (opts.aiOrigin)", () => {
     } finally {
       unregister();
     }
+  });
+});
+
+describe("formatDiagramAsContext — 관계도를 텍스트 컨텍스트로(PLAN-2026-10-30)", () => {
+  const body = JSON.stringify({
+    v: 2,
+    nodes: [
+      { id: "n1", label: "사업 개념" },
+      { id: "n2", label: "고객", parent: "n1" },
+      { id: "n3", label: "가격 정책", parent: "n1" },
+    ],
+    edges: [{ id: "e1", from: "n2", to: "n3", label: "결정함" }],
+  });
+  const expected = "[관계도 구조: 들여쓰기 = 하위, -> = 교차 연결]\n사업 개념\n  고객\n    -> 가격 정책: 결정함\n  가격 정책";
+
+  it("섹션 본문(v2 JSON)과 텍스트 투영(^id 꼬리) 둘 다 같은 들여쓰기 요약이 된다 — 숨은 id 는 뗀다", () => {
+    expect(formatDiagramAsContext(body)).toBe(expected);
+    expect(formatDiagramAsContext("사업 개념 ^n1\n  고객 ^n2\n    -> 가격 정책: 결정함\n  가격 정책 ^n3")).toBe(expected);
+  });
+
+  it("읽을 수 없는 소스(옛 v1 JSON)는 원문 그대로, 한 줄짜리 노드로 오독하지 않는다", () => {
+    const v1 = JSON.stringify({ v: 1, nodes: [{ id: "n1", label: "A" }], edges: [] });
+    expect(diagramFromSource(v1)).toBeNull();
+    expect(formatDiagramAsContext(v1)).toBe(v1);
   });
 });

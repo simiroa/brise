@@ -11,6 +11,7 @@
   "empty_state": "Trash is empty",
   "notes_heading": "Notes",
   "sections_heading": "Sections",
-  "section_from": "\"{{name}}\" — from {{note}}",
-  "section_restore_blocked": "Cannot restore: its note is in the trash"
+  "section_restore_blocked": "Cannot restore: its note is in the trash",
+  "delete_confirm_title": "Permanently delete \"{{title}}\"?",
+  "delete_confirm_body": "This cannot be undone."
 }

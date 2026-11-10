@@ -13,7 +13,7 @@
 --   bg_sat(int 0~100, 기본 0 — 배경 **채도**. bg_tone/bg_dim 과 다른 축이다: 밝기는 그대로 두고
 --     캔버스를 테마색(tokens.css 의 --theme, 강조색이 아니다) 쪽으로 물들이는 세기. 값은
 --     퍼센트가 아니라 **상한의 몇 %**이고 상한은 lib/appearance.ts::BG_SAT_MAX_CHROMA
---     (OKLCH 채도 0.0226 = 구분선 합성색의 채도, "배경은 머리카락 선보다 더 색을 띠지 않는다").
+--     (OKLCH 채도 0.0208 = 구분선 합성색의 채도, "배경은 머리카락 선보다 더 색을 띠지 않는다").
 --     0 = 기존 화면과 픽셀 동일. 확정 시점(손 뗌/테마 변경)에만 OS 아크릴 틴트에도 반영된다 —
 --     밝기는 여전히 안 보낸다(2026-07-24 flicker 사고). PLAN-2026-09-12 §3/E3·§4/E4),
 --   content_tint(int -30~40, 기본 0 — 본문 캔버스(.content-canvas) 틴트 **부호 있는 오프셋**.
@@ -30,6 +30,11 @@
 --   ai_provider('ollama'|'openai'|'claude'|'gemini'|'minimax'|'openrouter'), ai_endpoint(string),
 --   ai_enabled(bool, 기본 false — AI 정리 게이트), ai_api_key(string),
 --   ai_provider_creds(object, 기본 {} — 비활성 프로바이더별 {api_key,endpoint} 보관함, ai_api_key 와 같은 비밀·앱 전역), ai_model(string),
+--   ai_model_prices(object, 기본 미시드 — 효율 장부 단가 수정 {"<모델 접두사>":{in,out}} USD/100만 토큰, 내장 specs/ai/model_prices.json 을 덮음, 앱 전역),
+--   brain_light_model(string ≤128, 기본 "" — 분류·판정 호출만 쓰는 가벼운 모델 id, 비면 기본 모델, 기기 로컬),
+--   ai_judge_modes(object, 기본 미시드 — 판정 종류별 {kind: "shadow"|"on"}, 없으면 그림자, 기기 로컬, 원격 차단),
+--   web_search_provider('auto'|'off'|'tavily'|'brave'|'naver', 기본 'auto' — 챗 웹 검색 경로, PLAN-2026-11-02 W7),
+--   web_search_creds(object, 기본 {} — {tavily?,brave?,naver_id?,naver_secret?} 문자열 ≤512, 비밀·앱 전역·원격 차단),
 --   ai_confirm_before_apply(bool, 기본 true — 어시스트 결과를 노트에 넣기 전 AiResultModal 확인, PLAN-2026-09-05 §2),
 --   assist_preset_autorun(bool, 기본 false — 어시스트 패널에서 AI 프리셋 클릭 시 모달 오픈 후 자동 실행, PLAN-2026-09-27 §7-4),
 --   ai_debug_verbose(bool, 기본 false — ai-calls.jsonl 에 프롬프트/응답 앞 2000자 동봉, PLAN-2026-09-05 §3),
@@ -51,7 +56,10 @@
 --     프리셋 단일 목록(PLAN-2026-09-27 §7, stores/aiPresets.ts SSOT): 요청 문장 타일 + 사용자 프리셋 + 타일 없는
 --     바로 실행 액션의 숨김 자리(prompt ""). 배열 순서가 모든 표면의 단일 순서다. 각 항목
 --     {id, name, prompt, kind:'text'|'metadata'|'diagram'|'template'|'sheet'|'tool', isBuiltin, hidden,
---     label?, icon?, targets?, where?, proposal?, needs?, blank?, order?}. 값은 JS 객체 그대로 직렬화되므로
+--     label?, icon?, targets?, where?, proposal?, needs?, blank?, order?}. 예약(`schedule`)은 프리셋이 갖지 않는다 — 반복은 질문 답변 역할
+--     (automations.kind='answer', config.preset_id 로 프리셋 참조, PLAN-2026-11-10 W5·V119)이 갖고, `schedule` 필드가 다시 들어오면 검증이 목록째 거부한다.
+--     원격은 답변 역할이 참조하는 프리셋의 프롬프트를 바꾸거나 지울 수 없다(commands/settings.rs).
+--     값은 JS 객체 그대로 직렬화되므로
 --     필드명이 camelCase(isBuiltin)임에 주의 — 이 파일의 다른 키들과 다른 유일한 snake_case 예외),
 --   ai_internal_instructions(object, 기본 {} — 엔진 지침 재정의 {id: 문장}. 관계도·시트 JSON 규칙, 메타데이터 기준,
 --     에이전트 계획, 챗 지침의 코드 기본값(stores/aiPrompts.ts ENGINE_INSTRUCTION_DEFS)을 사용자가 고친 것만.
@@ -71,6 +79,7 @@
 --   collect_paused_until(string, 기본 "2099-12-31T23:59:59+00:00" — 수집 자동 러너 일시중지 마스터 스위치),
 --   collect_chat_register(bool, 기본 false — 챗이 수집 소스를 등록하는 경로의 킬 스위치.
 --     lib/chatPipeline.ts 의 add_collect_source 분기가 이 값을 본다),
+--   status_style(object, 기본 {} — 칸반 열 편집 모달. 상태 키별 {name?, color?, kind?} 덮어쓰기, color 는 토큰 키 6종, kind 는 열 종류 4종, name 은 내장 전용, 모르는 필드는 통과, 노트북 키),
 --   status_add_locked(bool, 기본 false — 노트 진행 상태 "추가" 진입점 잠금. 내장 3종과 기존
 --     커스텀 상태의 개명·삭제는 영향 없음),
 --   update_check_auto(bool, 기본 true — 자동 업데이트 확인 킬스위치),

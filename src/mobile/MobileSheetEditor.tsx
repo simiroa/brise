@@ -2,7 +2,7 @@ import { type FC, Suspense, useCallback, useMemo, useState, useEffect, useRef } 
 import type { Section } from "../lib/commands.gen";
 import { t } from "../i18n/t";
 import { useNotesStore } from "../stores/notes";
-import { registerFlush } from "../lib/invoke";
+import { emitNotice, registerFlush } from "../lib/invoke";
 import { reportFallback } from "../lib/diag";
 import { patchSectionBodyCache } from "../lib/sectionBodyCache";
 import { isSectionGated } from "../lib/sectionTokens";
@@ -86,8 +86,15 @@ export const MobileSheetEditor: FC<MobileSheetEditorProps> = ({ section }) => {
     }
   }, [section.id]);
 
-  // Debounced autosave
+  // 내용 잠금 — 데스크톱 useSheetState 와 같은 규칙(보기·셀 선택은 되고 쓰기는 안 됨). 서버도 거부한다(ensure_unlocked).
+  const isLocked = () => !!useNotesStore.getState().activeNote?.note.content_locked;
+
+  // Debounced autosave — 모든 셀·행·열 편집이 지나는 한 지점.
   const persistDoc = (nextDoc: SheetDoc) => {
+    if (isLocked()) {
+      emitNotice(t("editor.content_locked_tooltip"));
+      return;
+    }
     latestDocRef.current = nextDoc;
     setDoc(nextDoc);
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
@@ -107,6 +114,7 @@ export const MobileSheetEditor: FC<MobileSheetEditorProps> = ({ section }) => {
   const handleCellClick = (col: number, row: number) => {
     const key = refKey(col, row);
     setActiveCell(key);
+    if (isLocked()) return; // 선택만 — 입력 칸을 열지 않는다
     const colDef = doc.cols[col];
     const fmt = doc.cells[key]?.fmt ?? colDef?.fmt ?? "text";
 

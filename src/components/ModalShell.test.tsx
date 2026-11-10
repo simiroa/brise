@@ -180,6 +180,17 @@ describe("ModalShell", () => {
     expect(document.querySelectorAll("[inert]")).toHaveLength(0);
   });
 
+  // 2026-10-29: 토스트가 #root 와 함께 inert 가 돼 모달 위에 보이면서도 실행 취소가 눌리지 않았다.
+  it("leaves body children marked data-keep-live (the toast region) interactive", () => {
+    const live = document.createElement("div");
+    live.setAttribute("data-keep-live", "");
+    document.body.appendChild(live);
+    const { unmount } = render(<ModalShell title="m" onClose={vi.fn()}>m</ModalShell>);
+    expect(live.hasAttribute("inert")).toBe(false);
+    unmount();
+    live.remove();
+  });
+
   it("hands the top back to the outer shell when the inner closes", () => {
     const Nested = ({ inner }: { inner: boolean }) => (
       <>

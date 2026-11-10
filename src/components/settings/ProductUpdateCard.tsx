@@ -3,8 +3,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { t } from "../../i18n/t";
 import { isBrowser } from "../../lib/env";
 import { useSettingsStore } from "../../stores/settings";
-import { groupCardStyle } from "./shared";
-import { IconChip } from "./IconChip";
+import { IconInfo } from "../icons";
+import { SettingsCard } from "./SettingsCard";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
 import { useUpdateStatus } from "./updateStatus";
@@ -93,29 +93,26 @@ export function ProductUpdateCard() {
   }
 
   return (
-    <div className="card" style={groupCardStyle} data-testid="settings-product-card">
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-5)" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-5)", minWidth: 0 }}>
-          <IconChip size={48}>
-            <span style={{ fontSize: "var(--text-xl)", fontWeight: 600 }}>B</span>
-          </IconChip>
-          <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-            <span style={{ fontSize: "var(--text-lg)", fontWeight: 600 }}>Brise</span>
+    <SettingsCard title={t("settings.app_info_group")} icon={<IconInfo size={14} strokeWidth={2} />} testId="settings-product-card">
+      <SettingsRow
+        label={
+          <>
+            Brise
             {appVersion && (
-              <span
-                data-testid="settings-product-version"
-                style={{ fontSize: "var(--text-sm)", color: "var(--muted)", fontVariantNumeric: "tabular-nums" }}
-              >
-                v{appVersion}
-              </span>
+              <>
+                {" "}
+                <span
+                  data-testid="settings-product-version"
+                  style={{ fontSize: "var(--text-sm)", color: "var(--muted)", fontVariantNumeric: "tabular-nums" }}
+                >
+                  v{appVersion}
+                </span>
+              </>
             )}
-          </div>
-        </div>
-        {controls && (
-          <div style={{ display: "flex", alignItems: "center", gap: "var(--space-4)", flexShrink: 0 }}>{controls}</div>
-        )}
-      </div>
-
+          </>
+        }
+        control={<div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>{controls}</div>}
+      />
       {!browser && phase === "available" && notes && (
         <div
           data-testid="settings-update-notes"
@@ -135,21 +132,19 @@ export function ProductUpdateCard() {
       )}
 
       {!browser && (
-        <div style={{ marginTop: "var(--space-4)", borderTop: "1px solid var(--divider)" }}>
-          <SettingsRow
-            anchor="update_check_auto"
-            label={t("settings.update_check_auto")}
-            control={
-              <Toggle
-                checked={updateCheckAuto}
-                onChange={(next) => void setUpdateCheckAuto(next)}
-                aria-label={t("settings.update_check_auto")}
-                data-testid="settings-update-auto-toggle"
-              />
-            }
-          />
-        </div>
+        <SettingsRow
+          anchor="update_check_auto"
+          label={t("settings.update_check_auto")}
+          control={
+            <Toggle
+              checked={updateCheckAuto}
+              onChange={(next) => void setUpdateCheckAuto(next)}
+              aria-label={t("settings.update_check_auto")}
+              data-testid="settings-update-auto-toggle"
+            />
+          }
+        />
       )}
-    </div>
+    </SettingsCard>
   );
 }

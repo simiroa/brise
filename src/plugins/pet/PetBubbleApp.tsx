@@ -13,9 +13,12 @@ import { runChatPipeline } from "../../lib/chatPipeline";
 import { PetChat, type PetChatItem } from "./PetChat";
 import { ErrorBoundary } from "../../components/common/ErrorBoundary";
 import { PET_REVIEW_CHAT_PLAN_EVENT } from "./bridge/petChatPlan";
-import { PET_APPLY_CHAT_SECTION_EVENT } from "./bridge/petChatSection";
+import { PET_APPLY_CHAT_SECTION_EVENT, PET_APPLY_CHAT_SECTION_RESULT_EVENT } from "./bridge/petChatSection";
+import { reportFallback } from "../../lib/diag";
 import {
   applyHistory,
+  rememberChatExtras,
+  type ChatHistoryItem,
   isSessionSwitch,
   PET_CHAT_UPDATED_EVENT,
   type PetChatUpdatedPayload,
@@ -50,6 +53,7 @@ const T = {
   aiOff: "AI가 꺼져 있어요. 설정 > AI에서 켜면 대화할 수 있어요.",
   saved: "메모로 저장했어요.",
   close: "닫기",
+  openBriefing: "브리핑 열기",
   clipCancel: "안 할래요",
   clipNew: "새 메모",
   clipAppend: "이 노트에 추가",
@@ -65,6 +69,8 @@ interface Payload {
   mode: string;
   text: string;
   note_id: string | null;
+  /** 알림 말풍선의 추가 동작 — "briefing" = [브리핑 열기] 버튼(습관 알림). 없으면 본문 클릭만. */
+  action?: string | null;
 }
 
 /** pet_conversation_save 의 프론트 경계. 백엔드는 원문과 요약을 각각 섹션으로 만들고,
@@ -119,7 +125,7 @@ function clipCardText(p: ClipCardPayload): string {
 export function PetBubbleApp() {
   const { aiEnabled, chatWriteEnabled } = usePetTheme();
   const [payload, setPayload] = useState<Payload | null>(null);
-  const [items, setItems] = useState<PetChatItem[]>([]);
+  const [items, setItems] = useState<ChatHistoryItem[]>([]);
   // Restored history is useful context but should not be duplicated when the user saves this session.
   const [sessionItems, setSessionItems] = useState<PetChatItem[]>([]);
   const [closeRequest, setCloseRequest] = useState(0);
@@ -144,7 +150,7 @@ export function PetBubbleApp() {
     let unlisten: (() => void) | undefined;
     void callSilent<PetBubbleStateOutput>("pet_bubble_state", {})
       .then((p) => {
-        if (!cancelled) setPayload({ mode: p.mode, text: p.text, note_id: p.note_id ?? null });
+        if (!cancelled) setPayload({ mode: p.mode, text: p.text, note_id: p.note_id ?? null, action: (p as { action?: string | null }).action ?? null });
       })
       .catch(() => {});
     void listen<Payload>("pet-bubble-payload", (e) => setPayload(e.payload)).then((un) => {
@@ -278,21 +284,78 @@ export function PetBubbleApp() {
     [],
   );
 
+  /** 습관 알림의 [브리핑 열기] — 브리핑 창을 열고(mode 생략) 말풍선을 닫는다. */
+  const openBriefing = useCallback(() => {
+    void callSilent("briefing_window_open", {}).catch(() => {});
+    void callSilent("pet_bubble_close", {}).catch(() => {});
+  }, []);
+
   const openNote = useCallback((noteId?: string) => {
     void callSilent("pet_open_main", noteId ? { note_id: noteId } : {}).catch(() => {});
   }, []);
 
+  /** 섹션 넣기 요청 중인 말풍선 — 더블클릭이 두 번 보내지 않게. */
+  const sectionBusyRef = useRef(new Set<string>());
+
+  /**
+   * 펫은 노트를 못 쓴다(좁은 allowlist) — 메인 창의 같은 관문(applyChatSectionFromPet)에 맡기고 결과를 기다린다.
+   * 넣었다고 미리 표시하지 않는다: 결과가 ok 일 때만 완료로, 실패·무응답이면 칩을 그대로 둔다(롤백).
+   */
+  const insertSection = useCallback((item: ChatHistoryItem) => {
+    const key = item.createdAt ?? "";
+    if (sectionBusyRef.current.has(key)) return;
+    sectionBusyRef.current.add(key);
+    const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const patch = (fields: Partial<ChatHistoryItem>) =>
+      setItems((prev) =>
+        prev.map((row) => ((item.createdAt ? row.createdAt === item.createdAt && row.role === item.role : row === item) ? { ...row, ...fields } : row)),
+      );
+    let unlisten: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const finish = (done: { noteId: string; sectionId: string } | null | "timeout") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unlisten?.();
+      sectionBusyRef.current.delete(key);
+      if (done === "timeout") reportFallback("chat", "pet_section_timeout", requestId);
+      if (done && done !== "timeout") {
+        rememberChatExtras({ ...item, sectionInserted: true, sectionDone: done });
+        patch({ sectionInserted: true, sectionDone: done });
+      }
+    };
+    void listen<{ request_id?: string; done: { noteId: string; sectionId: string } | null }>(
+      PET_APPLY_CHAT_SECTION_RESULT_EVENT,
+      (e) => {
+        if (e.payload?.request_id === requestId) finish(e.payload.done);
+      },
+    )
+      .then((un) => {
+        if (settled) return un();
+        unlisten = un;
+        timer = setTimeout(() => finish("timeout"), 20000);
+        return emit(PET_APPLY_CHAT_SECTION_EVENT, {
+          title: item.sectionTitle,
+          body: item.sectionBody,
+          note_id: item.noteId,
+          sources: item.hits ?? [],
+          web_sources: item.webSources,
+          aiOrigin: "chat",
+          request_id: requestId,
+          created_at: item.createdAt,
+        });
+      })
+      .then(() => callSilent("pet_open_main", item.noteId ? { note_id: item.noteId } : {}))
+      .catch((err) => {
+        reportFallback("chat", "pet_section_request_failed", String(err?.message ?? err).slice(0, 80));
+        finish(null);
+      });
+  }, []);
+
   const openPlan = useCallback((item: PetChatItem) => {
     if (item.sectionBody && !item.sectionInserted) {
-      void emit(PET_APPLY_CHAT_SECTION_EVENT, {
-        title: item.sectionTitle,
-        body: item.sectionBody,
-        note_id: item.noteId,
-      }).catch(() => {});
-      void callSilent("pet_open_main", item.noteId ? { note_id: item.noteId } : {}).catch(() => {});
-      setItems((prev) =>
-        prev.map((row) => (row === item ? { ...row, sectionInserted: true } : row)),
-      );
+      insertSection(item);
       return;
     }
     const index = items.findIndex((row) => row === item);
@@ -304,7 +367,7 @@ export function PetBubbleApp() {
       instruction: prevUser?.text,
     }).catch(() => {});
     void callSilent("pet_open_main", item.noteId ? { note_id: item.noteId } : {}).catch(() => {});
-  }, [items]);
+  }, [items, insertSection]);
 
   const dismissSuggestion = useCallback(() => {
     if (!suggestion) return;
@@ -349,27 +412,6 @@ export function PetBubbleApp() {
     void emitSuggestionAccept(accepted);
   }, [suggestion]);
 
-  /** kind='collect' 카드의 "정리하기" — reviewSuggestion과 같은 이유로 메인 창을 포커스한다:
-   *  결과가 기존 organize propose/apply 계약(AiConfirmModal)으로 뜨므로 사용자가 봐야 하는 조작
-   *  이지, acceptLinkSuggestion/acceptThemeSuggestion 같은 조용한 배경 액션이 아니다. 실제
-   *  acceptSuggestion + organizeCurrentNote 호출은 메인 창의 petCollectBridge.ts가
-   *  "pet-accept-collect-suggestion" 을 받아 대신 한다(pet-bubble은 둘 다 직접 못 부른다,
-   *  PET_ALLOWED_COMMANDS 좁은 allowlist). */
-  const acceptCollectSuggestion = useCallback(() => {
-    if (!suggestion || suggestion.kind !== "collect") return;
-    const { noteId } = suggestion;
-    const prevSuggestion = suggestion;
-    setSuggestion(null);
-    // C(AUDIT-2026-09-26): SidebarChat.tsx의 같은 카드와 짝이 되는 수정 — emit() 자체가
-    // 실패하면(드물지만 IPC 채널 문제 등) 카드는 사라졌는데 메인 창엔 아무 요청도 안 갔다.
-    // 창을 곧장 닫긴 하지만(다음 줄 close()), 그 사이 실패가 잡히면 카드를 되돌려 둔다.
-    void emitSuggestionAccept(prevSuggestion).then((ok) => {
-      if (!ok) setSuggestion(prevSuggestion);
-    });
-    void callSilent("pet_open_main", { note_id: noteId }).catch(() => {});
-    close();
-  }, [suggestion, close]);
-
   const send = useCallback(async (text: string) => {
     const userCreatedAt = new Date().toISOString();
     const userItem: PetChatItem = { role: "user", text, createdAt: userCreatedAt };
@@ -378,15 +420,6 @@ export function PetBubbleApp() {
     setItems((prev) => [...prev, userItem]);
     setSessionItems((prev) => [...prev, userItem]);
     setPending(true);
-    // U3(AUDIT-2026-09-26): 이 창은 emit() 이 메인 창에 실제로 닿았는지, 거기 활성 노트가
-    // 있었는지, applyChatSection 이 실제로 성공했는지 전혀 알 방법이 없다(왕복 ack이 없다 —
-    // 추가하려면 메인 창 쪽 PetChatPlanReviewBridge.tsx 를 고쳐야 하는데 이 웨이브 소유 범위
-    // 밖이다). 예전엔 그런데도 onCreateSection 이 무조건 true 를 돌려줘 "삽입됨" 칩이 숨었고,
-    // 실제 실패는 (흔히 숨은) 메인 창 알림에만 떴다. 이제는 절대 성공을 주장하지 않고(항상
-    // false), 이 턴에서 실제로 요청을 보냈는지만 로컬로 기억해 뒀다가 결과 아이템에
-    // sectionAutoSent 로 얹는다 — ChatBubble 이 "넣기" 버튼 대신 "보냈어요" 라는, 다시 누를
-    // 수 없는 상태 문구로 렌더한다(라벨은 "성공"이 아니라 "전송" 만 주장한다).
-    let sectionAutoSent = false;
     try {
       const result = await runChatPipeline({
         composed: text,
@@ -400,14 +433,6 @@ export function PetBubbleApp() {
         // 유사어 확장)은 이 창에서 PET_ALLOWED_COMMANDS 밖이라 꺼 뒀었지만(D2, AUDIT-2026-09-26),
         // 이제 근거는 pet_chat 이 이미 찾은 것을 같이 돌려줄 뿐이라 추가 IPC 가 없다. ChatBubble 의
         // DefaultHits 가 item.hits 를 카드로 그린다(2026-10-09 Wave S).
-        onCreateSection: async (req) => {
-          sectionAutoSent = true;
-          void emit(PET_APPLY_CHAT_SECTION_EVENT, {
-            title: req.title,
-            body: req.body,
-          }).catch(() => {});
-          return false;
-        },
       });
 
       if (result.type === "aborted") return;
@@ -418,9 +443,7 @@ export function PetBubbleApp() {
       if (privacyOff) setGateOff(true);
 
       if (result.type === "success") {
-        const assistantItem = sectionAutoSent
-          ? { ...result.assistantItem, sectionAutoSent: true }
-          : result.assistantItem;
+        const assistantItem = result.assistantItem;
         const stamp = (prev: PetChatItem[]) => {
           const next = [...prev];
           for (let i = next.length - 1; i >= 0; i--) {
@@ -516,7 +539,6 @@ export function PetBubbleApp() {
             onReviewSuggestion={reviewSuggestion}
             onAcceptLink={acceptLinkSuggestion}
             onAcceptTheme={acceptThemeSuggestion}
-            onAcceptCollect={acceptCollectSuggestion}
             onDismissSuggestion={dismissSuggestion}
           />
         </ErrorBoundary>
@@ -572,6 +594,11 @@ export function PetBubbleApp() {
         >
           {payload.text}
         </button>
+        {payload.action === "briefing" ? (
+          <button type="button" className="pet-notice__action" data-testid="pet-notice-briefing" onClick={openBriefing}>
+            {T.openBriefing}
+          </button>
+        ) : null}
         <button type="button" className="pet-notice__close" aria-label={T.close} onClick={close}>
           <IconClose size={14} strokeWidth={2} />
         </button>

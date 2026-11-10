@@ -246,6 +246,10 @@ export function StorageBackupCard({ onRestored }: { onRestored: (snapshotPath: s
         anchor="storage_backup"
         testId="settings-storage-backup"
       >
+        {/* 저장 공간 게이지 — 카드 첫 행(리드 카드 철회, 2026-11-09) */}
+        <div style={{ marginBottom: "var(--space-4)" }}>
+          <StorageGaugeStrip />
+        </div>
 
         {/* 폴더 열기는 이 행에만 둔다 — 같은 폴더 아이콘이 카드 머리에도 있으면 어느 쪽이 "열기"고
             어느 쪽이 "옮기기"인지 헷갈린다. 옮기기는 다른 아이콘을 쓴다. */}

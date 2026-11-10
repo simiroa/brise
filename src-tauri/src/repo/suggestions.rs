@@ -247,26 +247,91 @@ pub fn insert_link(
     Ok(())
 }
 
-// ── P3 수집: 수집 후행 AI 처리 제안 (crate::collect::ingest_item, post_process='suggest') ─────
+// ── 정돈 메타 덮어쓰기 제안 (PLAN-2026-11-10-brain-roles W0 F2, automation::meta_guard) ──────────────
 
-/// 수집기가 `post_process='suggest'` 소스에서 노트를 만든 직후, AI 후처리 제안 하나를 적재한다.
-/// `related_note_id`도 `note_id`와 같은 값을 쓴다 — 대상이 그 노트 자신이라 overlap/link처럼
-/// 서로 다른 두 노트를 잇는 관계가 아니다(컬럼이 NOT NULL이라 자기참조로 채운다, insert_link와
-/// 같은 관례). 이 파일 밖(옛 collect::mod.rs)에서 직접 INSERT하던 걸 옮겨왔다 — VALID_STATUSES·
-/// upsert류와 함께 suggestions 테이블 쓰기는 이 파일 하나로 모은다.
-pub fn insert_collect_post_process(
-    conn: &Connection,
-    workspace_id: &str,
-    note_id: &str,
-    payload: &str,
-) -> AppResult<()> {
-    conn.execute(
-        "INSERT INTO suggestions (id, workspace_id, kind, note_id, related_note_id, payload, score, status, created_at, updated_at)
-         VALUES (?1, ?2, 'collect_post_process', ?3, ?3, ?4, 1.0, 'pending', ?5, ?5)",
-        params![new_id(), workspace_id, note_id, payload, now_iso()],
-    )
+pub const KIND_META_OVERWRITE: &str = "meta_overwrite";
+
+/// 정돈이 사람 값(날짜·지역)을 바꾸고 싶어 한다 — `payload` = {note_id, field: date|region, value, current}. 같은 노트·같은 칸의 pending 제안이
+/// 있으면 값만 새것으로 갈아 끼운다(정돈이 다시 돌 때마다 카드가 쌓이지 않게). related_note_id 는 자기참조(insert_link 와 같은 관례 — 컬럼이 NOT NULL).
+pub fn upsert_meta_overwrite(conn: &Connection, workspace_id: &str, note_id: &str, field: &str, payload: &str) -> AppResult<()> {
+    let now = now_iso();
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT id FROM suggestions WHERE kind=?1 AND note_id=?2 AND status='pending' AND json_extract(payload,'$.field')=?3 LIMIT 1",
+            params![KIND_META_OVERWRITE, note_id, field],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(dberr)?;
+    match existing {
+        Some(id) => conn.execute("UPDATE suggestions SET payload=?1, updated_at=?2 WHERE id=?3", params![payload, now, id]),
+        None => conn.execute(
+            "INSERT INTO suggestions (id, workspace_id, kind, note_id, related_note_id, payload, score, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, 1.0, 'pending', ?6, ?6)",
+            params![new_id(), workspace_id, KIND_META_OVERWRITE, note_id, payload, now],
+        ),
+    }
     .map_err(dberr)?;
     Ok(())
+}
+
+/// 제안 수락 — 값을 사람의 행동으로 적용한다(`plan_apply` `set_meta`, actor=User → 출처 human). 이미 accepted 면 아무것도 안 하고 성공.
+/// 돌려주는 값 = 적용한 노트 id.
+pub fn meta_overwrite_accept(conn: &mut Connection, id: &str) -> AppResult<String> {
+    use crate::repo::ai::plan_apply::{apply_actions_gated, Actor, AiPlanScope, AiPlanActionStatus};
+    let row: Option<(String, String, String, Option<String>, String)> = conn
+        .query_row("SELECT kind, status, note_id, payload, COALESCE(workspace_id,'') FROM suggestions WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .optional()
+        .map_err(dberr)?;
+    let (kind, status, note_id, payload, ws) = row.ok_or_else(|| AppError::NotFound(format!("suggestion not found: {id}")))?;
+    if kind != KIND_META_OVERWRITE {
+        return Err(AppError::Validation("not a meta_overwrite suggestion".to_string()));
+    }
+    if status == "accepted" {
+        return Ok(note_id);
+    }
+    if status != "pending" {
+        return Err(AppError::Conflict(format!("suggestion is already {status}")));
+    }
+    let payload: serde_json::Value = serde_json::from_str(payload.as_deref().unwrap_or("{}")).map_err(|e| AppError::Validation(format!("bad meta_overwrite payload: {e}")))?;
+    let mut p = serde_json::json!({ "note_id": note_id });
+    if let Some(v) = payload.get("value").and_then(|v| v.as_object()) {
+        for (k, val) in v.iter().filter(|(_, val)| !val.is_null()) {
+            p[k] = val.clone();
+        }
+    }
+    let folder: String = conn.query_row("SELECT folder_id FROM notes WHERE id=?1", [&note_id], |r| r.get(0)).map_err(dberr)?;
+    let scope = AiPlanScope::hydrate(conn, std::slice::from_ref(&note_id), vec![folder])?;
+    let action = serde_json::from_value(serde_json::json!({ "action_id": format!("accept-{id}"), "kind": "set_meta", "payload": p }))
+        .map_err(|e| AppError::Validation(format!("bad meta_overwrite action: {e}")))?;
+    let now = || now_iso();
+    let res = apply_actions_gated(conn, &ws, &scope, &format!("meta-accept-{id}"), vec![action], &Actor::User, &now, false)?;
+    if !res.first().is_some_and(|r| r.status == AiPlanActionStatus::Applied) {
+        return Err(AppError::Conflict("meta_overwrite could not be applied".to_string()));
+    }
+    set_status(conn, id, "accepted")?;
+    Ok(note_id)
+}
+
+/// 커맨드 `suggestion_set_status` 의 본체 — meta_overwrite 를 accepted 로 바꾸면 값 적용까지 한다(다른 종류는 상태만).
+pub fn set_status_applying(conn: &mut Connection, id: &str, status: &str) -> AppResult<()> {
+    if status == "accepted" {
+        let kind: Option<String> = conn.query_row("SELECT kind FROM suggestions WHERE id=?1", [id], |r| r.get(0)).optional().map_err(dberr)?;
+        if kind.as_deref() == Some(KIND_META_OVERWRITE) {
+            meta_overwrite_accept(conn, id)?;
+            return Ok(());
+        }
+        // 사용자 역할 시험 운행(W4) — 그 결과를 적용하고 trial_left 를 하나 줄인다.
+        if kind.as_deref() == Some(crate::automation::roles::KIND_ROLE_TRIAL) {
+            // 원격은 자동 실행을 만들 수 없다(0-B7) — 시험 운행을 줄이는 것은 역할을 자동으로 넘기는 일이다. 건너뛰기(dismissed)는 된다.
+            if crate::events::is_remote_call() {
+                return Err(AppError::Validation("role trial results can only be confirmed on the desktop".to_string()));
+            }
+            crate::automation::roles::trial_accept(conn, id)?;
+            return Ok(());
+        }
+    }
+    set_status(conn, id, status)
 }
 
 /// status 갱신. 허용값(VALID_STATUSES) 밖이면 VALIDATION — 프론트 오타/구버전 방어.

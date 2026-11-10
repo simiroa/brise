@@ -3,12 +3,12 @@ import { call, callSilent, emitNotice } from "../../lib/invoke";
 import { useSettingsStore } from "../../stores/settings";
 import { t } from "../../i18n/t";
 import { SectionHeader } from "./SectionHeader";
-import { MetricTileGroup } from "./MetricTileGroup";
+import { SettingsCard } from "./SettingsCard";
+import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
 import { Badge } from "./Badge";
-import { SettingsRow } from "./SettingsRow";
 import { SettingsTable } from "./SettingsTable";
-import { IconActivity, IconCalendar, IconCalendarDays, IconFileImport, IconPlus, IconRefresh, IconSearch } from "../icons";
+import { IconFileImport, IconPlus, IconRefresh, IconSearch } from "../icons";
 import { anchorId, useSettingsAnchorOnce } from "./settingsAnchor";
 import { IconAction } from "./IconAction";
 import { PromptDialog } from "../PromptDialog";
@@ -28,11 +28,12 @@ import { CollectSourceRow } from "./collect/CollectSourceRow";
 import { CollectDryRunModal, type DryRunPreview } from "./collect/CollectDryRunModal";
 import { ExcludedDomainsSection } from "./ExcludedDomainsSection";
 import { CollectHistorySection } from "./collect/CollectHistorySection";
-import { SettingsCard } from "./SettingsCard";
+import { CollectRunsSection } from "./collect/CollectRunsSection";
+import { formatRelativeTime } from "../../lib/dateUtils";
 
 export function CollectSection() {
   // 언어가 바뀌면 이 페이지의 t() 문구를 다시 그리도록 구독만 해 둔다(t() 는 스토어를 반응형으로 읽지 않는다).
-  useSettingsStore((s) => s.uiLang);
+  const uiLang = useSettingsStore((s) => s.uiLang);
 
   const collectPausedUntil = useSettingsStore((s) => s.collectPausedUntil);
   const setCollectPausedUntil = useSettingsStore((s) => s.setCollectPausedUntil);
@@ -63,12 +64,15 @@ export function CollectSection() {
   // ghost-row flow (§useLocalImport.importCandidate); a plain per-row "테스트 실행" click leaves them
   // null and the footer shows just the close button, same as before W8.
   const [dryRunResult, setDryRunResult] = useState<DryRunPreview | null>(null);
+  // 목록을 다시 읽을 때마다(지금 실행·가져오기·삭제 뒤) 실행 기록도 다시 읽게 하는 신호.
+  const [runsKey, setRunsKey] = useState(0);
 
   const load = useCallback(async () => {
     try {
       const r = await call<CollectSourceListOutput>("collect_source_list", {});
       setSources(r.sources ?? []);
       setLoadFailed(false);
+      setRunsKey((k) => k + 1);
     } catch {
       // call() 이 토스트를 띄웠다 — 이미 읽어 둔 목록이 있으면 그대로 두고, 처음 읽기가 실패했으면 표가 그 사실을 말한다.
       setLoadFailed(true);
@@ -167,8 +171,8 @@ export function CollectSection() {
   // 드라이런 확인 모달은 표의 "테스트 실행"과 공용이라 여기서 쥔다.
   const local = useLocalImport(runDryRun);
 
-  // 첫 부팅 자동 감지 뱃지(§3b) — 이 페이지를 열면 "이미 봤음"으로 확정한다(이후 부팅에서 App.tsx 의
-  // 무음 자동 감지도 다시는 돌지 않는다). 뱃지(pending>0)가 떠 있으면 **감지를 먼저 돌려 후보를 보여 준 뒤**
+  // 감지 뱃지(§3b) — 부팅 자동 감지는 2026-10-28 에 제거됐다(새 설치에서는 뱃지가 켜지지 않고, 이전에 켜진 뱃지만 남는다).
+  // 이 페이지를 열면 "이미 봤음"으로 확정한다. 뱃지(pending>0)가 떠 있으면 **감지를 먼저 돌려 후보를 보여 준 뒤**
   // 뱃지를 지운다 — 열자마자 지우면 뱃지가 가리키던 것이 화면 어디에도 없다. 감지가 실패하면 뱃지를
   // 남긴다(헤더의 감지 단추로 다시 시도할 수 있다). 이미 seen=true·pending=0이면 settings_set 을 쏘지 않는다.
   const autoDetectStarted = useRef(false);
@@ -203,64 +207,68 @@ export function CollectSection() {
     }
   };
 
-  // 통계 서브캡션 — per_action 의 링크 제안·후처리 호출 수(예전 statsStr 의 뒷부분). 둘 다 0 이면 생략.
+  // 통계 서브캡션 — per_action 의 링크 제안 호출 수(예전 statsStr 의 뒷부분). 0 이면 생략.
   const perActionSub = (() => {
     const parts: string[] = [];
     const ls = stats?.per_action?.find((a) => a.action_type === "link_suggest");
     if (ls && ls.calls > 0) parts.push(`${t("settings.collect_stats_links")} ${ls.calls}`);
-    const pp = stats?.per_action?.find((a) => a.action_type === "collect_post_process");
-    if (pp && pp.calls > 0) parts.push(`${t("settings.collect_stats_post_processed")} ${pp.calls}`);
     return parts.length ? parts.join(" · ") : undefined;
   })();
+  const lastRunAt = (sources ?? []).reduce<number | null>((max, x) => {
+    const ms = x.last_run_at ? Date.parse(x.last_run_at) : NaN;
+    return Number.isFinite(ms) && (max === null || ms > max) ? ms : max;
+  }, null);
   const activeSources = (sources ?? []).filter((s) => s.enabled).length;
   // 통계를 못 읽었으면(읽는 중·실패) 0 이 아니라 "—" — 0 은 "오늘 아무것도 안 들어왔다"는 다른 사실이다.
   const statOrDash = (n: number | undefined) => (stats ? (n ?? 0) : "—");
 
   return (
     <>
-      {/* 오너 R1(2026-09-15): 통계 타일은 카드 밖, 페이지 최상위(맨 위). */}
-      <MetricTileGroup
-        tiles={[
-          {
-            id: "collect-today",
-            icon: <IconCalendar size={16} />,
-            value: statOrDash(stats?.total_today),
-            label: t("settings.collect_tile_today"),
-          },
-          {
-            id: "collect-week",
-            icon: <IconCalendarDays size={16} />,
-            value: statOrDash(stats?.total_since),
-            label: t("settings.collect_tile_week"),
-            subtext: perActionSub,
-          },
-          {
-            id: "collect-active",
-            icon: <IconActivity size={16} />,
-            value: sources ? `${activeSources} / ${sources.length}` : "—",
-            label: t("settings.collect_tile_active"),
-          },
-        ]}
-      />
-
-      {/* 정보 스트립(위 타일)이 페이지 맨 위다(2026-10-27 설정 디자인 개편) — 마스터 스위치 + 일시중지 배지는 그 아래 "수집" 카드의 첫 줄. */}
-      <SettingsCard title={t("settings.page_collect")} icon={<IconFileImport size={14} strokeWidth={2} />} testId="settings-collect-master-card">
+      {/* 마스터 스위치는 카드 제목 줄 actions(리드 카드 철회, 2026-11-09). 상태 숫자는 행으로. */}
+      <SettingsCard
+        title={t("settings.page_collect")}
+        icon={<IconFileImport size={14} strokeWidth={2} />}
+        anchor="collect_enabled"
+        testId="settings-collect-master-card"
+        badge={paused ? <Badge tone="neutral">{t("settings.collect_badge_paused")}</Badge> : undefined}
+        actions={
+          <Toggle
+            checked={!paused}
+            onChange={(next) => setCollectEnabled(next)}
+            aria-label={t("settings.collect_enabled_label")}
+            data-testid="settings-collect-enabled-toggle"
+          />
+        }
+      >
+        <p style={{ margin: "0 0 var(--space-4)", fontSize: "var(--text-sm)", color: "var(--muted)" }}>
+          {t("settings.collect_enabled_hint")}
+        </p>
         <SettingsRow
-          anchor="collect_enabled"
-          label={
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)" }}>
-              {t("settings.collect_enabled_label")}
-              {paused && <Badge tone="neutral">{t("settings.collect_badge_paused")}</Badge>}
+          label={t("settings.collect_tile_today")}
+          control={<span data-testid="collect-stat-today">{statOrDash(stats?.total_today)}</span>}
+        />
+        <SettingsRow
+          label={t("settings.collect_tile_week")}
+          control={
+            <span style={{ display: "inline-flex", gap: "var(--space-3)", alignItems: "baseline" }}>
+              {perActionSub && <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>{perActionSub}</span>}
+              <span data-testid="collect-stat-week">{statOrDash(stats?.total_since)}</span>
             </span>
           }
-          hint={t("settings.collect_enabled_hint")}
+        />
+        <SettingsRow
+          label={t("settings.collect_tile_active")}
           control={
-            <Toggle
-              checked={!paused}
-              onChange={(next) => setCollectEnabled(next)}
-              aria-label={t("settings.collect_enabled_label")}
-              data-testid="settings-collect-enabled-toggle"
-            />
+            <span style={{ display: "inline-flex", gap: "var(--space-3)", alignItems: "baseline" }}>
+              {sources && (
+                <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>
+                  {lastRunAt
+                    ? t("settings.collect_lead_status", { n: sources.length, when: formatRelativeTime(lastRunAt, uiLang) })
+                    : t("settings.collect_lead_status_never", { n: sources.length })}
+                </span>
+              )}
+              <span data-testid="collect-stat-active">{sources ? `${activeSources} / ${sources.length}` : "—"}</span>
+            </span>
           }
         />
       </SettingsCard>
@@ -359,6 +367,9 @@ export function CollectSection() {
 
       {/* 수집 이력 — 소스가 가져온 최근 노트. 행을 누르면 본 창에서 연다(2026-10-28). */}
       <CollectHistorySection />
+
+      {/* 수집 실행 기록 — 들여오기 역할의 실행·되돌리기(W6). 브레인과 같은 기록 조각, 이 화면의 실행만. */}
+      <CollectRunsSection reloadKey={runsKey} />
 
       {/* 수집 경로가 읽는 제외 도메인 — 이 페이지 맨 아래(오너 결정: 연결 페이지에서 이사). */}
       <ExcludedDomainsSection />

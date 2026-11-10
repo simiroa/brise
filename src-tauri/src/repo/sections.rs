@@ -90,6 +90,30 @@ pub fn note_id_of(conn: &Connection, section_id: &str) -> AppResult<String> {
     .ok_or_else(|| AppError::NotFound(format!("section not found: {section_id}")))
 }
 
+/// 내용 잠금(`notes.content_locked`) 관문 — **사람이 부르는 커맨드 표면**(commands/sections.rs, 데스크톱 IPC·폰 HTTP 공통)만
+/// 이걸 부른다. repo 쓰기 함수 안에 두지 않는 이유: 세컨드 브레인은 잠긴 위키·목차 노트를 계속 다시 쓴다(plan_apply·wiki).
+/// 막는 범위는 데스크톱 에디터 계약과 같다 — 섹션 추가·삭제·이동·본문. 이름 바꾸기·순서는 잠가도 허용.
+/// 없는 노트는 통과시킨다 — NOT_FOUND 는 뒤따르는 repo 호출이 제 문구로 낸다.
+pub fn ensure_unlocked(conn: &Connection, note_id: &str) -> AppResult<()> {
+    let locked: Option<i64> = conn
+        .query_row("SELECT content_locked FROM notes WHERE id=?1", [note_id], |r| r.get(0))
+        .optional()
+        .map_err(dberr)?;
+    if locked.unwrap_or(0) != 0 {
+        return Err(AppError::Validation(format!("content_locked: note {note_id}")));
+    }
+    Ok(())
+}
+
+/// `ensure_unlocked` 의 섹션 id 판 — 없는 섹션은 통과(NOT_FOUND 는 뒤 호출 몫).
+pub fn ensure_section_unlocked(conn: &Connection, section_id: &str) -> AppResult<()> {
+    match note_id_of(conn, section_id) {
+        Ok(note_id) => ensure_unlocked(conn, &note_id),
+        Err(AppError::NotFound(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// 섹션 본문 쓰기의 **단일 지점** — 편집기 자동 저장(`update_checked`)뿐 아니라 수집 append·수집
 /// 요약·동기화 수렴 병합(daynote)·AI UpdateNote·스냅샷 복원이 전부 여기를 지난다
 /// (docs/PLAN-2026-10-06-d2-expected-updated-at.md §0 V1). 그래서 버전 토큰의 단조성과 휴지통
@@ -107,6 +131,53 @@ pub(crate) fn write_body_tx(
     set_body_tx(tx, section_id, body_md, &token)?;
     touch_note_tx(tx, note_id, now)?;
     Ok(token)
+}
+
+/// `write_body_tx` 의 토큰 검사판 — `expected` 가 현재 섹션 토큰과 다르면 CONFLICT(자동화가 사람의
+/// 쓰기에 양보하는 자리, PLAN-2026-10-08 W1 UpdateSection). `ai_origin` 은 같은 쓰기에서 함께 찍는다.
+/// 노트 시각·FTS 는 `write_body_tx` 와 같은 규칙(FTS 는 호출자 몫).
+pub(crate) fn write_body_checked_tx(
+    tx: &rusqlite::Transaction,
+    note_id: &str,
+    section_id: &str,
+    body_md: &str,
+    expected: &str,
+    ai_origin: &str,
+    now: &str,
+) -> AppResult<String> {
+    let (_, token) = begin_section_write(tx, section_id, Some(expected), true, now)?;
+    set_body_tx(tx, section_id, body_md, &token)?;
+    tx.execute("UPDATE sections SET ai_origin=?1 WHERE id=?2", params![ai_origin, section_id]).map_err(dberr)?;
+    touch_note_tx(tx, note_id, now)?;
+    Ok(token)
+}
+
+/// 새 텍스트 섹션을 맨 뒤에 붙인다(트랜잭션 안) — `create_internal` 의 tx 판. FTS 는 호출자 몫.
+pub(crate) fn append_text_tx(
+    tx: &rusqlite::Transaction,
+    note_id: &str,
+    name: Option<&str>,
+    body_md: &str,
+    ai_origin: &str,
+    now: &str,
+) -> AppResult<String> {
+    let (count, pos): (i64, i64) = tx
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(position), -1) + 1 FROM sections WHERE note_id=?1",
+            [note_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(dberr)?;
+    let name = name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Section {}", count + 1));
+    let id = new_id();
+    tx.execute(
+        "INSERT INTO sections(id, note_id, name, body_md, position, updated_at, kind, ai_origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'text', ?7)",
+        params![id, note_id, name, body_md, pos, now, ai_origin],
+    )
+    .map_err(dberr)?;
+    touch_note_tx(tx, note_id, now)?;
+    Ok(id)
 }
 
 /// 섹션 쓰기 직전 판정 — 섹션이 없으면 NOT_FOUND, `reject_trashed` 이고 노트가 휴지통이면
@@ -279,6 +350,7 @@ fn create_internal(
         params![id, note_id, name, body_md, pos, now, kind, ai_origin],
     )
     .map_err(dberr)?;
+    crate::repo::knowledge::note_written(&tx, note_id, if ai_origin.is_some() { crate::repo::knowledge::Writer::Ai } else { crate::repo::knowledge::Writer::Human }, &now)?;
     tx.execute(
         "UPDATE notes SET updated_at=?1 WHERE id=?2",
         params![now, note_id],
@@ -389,6 +461,15 @@ pub fn update_checked(
     }
     // 활동 단위는 본문이 실제로 바뀐 쓰기(디바운스된 section_update)다 — 같은 본문에 이름·출처만 바뀌면 편집이 아니다.
     let body_changed = body_md.is_some() && body_md != stored_body;
+    // 사람이 AI 가 쓴 섹션을 고쳐 출처가 지워지는 순간 — `override_edit` 신호(W6). 직전 값은 쓰기 전에 읽는다.
+    let prev_authored: Option<(String, Option<String>)> = if matches!(ai_origin, Some(None)) {
+        tx.query_row("SELECT ai_origin, updated_at FROM sections WHERE id=?1", [id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))
+            .optional()
+            .map_err(dberr)?
+            .and_then(|(o, u)| o.map(|o| (o, u)))
+    } else {
+        None
+    };
     let (note_id, token) = begin_section_write(&tx, id, expected, expected.is_some(), &now)?;
     if let Some(n) = name {
         tx.execute(
@@ -406,10 +487,16 @@ pub fn update_checked(
             params![origin, id],
         )
         .map_err(dberr)?;
+        // 본문 저작 판정 자리(세 갈래) — 노트 단위 생성자도 같은 트랜잭션에서(지식 봉투 K1).
+        let writer = if origin.is_some() { crate::repo::knowledge::Writer::Ai } else { crate::repo::knowledge::Writer::Human };
+        crate::repo::knowledge::note_written(&tx, &note_id, writer, &now)?;
     }
     touch_note_tx(&tx, &note_id, &now)?;
     fts::fts_upsert(&tx, &note_id)?;
     tx.commit().map_err(dberr)?;
+    if let Some((origin, updated)) = prev_authored {
+        crate::repo::automation::signals::on_section_authored(conn, &note_id, &origin, updated.as_deref(), &now);
+    }
     // QA8 Wave 4A — body edit unit is the debounced section_update (frontend 700ms autosave),
     // not every keystroke. Title-only renames skip this arm. Best-effort.
     if body_changed {

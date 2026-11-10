@@ -21,7 +21,7 @@ import { todayLocal } from "../components/home/dateFmt";
 import { expandDayMarks, type DayMarkMaps } from "./dayMarks";
 
 /**
- * Today's ISO day, live. HomeHeader already runs one minute tick that writes uiStore.todayIso, so
+ * Today's ISO day, live. HomeTab already runs one minute tick that writes uiStore.todayIso, so
  * this rides it instead of adding a timer per calendar. The mount-time baseline means a store value
  * that is never updated (this calendar rendered without HomeHeader ever mounting, as in unit tests)
  * can't override the fresh mount-time day (dashboard audit P2 #4, generalised out of CalendarTab).

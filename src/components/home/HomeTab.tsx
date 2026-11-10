@@ -17,46 +17,42 @@
  *     tab/column/month label — it plays the same role. The meta line under it (due date /
  *     event-range text) is NOT content, so it inherits body rather than editor.
  *
- * Inner-tabs row (QA8 2A): 3-column grid `minmax(0,1fr) minmax(0,220px) minmax(0,1fr)` so the
- * search box is truly viewport-centered (left = tabs, center = search, right = empty spacer).
- * The old `marginLeft: auto` pinned search to the right and drifted with tab label length /
- * locale. Horizontal inset matches HomeHeader (--content-inset, W24) so left edges align.
+ * Inner-tabs row: 탭 줄 하나뿐이다(PLAN-2026-11-08-brief-tab W9, D3). 대시보드에는 검색창·필터 버튼·필터 칩 줄이 없다 — 검색·필터는 사이드바 하나
+ * (`useSearchStore`, 폴더 필터 포함)이고, 각 탭은 그 상태를 읽어 흐리게/거른다. 가운데 검색 칸을 대칭으로 맞추던 3열 grid 가 탭 줄을 잘랐다.
+ * Horizontal inset matches HomeHeader (--content-inset, W24) so left edges align.
  */
-import { Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from "react";
-// 대시보드 공용 스타일(nav 우측 컨트롤 = 폴더 필터 · 검색 히트 네비 · 상태 액션, 그리고
-// graph/map/calendar 우측 패널). 예전에는 HomeMapPane 이 혼자 import 했는데 그 페인이
+import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+// 대시보드 공용 스타일(graph/map/calendar 우측 패널 등). 예전에는 HomeMapPane 이 혼자 import 했는데 그 페인이
 // 지연 로드로 바뀌면서, 지도 탭을 한 번도 안 열면 항상 보이는 nav 의 .folder-dot 이
 // 브라우저 기본 버튼 스타일(회색 배경 + 흰 테두리)로 남는 사고가 났다. 대시보드 셸이
 // 소유해야 지연 로드 순서와 무관하게 항상 적용된다.
 import "../../styles/dashboardList.css";
 import { useUiStore, type HomeInnerTab } from "../../stores/ui";
-import { useSearchStore, filterRecentSearches } from "../../stores/search";
 import { useSettingsStore } from "../../stores/settings";
-import { t } from "../../i18n/t";
-import { IconCaret, IconClose } from "../icons";
-import { orderedVisibleTabs } from "../../lib/dashboardTabs";
+import { orderedVisibleTabs, resolveStartTab } from "../../lib/dashboardTabs";
+import { reportFallback } from "../../lib/diag";
 import { DashboardTabStrip } from "./DashboardTabStrip";
-import {
-  SearchHistoryDropdown,
-  handleSearchHistoryKeyDown,
-} from "../SearchHistoryDropdown";
-import { useDashboardSearchOrderedHits } from "./useDashboardSearchHits";
+import { useSearchCursorReveal } from "./useSearchCursorReveal";
 import { BoardPane } from "./BoardPane";
-import { HomeHeader } from "./HomeHeader";
-import { HomeTabActions } from "./HomeTabActions";
 import { ErrorBoundary } from "../common/ErrorBoundary";
-import { CalendarTab, TimelineTab, HomeMapPane, GraphTab, WorldMapGL } from "../../lazySurfaces";
+import { BriefTab, CalendarTab, TimelineTab, HomeMapPane, GraphTab, WorldMapGL } from "../../lazySurfaces";
+import { isoLocal } from "../../lib/dateUtils";
 
 
 
 
 
 
-const HOME_HISTORY_LIST_ID = "brise-search-history-home";
+// 날짜 분 틱 — 예전엔 HomeHeader 가 갖고 있던 타이머다(대시보드의 유일한 날짜 타이머: CalendarTab 은 이 틱이 올리는
+// uiStore.todayIso 에 얹힌다). 헤더를 걷으면서(PLAN-2026-11-08-brief-tab D14) 이 타이머는 HomeTab 으로 이사했다.
+const TODAY_TICK_MS = 60_000;
+// 설정(마지막에 본 탭·시작 규칙)이 이만큼 안 와도 시작 탭을 정한다 — 영원히 빈 대시보드를 두지 않는다.
+const START_TAB_WAIT_MS = 1500;
 
 // 탭 버튼에 마우스를 올리면 그 탭의 지연 화면을 미리 받는다 — 첫 클릭의 대기 화면(React 19 300ms)을 피한다.
 // 지도 탭은 페인과 그 안의 지도 엔진(WorldMapGL)을 함께 받는다. 칸반은 지연 화면이 아니다.
 const TAB_SURFACES: Partial<Record<HomeInnerTab, Array<{ preload: () => Promise<void> }>>> = {
+  brief: [BriefTab],
   calendar: [CalendarTab],
   timeline: [TimelineTab],
   map: [HomeMapPane, WorldMapGL],
@@ -81,11 +77,65 @@ function paneLayer(active: boolean, scroll: boolean): CSSProperties {
 export function HomeTab() {
   const homeInnerTab = useUiStore((s) => s.homeInnerTab);
   const setHomeInnerTab = useUiStore((s) => s.setHomeInnerTab);
-  const triggerDashboardReveal = useUiStore((s) => s.triggerDashboardReveal);
   const dashboardTabs = useSettingsStore((s) => s.dashboardTabs);
+  const settingsLoaded = useSettingsStore((s) => s.loaded);
+  const startMode = useSettingsStore((s) => s.dashboardStartMode);
+  const lastTab = useSettingsStore((s) => s.dashboardLastTab);
+  const setDashboardLastTab = useSettingsStore((s) => s.setDashboardLastTab);
+  const startResolved = useUiStore((s) => s.homeStartResolved);
+  // 시작 탭으로 정해진 탭 · 사용자가 거기서 한 번이라도 옮겼나 · 마지막으로 저장을 시도한 값 — "마지막에 본 탭" 저장 규칙(아래 효과)이 쓴다.
+  const startTabRef = useRef<HomeInnerTab | null>(null);
+  const navigatedRef = useRef(false);
+  const lastAttemptRef = useRef<HomeInnerTab | null>(null);
+  const markHomeStartResolved = useUiStore((s) => s.markHomeStartResolved);
+
+  useSearchCursorReveal(); // 사이드바 검색 커서 → 대시보드 패널 따라가기(W12 D2)
 
   // 순서·활성 규칙은 설정 미리보기와 같은 한 곳(lib/dashboardTabs.orderedVisibleTabs).
   const orderedTabs = useMemo(() => orderedVisibleTabs(dashboardTabs), [dashboardTabs]);
+
+  // 날짜 분 틱(HomeHeader 에서 이사 — 위 TODAY_TICK_MS 주석).
+  useEffect(() => {
+    const id = setInterval(() => useUiStore.getState().setTodayIso(isoLocal(new Date())), TODAY_TICK_MS);
+    return () => clearInterval(id);
+  }, []);
+
+  // 시작 탭 — 앱 실행당 한 번, 설정이 로드된 뒤(D2: 마지막에 본 탭 우선, 설정으로 "첫 번째 탭" 고정). 그 전에는 어떤 페인도 마운트하지
+  // 않아 잘못된 탭이 한 번 떴다 사라지는(그 탭의 IPC 가 헛도는) 일이 없다. 설정이 오지 않으면 대기 시간 뒤 기본 탭으로 간다.
+  useEffect(() => {
+    if (startResolved) return;
+    const resolve = () => {
+      const id = resolveStartTab(startMode, lastTab, orderedTabs);
+      if (id) setHomeInnerTab(id);
+      startTabRef.current = id ?? useUiStore.getState().homeInnerTab;
+      markHomeStartResolved();
+    };
+    if (settingsLoaded) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      reportFallback("home", "start_tab_settings_slow", "settings not loaded in time; opened the default tab");
+      resolve();
+    }, START_TAB_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [startResolved, settingsLoaded, startMode, lastTab, orderedTabs, setHomeInnerTab, markHomeStartResolved]);
+
+  // 마지막에 본 탭 기억 — **사용자가** 시작 탭에서 옮긴 뒤의 이동만 저장한다. 설정이 늦어 기본 탭으로 시작했을 때(위 대기 시간 폴백) 그 기본값이
+  // 저장돼 있던 마지막 탭을 덮지 않게 하고(W11), 같은 값은 한 번만 시도한다 — 저장이 실패하면 setSimplePref 가 lastTab 을 되돌려 이 효과가
+  // 다시 돌았고, 그러면 실패가 무한 재시도가 됐다.
+  useEffect(() => {
+    if (!startResolved) return;
+    if (!navigatedRef.current) {
+      if (homeInnerTab === startTabRef.current) return;
+      navigatedRef.current = true;
+    }
+    if (!settingsLoaded || homeInnerTab === lastTab || lastAttemptRef.current === homeInnerTab) return;
+    lastAttemptRef.current = homeInnerTab;
+    void setDashboardLastTab(homeInnerTab).catch(() => {
+      // silent-ok: 마지막 탭 기억은 곁다리 — 저장이 실패해도(setSimplePref 가 화면을 되돌린다) 대시보드 사용에는 영향이 없다.
+    });
+  }, [startResolved, settingsLoaded, homeInnerTab, lastTab, setDashboardLastTab]);
 
   // W23-a: 활성 탭이 꺼지면 탭 스트립 한 곳에서 첫 활성 탭으로 폴백 (W7 §7.3 이 미룬 처리).
   useEffect(() => {
@@ -95,102 +145,18 @@ export function HomeTab() {
     }
   }, [orderedTabs, homeInnerTab, setHomeInnerTab]);
 
-  const [visited, setVisited] = useState<ReadonlySet<HomeInnerTab>>(() => new Set([homeInnerTab]));
+  const [visited, setVisited] = useState<ReadonlySet<HomeInnerTab>>(() => new Set<HomeInnerTab>());
+  // 시작 탭이 정해지기 전에는 어떤 페인도 "방문"으로 치지 않는다(위 시작 탭 효과).
+  const mounted = (id: HomeInnerTab) => startResolved && (visited.has(id) || id === homeInnerTab);
   useEffect(() => {
+    if (!startResolved) return;
     setVisited((prev) => {
       if (prev.has(homeInnerTab)) return prev;
       const next = new Set(prev);
       next.add(homeInnerTab);
       return next;
     });
-  }, [homeInnerTab]);
-  // Global search — owner-approved "완전 공유" design (docs/DASHBOARD.md wave notes): fully
-  // shared with the sidebar's useSearchStore, not a local box. Side effect (the sidebar tree
-  // flips into filtered/search-results mode while this is non-empty) is accepted. Lives in the
-  // store, so it — and the period control in TimelineTab — survive switching inner tabs for free;
-  // no pane may reset query/yearFrom/yearTo on mount/unmount. Recent history is the same store
-  // list (QA8 Wave 3A) — sidebar + header share recentSearches.
-  const query = useSearchStore((s) => s.query);
-  const setQuery = useSearchStore((s) => s.setQuery);
-  const recentSearches = useSearchStore((s) => s.recentSearches);
-  const addRecentSearch = useSearchStore((s) => s.addRecentSearch);
-
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyIndex, setHistoryIndex] = useState(-1);
-
-  const historyItems = useMemo(
-    () => filterRecentSearches(recentSearches, query),
-    [recentSearches, query],
-  );
-  const showHistory = historyOpen && historyItems.length > 0;
-
-  // Wave E: ordered search hits for < > cycling reveal
-  const orderedHits = useDashboardSearchOrderedHits();
-  const [hitIndex, setHitIndex] = useState(0);
-  useEffect(() => {
-    setHitIndex(0);
-  }, [query]);
-
-  const clampedHitIndex =
-    orderedHits && orderedHits.length > 0 ? Math.min(hitIndex, orderedHits.length - 1) : 0;
-
-  const goToPrevHit = useCallback(() => {
-    if (!orderedHits || orderedHits.length === 0) return;
-    const next = (clampedHitIndex - 1 + orderedHits.length) % orderedHits.length;
-    setHitIndex(next);
-    triggerDashboardReveal(orderedHits[next]);
-  }, [orderedHits, clampedHitIndex, triggerDashboardReveal]);
-
-  const goToNextHit = useCallback(() => {
-    if (!orderedHits || orderedHits.length === 0) return;
-    const next = (clampedHitIndex + 1) % orderedHits.length;
-    setHitIndex(next);
-    triggerDashboardReveal(orderedHits[next]);
-  }, [orderedHits, clampedHitIndex, triggerDashboardReveal]);
-
-  const closeHistory = useCallback(() => {
-    setHistoryOpen(false);
-    setHistoryIndex(-1);
-  }, []);
-
-  const pickHistory = useCallback(
-    (q: string) => {
-      setQuery(q);
-      addRecentSearch(q);
-      closeHistory();
-    },
-    [setQuery, addRecentSearch, closeHistory],
-  );
-
-  const onSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (
-      handleSearchHistoryKeyDown(e, {
-        open: showHistory,
-        items: historyItems,
-        activeIndex: historyIndex,
-        setActiveIndex: setHistoryIndex,
-        onPick: pickHistory,
-        onClose: closeHistory,
-      })
-    ) {
-      return;
-    }
-    if (e.key === "Escape" && historyOpen) {
-      e.preventDefault();
-      closeHistory();
-      return;
-    }
-    if (e.key === "Enter") {
-      const tq = query.trim();
-      if (tq) {
-        addRecentSearch(tq);
-        if (orderedHits && orderedHits.length > 0) {
-          triggerDashboardReveal(orderedHits[clampedHitIndex]);
-        }
-      }
-    }
-  };
-
+  }, [startResolved, homeInnerTab]);
   return (
     <div
       data-testid="home-tab"
@@ -203,170 +169,27 @@ export function HomeTab() {
         overflow: "hidden",
       }}
     >
-      <HomeHeader />
-
       <div className="home-nav-wrap">
         <nav
           data-testid="home-inner-tabs"
           style={{
             flex: "none",
-            display: "grid",
-            // Wave F: 3-column symmetric grid restores center search alignment (검색 입력 폭이 결과 유무에 따라 흔들리는 것이 더 나쁘다).
-            gridTemplateColumns: "minmax(0, 1fr) minmax(0, 220px) minmax(0, 1fr)",
+            display: "flex",
             alignItems: "center",
-            columnGap: "var(--space-2)",
-            // W24: 좌우 --space-7 → --content-inset — HomeHeader와 함께 노트 TitleBar 인셋(14px)으로
-            // 통일(홈↔노트 좌측 정렬).
+            minWidth: 0,
+            // W24: 좌우 → --content-inset — HomeHeader와 함께 노트 TitleBar 인셋(14px)으로 통일(홈↔노트 좌측 정렬).
             padding: "var(--space-5) var(--content-inset) var(--space-4)",
           }}
         >
-          {/* The tab strip never wraps. The 3-column grid keeps the search box viewport-centered,
-              which forces both side columns to the same 1fr — so the left column can't borrow the
-              slack the right one leaves, and with wrap the 5 Korean labels (291px of buttons) fell
-              to 3 rows under ~1200px, pushing this row to 143px tall and undoing the header
-              slimming right above it. Measured: 1 row at ≥1280 (left 364px), 2 at 1100, 3 at 915.
-              Panning the overflow keeps this row a fixed height at every width (W24: 칩 상하 7px→
-              --space-2 로 사다리 스냅, 58→56px); .tag-strip-pan is the existing hide-the-scrollbar
-              helper (tokens.css) the titlebar tag strip already uses. */}
+          {/* 탭 줄은 줄바꿈하지 않는다 — 좁은 창에서는 DashboardTabStrip 이 가로로 팬(스크롤바 숨김)해 이 줄의 높이가 폭과 무관하게 일정하다. */}
           <DashboardTabStrip
             activeId={homeInnerTab}
             onSelect={setHomeInnerTab}
             onTabIntent={preloadHomeTab}
             orderedTabs={orderedTabs}
           />
-
-        {/* Global dashboard search — center column of the 3-col grid. */}
-        <div
-          data-testid="home-search-slot"
-          style={{
-            position: "relative",
-            width: "100%",
-            minWidth: 0,
-            display: "flex",
-            alignItems: "center",
-          }}
-        >
-          <div style={{ position: "relative", width: "100%", minWidth: 0 }}>
-            <input
-              type="text"
-              data-testid="home-search-input"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-controls={HOME_HISTORY_LIST_ID}
-              aria-expanded={showHistory}
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setHistoryOpen(true);
-                setHistoryIndex(-1);
-              }}
-              onFocus={() => {
-                setHistoryOpen(true);
-                setHistoryIndex(-1);
-              }}
-              onBlur={() => {
-                window.setTimeout(() => closeHistory(), 120);
-              }}
-              onKeyDown={onSearchKeyDown}
-              placeholder={t("home.search_placeholder")}
-              autoComplete="off"
-              className="field"
-              style={{
-                minWidth: 0,
-                height: 30,
-                padding: query ? "0 26px 0 var(--space-3)" : "0 var(--space-3)",
-                fontSize: "var(--text-sm)",
-              }}
-            />
-            {query !== "" && (
-              <button
-                type="button"
-                data-testid="home-search-clear"
-                onClick={() => setQuery("")}
-                title={t("search.clear")}
-                aria-label={t("search.clear")}
-                className="icon-btn icon-btn--sm"
-                style={{
-                  position: "absolute",
-                  right: 4,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  color: "var(--faint)",
-                }}
-              >
-                <IconClose size={13} strokeWidth={2} />
-              </button>
-            )}
-          </div>
-
-          {/* Search hits counter + prev/next navigation: exposed immediately next to the search bar when hits exist, without changing search bar width/position */}
-          {orderedHits && orderedHits.length > 0 && (
-            <div
-              data-testid="home-search-hits-nav"
-              style={{
-                position: "absolute",
-                left: "calc(100% + var(--space-2))",
-                top: "50%",
-                transform: "translateY(-50%)",
-                display: "flex",
-                alignItems: "center",
-                gap: 1,
-                fontSize: "var(--text-2xs)",
-                color: "var(--muted)",
-                flex: "none",
-                userSelect: "none",
-                height: 26,
-                whiteSpace: "nowrap",
-                zIndex: 1,
-              }}
-            >
-              <span
-                data-testid="home-search-hits-count"
-                style={{ fontVariantNumeric: "tabular-nums", padding: "0 var(--space-2xs)" }}
-              >
-                {clampedHitIndex + 1}/{orderedHits.length}
-              </span>
-              <button
-                type="button"
-                data-testid="home-search-prev-hit"
-                onClick={goToPrevHit}
-                className="icon-btn icon-btn--sm"
-                style={{ padding: "var(--space-2xs) 3px" }}
-                title={t("home.search_prev_hit")}
-                aria-label={t("home.search_prev_hit")}
-              >
-                <IconCaret dir="left" size={11} />
-              </button>
-              <button
-                type="button"
-                data-testid="home-search-next-hit"
-                onClick={goToNextHit}
-                className="icon-btn icon-btn--sm"
-                style={{ padding: "var(--space-2xs) 3px" }}
-                title={t("home.search_next_hit")}
-                aria-label={t("home.search_next_hit")}
-              >
-                <IconCaret dir="right" size={11} />
-              </button>
-            </div>
-          )}
-
-          <SearchHistoryDropdown
-            query={query}
-            open={showHistory}
-            activeIndex={historyIndex}
-            onActiveIndexChange={setHistoryIndex}
-            onPick={pickHistory}
-            onClose={closeHistory}
-            testId="home-search-history"
-            listboxId={HOME_HISTORY_LIST_ID}
-          />
-        </div>
-
-        <HomeTabActions homeInnerTab={homeInnerTab} />
-      </nav>
-    </div>
-
+        </nav>
+      </div>
 
       <div
         data-testid="home-pane"
@@ -378,27 +201,32 @@ export function HomeTab() {
           overflow: "hidden",
         }}
       >
-        {visited.has("board") && (
+        {mounted("brief") && (
+          <div data-testid="home-pane-brief" style={paneLayer(homeInnerTab === "brief", false)}>
+            <ErrorBoundary><Suspense fallback={null}><BriefTab active={homeInnerTab === "brief"} /></Suspense></ErrorBoundary>
+          </div>
+        )}
+        {mounted("board") && (
           <div data-testid="home-pane-board" style={paneLayer(homeInnerTab === "board", true)}>
-            <ErrorBoundary><BoardPane /></ErrorBoundary>
+            <ErrorBoundary><BoardPane active={homeInnerTab === "board"} /></ErrorBoundary>
           </div>
         )}
-        {visited.has("calendar") && (
+        {mounted("calendar") && (
           <div data-testid="home-pane-calendar" style={paneLayer(homeInnerTab === "calendar", true)}>
-            <ErrorBoundary><Suspense fallback={null}><CalendarTab /></Suspense></ErrorBoundary>
+            <ErrorBoundary><Suspense fallback={null}><CalendarTab active={homeInnerTab === "calendar"} /></Suspense></ErrorBoundary>
           </div>
         )}
-        {visited.has("timeline") && (
+        {mounted("timeline") && (
           <div data-testid="home-pane-timeline" style={paneLayer(homeInnerTab === "timeline", true)}>
             <ErrorBoundary><Suspense fallback={null}><TimelineTab /></Suspense></ErrorBoundary>
           </div>
         )}
-        {visited.has("map") && (
+        {mounted("map") && (
           <div data-testid="home-pane-map" style={paneLayer(homeInnerTab === "map", false)}>
             <ErrorBoundary><Suspense fallback={null}><HomeMapPane active={homeInnerTab === "map"} /></Suspense></ErrorBoundary>
           </div>
         )}
-        {visited.has("graph") && (
+        {mounted("graph") && (
           <div data-testid="home-pane-graph" style={paneLayer(homeInnerTab === "graph", false)}>
             <ErrorBoundary><Suspense fallback={null}><GraphTab active={homeInnerTab === "graph"} /></Suspense></ErrorBoundary>
           </div>

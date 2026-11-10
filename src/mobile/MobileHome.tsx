@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { useSearchStore, countActiveFilterAxes } from "../stores/search";
 import { t } from "../i18n/t";
 import { IconSearch, IconFilter } from "../components/icons";
@@ -8,6 +8,7 @@ import { MobileNoteTree } from "./MobileNoteTree";
 import { MobileExpandedView } from "./MobileExpandedView";
 import { MobileFilterSheet } from "./MobileFilterSheet";
 import { MobileActiveFilterChips } from "./MobileActiveFilterChips";
+import { MobileBriefView } from "../lazySurfaces";
 
 interface MobileHomeProps {
   onOpenNote: (id: string) => void;
@@ -38,6 +39,8 @@ export function MobileHome({ onOpenNote, onOpenSearch, onNewNote }: MobileHomePr
   // an axis is active) and always opens MobileFilterSheet; "clear everything" lives in that sheet's
   // own footer button.
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  // 브리프(습관) 보기는 공유 filterMode 가 아니라 이 화면의 상태다 — 데스크톱 보기 목록·저장된 filterMode 에 새 값을 들이지 않는다.
+  const [briefOn, setBriefOn] = useState(false);
 
   return (
     <>
@@ -49,7 +52,7 @@ export function MobileHome({ onOpenNote, onOpenSearch, onNewNote }: MobileHomePr
       </div>
 
       <div className="mobile-subbar">
-        <MobileViewSwitcher />
+        <MobileViewSwitcher briefOn={briefOn} onBrief={() => setBriefOn(true)} onLeaveBrief={() => setBriefOn(false)} />
         <button
           type="button"
           className="mobile-filter-chip"
@@ -70,7 +73,11 @@ export function MobileHome({ onOpenNote, onOpenSearch, onNewNote }: MobileHomePr
 
       {/* ＋(폴더 추가·노트 추가·AI)는 폴더 보기에만 뜬다(MobileNoteTree → MobileTreeFab) — 폴더 관리가 그 보기의 일이고,
           다른 보기는 오른쪽 아래에 자기 컨트롤(채팅 입력줄·지도 조작)이 있어 떠 있는 버튼이 그것을 가린다. */}
-      {filterMode === "tree" ? <MobileNoteTree onOpenNote={onOpenNote} onNewNote={onNewNote} /> : <MobileExpandedView onOpenNote={onOpenNote} />}
+      {briefOn ? (
+        <Suspense fallback={null}>
+          <MobileBriefView onOpenNote={onOpenNote} />
+        </Suspense>
+      ) : filterMode === "tree" ? <MobileNoteTree onOpenNote={onOpenNote} onNewNote={onNewNote} /> : <MobileExpandedView onOpenNote={onOpenNote} />}
 
       {filterSheetOpen && <MobileFilterSheet onClose={() => setFilterSheetOpen(false)} />}
     </>

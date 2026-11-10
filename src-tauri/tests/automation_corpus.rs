@@ -248,7 +248,7 @@ fn seed() -> Seeded {
             folders::set_rules(conn, &id, rules).unwrap();
             id
         } else {
-            folders::create(conn, name, Some(ws.clone()), None, None, rules).unwrap().id
+            folders::create(conn, name, Some(ws.clone()), None, None, rules, None).unwrap().id
         };
         let search_excluded = f.get("search_excluded").and_then(Value::as_bool).unwrap_or(false);
         let ai_excluded = f.get("ai_excluded_default").and_then(Value::as_bool).unwrap_or(false);
@@ -1336,24 +1336,6 @@ fn chat_retrieval_question_recall_floor() {
         assert_eq!(a.violations, 0, "{split}: 동음이의 오인용(must_not_cite) 생김: {a:?}");
         assert_eq!(a.unanswerable_with_hits, 0, "{split}: 답 없는 질문에 근거를 댐: {a:?}");
     }
-}
-
-/// AI 검색어 확장(Gemini 기록본 재생) — 질문 + 확장어를 같은 질문 검색에 넣었을 때.
-/// 기록: `BRISE_EVAL_API_KEY=… node scripts/automation-eval/chat-expand.mjs` (네트워크는 기록할 때만).
-#[test]
-#[ignore = "expansion report — cargo test --test automation_corpus -- --ignored --nocapture chat_retrieval_with_llm_expansion_report"]
-fn chat_retrieval_with_llm_expansion_report() {
-    let sd = seed();
-    let path = fixture_dir().join("llm").join("recorded").join("chat_expand.json");
-    let rec: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("chat_expand.json — 먼저 기록할 것")).unwrap();
-    let model = rec["model"].as_str().unwrap_or("?").to_string();
-    let items = rec["items"].clone();
-    let expand = move |q: &Value| -> String {
-        let qid = s(q, "id").unwrap();
-        let extra: Vec<String> = items[qid].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        format!("{} {}", s(q, "question").unwrap(), extra.join(" "))
-    };
-    measure_retrieval(&sd, &format!("자동화 코퍼스 — 채팅 검색 + AI 검색어 확장 ({model} 기록본)"), true, &expand);
 }
 
 /// "AI 가 제대로 분류하면 채팅이 찾는다"의 증거 — 정답 태그(묶음마다 첫 동의어)만 붙인 뒤 같은 질문으로 다시 잰다.

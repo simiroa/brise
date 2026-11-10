@@ -16,10 +16,9 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import type { Folder } from "../../../lib/commands.gen";
-import { folderColorCss } from "../../../lib/ui";
 import { IconClose } from "../../icons";
 import { t } from "../../../i18n/t";
-import { displayTitle } from "../../../stores/notes";
+import { displayTitle, folderColorOfHue } from "../../../stores/notes";
 import { randomId } from "../../../lib/ids";
 import { GraphLaserOverlay } from "./GraphLaserOverlay";
 import { GraphMultiDragOverlay } from "./GraphMultiDragOverlay";
@@ -506,7 +505,7 @@ export function GraphCanvas({
   );
 
   const colors = useMemo(
-    () => new Map(folders.map((folder) => [folder.id, folder.color_hue == null ? "var(--muted)" : folderColorCss(folder.color_hue)])),
+    () => new Map(folders.map((folder) => [folder.id, folderColorOfHue(folder.color_hue)])),
     [folders],
   );
   // 갱신마다 fresh 레이아웃을 계산하되 stabilizePositions(v2) 로 걸러 적용한다 — 기존 노드는

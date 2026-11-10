@@ -1,10 +1,9 @@
 import { t } from "../../i18n/t";
-import { storedTitleOrEmpty } from "../../lib/noteTitle";
 import { IconCheck } from "../../components/icons";
-import { requestOpenNoteInMain } from "../../lib/openNoteInMain";
 import type { DueReminder } from "../../lib/commands.gen";
 import type { LoadStatus } from "../hooks/useBriefingData";
 import { CardShell, CardStatus } from "./CardShell";
+import { NoteRow } from "./NoteRow";
 
 const keyOf = (r: { note_id: string; related_date_id?: string | null }) => `${r.note_id}:${r.related_date_id ?? "note"}`;
 
@@ -19,15 +18,15 @@ export interface OverdueData {
 export function OverdueList({ items, dismiss }: Pick<OverdueData, "items" | "dismiss">) {
   return (
     <ul className="brf-overdue-list">
-      {items.map((r) => {
-        const time = r.fire_at?.slice(11, 16) ?? "";
-        const title = storedTitleOrEmpty(r.title) || t("briefing.recent_untitled");
-        return (
-          <li key={keyOf(r)} className={`brf-overdue-row${r.kind === "overdue" ? " is-overdue" : ""}`} data-testid="brf-overdue-row">
-            <button type="button" className="brf-overdue-main" onClick={() => void requestOpenNoteInMain(r.note_id)}>
-              {time && <span className="brf-overdue-time">{time}</span>}
-              <span className="brf-overdue-title">{title}</span>
-            </button>
+      {items.map((r) => (
+        <NoteRow
+          key={keyOf(r)}
+          noteId={r.note_id}
+          title={r.title}
+          time={r.fire_at?.slice(11, 16) ?? ""}
+          overdue={r.kind === "overdue"}
+          testId="brf-overdue-row"
+          trailing={(title) => (
             <button
               type="button"
               className="icon-btn icon-btn--sm"
@@ -38,9 +37,9 @@ export function OverdueList({ items, dismiss }: Pick<OverdueData, "items" | "dis
             >
               <IconCheck size={14} strokeWidth={2} />
             </button>
-          </li>
-        );
-      })}
+          )}
+        />
+      ))}
     </ul>
   );
 }

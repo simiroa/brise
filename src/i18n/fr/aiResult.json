@@ -21,7 +21,7 @@
   "head_result_with_format": "Résultat · {{format}}",
   "view_raw": "Voir brut",
   "view_rendered": "Voir rendu",
-  "diagram_summary": "{{nodes}} nœuds · {{edges}} liens",
+  "diagram_summary": "{{nodes}} nœuds · {{edges}} liens · {{roots}} au sommet",
   "sheet_parse_error": "Échec de l'analyse des données de feuille.",
   "diagram_parse_error": "Échec de l'analyse des données de diagramme.",
   "error_title": "Échec de la génération",

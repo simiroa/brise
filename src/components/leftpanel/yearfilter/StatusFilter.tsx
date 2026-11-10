@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useSearchStore } from "../../../stores/search";
 import { useTaxonomyStore } from "../../../stores/taxonomy";
 import { useSettingsStore } from "../../../stores/settings";
-import { BUILT_IN_STATUSES } from "../../../lib/status";
+import { BUILT_IN_STATUSES, builtInStatusLabel, statusColorVar, useStatusStyle } from "../../../lib/status";
 import { t } from "../../../i18n/t";
 import { IconClose, IconPlus } from "../../icons";
 import { FilterHeaderRow, RemovableChip, chipStyle, addChipStyle, draftInputStyle } from "./shared";
@@ -24,6 +24,7 @@ export function StatusFilter() {
   const renameStatus = useTaxonomyStore((s) => s.renameStatus);
   const removeStatus = useTaxonomyStore((s) => s.removeStatus);
   const statusAddLocked = useSettingsStore((s) => s.statusAddLocked);
+  const style = useStatusStyle();
 
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
@@ -97,12 +98,12 @@ export function StatusFilter() {
                   width: 7,
                   height: 7,
                   borderRadius: "50%",
-                  background: def.colorVar,
+                  background: statusColorVar(def.key, style),
                   marginRight: 5,
                   flex: "none",
                 }}
               />
-              {t(def.labelKey)}
+              {builtInStatusLabel(def.key, style)}
             </button>
           );
         })}

@@ -77,7 +77,11 @@
 .seg__opt[aria-checked="true"] { color: var(--text); }
 .seg--tray .seg__opt[aria-checked="true"] { color: var(--on-accent); }
 .seg__opt[aria-disabled="true"] { opacity: var(--dim-disabled); cursor: not-allowed; }
-.seg__opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.seg__opt:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+/* 폼 모달 높이 32px = 트레이 패딩 2×--space-1 + 칸. */
+.seg--compact .seg__opt { min-height: calc(32px - 2 * var(--space-1)); padding: 0 var(--space-3); font-size: var(--text-xs); }
+/* 다중 토글 — 표시판(미끄러짐) 없이 칸이 직접 켜진다. */
+.seg--multi .seg__opt[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .seg__count {
   font-size: var(--text-2xs);
   font-weight: 400;

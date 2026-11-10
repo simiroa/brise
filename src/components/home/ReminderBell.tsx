@@ -14,7 +14,7 @@ import { useNotesStore, displayTitle } from "../../stores/notes";
 import { t } from "../../i18n/t";
 import { dismissNotice, runNoticeAction, useFrameNotices } from "../../lib/frameNotices";
 import type { DueReminder } from "../../lib/commands.gen";
-import { IconBell, IconCheck, IconClose } from "../icons";
+import { IconBell, IconCheck, IconClose, IconInfo } from "../icons";
 import { Toggle } from "../settings/Toggle";
 import { FrameMenuPop, useFrameMenu } from "../FrameMenu";
 import { useDueReminders } from "./useDueReminders";
@@ -151,66 +151,46 @@ export function ReminderBell() {
       </button>
       <FrameMenuPop menu={menu} label={t("home.reminder_today")} testId="home-reminder-pop">
           <div className="frame-menu__body">
-            {/* 설정 창과 같은 키(setNotificationsEnabled) — 설정까지 가지 않고 여기서 바로 켜고 끈다. */}
-            <div
-              data-testid="home-reminder-app-notify"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "var(--space-3)",
-                fontSize: "var(--text-xs)",
-                color: notificationsEnabled ? "var(--muted)" : "var(--faint)",
-              }}
-            >
-              <span>{t("settings.notifications_enabled")}</span>
-              <Toggle
-                checked={notificationsEnabled}
-                onChange={(next) => void setNotificationsEnabled(next)}
-                aria-label={t("settings.notifications_enabled")}
-                data-testid="home-reminder-app-toggle"
-              />
-            </div>
-
+            {/* 앱 알림은 활동 기록 메뉴와 같은 한 줄 행으로 — 종류 아이콘 · 문구 · 오른쪽 행동 하나. 무시(×)는
+                행에 올렸을 때만 보인다(reminderBell.css). 예전엔 무시 ×가 행동 버튼 바로 옆 별도 줄에 있어
+                오클릭하기 쉬웠다(2026-10-29 시각 QA). */}
             {notices.length > 0 && (
               <div
                 data-testid="home-reminder-notices"
-                style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
+                style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}
               >
                 {notices.map((n) => (
-                  <div
-                    key={n.key}
-                    data-testid={`home-notice-${n.key}`}
-                    style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}
-                  >
-                    <span style={{ fontSize: "var(--text-sm)", color: "var(--text)" }}>{n.text}</span>
-                    <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "var(--space-2)" }}>
+                  <div key={n.key} data-testid={`home-notice-${n.key}`} className="reminder-notice">
+                    <IconInfo size={14} strokeWidth={2} style={{ flex: "none", marginTop: "var(--space-2xs)", color: "var(--info)" }} />
+                    <span style={{ flex: 1, minWidth: 0, fontSize: "var(--text-sm)", color: "var(--text)", overflowWrap: "anywhere" }}>
+                      {n.text}
+                    </span>
+                    {n.onAction && (
                       <button
                         type="button"
                         className="icon-btn icon-btn--sm"
-                        data-testid={`home-notice-dismiss-${n.key}`}
-                        title={n.dismissLabel}
-                        aria-label={n.dismissLabel}
-                        onClick={() => dismissNotice(n.key)}
+                        data-testid={`home-notice-action-${n.key}`}
+                        disabled={n.busy}
+                        onClick={() => {
+                          setOpen(false);
+                          runNoticeAction(n.key);
+                        }}
+                        style={{ width: "auto", padding: "0 var(--space-2)", whiteSpace: "nowrap", color: "var(--accent-ink)", flex: "none" }}
                       >
-                        <IconClose size={12} strokeWidth={2.2} />
+                        {n.actionLabel}
                       </button>
-                      {n.onAction && (
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn--sm"
-                          data-testid={`home-notice-action-${n.key}`}
-                          disabled={n.busy}
-                          onClick={() => {
-                            setOpen(false);
-                            runNoticeAction(n.key);
-                          }}
-                          style={{ width: "auto", padding: "0 var(--space-2)", whiteSpace: "nowrap", color: "var(--accent)" }}
-                        >
-                          {n.actionLabel}
-                        </button>
-                      )}
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn--sm reminder-notice-dismiss"
+                      data-testid={`home-notice-dismiss-${n.key}`}
+                      title={n.dismissLabel}
+                      aria-label={n.dismissLabel}
+                      onClick={() => dismissNotice(n.key)}
+                      style={{ flex: "none" }}
+                    >
+                      <IconClose size={12} strokeWidth={2.2} />
+                    </button>
                   </div>
                 ))}
               </div>
@@ -250,6 +230,27 @@ export function ReminderBell() {
                 ))
               )}
             </div>
+          </div>
+          {/* 설정 창과 같은 키(setNotificationsEnabled) — 설정까지 가지 않고 여기서 바로 켜고 끈다. 목록 맨 위에
+              있으면 알림보다 먼저 읽혀서, 활동 기록의 "새 창으로 보기"처럼 아래 띠로 내렸다. */}
+          <div
+            className="frame-menu__footer"
+            data-testid="home-reminder-app-notify"
+            style={{
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "var(--space-3)",
+              fontSize: "var(--text-xs)",
+              color: notificationsEnabled ? "var(--muted)" : "var(--faint)",
+            }}
+          >
+            <span>{t("settings.notifications_enabled")}</span>
+            <Toggle
+              checked={notificationsEnabled}
+              onChange={(next) => void setNotificationsEnabled(next)}
+              aria-label={t("settings.notifications_enabled")}
+              data-testid="home-reminder-app-toggle"
+            />
           </div>
       </FrameMenuPop>
     </div>

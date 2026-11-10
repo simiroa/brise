@@ -25,12 +25,6 @@ vi.mock("@tauri-apps/api/event", () => ({
   emit: (...args: unknown[]) => emitMock(...args),
 }));
 
-// C(AUDIT-2026-09-26): 수락 합성 함수가 성공/실패하는지 테스트가 고른다.
-const acceptCollectSuggestionMock = vi.fn().mockResolvedValue(undefined);
-vi.mock("../../plugins/pet/bridge/petCollectBridge", () => ({
-  acceptCollectSuggestion: (...args: unknown[]) => acceptCollectSuggestionMock(...args),
-}));
-
 const toastMock = vi.fn();
 vi.mock("../../lib/undo", () => ({
   showToastOnly: (...args: unknown[]) => toastMock(...args),
@@ -352,7 +346,6 @@ describe("ReminderBell", () => {
     beforeEach(() => {
       toastMock.mockReset();
       emitMock.mockClear();
-      acceptCollectSuggestionMock.mockReset();
       useSettingsStore.setState({ backupNudgePending: false });
     });
 
@@ -416,19 +409,19 @@ describe("ReminderBell", () => {
       expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { backup_nudge_pending: false } });
     });
 
-    function fireCollectSuggestion() {
+    function fireSuggestion() {
       act(() => {
         listenHandlers["pet-suggestions-pending"]?.({
           payload: {
             suggestions: [
               {
                 id: "sug-1",
-                kind: "collect_post_process",
-                note_id: "note-collected",
-                note_title: "수집된 노트",
-                related_note_id: "note-collected",
+                kind: "theme",
+                note_id: "note-a",
+                note_title: "비슷한 노트",
+                related_note_id: "note-a",
                 related_note_title: "",
-                payload: JSON.stringify({ source_name: "RSS 피드", post_process_model: null }),
+                payload: JSON.stringify({ note_ids: ["note-a", "note-b"] }),
                 score: 1,
                 created_at: "2026-09-26T00:00:00.000Z",
               },
@@ -438,22 +431,10 @@ describe("ReminderBell", () => {
       });
     }
 
-    it("restores the collect suggestion when accepting fails, so the user can retry", async () => {
-      acceptCollectSuggestionMock.mockRejectedValue(new Error("organize failed"));
-      const { getByTestId, queryByTestId } = render(<ReminderBell />);
-      await waitFor(() => expect(listenHandlers["pet-suggestions-pending"]).toBeTruthy());
-      fireCollectSuggestion();
-      fireEvent.click(getByTestId("home-reminder-bell"));
-      fireEvent.click(getByTestId("home-notice-action-suggestion-sug-1"));
-      await waitFor(() => expect(acceptCollectSuggestionMock).toHaveBeenCalledTimes(1));
-      fireEvent.click(getByTestId("home-reminder-bell"));
-      await waitFor(() => expect(queryByTestId("home-notice-suggestion-sug-1")).not.toBeNull());
-    });
-
     it("dismissing a suggestion tells the bridge and drops it from the bell", async () => {
       const { getByTestId, queryByTestId } = render(<ReminderBell />);
       await waitFor(() => expect(listenHandlers["pet-suggestions-pending"]).toBeTruthy());
-      fireCollectSuggestion();
+      fireSuggestion();
       fireEvent.click(getByTestId("home-reminder-bell"));
       fireEvent.click(getByTestId("home-notice-dismiss-suggestion-sug-1"));
       expect(emitMock).toHaveBeenCalledWith("pet-suggestion-dismiss", { id: "sug-1" });

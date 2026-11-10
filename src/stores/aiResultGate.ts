@@ -5,6 +5,7 @@ import type { AiCallsActiveOutput, AiCancelCallOutput } from "../lib/commands.ge
 import { useSettingsStore } from "./settings";
 import { uniqueId } from "../lib/ids";
 import { isExternalProvider } from "../components/settings/shared";
+import { openSettings } from "../lib/openSettings";
 
 /**
  * PLAN-2026-09-05 §2 (트랙 B) — 어시스트 AI 실행 가드.
@@ -438,7 +439,7 @@ export async function runWithAiResultGate<T>(
   if (await isBlockedByDisabledExternalProvider()) {
     emitNotice(t("aiResult.preflight_ai_disabled_notice"));
     // AI 켜기 스위치가 있는 AI 연결 페이지로(2026-09-27 딥링크 — 안내문 "설정 → AI 에서 켜주세요"와 같은 곳).
-    void callSilent("settings_window_open", { page: "ai" }).catch(() => {});
+    void openSettings({ page: "ai" }, { silent: true });
     return false;
   }
 

@@ -8,11 +8,20 @@
  */
 import { DEFAULT_APPEARANCE_SEED, CONTENT_TINT_MIN, CONTENT_TINT_MAX } from "../lib/appearance";
 import { DEFAULT_FONT_MONO } from "../lib/fonts/stacks";
-import { normalizeFilterRoster, normalizeDashboardTabs } from "../lib/settingsNormalize";
+import {
+  normalizeFilterRoster,
+  normalizeDashboardTabs,
+  CANONICAL_DASHBOARD_TABS,
+  type DashboardTabId,
+} from "../lib/settingsNormalize";
 import { clamp } from "../lib/ui";
-import type { ChatMemoryItem, SettingsState } from "./settings";
+import { normalizeStatusStyle } from "../lib/statusStyle";
+import type { SettingsState } from "./settings";
 
 // ── 열거형 값 목록 — 타입은 여기서 끌어내고, UI 옵션 목록과 Rust 대조 테스트가 같은 배열을 쓴다 ───────────────────
+/** 대시보드 시작 탭 규칙(PLAN-2026-11-08-brief-tab D2) — "last" = 마지막에 본 탭(기본), "first" = 탭 순서의 첫 번째 켜진 탭. */
+export const DASHBOARD_START_MODES = ["last", "first"] as const;
+export type DashboardStartMode = (typeof DASHBOARD_START_MODES)[number];
 export const WEEK_STARTS = ["sunday", "monday"] as const;
 export type WeekStart = (typeof WEEK_STARTS)[number];
 export const TIMELINE_RANGES = ["fit", "around_now", "recent_3m", "recent_1y"] as const;
@@ -170,11 +179,16 @@ export const PREFS = [
   pref("briefingLastShownEvening", "briefing_last_shown_evening", (raw) => (typeof raw === "string" ? raw : "")),
   pref("briefingNotify", "briefing_notify", oneOf(BRIEFING_NOTIFIES, "window")),
   pref("briefingLastSeen", "briefing_last_seen", (raw) => (typeof raw === "string" ? raw : "")),
+  // 오른쪽 열 카드 가감 — 기본 켬(저장된 적 없으면 켬).
+  pref("briefingShowUpcoming", "briefing_show_upcoming", boolDefaultTrue),
+  pref("briefingShowCollectReview", "briefing_show_collect_review", boolDefaultTrue),
   pref("favoritesOpen", "favorites_open", boolDefaultFalse),
   pref("backupNudgePending", "backup_nudge_pending", (raw) => raw === true),
   pref("sourceOriginalPolicy", "source_original_policy", (raw) => (typeof raw === "string" ? raw : "ask")),
   pref("uiLang", "ui_lang", (raw) => (typeof raw === "string" ? raw : "ko")),
   pref("updateCheckAuto", "update_check_auto", boolDefaultTrue),
+  // 설치 직전에 받아 둔 변경 로그(JSON {"version","notes"}, 빈 값 = 없음) — lib/releaseNotes.ts 가 읽고 쓴다.
+  pref("releaseNotesPending", "release_notes_pending", (raw) => (typeof raw === "string" ? raw : "")),
   pref("defaultMapLocation", "default_map_location", (raw) => {
     const loc = raw as { lat?: number; lng?: number; zoom?: number } | undefined;
     if (loc && typeof loc.lat === "number" && typeof loc.lng === "number" && typeof loc.zoom === "number") {
@@ -184,6 +198,11 @@ export const PREFS = [
   }),
   pref("filterRoster", "filter_roster", (raw) => normalizeFilterRoster(raw)),
   pref("dashboardTabs", "dashboard_tabs", (raw) => normalizeDashboardTabs(raw)),
+  pref("dashboardStartMode", "dashboard_start_mode", oneOf(DASHBOARD_START_MODES, "last")),
+  // 마지막에 본 탭 id — 빈 문자열 = 아직 없음. 알 수 없는 id(은퇴한 탭)도 빈 값으로 읽는다(백엔드 arm 과 같은 목록).
+  pref("dashboardLastTab", "dashboard_last_tab", (raw): DashboardTabId | "" =>
+    typeof raw === "string" && (CANONICAL_DASHBOARD_TABS as readonly string[]).includes(raw) ? (raw as DashboardTabId) : "",
+  ),
   pref("editorFullWidth", "editor_full_width", boolDefaultFalse),
   // 2026-09-20 — 에디터 툴바(SpellcheckToggle.tsx)와 설정 > 에디터 페이지가 같은 값을 보게
   // simplePrefs 로 승격. 백엔드 allowlist·기본값(false)은 이미 있었다(§2.2 4곳 중 이 한 곳만 신규).
@@ -218,14 +237,6 @@ export const PREFS = [
   // W18: 펫 반응 설정 & 챗봇 메모리 (클릭=채팅 고정, pet_click_action 삭제)
   // W18: 구값 search/open_note 는 목록 밖이라 기본값("new_note")으로 흡수된다(마이그레이션 없음, normalizeFilterRoster 패턴).
   pref("petDblclickAction", "pet_dblclick_action", oneOf(PET_DBLCLICK_ACTIONS, "new_note")),
-  pref("chatMemory", "chat_memory", (raw) => {
-    if (Array.isArray(raw)) {
-      return raw.filter((item) =>
-        item && typeof item === "object" && typeof (item as any).id === "string" && typeof (item as any).text === "string"
-      ).slice(0, 50) as ChatMemoryItem[];
-    }
-    return [];
-  }),
   pref("attachmentStorageMode", "attachment_storage_mode", oneOf(ATTACHMENT_STORAGE_MODES, "copy")),
   pref("slidePreview", "slide_preview", oneOf(SLIDE_PREVIEWS, "auto")),
   pref("sofficePath", "soffice_path", (raw) => (typeof raw === "string" ? raw : "")),
@@ -251,9 +262,10 @@ export const PREFS = [
   // PLAN-2026-09-01 W0 — 둘 다 기본 OFF. 키가 없는 구 설치도 꺼짐으로 읽는다(boolDefaultFalse).
   pref("collectChatRegister", "collect_chat_register", boolDefaultFalse),
   pref("statusAddLocked", "status_add_locked", boolDefaultFalse),
+  // 칸반 열 편집 모달 — 상태 키별 {name?, color?} 덮어쓰기(노트북별, lib/statusStyle.ts).
+  pref("statusStyle", "status_style", normalizeStatusStyle),
   pref("timelineDefaultRange", "timeline_default_range", oneOf(TIMELINE_RANGES, "fit")),
   pref("boardDoneAutohide", "board_done_autohide", oneOf(BOARD_DONE_AUTOHIDE, "off")),
-  pref("boardCardThumb", "board_card_thumb", boolDefaultTrue),
   pref("boardCardDate", "board_card_date", boolDefaultTrue),
   pref("graphHideIsolated", "graph_hide_isolated", boolDefaultFalse),
   pref("exportDefaultDir", "export_default_dir", (raw) => (typeof raw === "string" ? raw : "")),
@@ -271,7 +283,7 @@ export const PREFS = [
   pref("contentTint", "content_tint", (raw) =>
     typeof raw === "number" && Number.isFinite(raw)
       ? clamp(Math.round(raw), CONTENT_TINT_MIN, CONTENT_TINT_MAX)
-      : 0,
+      : DEFAULT_APPEARANCE_SEED.contentTint,
   ),
 ] as const;
 

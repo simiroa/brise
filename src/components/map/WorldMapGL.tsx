@@ -125,7 +125,7 @@ export function applyMapDarkTheme(map: maplibregl.Map, accentHex: string) {
     };
 
     // 앱의 기본 바탕면 색상 추출 (바다가 앱의 바탕과 일체화되도록 반영)
-  const appBg = resolveCssColor('var(--app-sheet-base)', resolveCssColor('var(--surface-base)', '#171b1a'));
+  const appBg = resolveCssColor('var(--app-sheet-base)', resolveCssColor('var(--surface-base)', '#191919'));
 
   // 1. 바다는 앱 기본 바탕색으로 일체화, 육지는 안정된 딥 차콜로 분리
   // 바다/해양/호수: 앱 기본 바탕면 색상 + 섬세한 해안선 외곽선

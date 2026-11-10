@@ -2,10 +2,10 @@ import { useEffect, useState, useRef, type ReactNode } from "react";
 import { t } from "../../i18n/t";
 import { useAiResultGateStore, type AiResultGateDecision, type AiResultGateSession, type AiResultGateKind } from "../../stores/aiResultGate";
 import { useSettingsStore } from "../../stores/settings";
-import { call } from "../../lib/invoke";
 import { reportFallback } from "../../lib/diag";
 import { classifyAiError, type AiErrorKind } from "../../lib/aiErrorKind";
 import { ResultBody } from "./ResultBody";
+import { openSettings } from "../../lib/openSettings";
 
 /**
  * AI 결과 게이트의 몸통 (PLAN-2026-09-27 §3) — 한 틀(머리·몸·발 / 행동 줄).
@@ -25,12 +25,8 @@ export function formatResultTitle(kind?: AiResultGateKind): string {
   return t("aiResult.head_result_with_format", { format: t("ai.format_text") });
 }
 
-async function openAiSettings(page: "ai" | "ai_permissions") {
-  try {
-    await call("settings_window_open", { page });
-  } catch {
-    // call() 이 이미 토스트를 띄웠다.
-  }
+function openAiSettings(page: "ai" | "ai_permissions") {
+  return openSettings({ page });
 }
 
 function errorActionKind(kind: AiErrorKind): "settings" | "retry" | "none" {

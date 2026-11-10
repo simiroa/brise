@@ -1,10 +1,10 @@
 import { create } from "zustand";
 import { call, callSilent } from "../lib/invoke";
-import { uniqueId } from "../lib/ids";
 import { useTabsStore } from "./tabs";
 import { addRecentEmoji } from "../lib/emoji/emojiCore";
 import { PHRASE_PACK_OFF, defaultPhrasePackId } from "../lib/phrasePacks";
 import { clamp } from "../lib/ui";
+import { normalizeStatusStyle, type StatusStyle } from "../lib/statusStyle";
 import { isBrowser } from "../lib/env";
 import { reportFallback } from "../lib/diag";
 import { ensureLocale, getDict, rememberLocaleHint } from "../i18n/locales";
@@ -25,6 +25,7 @@ import {
   SHEET_ALPHA_MAX,
   CONTENT_TINT_MIN,
   CONTENT_TINT_MAX,
+  DEFAULT_APPEARANCE_SEED,
   loadAppearanceSeed,
   saveAppearanceSeed,
   applyCssVars,
@@ -37,6 +38,7 @@ import { DEFAULT_FONT_MONO } from "../lib/fonts/stacks";
 import {
   type FilterRosterEntry,
   type DashboardTabEntry,
+  type DashboardTabId,
   ensureOneEnabled,
 } from "../lib/settingsNormalize";
 export type { Theme, ThemePref, Accent, SurfaceStyle };
@@ -98,6 +100,7 @@ import {
   type BriefingWhen,
   type BriefingNotify,
   type WeekStart,
+  type DashboardStartMode,
   type TimelineDefaultRange,
   type BoardDoneAutohide,
   type GalleryTileSize,
@@ -116,6 +119,7 @@ export {
   type BriefingWhen,
   type BriefingNotify,
   type WeekStart,
+  type DashboardStartMode,
   type TimelineDefaultRange,
   type BoardDoneAutohide,
   type GalleryTileSize,
@@ -128,14 +132,7 @@ export {
   type AttachmentStorageMode,
 } from "./prefs";
 
-// W18 (결정 8 & 결정 10): 펫 반응 액션 & 챗봇 메모리
-export const CHAT_MEMORY_MAX_ITEMS = 50;
-export const CHAT_MEMORY_MAX_LENGTH = 200;
-export interface ChatMemoryItem {
-  id: string;
-  text: string;
-  created_at: string;
-}
+// 챗봇 메모리(chat_memory)는 노트북 맥락(notebook_context, V108)으로 옮겨 은퇴했다(장기 유지 L4) — lib/chatMemoryExtractor.ts.
 
 export interface SettingsState {
   themePref: ThemePref;
@@ -289,7 +286,7 @@ export interface SettingsState {
   bgSat: number;
   setBgSat: (v: number, opts?: { live?: boolean }) => Promise<void>;
   /** PLAN-2026-09-12 §5 (D6): 본문 캔버스(.content-canvas) 전용 틴트의 **부호 있는 오프셋**
-   *  (-30~40, 기본 0 = 오늘 화면과 픽셀 동일). 위 bgTone/bgDim 은 사이드바를 포함한 **전역**
+   *  (-30~40, 0 = 테마 기준값 그대로, 기본 14 — 2026-11-09). 위 bgTone/bgDim 은 사이드바를 포함한 **전역**
    *  밝기고, 이건 본문 영역만 움직인다 — 사이드바 전용 슬라이더는 만들지 않는다(오너 결정 D6).
    *  실효 틴트 = 테마 기준값(다크 16 / 라이트 7) + 이 값이고, 음수로 내려가면 틴트가 흰색으로
    *  뒤집혀 본문이 사이드바보다 **밝아진다**(lib/appearance.ts::applyCssVars). */
@@ -330,6 +327,12 @@ export interface SettingsState {
   // W7 §7.3: 대시보드 탭 순서
   dashboardTabs: DashboardTabEntry[];
   setDashboardTabs: (entries: DashboardTabEntry[]) => Promise<void>;
+  /** 시작 탭 규칙 — "last"(마지막에 본 탭, 기본) | "first"(탭 순서의 첫 켜진 탭). PLAN-2026-11-08-brief-tab D2. */
+  dashboardStartMode: DashboardStartMode;
+  setDashboardStartMode: (v: DashboardStartMode) => Promise<void>;
+  /** 마지막에 본 대시보드 탭 id("" = 아직 없음). HomeTab 이 탭을 옮길 때 저장하고 시작할 때 읽는다. */
+  dashboardLastTab: DashboardTabId | "";
+  setDashboardLastTab: (v: DashboardTabId | "") => Promise<void>;
   // Wave 8 header phrase pack — "off" | "bundled:…" | "user:…". See lib/phrasePacks.ts.
   phrasePackId: string;
   setPhrasePackId: (id: string) => Promise<void>;
@@ -416,6 +419,14 @@ export interface SettingsState {
   /** 브리핑이 마지막으로 새 항목을 보여 준 시각(ISO, 빈 값 = 없음). */
   briefingLastSeen: string;
   setBriefingLastSeen: (v: string) => Promise<void>;
+  /** 업데이트 설치 직전에 저장한 변경 로그 JSON(빈 값 = 없음). 브리프 업데이트 구역이 읽는다(lib/releaseNotes.ts). */
+  releaseNotesPending: string;
+  setReleaseNotesPending: (v: string) => Promise<void>;
+  /** 오른쪽 열 카드 가감 — "다가오는 일정"·"검토할 수집분"(기본 켬). */
+  briefingShowUpcoming: boolean;
+  setBriefingShowUpcoming: (v: boolean) => Promise<void>;
+  briefingShowCollectReview: boolean;
+  setBriefingShowCollectReview: (v: boolean) => Promise<void>;
   /** 노트 트리의 즐겨찾기 묶음 펼침(favorites_open). 사이드바 보기를 바꿀 때마다 트리가 다시
    *  마운트되며 settings_get_all 을 따로 불렀다 — 이미 읽은 값을 여기서 준다. */
   favoritesOpen: boolean;
@@ -470,10 +481,6 @@ export interface SettingsState {
   // W18: 펫 반응 설정 & 챗봇 메모리
   petDblclickAction: PetDblclickAction;
   setPetDblclickAction: (v: PetDblclickAction) => Promise<void>;
-  chatMemory: ChatMemoryItem[];
-  setChatMemory: (v: ChatMemoryItem[]) => Promise<void>;
-  addChatMemory: (text: string) => Promise<boolean>;
-  removeChatMemory: (id: string) => Promise<void>;
   // P3 수집 v2: 첨부 파일 저장 방식
   attachmentStorageMode: AttachmentStorageMode;
   setAttachmentStorageMode: (v: AttachmentStorageMode) => Promise<void>;
@@ -505,7 +512,7 @@ export interface SettingsState {
   seenFeatureBriefs: string[];
   setSeenFeatureBriefs: (v: string[]) => Promise<void>;
   /** PLAN-2026-09-01 W0 — 챗이 수집 소스를 등록하는 경로의 킬 스위치. 기본 OFF(옵트인).
-   *  lib/chatPipeline.ts 의 add_collect_source 분기가 실행 직전에 이 값과 chatWriteEnabled 를
+   *  lib/chatPipeline.ts 의 add_collect_source 칩(클릭 때만 등록)이 칩을 띄울 때와 누를 때 이 값과 chatWriteEnabled 를
    *  함께 본다 — 꺼져 있으면 IPC 를 쏘지 않고 안내 메시지로 강등한다. */
   collectChatRegister: boolean;
   setCollectChatRegister: (v: boolean) => Promise<void>;
@@ -514,13 +521,14 @@ export interface SettingsState {
    *  읽고, stores/taxonomy.ts::addStatus 가 우회 경로까지 막는다. */
   statusAddLocked: boolean;
   setStatusAddLocked: (v: boolean) => Promise<void>;
+  /** 칸반 열 편집 — 상태 키별 이름(내장 전용)·색 덮어쓰기. 노트북별. 빈 객체 = 기본. */
+  statusStyle: StatusStyle;
+  setStatusStyle: (v: StatusStyle) => Promise<void>;
   /** 대시보드 탭별 설정(2026-10-28, 설정 › 대시보드의 켜진 탭 카드) — 전부 앱 전역. */
   timelineDefaultRange: TimelineDefaultRange;
   setTimelineDefaultRange: (v: TimelineDefaultRange) => Promise<void>;
   boardDoneAutohide: BoardDoneAutohide;
   setBoardDoneAutohide: (v: BoardDoneAutohide) => Promise<void>;
-  boardCardThumb: boolean;
-  setBoardCardThumb: (v: boolean) => Promise<void>;
   boardCardDate: boolean;
   setBoardCardDate: (v: boolean) => Promise<void>;
   graphHideIsolated: boolean;
@@ -538,14 +546,13 @@ export interface SettingsState {
   setGallerySort: (v: GallerySort) => Promise<void>;
   galleryShowNames: boolean;
   setGalleryShowNames: (v: boolean) => Promise<void>;
-  /** PLAN-2026-09-04-local-import §3b — 첫 부팅 자동 감지(lib/collectDetectOnce.ts)가 찾은,
+  /** PLAN-2026-09-04-local-import §3b — (2026-10-28 부팅 자동 감지는 제거됨 — 수집은 사용자가 열기 전까지 아무것도 훑지 않는다. 키는 호환용으로만 남김)
+   *  과거 자동 감지가 찾은,
    *  아직 소스로 등록되지 않은 로컬 후보 개수. 설정 > 수집 레일 항목의 뱃지 숫자
    *  (SettingsPanel.tsx). 수집 페이지를 한 번 열면(CollectSection 마운트) 0으로 돌아간다. */
   collectDetectPending: number;
   setCollectDetectPending: (v: number) => Promise<void>;
-  /** PLAN-2026-09-04-local-import §3b — 첫 실행 자동 감지를 이미 돌렸는지. true가 되면
-   *  App.tsx 부팅 이펙트가 다시는 collect_detect_local을 부르지 않는다(세션당이 아니라
-   *  영구히 — 수집 페이지를 한 번이라도 연 사용자는 그 뒤로 자동 감지가 필요 없다). */
+  /** PLAN-2026-09-04-local-import §3b — 첫 실행 자동 감지를 이미 돌렸는지. (부팅 자동 감지는 제거됨 — 호환용 키). */
   collectDetectSeen: boolean;
   setCollectDetectSeen: (v: boolean) => Promise<void>;
 }
@@ -591,6 +598,8 @@ const defaultSettings = (): Omit<SettingsData, "loaded"> => {
     activeWorkspaceId: null,
     bgTone: seed.bgTone,
     bgSat: seed.bgSat,
+    // 첫 페인트(시드)와 같은 값으로 시작 — 위 prefDefaults() 의 기본값보다 시드가 이긴다.
+    contentTint: seed.contentTint,
     surfaceStyle: seed.surfaceStyle,
     // W15 Part 3: 시드에 저장된 지난 실측값으로 시작한다(추측 아님) — load()/applySurfaceEffectAfterShow
     // 가 실제 OS 호출 결과로 다시 확정한다. 구 시드(필드 없음)는 loadAppearanceSeed 가 true 로 채운다.
@@ -799,8 +808,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       accent: isAccentHex(s.accent) ? s.accent : DEFAULT_ACCENT,
       fontScale: (s.font_scale as number) ?? 1,
       bgDim: (s.bg_dim as number) ?? 0,
-      bgTone: clamp((s.bg_tone as number) ?? 0, BG_TONE_MIN, BG_TONE_MAX),
-      bgSat: clamp((s.bg_sat as number) ?? 0, BG_SAT_MIN, BG_SAT_MAX),
+      bgTone: clamp((s.bg_tone as number) ?? DEFAULT_APPEARANCE_SEED.bgTone, BG_TONE_MIN, BG_TONE_MAX),
+      bgSat: clamp((s.bg_sat as number) ?? DEFAULT_APPEARANCE_SEED.bgSat, BG_SAT_MIN, BG_SAT_MAX),
       // 표면 프리셋 로드 매핑 — 구 DB 값 "mica"(2026-07-24 리네임 전)는 "acrylic"으로 읽어들인다.
       // 그 외 알 수 없는 값(레거시 "glass" 포함, 2026-07-21 제거)은 flat 으로 폴백. 다음 저장부터는
       // setSurfaceStyle 이 항상 "acrylic"/"flat" 만 쓴다.
@@ -1024,6 +1033,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   setBriefingLastShownEvening: (v) => setSimplePref("briefingLastShownEvening", v),
   setBriefingNotify: (v) => setSimplePref("briefingNotify", v),
   setBriefingLastSeen: (v) => setSimplePref("briefingLastSeen", v),
+  setReleaseNotesPending: (v) => setSimplePref("releaseNotesPending", v),
+  setBriefingShowUpcoming: (v) => setSimplePref("briefingShowUpcoming", v),
+  setBriefingShowCollectReview: (v) => setSimplePref("briefingShowCollectReview", v),
   setFavoritesOpen: (v) => setSimplePref("favoritesOpen", v),
   setBackupNudgePending: (v) => setSimplePref("backupNudgePending", v),
   // 오너 결정(2026-09-20) — 3단 UI 콤보 setter. setRegionEnabled(아래, "0"/"1" 문자열 키)와 같은
@@ -1132,6 +1144,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     const n = clamp(Math.round(v), CONTENT_TINT_MIN, CONTENT_TINT_MAX);
     set({ contentTint: n });
     applyCssVars(get());
+    saveAppearanceSeed(get());
     void callSilent("settings_set", { entries: { content_tint: n } }).catch(() => {});
   },
   // 실제 창 효과를 라이브로 바꾼다(재시작 불필요). OS 호출 결과를 기다린 뒤에야 data-surface 를
@@ -1210,6 +1223,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   },
   setFilterRoster: (entries) => setSimplePref("filterRoster", ensureOneEnabled(entries)),
   setDashboardTabs: (entries) => setSimplePref("dashboardTabs", ensureOneEnabled(entries)),
+  setDashboardStartMode: (v) => setSimplePref("dashboardStartMode", v),
+  setDashboardLastTab: (v) => setSimplePref("dashboardLastTab", v),
   setPhrasePackId: async (id) => {
     const next = typeof id === "string" && id.length > 0 ? id : PHRASE_PACK_OFF;
     set({ phrasePackId: next });
@@ -1229,25 +1244,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   setFontEditor: (v) => setFontPref("fontEditor", "font_editor", v),
   setFontMono: (v) => setFontPref("fontMono", "font_mono", v),
   setPetDblclickAction: (v) => setSimplePref("petDblclickAction", v),
-  setChatMemory: (v) => setSimplePref("chatMemory", v),
-  addChatMemory: async (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return false;
-    const current = get().chatMemory;
-    if (current.length >= CHAT_MEMORY_MAX_ITEMS) return false;
-    if (current.some((m) => m.text === trimmed)) return false;
-    const nextItem: ChatMemoryItem = {
-      id: uniqueId("mem"),
-      text: trimmed.slice(0, CHAT_MEMORY_MAX_LENGTH),
-      created_at: new Date().toISOString(),
-    };
-    await setSimplePref("chatMemory", [nextItem, ...current]);
-    return get().chatMemory.some((m) => m.id === nextItem.id);
-  },
-  removeChatMemory: async (id: string) => {
-    const current = get().chatMemory;
-    await setSimplePref("chatMemory", current.filter((m) => m.id !== id));
-  },
   setAttachmentStorageMode: (v) => setSimplePref("attachmentStorageMode", v),
   setSlidePreview: (v) => setSimplePref("slidePreview", v),
   setSofficePath: (v) => setSimplePref("sofficePath", v),
@@ -1268,9 +1264,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   setCollectPausedUntil: (v) => setSimplePref("collectPausedUntil", v.trim()),
   setCollectChatRegister: (v) => setSimplePref("collectChatRegister", v),
   setStatusAddLocked: (v) => setSimplePref("statusAddLocked", v),
+  setStatusStyle: (v) => setSimplePref("statusStyle", normalizeStatusStyle(v)),
   setTimelineDefaultRange: (v) => setSimplePref("timelineDefaultRange", v),
   setBoardDoneAutohide: (v) => setSimplePref("boardDoneAutohide", v),
-  setBoardCardThumb: (v) => setSimplePref("boardCardThumb", v),
   setBoardCardDate: (v) => setSimplePref("boardCardDate", v),
   setGraphHideIsolated: (v) => setSimplePref("graphHideIsolated", v),
   setGraphNodeCap: (v) => setSimplePref("graphNodeCap", v),

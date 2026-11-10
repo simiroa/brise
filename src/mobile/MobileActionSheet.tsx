@@ -7,9 +7,11 @@ import { useArchiveStore } from "../stores/archive";
 import { useSelectionStore } from "../stores/selection";
 import { MobileModal } from "./MobileModal";
 import { useBackClosable } from "./useBackClosable";
+import { useWikiNoteRole } from "../components/editor/useWikiNoteRole";
 import { MobileFolderPicker } from "./MobileFolderPicker";
 import { MobileTagSheet } from "./MobileTagSheet";
 import {
+  IconAi,
   IconArchive,
   IconCheckMark,
   IconEdit,
@@ -45,6 +47,8 @@ export function MobileActionSheet({ note, pickableFolders, onClose, onMutated }:
   // Held for the sheet's whole lifetime (not just while the list is showing) so the rename/move/
   // tags/confirm dialogs stack ON TOP of this entry: back closes the dialog, then the sheet.
   useBackClosable(true, onClose);
+  // 멈춘 위키 주제면 [AI에게 다시 맡기기] — 데스크톱 더보기 메뉴·폰 노트 띠와 같은 훅(resume 실패는 call() 이 토스트).
+  const wiki = useWikiNoteRole(note.id);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -178,6 +182,18 @@ export function MobileActionSheet({ note, pickableFolders, onClose, onMutated }:
             <IconArchive size={16} strokeWidth={1.8} aria-hidden />
             {t("ctx.archive")}
           </button>
+          {wiki.stalled && (
+            <button
+              type="button"
+              className="menu-row mobile-ai-action"
+              data-testid="mobile-action-summary-resume"
+              disabled={busy}
+              onClick={() => void run(() => wiki.resume())}
+            >
+              <IconAi size={16} strokeWidth={1.8} aria-hidden />
+              {t("brain.summary_resume")}
+            </button>
+          )}
           <button
             type="button"
             className="menu-row mobile-ai-action"

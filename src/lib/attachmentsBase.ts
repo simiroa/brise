@@ -23,12 +23,23 @@ function encodePathSegments(path: string): string {
 
 const useTauriAttachmentsBase = createBaseDirCache("attachments_base_dir");
 
-export function useAttachmentsBase(): { baseDir: string | null; convert: ((path: string) => string) | null } {
+type Base = { baseDir: string | null; convert: ((path: string) => string) | null };
+// 토큰이 같으면 같은 객체·함수를 돌려준다. 매 렌더 새 convert 를 주면 이걸 useMemo 의존성으로 쓰는 곳
+// (MapCanvas 의 derived → setNodes 효과)이 렌더마다 다시 돌아 "Maximum update depth"(#185)로 죽는다.
+let browserBase: { token: string; value: Base } | null = null;
+
+export function useAttachmentsBase(): Base {
   const tauri = useTauriAttachmentsBase();
   if (!isBrowser()) return tauri;
   const token = getBrowserToken() ?? "";
-  return {
-    baseDir: ATTACHMENTS_HTTP_BASE,
-    convert: (path: string) => `${encodePathSegments(path)}?token=${encodeURIComponent(token)}`,
-  };
+  if (browserBase?.token !== token) {
+    browserBase = {
+      token,
+      value: {
+        baseDir: ATTACHMENTS_HTTP_BASE,
+        convert: (path: string) => `${encodePathSegments(path)}?token=${encodeURIComponent(token)}`,
+      },
+    };
+  }
+  return browserBase.value;
 }

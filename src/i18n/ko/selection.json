@@ -13,5 +13,6 @@
   "delete_attachments_title": "첨부 {{n}}개를 삭제할까요?",
   "delete_attachments_body": "디스크에서도 지워지며 복구할 수 없습니다.",
   "batch_done": "{{n}}개 완료",
-  "batch_partial": "{{ok}}개 완료, {{failed}}개 실패 — 실패한 항목은 선택된 채로 남아 있습니다"
+  "batch_partial": "{{ok}}개 완료, {{failed}}개 실패 — 실패한 항목은 선택된 채로 남아 있습니다",
+  "status_moved": "{{n}}개 → {{to}}"
 }

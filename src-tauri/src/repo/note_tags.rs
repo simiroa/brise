@@ -3,12 +3,17 @@
 // 로 notes.rs에서 그대로 재수출되어 호출부는 바뀌지 않는다.
 use crate::error::{db as dberr, AppError, AppResult};
 use crate::repo::fts;
+use crate::repo::provenance::SetBy;
 use crate::util::{new_id, now_iso};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
 use std::collections::{HashMap, HashSet};
 
 /// 노트의 태그명 목록 (이름 오름차순).
+fn tag_names_of(conn: &Connection, note_id: &str) -> AppResult<Vec<String>> {
+    tag_names(conn, note_id)
+}
+
 pub fn tag_names(conn: &Connection, note_id: &str) -> AppResult<Vec<String>> {
     let mut stmt = conn
         .prepare(
@@ -166,20 +171,38 @@ pub(crate) fn normalize_tag_names(tag_names_in: Vec<String>) -> Vec<String> {
 /// FTS 갱신은 호출부 책임(호출 시점·조건이 서로 달라 여기 포함하지 않는다 — 이 함수는
 /// 트랜잭션을 열거나 커밋하지도 않는다: 호출부가 관리하는 tx 를 그대로 받아 쓴다).
 pub(crate) fn replace_note_tags(tx: &Transaction, note_id: &str, tag_names: &[String]) -> AppResult<()> {
+    replace_note_tags_inner(tx, note_id, tag_names, true, SetBy::Human)
+}
+
+/// 같은 쓰기지만 **새로 붙는** 태그의 출처를 `by` 로 찍는다(이미 붙어 있던 연결은 옛 출처 유지) — 자동화·AI 계획 경로.
+pub(crate) fn replace_note_tags_as(tx: &Transaction, note_id: &str, tag_names: &[String], by: SetBy) -> AppResult<()> {
+    replace_note_tags_inner(tx, note_id, tag_names, true, by)
+}
+
+/// 되돌리기용 — 같은 쓰기지만 "사람이 태그를 뺐다"(`override_tag`) 신호를 내지 않는다.
+pub(crate) fn replace_note_tags_quiet(tx: &Transaction, note_id: &str, tag_names: &[String]) -> AppResult<()> {
+    replace_note_tags_inner(tx, note_id, tag_names, false, SetBy::Human)
+}
+
+fn replace_note_tags_inner(tx: &Transaction, note_id: &str, tag_names: &[String], signal: bool, by: SetBy) -> AppResult<()> {
+    // 직전 태그 이름 — 뺀 태그를 신호로 알리려면 지우기 전에 읽어 둔다(자동화가 단 태그를 사람이 뺐나, W6).
+    let old_names: Vec<String> = if signal { tag_names_of(tx, note_id)? } else { vec![] };
     // note_tags 전체 교체(항상 delete+reinsert) — 태그 목록이 실제로 안 바뀐 호출에서도 모든
     // (note_id, tag_id) 쌍이 지워졌다 다시 생긴다. 그래서 tombstone 은 delete 직후가 아니라
     // *재삽입까지 끝난 뒤*, "이번에도 살아남지 못한" 쌍에 대해서만 기록한다 — 안 그러면 값이
     // 그대로인 저장에서도 살아있는 쌍을 "삭제됨"으로 잘못 tombstone 해 동기화 시 부활 버그의
     // 반대(멀쩡한 행이 다른 기기에서 지워짐)를 만든다.
-    let old_tag_ids: Vec<String> = {
+    // 출처(set_by)도 같이 읽는다 — 전체 교체라도 이미 붙어 있던 연결의 출처는 그대로 다시 심는다.
+    let old_sources: Vec<(String, String)> = {
         let mut stmt = tx
-            .prepare("SELECT tag_id FROM note_tags WHERE note_id=?1")
+            .prepare("SELECT tag_id, set_by FROM note_tags WHERE note_id=?1")
             .map_err(dberr)?;
         let rows = stmt
-            .query_map([note_id], |r| r.get::<_, String>(0))
+            .query_map([note_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(dberr)?;
         rows.collect::<Result<_, _>>().map_err(dberr)?
     };
+    let old_tag_ids: Vec<String> = old_sources.iter().map(|(t, _)| t.clone()).collect();
     tx.execute("DELETE FROM note_tags WHERE note_id=?1", [note_id])
         .map_err(dberr)?;
     let now = now_iso();
@@ -206,12 +229,18 @@ pub(crate) fn replace_note_tags(tx: &Transaction, note_id: &str, tag_names: &[St
                 new
             }
         };
+        let set_by = old_sources.iter().find(|(t, _)| *t == tag_id).map(|(_, s)| s.as_str()).unwrap_or(by.as_str());
         tx.execute(
-            "INSERT OR IGNORE INTO note_tags(note_id, tag_id) VALUES (?1, ?2)",
-            params![note_id, tag_id],
+            "INSERT OR IGNORE INTO note_tags(note_id, tag_id, set_by) VALUES (?1, ?2, ?3)",
+            params![note_id, tag_id, set_by],
         )
         .map_err(dberr)?;
         new_tag_ids.push(tag_id);
+    }
+    if signal {
+        let kept: Vec<String> = tag_names.iter().map(|n| n.to_lowercase()).collect();
+        let removed: Vec<String> = old_names.into_iter().filter(|n| !kept.contains(&n.to_lowercase())).collect();
+        crate::repo::automation::signals::on_tags_removed(tx, note_id, &removed, &now);
     }
     // G2: 재삽입되지 않고(=이번 교체로 실제로 떨어져 나간) 쌍만 명시적 삭제(CASCADE 아님)로
     // tombstone 한다. "{note_id}:{tag_id}" 를 id로 쓴다.

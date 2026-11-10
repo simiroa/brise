@@ -22,6 +22,7 @@ import {
   decodeHtmlEntities,
   Editor,
   Mark,
+  Node,
   mergeAttributes,
   type AnyExtension,
   type Editor as EditorType,
@@ -340,6 +341,59 @@ export const BriseTextStyle = TextStyle.extend({
 });
 
 /**
+ * 출처 인용(지식 봉투 K4, 2026-11-03 오너 결정) — 인라인 atom 노드. body_md 에는 비어 있는 HTML 섬으로만 산다:
+ *   `<span data-cite="<note_citations.key>"></span>`
+ * 이 모양만 노드로 읽는다 — 사용자가 직접 쓴 `[^…]` 는 정의 줄 짝이 있든 없든 **전부 글자 그대로**(데이터를 바꾸지 않는다,
+ * mdSerialize.citationGuard.test.ts). `[^key]` + 끝 정의 줄은 내보내기(render_md·render_okf)·MCP knowledge_get 에서만 만든다.
+ * 모델이 쓴 `[^key]` 는 저장 직전 Rust(knowledge::cite_islands)가 이 섬으로 바꾼다(모르는 열쇠는 버림 + diag).
+ * 라이브·프리뷰는 components/editor/citationNode.ts 의 CitationNode(같은 이름·속성·마크다운 — 클릭만 더함)를 쓴다.
+ */
+export const BriseCitation = Node.create({
+  name: "citation",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      key: {
+        default: null as string | null,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-cite"),
+        renderHTML: (attributes: { key?: string | null }) => (attributes.key ? { "data-cite": attributes.key } : {}),
+      },
+    };
+  },
+  parseHTML() {
+    // 비어 있는 섬만 — 안에 글자가 있으면 우리 모양이 아니다(노드로 바꾸면 그 글자가 사라진다).
+    return [{ tag: "span[data-cite]", getAttrs: (el: HTMLElement) => ((el.textContent ?? "").trim() ? false : null) }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    // 칩 — 글자 하나(†). 열쇠는 note id 라 보이지 않는다. 출처 이름은 클릭에서(CitationNode).
+    return ["span", mergeAttributes(HTMLAttributes, { class: "brise-cite", contenteditable: "false" }), "†"];
+  },
+  renderText: () => "",
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  renderMarkdown: (node: any) => {
+    const key = node.attrs?.key as string | null | undefined;
+    if (!key) return "";
+    const safe = String(key).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    return `<span data-cite="${safe}"></span>`;
+  },
+  markdownTokenName: "citeSpan",
+  markdownTokenizer: {
+    name: "citeSpan",
+    level: "inline",
+    start: (src: string) => src.search(/<span\s+data-cite="/i),
+    tokenize(src: string) {
+      const m = /^<span\s+data-cite="([^"]+)"\s*><\/span>/i.exec(src);
+      if (!m) return undefined;
+      return { type: "citeSpan", raw: m[0], key: decodeHtmlEntities(m[1] ?? "") } as unknown as MarkdownToken;
+    },
+  } as MarkdownTokenizer,
+  parseMarkdown: (token: MarkdownToken, h: MarkdownParseHelpers) => h.createNode("citation", { key: (token as { key?: string }).key ?? null }),
+});
+
+/**
  * Builder shared by this file's headless schema and editorExtensions.ts's PREVIEW_EXTENSIONS
  * (the live/preview editors' schema-affecting extensions) — Wave R1-b dedup: these two lists
  * used to be hand-synced copies of the same ~15 extensions and had already drifted (this file's
@@ -358,6 +412,8 @@ export function markdownSchemaExtensions(opts: {
   tableRenderWrapper?: boolean;
   typography?: boolean;
   codeBlock?: AnyExtension;
+  /** K4 — 라이브·프리뷰는 클릭이 붙은 CitationNode, 헤드리스는 BriseCitation(같은 이름·속성·마크다운). */
+  citation?: AnyExtension;
 }): Extensions {
   return [
     StarterKit.configure({ codeBlock: false, link: false, heading: false, paragraph: false }),
@@ -394,6 +450,7 @@ export function markdownSchemaExtensions(opts: {
     BriseImage.configure({ inline: true, allowBase64: false }),
     opts.footnote,
     opts.date ?? BriseDateMark,
+    opts.citation ?? BriseCitation,
   ];
 }
 

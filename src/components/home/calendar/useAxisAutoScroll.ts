@@ -15,31 +15,16 @@
  */
 import { useEffect, useRef, type RefObject } from "react";
 import { maxAxisScrollTop } from "../calendarLayout";
+import {
+  AUTO_SCROLL_DWELL_MS,
+  AUTO_SCROLL_MAX_DT_MS,
+  autoScrollEdgePx,
+  autoScrollSpeed,
+} from "../../../lib/edgeAutoScroll";
 
-/* W17 자동 스크롤 상수 — 전부 **동작** 값이다(감지 폭·속도·머무름). CSS 로 나가는 디자인 값이 아니라
- * 스케일 사다리와 무관하고, 그래서 토큰으로 두지 않는다. */
-/** 가장자리 영역의 상한. 사이드바 축은 보이는 창이 ~168px 뿐이라 고정 32px 면 위아래 ~38% 가 영역이 돼
- *  손이 영역을 벗어나지 못했다 — 보이는 높이의 12% 로도 죈다(아래 edgePx). */
-const AUTO_SCROLL_EDGE_PX = 32;
-const AUTO_SCROLL_EDGE_RATIO = 0.12;
-/** 가장자리에 이만큼 **머문 뒤에만** 흐르기 시작한다 — 스치기만 한 손에는 축이 움직이지 않는다. */
-const AUTO_SCROLL_DWELL_MS = 250;
-/** 초당 속도: 영역 가장자리에서 시작해 맨 끝(깊이 1)에서 최대. 24시간을 훑는 데 충분한 값(기존 ~440px/s). */
-const AUTO_SCROLL_MIN_PX_PER_S = 80;
-const AUTO_SCROLL_MAX_PX_PER_S = 480;
-/** 한 프레임에 밀 수 있는 시간 상한 — 탭이 멈췄다 돌아와도 한 번에 날아가지 않게. */
-const AUTO_SCROLL_MAX_DT_MS = 50;
-
-/** 보이는 높이에 따른 가장자리 영역 폭. */
-export function autoScrollEdgePx(visibleHeight: number): number {
-  return Math.min(AUTO_SCROLL_EDGE_PX, visibleHeight * AUTO_SCROLL_EDGE_RATIO);
-}
-
-/** 가장자리 깊이(0~1)에 따른 초당 속도. */
-export function autoScrollSpeed(depth: number): number {
-  const d = Math.max(0, Math.min(1, depth));
-  return AUTO_SCROLL_MIN_PX_PER_S + (AUTO_SCROLL_MAX_PX_PER_S - AUTO_SCROLL_MIN_PX_PER_S) * d;
-}
+/* W17 자동 스크롤 규칙(감지 폭·머무름·깊이 비례 속도)은 lib/edgeAutoScroll.ts 가 출처다 — 노트 드래그·칸반 상자
+ * 선택이 같은 감각으로 흐르도록 그쪽으로 올렸다. 여기 남은 건 축 전용 루프(스냅 보정·contentH 상한)뿐. */
+export { autoScrollEdgePx, autoScrollSpeed };
 
 export type AxisAutoScroll = {
   /** 드래그가 지금 이 높이에 있다 — 가장자리면 밀기 시작/유지, 벗어나면 멈춘다. */

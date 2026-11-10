@@ -125,30 +125,38 @@ export async function replacePrimaryDate(
   return detail.note;
 }
 
+/** 연 / 연+월 / 연+월+일 — 노트가 저장하는 세 가지 정밀도(타임라인 DateTriple 과 같은 모양). */
+export interface DateParts {
+  year: number;
+  month: number | null;
+  day: number | null;
+}
+
 /**
- * PLAN-2026-09-11 사이드바 W1 D5 — 달력의 "날짜 범위로 노트 하나" 생성 경로. CalendarTab 의
- * 드래그·"+"·AI 확정·시간축 빈 곳이 다 여기를 지나고, 사이드바(W2)가 두 번째 사용처다 —
- * 생성 경로는 하나여야 한다. `note_create` 는 시작 트리플만 받으므로 기간이면 종료 트리플을
- * replacePrimaryDate 로 얹는다. 끝에 loadTree(트리 갱신)와 bumpNoteQueryVersion(달력·보드
- * 재조회)을 부른다 — loadTree 도 안에서 bump 하지만 모바일 분기처럼 조용히 갈리는 경로가 있어
- * 여기서 한 번 더 명시한다(250ms 로 합쳐지니 값은 하나다).
+ * 날짜를 가진 노트 하나를 만드는 **유일한 경로**의 핵심(2026-10-28 정리). 달력(드래그·"+"·AI 확정)·타임라인
+ * (드래그·우클릭)·사이드바가 전부 여기를 지난다 — 인박스 해석 → `note_create` → (기간이면) 종료 날짜 얹기 →
+ * loadTree → 재조회 bump → (원하면) 열기, 이 순서가 호출처마다 따로 구현돼 어긋나던 것(폴더 없이 만들거나 인박스가
+ * 로드되기 전에 빈 폴더로 만드는 등)을 한 곳으로 모았다.
  *
- * 실패 처리 **결정**: call() 이 이미 토스트를 띄웠으므로 여기서 붙잡고 null 을 준다. 잘못된
- * ISO 도 null 이라 호출자 계약은 "null = 노트 없음" 하나다 — 호출자는 throw 를 기다리지 않는다.
- * 호출자의 UI 상태(creating 토글 등)는 여기 없다; 감싸서 쓴다.
+ * `note_create` 는 시작 트리플만 받으므로 기간이면 종료 트리플을 replacePrimaryDate 로 얹는다. 월·일이 null 인
+ * 정밀도(연·월 단위)는 그대로 넘긴다 — ISO 일자로 바꾸면 정밀도를 잃는다(그래서 ISO 래퍼 createNoteForRange 는
+ * 이 위에 얇게 얹는다).
+ *
+ * opts.open — 만든 뒤 그 노트를 연다. 순서는 loadTree **다음**이다(트리에 없는 노트를 먼저 선택하지 않는다).
+ * opts.folderId — 인박스가 아닌 곳에 만들 때. 없으면 인박스.
+ *
+ * 실패 처리 **결정**: call() 이 이미 토스트를 띄웠으므로 여기서 붙잡는다 — 호출자 계약은 "null = 노트가 만들어지지
+ * 않았다" 하나이고 throw 를 기다리지 않는다(만든 뒤의 단계 실패는 id 를 돌려준다). 호출자의 UI 상태(creating 토글 등)는 여기 없다; 감싸서 쓴다.
  */
-export async function createNoteForRange(
-  startIso: string,
-  endIso: string,
-  opts?: { title?: string },
+export async function createNoteWithDates(
+  start: DateParts,
+  end: DateParts | null,
+  opts?: { title?: string; folderId?: string; open?: boolean },
 ): Promise<string | null> {
-  const [lo, hi] = orderIsoRange(startIso, endIso);
-  const start = parseIsoDay(lo);
-  const end = parseIsoDay(hi);
-  if (!start || !end) return null;
   const store = useNotesStore.getState();
+  let id: string;
   try {
-    const folderId = store.inboxId ?? (await store.ensureInboxId());
+    const folderId = opts?.folderId ?? store.inboxId ?? (await store.ensureInboxId());
     const created = await call<NoteDetail>("note_create", {
       folder_id: folderId,
       title: opts?.title?.trim() || undefined,
@@ -156,19 +164,48 @@ export async function createNoteForRange(
       month: start.month,
       day: start.day,
     });
-    if (lo !== hi) {
-      await replacePrimaryDate(created.note.id, {
-        end_year: end.year,
-        end_month: end.month,
-        end_day: end.day,
-      });
-    }
-    await useNotesStore.getState().loadTree();
-    bumpNoteQueryVersion();
-    return created.note.id;
+    id = created.note.id;
   } catch {
-    // call() 이 토스트를 띄웠다. 기간 붙이기에서 실패했으면 하루짜리 노트가 남는다 — 데이터
-    // 손실 방향이 아니고, 다음 loadTree 가 진실을 그린다.
-    return null;
+    return null; // call() 이 토스트를 띄웠다 — 노트가 만들어지지 않았다.
   }
+
+  // 여기부터는 노트가 **이미 있다**. 뒤 단계가 실패해도 "노트 없음"(null)으로 알리면 호출자가 팝오버를 열어 둔 채
+  // 다시 시도해 같은 노트를 또 만든다 — 실패는 각 단계에서 삼키고(토스트는 call()/store 액션이 띄웠다) id 를 돌려준다.
+  if (end) {
+    try {
+      await replacePrimaryDate(id, { end_year: end.year, end_month: end.month, end_day: end.day });
+    } catch {
+      // silent-ok: 종료 날짜 붙이기 실패 — 하루짜리 노트가 남는다(데이터 손실 방향이 아니다). 토스트는 call() 이 띄웠다.
+    }
+  }
+  try {
+    await useNotesStore.getState().loadTree();
+  } catch {
+    // silent-ok: 트리 갱신 실패 — 다음 loadTree 가 진실을 그린다(store 액션이 진단을 남긴다).
+  }
+  bumpNoteQueryVersion();
+  if (opts?.open) {
+    try {
+      await useNotesStore.getState().selectNote(id);
+    } catch {
+      // silent-ok: 열기 실패(selectNote 가 토스트).
+    }
+  }
+  return id;
+}
+
+/**
+ * PLAN-2026-09-11 사이드바 W1 D5 — 달력의 "날짜 범위로 노트 하나" 생성(ISO 일자 입력). 잘못된 ISO 는 null.
+ * 실제 생성은 createNoteWithDates 한 곳이다.
+ */
+export async function createNoteForRange(
+  startIso: string,
+  endIso: string,
+  opts?: { title?: string; folderId?: string; open?: boolean },
+): Promise<string | null> {
+  const [lo, hi] = orderIsoRange(startIso, endIso);
+  const start = parseIsoDay(lo);
+  const end = parseIsoDay(hi);
+  if (!start || !end) return null;
+  return createNoteWithDates(start, lo !== hi ? end : null, opts);
 }

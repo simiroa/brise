@@ -5,7 +5,7 @@
 # 날짜는 전부 로컬일 'YYYY-MM-DD' 문자열(서버는 시계를 보지 않는다 — 기준일은 항상 클라이언트가 준다).
 commands:
   habit_list:
-    http: false   # 로컬 UI 성격 — timeline_routine_* 과 같은 판단.
+    http: true   # PLAN-2026-11-08-brief-tab W8 — 폰 습관 탭(브리프 mobile 호스트)이 읽는다. 옛 '로컬 UI 성격' 판단 번복.
     input:
       workspace_id: "uuid|omit=active"
     output:
@@ -21,8 +21,19 @@ commands:
       hue: "integer?"
       weekday_mask: "integer(1..127)|omit=127"
       time_of_day: "string|omit=any"   # 'any'|'morning'|'evening'
+      target_per_week: "integer?"   # 주 N회 목표(1..7, ≤ 마스크 요일 수) — null=요일 지정만(GRILL-2026-11-03 H4)
+      target_per_month: "integer?"   # 월 N회 목표(1..31) — target_per_week 와 함께 줄 수 없다(F4)
+      remind_at: "string?"   # 알림 시각 'HH:MM'(로컬) — null=알림 없음(F8). 오늘 해야 하는데 안 했을 때만 일정 알림 틱이 보낸다
+      ends_on: "string?"   # 기한 로컬일 'YYYY-MM-DD'(그날 포함) — null=무기한
+      kind: "string|omit=habit"   # 'habit' | 'dday'(제목 + 목표일 ends_on 필수·오늘 이후, 체크 없음·마스크 127·주/월 목표 없음)
+      count_target: "integer?"   # 횟수형(하루 N회 이상/이하) 목표 1..99 — count_dir 와 함께만. 주/월 목표·dday 와 못 섞는다
+      count_dir: "string?"   # 'min'(이상) | 'max'(이하)
+      count_unit: "string?"   # 단위 글자(잔·번·분 …) ≤8자, 비어도 된다
+      count_period: "string?"   # week|month — 기간 상한형(주 N회 이하·월 N회 이하): count_target 이 그 기간 합계의 상한, count_dir=max 와 함께만. 매 발생을 날짜별 count 로 쌓고 합계 <= N 이면 지킴(초과하는 순간 못 지킴)
+      starts_on: "string?"   # 유효 시작일 'YYYY-MM-DD'(그날 포함) — null=만든 날(기존 동작). 이 날 이전은 체크·집계에 안 든다. 종료일(ends_on)보다 늦을 수 없다. D-day 도 받는다(선택 — 카드 진행 띠의 시작 기준, 없으면 만든 날; PLAN-2026-11-08-brief-tab D7)
+      remind_days_before: "string?"   # D-day 알림 며칠 전 CSV "2,1,0"(0=당일), null=당일만. D-day 에서만
     output: Habit
-    errors: [VALIDATION]   # 빈 제목, weekday_mask 범위 밖
+    errors: [VALIDATION]   # 빈 제목, weekday_mask 범위 밖, target_per_week 범위 밖·마스크 요일 수 초과, ends_on 형식
     notes: position = 이 노트북 기존 습관 중 MAX+1(맨 뒤 append).
 
   habit_update:
@@ -35,9 +46,22 @@ commands:
       weekday_mask: "integer(1..127)|omit"
       time_of_day: "string|omit"   # 'any'|'morning'|'evening' — 생략=유지
       archived: "boolean|omit"   # true=보관(목록·집계에서 빠짐, 체크 이력 보존), false=복원
+      target_per_week: "integer?"   # icon/hue 처럼 항상 통째 교체(null=지움)
+      target_per_month: "integer?"   # 같은 자세 — 주·월 목표는 둘 중 하나만
+      remind_at: "string?"   # 같은 자세(통째 교체, null=알림 끔)
+      ends_on: "string?"   # icon/hue 처럼 항상 통째 교체(null=무기한)
+      kind: "string|omit"   # 'habit' | 'dday' — 생략=유지
+      count_target: "integer?"   # 항상 통째 교체(null=체크형으로) — count_dir·count_unit 도 같다
+      count_dir: "string?"
+      count_unit: "string?"
+      count_period: "string?"
+      remind_days_before: "string?"
+      starts_on: "string?"
     output: Habit
     errors: [NOT_FOUND, VALIDATION]
-    notes: title·weekday_mask·archived 는 제공된 필드만 반영, icon/hue 는 항상 보낸 값으로 교체.
+    notes: |
+      title·weekday_mask·archived 는 제공된 필드만 반영, icon/hue/target_per_week/ends_on 은 항상 보낸 값으로 교체 —
+      부르는 쪽은 폼 전체를 보낸다. target_per_week 검증은 바뀐(또는 기존) weekday_mask 기준.
 
   habit_delete:
     http: false
@@ -54,37 +78,58 @@ commands:
     notes: ids 의 인덱스가 곧 position. 목록에 없는 습관은 뒤로 밀린다(상대 순서 유지).
 
   habit_check:
-    http: false
+    http: true   # PLAN-2026-11-08-brief-tab W8 — **쓰기** 커맨드(체크 기록)다. 폰 습관 탭(브리프 mobile 호스트)이 체크하려고 부른다. 옛 '로컬 UI 성격' 판단 번복. 서버는 미래 날짜 체크도 거부하지 않는다(W12 오너 확정 — 현행 유지).
     input:
       habit_id: uuid
       day: string   # 'YYYY-MM-DD' 로컬일
       done: boolean
+      count: "integer?"   # 횟수형 — 그날 횟수 절대값 0..=999(0 = 비움). 주면 done 은 무시. 횟수형에 done=true 만 주면 VALIDATION(해제는 허용)
     output: { habit_id: uuid, day: string, done: boolean }
-    errors: [NOT_FOUND, VALIDATION]   # 없는 습관, day 형식 오류
+    errors: [NOT_FOUND, VALIDATION]   # 없는 습관, day 형식 오류, 횟수형 규칙 위반(미래·만든 날 전·기한 뒤의 늘리기)
     notes: 멱등 — done=true 를 두 번 보내도 행 하나(최초 done_at 유지), done=false 는 행 삭제.
 
-  habit_week:
+  habit_checks_clear:
     http: false
+    input: { habit_id: uuid }
+    output: { habit_id: uuid, cleared: integer }
+    errors: [NOT_FOUND]
+    notes: 그 습관의 체크 이력 전부 삭제(습관은 남긴다). 없는 습관은 NOT_FOUND. 지운 행 수를 돌려준다. 편집 모달의 "전체 리셋".
+
+  habit_week:
+    http: true   # PLAN-2026-11-08-brief-tab W8 — 폰 습관 탭(브리프 mobile 호스트)이 읽는다. 옛 '로컬 UI 성격' 판단 번복.
     input:
       workspace_id: "uuid|omit=active"
       day: string   # 기준일 'YYYY-MM-DD' 로컬일
       week_start: "string?"   # 'monday'|'sunday'=기준일이 속한 주 창, null/생략=롤링 7일
+      goal_week_start: "string?"   # 'monday'|'sunday' — 주 N회 목표의 주 경계(설정의 주 시작 요일), 생략=monday
     output: HabitWeek
     errors: [VALIDATION]
     notes: |
       week_start 없으면 기준일로 끝나는 7일(day-6 .. day, 오래된 날 먼저), 있으면 기준일이 속한 주의 첫날..+6일
       (기준일 이후 칸은 scheduled=false — 분모에서 제외). today=기준일. 위 창을 습관별로 집계한다. 각 날짜는
-      scheduled(그 요일이 weekday_mask 에 든다)·done(체크 행 있음). 습관별 rate = 체크된 scheduled 일 /
-      scheduled 일(scheduled 0 이면 null), 전체 total_* 는 합산. 보관된 습관은 제외.
+      scheduled(그 요일이 weekday_mask 에 들고, 습관을 만든 로컬일 이후)·done(체크 행 있음). 습관별 rate = 체크된
+      scheduled 일 / scheduled 일(scheduled 0 이면 null), 전체 total_* 는 합산. 보관된 습관은 제외.
       streak = 현재 연속 일수: 기준일부터 거슬러 weekday_mask 에 든 날만 센다(쉬는 요일은 끊지도 더하지도 않음), 기준일이
       미체크면 어제부터 세어 끊지 않는다, 상한 365일(창 7일 밖 체크도 서버가 집계).
+      lifetime_* = 평생 달성(GRILL-2026-11-03 H2): 만든 로컬일..기준일의 weekday_mask 요일 중 체크한 날 / 그 요일 수.
+      기준일이 해당 요일인데 미체크면 분모에서 뺀다(아침에 비율이 떨어져 보이지 않게). lifetime_due 0 이면 rate null.
+      주 N회(target_per_week) 습관: 목표 주(goal_week_start 기준)마다 min(체크, N) 을 센다 — 온전한 주는 분모 N, 부분 주
+      (생성 주·이번 주·기한 주)는 한 만큼만 분모에 든다. streak 는 목표를 채운 연속 주 수(이번 주는 채웠으면 더하고 아니면 끊지 않음).
+      ends_on(기한) 이후 날은 scheduled=false·평생 집계 밖, 기한이 기준일 전이면 그 습관은 rows 에서 빠진다(종료).
+      due_today = 오늘 갚아야 하는가: 오늘 scheduled 이고, 주 N회면 이번 주 오늘 전 체크가 N 미만. n/m·넛지·OS 요약·
+      저녁 남은 습관은 이 값 하나로 판정한다(오늘 체크로는 안 바뀐다). goal_done = 이번 목표 주의 체크 수(오늘 포함, 마스크 요일만).
+      월 N회(target_per_month)는 같은 규칙을 달력 달 단위로(부분 달 = 생성 달·이번 달·기한 달). goal_days = 목표 습관의
+      이번 기간(주 = goal_week_start 부터 7일, 월 = 1일~말일) 전체 날 — 미래 날도 scheduled=false 로 들어 있어 카드가 기간 전체를
+      그린다(F2). 목표 없는 습관은 빈 배열(카드는 days 를 쓴다).
 
   habit_history:
-    http: false
+    http: true   # PLAN-2026-11-08-brief-tab W8 — 폰 습관 탭(브리프 mobile 호스트)이 읽는다. 옛 '로컬 UI 성격' 판단 번복.
     input:
       workspace_id: "uuid|omit=active"
       from: string   # 'YYYY-MM-DD' 로컬일
       to: string     # 'YYYY-MM-DD' 로컬일, from <= to, 양끝 포함 최대 400일
+      habit_id: "uuid?"   # 주면 그 습관 하나만 센다(펼친 카드의 12주 격자) — scheduled·done 이 0|1
+      week_start: "string?"   # monday|sunday — habit_id 와 함께 주면 그 습관이 주/월 목표형일 때 periods·streak 도 채운다(상세 모달 한 줄). 주 경계는 habit_week 의 goal_week_start 와 같다
     output: HabitHistory
     errors: [VALIDATION]   # 날짜 형식, from > to, 범위 400일 초과
     notes: |
@@ -92,11 +137,37 @@ commands:
       집계한다. 보관된 습관은 제외. scheduled = 그 요일이 weekday_mask 에 든 습관 수, 단 습관을 만든 날(created_at 을
       기기 로컬 날짜로) 이전은 세지 않는다 — 생성 전 날을 0% 로 칠하지 않게(habit_week 은 이걸 보지 않는다).
       done = 그날 scheduled 인 습관 중 체크 행이 있는 수(쉬는 요일·생성 전 체크는 넣지 않아 done <= scheduled).
+      ends_on(기한) 뒤 날은 세지 않는다. 합산(habit_id 없음)에서 주 N회 습관은 **체크한 날만** scheduled·done 에 든다 — 아무
+      날이나 하면 되는 습관의 안 한 날을 놓친 날로 칠하지 않게. habit_id 를 주면 scheduled = 체크할 수 있는 날(마스크·생성 후·기한 전).
+      periods/streak: habit_id + week_start 를 주고 그 습관이 주 N회/월 N회 목표형일 때만 — 만든 날~(기한·오늘)을 목표 기간(주 = week_start 부터 7일, 월 = 달력 달)으로 쪼갠
+      최근 8기간(오래된 것 먼저; from/to 는 생성일·기한으로 자른 실제 걸친 날, done = min(체크, N), met = done>=N, current = 진행 중 기간)과 연속 채운 기간 수(진행 중
+      기간은 채웠을 때만 더하고 못 채웠어도 끊지 않는다 — habit_week 의 streak 와 같은 goal_periods/goal_streak 한 곳). 아니면 periods=[]·streak=0.
+
+  habit_today:
+    # http:true — 읽기 전용(습관 제목·집계뿐). 챗 도구 `habit_today`(repo::pet::tools)가 이 이름으로 agent-tools 카탈로그의 readOnly
+    # 관문을 지난다(실행은 같은 repo 함수를 직접 부른다).
+    input:
+      workspace_id: "uuid|omit=active"
+      day: "string|omit"   # 'YYYY-MM-DD' 로컬일. 생략 = 이 기기의 오늘
+    output:
+      items: "HabitTodayItem[]"
+    errors: [VALIDATION]
+    agent:
+      kind: read
+      description: |
+        오늘의 습관 목록을 조회한다: 습관마다 오늘 체크 여부(done), 오늘 해야 하는지(due_today — 주·월 목표를 이미 채웠으면 false), 목표("주 3회"·"월 2회"),
+        이번 기간 체크 수, 연속 기록, 평생 달성률, 알림 시각. "오늘 남은 습관"·"이번 주 운동 몇 번 했지" 같은 질문에 쓴다.
+      args:
+        workspace_id: "조회할 노트북 id (workspace_list의 active_id 등)"
+        day: "기준일 YYYY-MM-DD (생략 시 오늘)"
+    notes: repo::habits::today — week() 한 판정(due_today)을 그대로 요약. 기한이 지난 습관은 빠진다.
 
 shared_types:
-  Habit: "{ id: uuid, workspace_id: uuid, title: string, icon: string|null, hue: integer|null, weekday_mask: integer, position: integer, archived_at: timestamp|null, created_at: timestamp, time_of_day: string }"
-  HabitDay: "{ day: string, scheduled: boolean, done: boolean }"
-  HabitWeekRow: "{ habit: Habit, days: HabitDay[], done_count: integer, scheduled_count: integer, rate: number|null, streak: integer }"
+  Habit: "{ id: uuid, workspace_id: uuid, title: string, icon: string|null, hue: integer|null, weekday_mask: integer, position: integer, archived_at: timestamp|null, created_at: timestamp, time_of_day: string, target_per_week: integer|null, target_per_month: integer|null, ends_on: string|null, remind_at: string|null, kind: string, count_target: integer|null, count_dir: string|null, count_unit: string|null, count_period: string|null, remind_days_before: string|null, starts_on: string|null }"
+  HabitDay: "{ day: string, scheduled: boolean, done: boolean, count: integer }"
+  HabitWeekRow: "{ habit: Habit, days: HabitDay[], done_count: integer, scheduled_count: integer, rate: number|null, streak: integer, lifetime_done: integer, lifetime_due: integer, lifetime_rate: number|null, goal_done: integer, due_today: boolean, goal_days: HabitDay[] }"
   HabitWeek: "{ from: string, to: string, today: string, rows: HabitWeekRow[], done_count: integer, scheduled_count: integer, rate: number|null }"
-  HabitHistoryDay: "{ day: string, scheduled: integer, done: integer }"
-  HabitHistory: "{ from: string, to: string, days: HabitHistoryDay[] }"
+  HabitTodayItem: "{ habit_id: uuid, title: string, icon: string|null, done: boolean, due_today: boolean, goal: string|null, goal_done: integer, streak: integer, lifetime_rate: number|null, remind_at: string|null, ends_on: string|null, count: integer|null, count_target: integer|null, count_dir: string|null, count_unit: string|null }"
+  HabitHistoryDay: "{ day: string, scheduled: integer, done: integer, count: integer }"
+  HabitPeriod: "{ from: string, to: string, done: integer, n: integer, met: boolean, current: boolean }"
+  HabitHistory: "{ from: string, to: string, days: HabitHistoryDay[], periods: HabitPeriod[], streak: integer }"

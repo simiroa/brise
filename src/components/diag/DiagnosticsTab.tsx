@@ -3,6 +3,8 @@ import { callSilent } from "../../lib/invoke";
 import { isBrowser } from "../../lib/env";
 import { t } from "../../i18n/t";
 import type { DiagEntry, DiagWorkerStatus } from "../../lib/commands.gen";
+import { formatDateTime } from "../../lib/dateUtils";
+import { useSettingsStore } from "../../stores/settings";
 
 const POLL_MS = 5000;
 const COPY_RESET_MS = 1600;
@@ -51,8 +53,7 @@ function workerLabel(name: string): string {
 }
 
 function formatTs(ts: string): string {
-  const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
+  return formatDateTime(ts, useSettingsStore.getState().uiLang) || ts;
 }
 
 function dotStyle(color: string): CSSProperties {

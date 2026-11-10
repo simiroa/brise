@@ -20,7 +20,7 @@ describe("AppearanceSection (W11 / W23-d)", () => {
     sessionStorage.removeItem("brise_sync_token");
     useSettingsStore.setState({
       theme: "dark",
-      accent: "#9cc5a4",
+      accent: "#9cc5a4", // 고정 픽스처(옛 기본 — 가운데 칩). 기본값 테스트가 아니다.
       fontScale: 1,
       fontFamily: "serif",
       bgDim: 0,
@@ -55,6 +55,7 @@ describe("AppearanceSection (W11 / W23-d)", () => {
     expect(screen.getByText("Font & background")).toBeTruthy();
     // "Accent color" is both the SubGroup title and the row label.
     expect(screen.getAllByText("Accent color").length).toBe(2);
+    // 리드 카드 철회(2026-11-09): 첫 요소부터 카드 둘.
     expect(container.querySelectorAll(".card").length).toBe(2);
     const themeCard = screen.getByTestId("settings-appearance-theme");
     expect(themeCard.querySelector("[aria-label='Theme']")).toBeTruthy();
@@ -283,7 +284,7 @@ describe("AppearanceSection (W11 / W23-d)", () => {
       expect(next).not.toBe(DEFAULT_ACCENT);
       expect(accentStepOf(next)).toBe(4);
       // 색상각은 건드리지 않는다 — 칩은 채도 축이다.
-      expect(accentHueOf(next)).toBeCloseTo(accentHueOf(DEFAULT_ACCENT), 1);
+      expect(accentHueOf(next)).toBeCloseTo(accentHueOf("#9cc5a4"), 1);
       expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { accent: next } });
     });
 
@@ -313,7 +314,7 @@ describe("AppearanceSection (W11 / W23-d)", () => {
       expect(accentHueOf(next)).toBeLessThan(27);
       expect((slider as HTMLInputElement).value).toBe("25");
       // 채도 칸은 그대로다 — 두 축이 서로를 밀지 않는다.
-      expect(accentStepOf(next)).toBe(accentStepOf(DEFAULT_ACCENT));
+      expect(accentStepOf(next)).toBe(accentStepOf("#9cc5a4"));
     });
 
     it("채도 칩은 roving tabindex 다 — 탭 정지는 선택된 칩 하나, 화살표가 선택과 포커스를 옮긴다", () => {
@@ -370,7 +371,7 @@ describe("AppearanceSection (W11 / W23-d)", () => {
       expect(useSettingsStore.getState().bgDim).toBe(0);
       expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { bg_sat: 40 } });
       // 채도는 --app-canvas 한 줄에 얹힌다(그 아래 표면 파생이 전부 따라온다).
-      expect(document.documentElement.style.getPropertyValue("--app-canvas")).not.toBe("#171b1a");
+      expect(document.documentElement.style.getPropertyValue("--app-canvas")).not.toBe("#191919");
     });
 
     it("손을 뗄 때 한 번 더 확정한다 — 그 한 번이 OS 아크릴 재틴트를 맡는다", () => {
@@ -395,7 +396,7 @@ describe("AppearanceSection (W11 / W23-d)", () => {
       const slider = screen.getByTestId("settings-bg-sat");
       fireEvent.change(slider, { target: { value: "80" } });
       fireEvent.change(slider, { target: { value: "0" } });
-      expect(document.documentElement.style.getPropertyValue("--app-canvas")).toBe("#171b1a");
+      expect(document.documentElement.style.getPropertyValue("--app-canvas")).toBe("#191919");
     });
   });
 

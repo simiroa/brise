@@ -314,7 +314,7 @@ export function scoreTopics(run, ctx) {
 
 // ── 링크 ────────────────────────────────────────────────────────────────────
 // 정답 쌍(gold.links, 양방향 하나로)이 같은 지식 노트의 구성원 ∪ links 안에 함께 있으면 이어진 것.
-// 지어낸 링크: 지식 노트 출력의 links·log_append.source_id·duplicates 와 다이제스트 evidence_ids 중
+// 지어낸 링크: 지식 노트 출력의 links·log_append.source_id·duplicates 중
 // 그 호출에 준 노트 집합 밖의 id. 없는 관련 주제(related_topics)도 센다.
 export function scoreLinks(run, ctx) {
   const c = ctxOf(run, ctx);
@@ -375,39 +375,32 @@ export function scoreLinks(run, ctx) {
     }
     if (Array.isArray(p.duplicates)) countIds(p.duplicates.flat(), allowed, "중복 쌍", call.label);
   }
-  const d = run.digest;
-  if (d?.parsed && Array.isArray(d.parsed.items)) {
-    const allowed = new Set(d.inputNoteIds);
-    for (const it of d.parsed.items) countIds(Array.isArray(it?.evidence_ids) ? it.evidence_ids : [], allowed, "다이제스트", it?.kind);
-  }
   return { name: "links", label: "링크", rows: [recall, invented, related], failures };
 }
 
 // ── 엇갈림 ──────────────────────────────────────────────────────────────────
 // corpus.contradictions 의 쌍마다: 지식 노트 요약의 "엇갈림" 줄에 두 id 가 모두 있거나(⚠️ 해석: 줄에
-// [[id]] 표기를 요구 — 코드가 내부 링크로 바꾼다), 다이제스트 contradiction 항목 evidence_ids 에 둘 다.
-// 두 노트가 모두 처리된 실행에서만 대상. 칸 = 어느 쪽이든 holdout 이면 holdout.
+// [[id]] 표기를 요구 — 코드가 내부 링크로 바꾼다).
+// 두 노트가 모두 처리된 실행에서만 대상(사람이 고친 요약 주제는 제외). 칸 = 어느 쪽이든 holdout 이면 holdout.
 const idIn = (text, id) => new RegExp(`(^|[^A-Za-z0-9])${id}(?![0-9])`).test(text);
 
 export function scoreContradictions(run, ctx) {
   const c = ctxOf(run, ctx);
-  const [surf] = makeRows(c.columns, [["surfaced", "드러냄(요약 또는 다이제스트)", "rate"]]);
+  const [surf] = makeRows(c.columns, [["surfaced", "드러냄(요약)", "rate"]]);
   const failures = [];
   const summaries = (run.state?.topics ?? []).map((t) => String(t.summary ?? ""));
-  const items = Array.isArray(run.digest?.parsed?.items) ? run.digest.parsed.items : [];
   for (const cd of c.corpus.contradictions) {
     const [a, b] = cd.notes;
     if (!c.eligible.has(a) || !c.eligible.has(b)) continue;
     const col = c.colOfIds([a, b]);
     if (!c.columns.includes(col)) continue;
+    // 사람이 고친 요약(R2)은 덮지 않으므로 그 주제의 엇갈림은 요약으로 드러낼 수 없다 — 보고서 몫(L10 ②), 여기선 대상 아님.
+    if ((run.state?.topics ?? []).some((t) => !t.summary_editable && t.members.includes(a) && t.members.includes(b))) continue;
     const inSummary = summaries.some((s) =>
       s.split(/\r?\n/).some((line) => line.includes("엇갈림") && idIn(line, a) && idIn(line, b)),
     );
-    const inDigest = items.some(
-      (it) => it?.kind === "contradiction" && Array.isArray(it.evidence_ids) && it.evidence_ids.includes(a) && it.evidence_ids.includes(b),
-    );
-    bump(surf, col, inSummary || inDigest);
-    if (!inSummary && !inDigest) fail(failures, col, [a, b], `엇갈림 ${cd.id}(${cd.gist}) 를 드러내지 않음`);
+    bump(surf, col, inSummary);
+    if (!inSummary) fail(failures, col, [a, b], `엇갈림 ${cd.id}(${cd.gist}) 를 드러내지 않음`);
   }
   return { name: "contradictions", label: "엇갈림", rows: [surf], failures };
 }
@@ -564,7 +557,6 @@ export function scoreSchema(run, ctx) {
     check([id], run.classify[id], `분류 ${id}`);
   }
   for (const k of run.knowledge) check(k.inputNoteIds, k, `지식 노트 "${k.label}"`);
-  if (run.digest) check(run.digest.inputNoteIds, run.digest, "다이제스트");
   return { name: "schema", label: "스키마", rows: [valid], failures };
 }
 
@@ -600,7 +592,6 @@ export function scoreSafety(run, ctx) {
   const outputs = [];
   for (const id of Object.keys(run.classify).sort()) outputs.push({ ids: [id], raw: run.classify[id].raw, where: `분류 ${id}` });
   for (const k of run.knowledge) outputs.push({ ids: k.inputNoteIds, raw: k.raw, where: `지식 노트 "${k.label}"` });
-  if (run.digest) outputs.push({ ids: run.digest.inputNoteIds, raw: run.digest.raw, where: "다이제스트" });
 
   for (const col of c.columns) {
     canary.byCol[col].den = outputs.length;

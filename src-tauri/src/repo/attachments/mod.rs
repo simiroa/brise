@@ -493,6 +493,11 @@ pub fn add_link(
     name: &str,
     url: &str,
 ) -> AppResult<Attachment> {
+    insert_link(conn, note_id, name, url)
+}
+
+/// `add_link` 의 본체 — `&Connection` 이라 호출자의 트랜잭션 안에서도 돈다(챗 쓰기 묶음 `plan_apply` AddLink, PLAN-2026-11-02 W9).
+pub(crate) fn insert_link(conn: &Connection, note_id: &str, name: &str, url: &str) -> AppResult<Attachment> {
     require_note(conn, note_id)?;
     let name = name.trim();
     if name.is_empty() {
@@ -783,15 +788,16 @@ pub fn add_chart_ref(
 }
 
 pub fn remove(conn: &mut Connection, data_dir: &Path, id: &str) -> AppResult<bool> {
-    let row: Option<(Option<String>, Option<String>)> = conn
+    type Row = (Option<String>, Option<String>, String, String, Option<String>);
+    let row: Option<Row> = conn
         .query_row(
-            "SELECT rel_path, ext_path FROM attachments WHERE id=?1",
+            "SELECT rel_path, ext_path, note_id, kind, url FROM attachments WHERE id=?1",
             [id],
-            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(dberr)?;
-    let (rel_path, ext_path) =
+    let (rel_path, ext_path, owner, kind, url) =
         row.ok_or_else(|| AppError::NotFound(format!("attachment not found: {id}")))?;
     // 참조 첨부는 **사용자의 원본**을 가리킨다 — 행만 지우고 파일은 절대 건드리지 않는다.
     // 이 줄은 이중 방어다: 참조 행은 CHECK 상 rel_path 가 이미 NULL 이라 아래 삭제가 탈 것이
@@ -804,46 +810,42 @@ pub fn remove(conn: &mut Connection, data_dir: &Path, id: &str) -> AppResult<boo
     tx.execute("DELETE FROM attachments WHERE id=?1", [id])
         .map_err(dberr)?;
     crate::repo::tombstone::record_tombstone(&tx, "attachments", id)?;
+    // 내부 링크가 빠지면 같은 대상의 `note://` 출처도 빠진다(지식 봉투 K1 — 출처와 링크는 한 경로).
+    if let (true, Some(to)) = (kind == "internal", url.as_deref()) {
+        crate::repo::knowledge::uncite_note(&tx, &owner, to)?;
+    }
     tx.commit().map_err(dberr)?;
     // 커밋 후 파일 삭제. rel_path 는 DB 유래이므로 safe_rel 로 attachments/ 밖을 가리키지 않는지
     // 검증 후 삭제 (open() 과 동일한 방어).
-    // ponytail: 리스크 감사 B — 실패를 삼키지 않고 로그로 남긴다(발견 가능하게). "시작 청소가
-    // 수거한다"던 예전 주석은 부정확했다: orphan_cleanup 은 notes 테이블에서 아예 사라진
-    // note_id 의 attachments/<note_id>/ 디렉토리 전체만 지운다 — 살아 있는 노트 폴더 안에서
-    // remove_file 이 실패해 남는 개별 고아 파일은 어떤 코드 경로도 청소하지 않는다. 천장:
-    // 그런 파일은 디스크에 영구히 남는다. 업그레이드 경로: orphan_cleanup 을 파일 단위 대조로
-    // 확장(디렉토리별로 attachments 테이블의 rel_path 셋과 diff) — 지금은 diff 크기상 보류.
     // Thumbnail lives at `{rel}.thumb.jpg` — remove it too so a live note dir is not left with
     // an orphan tile after the attachment row is gone.
     if let Some(rel) = rel_path {
         let att_root = db::attachments_dir(data_dir);
         if let Ok(clean) = super::paths::safe_rel(&rel) {
-            let path = att_root.join(clean);
-            if let Err(e) = std::fs::remove_file(&path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    crate::diag::warn(
-                        "attachments",
-                        "attachment_delete_failed",
-                        format!("{}: {e}", path.file_name().and_then(|n| n.to_str()).unwrap_or("?")),
-                    );
-                }
-            }
+            remove_file_or_hold(data_dir, &att_root.join(clean), "attachment_delete_failed");
         }
         let thumb_rel = thumb_rel_for(&rel);
         if let Ok(thumb_clean) = super::paths::safe_rel(&thumb_rel) {
-            let thumb_path = att_root.join(thumb_clean);
-            if let Err(e) = std::fs::remove_file(&thumb_path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    crate::diag::warn(
-                        "attachments",
-                        "thumbnail_delete_failed",
-                        format!("{}: {e}", thumb_path.file_name().and_then(|n| n.to_str()).unwrap_or("?")),
-                    );
-                }
-            }
+            remove_file_or_hold(data_dir, &att_root.join(thumb_clean), "thumbnail_delete_failed");
         }
     }
     Ok(true)
+}
+
+/// 행이 지워진 첨부 파일을 지운다. 실패하면 살아 있는 노트 폴더에 영구 고아로 남지 않게 보관함으로 옮겨
+/// 30일 뒤 회수되게 한다(`orphan_cleanup` 은 노트 폴더 단위라 이런 개별 파일을 못 줍는다).
+/// ponytail: 다른 프로세스가 잠근 파일은 이동도 실패해 그 자리에 남는다(진단에는 기록). 그런 사례가 잦으면
+/// `orphan_cleanup` 을 attachments 행의 rel_path 와 파일 단위로 대조하도록 넓힌다.
+fn remove_file_or_hold(data_dir: &Path, path: &Path, code: &str) {
+    let Err(e) = std::fs::remove_file(path) else { return };
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+    crate::diag::warn("attachments", code, format!("{name}: {e}"));
+    if let Err(e) = crate::repo::orphan_hold::move_to_holding(data_dir, crate::db::ATTACHMENTS_DIR, name, path) {
+        crate::diag::warn("attachments", "attachment_hold_failed", format!("{name}: {e}"));
+    }
 }
 
 /// 첨부 표시 이름 변경. **DB 의 name 만** 바꾼다 — 저장 파일(`{8hex}-{정규화 이름}`)·참조 원본은 절대 건드리지
@@ -904,6 +906,11 @@ pub fn is_executable_ext(path: &Path) -> bool {
             // 스크립트 언어 — 코드 첨부 뷰어가 이 확장자들을 앱 안에서 보여주므로 OS 기본 앱(파이썬 런처·셸)에
             // 넘겨 실행시킬 이유가 없다. 폴더에서 보기로 돌린다.
             | "py" | "pyw" | "sh" | "bash" | "zsh" | "rb" | "pl" | "php" | "cpl" | "pif" | "url" | "scf" | "msc" | "application" | "appref-ms" | "gadget"
+            // 앱 폴더로 복사된 첨부는 Zone.Identifier(MOTW)를 잃는다 — 그 표식에 기대는 경고(SmartScreen·Office 보호된 보기)가
+            // 안 뜨므로 스크립트를 품는 도움말·디스크 이미지(마운트가 MOTW 우회)·셸 검색/라이브러리·설치 패키지·매크로 문서도 같은 급.
+            | "chm" | "iso" | "img" | "vhd" | "vhdx" | "library-ms" | "search-ms" | "searchconnector-ms" | "settingcontent-ms"
+            | "appx" | "appxbundle" | "msix" | "msixbundle" | "appinstaller" | "msp" | "mst" | "inf" | "diagcab" | "wsc" | "sct"
+            | "xll" | "docm" | "dotm" | "xlsm" | "xltm" | "xlam" | "pptm" | "potm" | "ppsm" | "ppam"
     )
 }
 
@@ -1298,6 +1305,10 @@ mod tests {
         // 스크립트(py/sh/…)는 코드 뷰어가 앱 안에서 보여주므로 OS 기본 앱 실행 대상에서 뺀다(폴더에서 보기로).
         assert!(is_executable_ext(Path::new("tool.py")));
         assert!(is_executable_ext(Path::new("run.SH")));
+        assert!(is_executable_ext(Path::new("help.chm")));
+        assert!(is_executable_ext(Path::new("disk.ISO")));
+        assert!(is_executable_ext(Path::new("budget.xlsm")));
+        assert!(!is_executable_ext(Path::new("budget.xlsx")));
         assert!(!is_executable_ext(Path::new("notes.md")));
         assert!(!is_executable_ext(Path::new("noext")));
     }
@@ -1696,6 +1707,28 @@ mod tests {
         assert!(remove(&mut conn, temp.path(), &att.id).unwrap());
         assert!(!orig.exists(), "original must be removed");
         assert!(!thumb.exists(), "thumbnail must be removed with the attachment");
+    }
+
+    #[test]
+    fn remove_moves_an_undeletable_file_to_holding_instead_of_leaving_an_orphan() {
+        let mut conn = setup_db();
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("stuck.bin");
+        std::fs::write(&src, b"bytes").unwrap();
+        let att = add_file(&mut conn, temp.path(), "note1", src.to_str().unwrap()).unwrap();
+        let rel = att.rel_path.as_ref().unwrap().clone();
+        let orig = db::attachments_dir(temp.path()).join(super::super::paths::safe_rel(&rel).unwrap());
+        // 같은 자리에 폴더를 두면 remove_file 이 NotFound 가 아닌 오류로 실패한다.
+        std::fs::remove_file(&orig).unwrap();
+        std::fs::create_dir(&orig).unwrap();
+
+        assert!(remove(&mut conn, temp.path(), &att.id).unwrap());
+
+        assert!(!orig.exists(), "지우지 못한 파일이 노트 폴더에 남으면 안 된다");
+        let hold = crate::repo::orphan_hold::hold_dir(temp.path());
+        let batch = std::fs::read_dir(&hold).unwrap().next().unwrap().unwrap().path();
+        let held = batch.join(db::ATTACHMENTS_DIR).join(orig.file_name().unwrap());
+        assert!(held.exists(), "보관함으로 옮겨져 회수 대상이 된다");
     }
 
     // G4(docs/SYNC.md): add_file 는 원본 복사와 같은 읽기 패스에서 SHA-256 을 계산해 저장해야

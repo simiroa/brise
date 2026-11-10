@@ -4,6 +4,8 @@ import { emitNotice } from "./invoke";
 import { t } from "../i18n/t";
 import { useNotesStore, isNoteContentLocked } from "../stores/notes";
 import { useUiStore } from "../stores/ui";
+import { parseMap, type DiagramV2 } from "../components/diagram/model";
+import { parseText, serializeText } from "../components/diagram/text";
 
 /**
  * Bridge between TitleBar's AI dropdown ("에디터 내용 정리" / "프롬프트 박스") and EditorPanel's
@@ -188,8 +190,8 @@ export async function prepareAiInsertNoteId(targetNoteId: string): Promise<strin
 /**
  * 관계도 수정하기 (aiPrompts.ts's DIAGRAM_EDIT_ID) target — a SEPARATE channel from
  * getActiveSection() above, deliberately. That getter returns null for kind:'diagram' on purpose
- * (EditorPanel.tsx: "다이어그램 섹션은 정리할 산문이 아니다") so diagram source (JSON IR, formerly
- * mermaid text) never leaks into translate/cleanup/prompt context; widening it would undo that.
+ * (EditorPanel.tsx: "다이어그램 섹션은 정리할 산문이 아니다") so diagram source (v2 JSON / its text
+ * projection) never leaks into translate/cleanup/prompt context; widening it would undo that.
  * This slot instead carries the one thing a diagram edit needs — the live source and a way to write the result back over the SAME
  * section — and is registered by DiagramSection itself, which owns `draft` and the save path.
  *
@@ -221,49 +223,31 @@ export function getDiagramTarget(): DiagramTarget | null {
 }
 
 /**
- * 관계도 JSON IR v1 소스를 LLM이 이해하기 쉬운 시맨틱 텍스트 요약본으로 변환합니다.
- * 할 일 추출, 관계도 기반 글 작성, 일반 질의 컨텍스트에 주입할 때 사용됩니다.
+ * 관계도 소스 → 모델. 소스는 두 모양으로 온다: 데스크톱 `DiagramTarget.source` 는 텍스트 투영(`^id` 꼬리 포함),
+ * 섹션 본문(`body_md` — 모바일·참조 칩)은 v2 JSON. 둘 다 아니면(옛 v1·깨진 본문) null.
+ */
+export function diagramFromSource(source: string): DiagramV2 | null {
+  const json = parseMap(source);
+  if (json) return json;
+  if (source.trimStart().startsWith("{")) return null; // 옛 v1 JSON 을 한 줄짜리 노드로 읽지 않는다
+  const r = parseText(source);
+  return r.ok && r.diagram.nodes.length ? r.diagram : null;
+}
+
+const ID_TAIL_LINE = /\s\^[A-Za-z0-9_-]+$/;
+
+/**
+ * 관계도를 할 일 추출·글쓰기·일반 질의 컨텍스트로 — 들여쓰기 목록 그대로(숨은 id 꼬리만 뗀다). `->` 줄의 대상이
+ * `^id` 인 경우(라벨이 겹칠 때)는 꼬리가 곧 대상이라 그대로 둔다. 읽을 수 없는 소스는 원문.
  */
 export function formatDiagramAsContext(source: string): string {
-  try {
-    const json = JSON.parse(source);
-    if (!json || typeof json !== "object") return source;
-    const states = Array.isArray(json.states) ? json.states : [];
-    const lines: string[] = ["[관계도 구조 요약]"];
-    if (states.length > 0) {
-      lines.push(`- 정의된 상태 목록: ${states.join(", ")}`);
-    }
-    if (Array.isArray(json.nodes) && json.nodes.length > 0) {
-      lines.push("- 주요 노드(개체) 목록:");
-      for (const n of json.nodes) {
-        const stateName = n.state !== undefined && states[n.state] ? ` (상태: ${states[n.state]})` : "";
-        const tag = n.tag ? ` [태그: ${n.tag}]` : "";
-        const desc = n.desc ? ` - ${n.desc}` : "";
-        const flag = n.flag ? " ★강조" : "";
-        lines.push(`  • ${n.label || n.id}${stateName}${tag}${flag}${desc}`);
-      }
-    }
-    if (Array.isArray(json.edges) && json.edges.length > 0) {
-      const nodeMap = new Map<string, string>();
-      for (const n of json.nodes || []) nodeMap.set(n.id, n.label || n.id);
-      lines.push("- 노드 간 연결(관계) 흐름:");
-      for (const e of json.edges) {
-        const fromLabel = nodeMap.get(e.from) || e.from;
-        const toLabel = nodeMap.get(e.to) || e.to;
-        const rel = e.label ? ` --(${e.label})--> ` : " --> ";
-        lines.push(`  • ${fromLabel}${rel}${toLabel}`);
-      }
-    }
-    if (Array.isArray(json.groups) && json.groups.length > 0) {
-      lines.push("- 그룹(범주):");
-      for (const g of json.groups) {
-        lines.push(`  • ${g.title}`);
-      }
-    }
-    return lines.join("\n");
-  } catch {
-    return source;
-  }
+  const d = diagramFromSource(source);
+  if (!d) return source;
+  const body = serializeText(d)
+    .split("\n")
+    .map((l) => (l.trimStart().startsWith("->") ? l : l.replace(ID_TAIL_LINE, "")))
+    .join("\n");
+  return `[관계도 구조: 들여쓰기 = 하위, -> = 교차 연결]\n${body}`;
 }
 
 export type SheetTarget = { sectionId?: string; source: string; instruction?: string; replaceSection: (body_md: string) => Promise<void> };

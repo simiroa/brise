@@ -5,6 +5,7 @@ import { parseNlDate, type NlDateLocale } from "../lib/nlDate";
 import { formatEventDate } from "../components/titlebar/eventDate";
 import type { NoteDateAddInput } from "../lib/commands.gen";
 import { buildNoteDateAddPayload } from "../lib/noteDatePayload";
+import { pad2 } from "../lib/dateUtils";
 
 /** 전사 실패의 안정 분류 — 서버(commands/audio_transcribe.rs)의 메시지 접두 코드를 칩 문구로 가른다. */
 export type VoiceErrCode = "ai_required" | "too_long" | "key" | "format" | "in_progress" | "deadline" | "failed";
@@ -26,7 +27,6 @@ export function classifyTranscribeError(e: unknown): VoiceErrCode {
   return "failed";
 }
 
-const pad2 = (n: number) => String(n).padStart(2, "0");
 
 export function formatVoiceDuration(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));

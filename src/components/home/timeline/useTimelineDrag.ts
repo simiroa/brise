@@ -28,6 +28,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { clamp } from "../../../lib/ui";
 import {
   coarserUnit,
+  dayAtX,
   endDateBeforeBoundary,
   shiftFraction,
   snapUnitForStep,
@@ -82,6 +83,7 @@ export function useTimelineDrag({
   onCommitResize,
   onCommitMove,
   onItemContextMenu,
+  onCanvasContextMenu,
 }: {
   canvasRef: RefObject<HTMLDivElement | null>;
   viewRef: RefObject<YearRange>;
@@ -101,6 +103,13 @@ export function useTimelineDrag({
    *  note id and the client coordinates the browser's contextmenu event carried. Never fires for
    *  a right-click on empty canvas (that's the pan chord) or inside a popover. */
   onItemContextMenu?: (noteId: string, clientX: number, clientY: number) => void;
+  /** Plain right-click (no pan drag) on EMPTY canvas — the calendar day under the pointer, always
+   *  full y/m/d. Never fires in capped (aggregated) mode or after a real right-drag pan. */
+  onCanvasContextMenu?: (
+    clientX: number,
+    clientY: number,
+    day: { year: number; month: number; day: number },
+  ) => void;
 }) {
   const [ghost, setGhost] = useState<GhostRange | null>(null);
   const [resize, setResize] = useState<ResizeState | null>(null);
@@ -116,6 +125,8 @@ export function useTimelineDrag({
   commitMoveRef.current = onCommitMove;
   const contextMenuRef = useRef(onItemContextMenu);
   contextMenuRef.current = onItemContextMenu;
+  const canvasMenuRef = useRef(onCanvasContextMenu);
+  canvasMenuRef.current = onCanvasContextMenu;
 
   // ── Canvas gesture machine: resize / pan / create ────────────────────────────────────────
   // Item bodies are data-tl-item and open the note (see TimelineItem); their edge handles are
@@ -137,6 +148,12 @@ export function useTimelineDrag({
     /** Stored span of the note being moved, plus the shift resolved so far. */
     let moving: { noteId: string; from: number; to: number; unit: SnapUnit } | null = null;
     let moveDelta = 0;
+    /** Last right-button gesture was a real pan drag — Windows fires contextmenu on mouseup, so
+     *  without this every right-drag pan would end by opening the empty-canvas menu.
+     *  ponytail: WebKit/GTK fires contextmenu on mousedown, so there this flag is still false and a
+     *  right-drag pan also opens the menu. The app targets Windows (WebView2); if Linux/macOS ships,
+     *  stash the request on mousedown and open it on mouseup only when !didMove. */
+    let rightPanned = false;
 
     /** Swallow the click/dblclick the browser fires after a real drag, so a moved bar doesn't
      *  also focus (click) or open (dblclick) its note. Capture phase on the canvas beats React's
@@ -249,6 +266,7 @@ export function useTimelineDrag({
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
 
+      if (finished === "pan" && e.button === 2) rightPanned = didMove;
       if (finished === "resize") {
         setResize(null);
         if (didMove && r) commitRef.current?.(r.noteId, r.edge, r.from, r.to);
@@ -295,6 +313,7 @@ export function useTimelineDrag({
       if (e.button === 2) {
         if (target?.closest?.("[data-tl-popover]")) return;
         setCreatePop(null);
+        rightPanned = false;
         beginDrag(e, "pan");
         return;
       }
@@ -367,7 +386,15 @@ export function useTimelineDrag({
       e.preventDefault();
       const item = target?.closest?.("[data-tl-item]") as HTMLElement | null;
       const noteId = item?.getAttribute("data-note-id");
-      if (noteId) contextMenuRef.current?.(noteId, e.clientX, e.clientY);
+      if (noteId) {
+        contextMenuRef.current?.(noteId, e.clientX, e.clientY);
+        return;
+      }
+      if (capped || rightPanned || target?.closest?.("[data-tl-axis]")) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const v = viewRef.current;
+      canvasMenuRef.current?.(e.clientX, e.clientY, dayAtX(e.clientX - rect.left, v.from, v.to, rect.width));
     };
 
     el.addEventListener("mousedown", onDown);

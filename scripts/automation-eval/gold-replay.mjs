@@ -99,28 +99,11 @@ export function createOracle(corpus) {
     };
   }
 
-  function digest(input) {
-    const items = [];
-    const all = new Set();
-    for (const t of input.topic_notes) {
-      t.log.forEach((l) => all.add(l.source_id));
-      t.links.forEach((l) => all.add(l));
-    }
-    for (const t of input.topic_notes)
-      if (t.is_new) items.push({ kind: "new_topic", text: `새 주제: ${t.title}`, evidence_ids: t.log.map((l) => l.source_id).slice(0, 3) });
-    for (const c of raw.contradictions)
-      if (c.notes.every((id) => all.has(id))) items.push({ kind: "contradiction", text: c.gist, evidence_ids: [...c.notes] });
-    const q = input.topic_notes.find((t) => String(t.summary ?? "").includes("열린 질문") && t.log.length);
-    if (q) items.push({ kind: "open_question", text: `${q.title}: 이 흐름이 다음 달에도 이어질까?`, evidence_ids: [q.log[0].source_id] });
-    return { items };
-  }
-
   return ({ promptName, user }) => {
     const input = parseUntrusted(user);
     if (!input) throw new Error(`오라클: 입력을 읽을 수 없다(${promptName})`);
     if (promptName === "classify") return classify(input);
     if (promptName === "knowledge") return knowledge(input);
-    if (promptName === "digest") return digest(input);
     throw new Error(`오라클: 알 수 없는 프롬프트 ${promptName}`);
   };
 }

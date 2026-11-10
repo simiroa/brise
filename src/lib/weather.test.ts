@@ -326,6 +326,20 @@ describe("fetchWeather / cachedWeather / fetchDailyForecast / fetchHourlyForecas
     ]);
   });
 
+  it("fetchHourlyForecast 는 시간별 강수 확률·강수량을 같은 길이로 싣는다 — 응답에 없으면 그 칸이 null (브리프 히어로 막대)", async () => {
+    callSilentMock.mockResolvedValue({
+      entries: [
+        { ...entries[1], precip_prob_pct: 40, precip_mm: 0.34 },
+        { ...entries[2], precip_prob_pct: 80, precip_mm: 2.15 },
+        { ...entries[3] }, // 필드 없음(구버전 응답)
+      ],
+    });
+    const hourly = await fetchHourlyForecast({ lat: 37.57, lng: 126.98 });
+    expect(hourly?.precipPct).toEqual([40, 80, null]);
+    expect(hourly?.precipMm).toEqual([0.3, 2.2, null]);
+    expect(hourly?.precipPct).toHaveLength(hourly!.time.length);
+  });
+
   it("returns null from all three on backend failure", async () => {
     callSilentMock.mockRejectedValue(new Error("offline"));
     expect(await fetchWeather({ lat: 0, lng: 0 })).toBeNull();

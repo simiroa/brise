@@ -143,7 +143,7 @@ export function MobileTimelineView({ onOpenNote }: MobileTimelineViewProps) {
         )}
         {status === "loading" && notes.length === 0 && (
           <div className="mobile-empty mobile-empty--hint" role="status" data-testid="mobile-timeline-loading">
-            {t("mobile.timeline_loading")}
+            {t("common.loading")}
           </div>
         )}
         {rows.map((row, i) => (

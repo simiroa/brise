@@ -1,0 +1,19 @@
+{
+  "as_of": "2026-11-03",
+  "unit": "USD per 1M tokens",
+  "note": "효율 장부(E0) 추정 비용용 내장 단가표 — 공급자 공시 표준가 기준 추정치, 정산값 아님. 모델 이름은 가장 긴 접두사로 맞춘다(날짜 꼬리·vendor/ 접두 허용). 여기 없는 모델은 비용 없이 토큰만 보인다. 사용자 수정은 설정 ai_model_prices(같은 모양)가 이긴다. Ollama 는 코드에서 0.",
+  "models": {
+    "gpt-4o-mini": { "in": 0.15, "out": 0.6 },
+    "gpt-4o": { "in": 2.5, "out": 10 },
+    "gpt-4.1-nano": { "in": 0.1, "out": 0.4 },
+    "gpt-4.1-mini": { "in": 0.4, "out": 1.6 },
+    "gpt-4.1": { "in": 2, "out": 8 },
+    "claude-haiku-4-5": { "in": 1, "out": 5 },
+    "claude-sonnet-4": { "in": 3, "out": 15 },
+    "gemini-2.5-flash-lite": { "in": 0.1, "out": 0.4 },
+    "gemini-2.5-flash": { "in": 0.3, "out": 2.5 },
+    "gemini-2.5-pro": { "in": 1.25, "out": 10 },
+    "gemini-3.1-flash-lite": { "in": 0.25, "out": 1.5 },
+    "MiniMax-M2.5": { "in": 0.3, "out": 1.2 }
+  }
+}

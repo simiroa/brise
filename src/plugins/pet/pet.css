@@ -137,6 +137,21 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+.pet-notice__action {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.pet-notice__action:hover {
+  background: var(--hover);
+}
 .pet-notice__close,
 .pet-chat__close {
   flex: 0 0 auto;
@@ -358,18 +373,35 @@
   align-items: center;
   gap: var(--space-1);
 }
-.pet-chat__write-switch {
+/* 입력 상자 위 컨텍스트 줄 — 편집(섹션 제안) 토글. 아이콘 + 짧은 라벨 + 스위치. */
+.pet-chat__write-line {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--text);
+  color: var(--muted);
   white-space: nowrap;
 }
-.pet-chat__write-switch > span {
-  cursor: pointer;
-  user-select: none;
+/* 세션 기록 행 — 본문 버튼 + 호버/포커스에만 보이는 휴지통. */
+.pet-chat__session-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+.pet-chat__session-row > .pet-chat__menu-item {
+  flex: 1;
+  min-width: 0;
+}
+.pet-chat__session-del {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  opacity: 0;
+}
+.pet-chat__session-row:hover .pet-chat__session-del,
+.pet-chat__session-row:focus-within .pet-chat__session-del,
+.pet-chat__session-row[data-armed] .pet-chat__session-del {
+  opacity: 1;
 }
 .pet-chat__menu-empty {
   padding: var(--space-2) var(--space-4);
@@ -532,6 +564,11 @@
   flex-wrap: wrap;
   gap: var(--space-3);
 }
+.pet-chat__image-pending[data-warn='true'] {
+  outline: 1px dashed var(--muted);
+  outline-offset: 1px;
+  opacity: 0.6;
+}
 .pet-chat__image-pending,
 .pet-chat__file-pending {
   position: relative;
@@ -663,27 +700,53 @@
   right: 0;
   bottom: calc(100% + 4px);
   z-index: 3;
-  max-height: min(220px, 45vh);
-  padding: var(--space-2);
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0;
+  max-height: min(320px, 50vh);
+  padding: var(--space-1);
   box-shadow: var(--shadow-lg);
 }
+/* 한 항목 한 줄 리스트 — 아이콘 + 라벨, 오른쪽에 짧은 보조 설명. */
 .pet-chat__preset {
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-pill);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
+  text-align: left;
   cursor: pointer;
 }
-.pet-chat__preset:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+.pet-chat__preset svg {
+  flex: none;
+  color: var(--muted);
+}
+.pet-chat__preset:hover:not(:disabled) {
+  background: var(--hover);
 }
 .pet-chat__preset:disabled {
   opacity: var(--dim-disabled);
   cursor: default;
+}
+.pet-chat__preset-name {
+  flex: none;
+}
+.pet-chat__preset-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--faint);
+  font-size: var(--text-xs);
 }
 .pet-chat__field {
   position: relative;
@@ -925,4 +988,20 @@
   .pet-chat__dots i {
     animation: none;
   }
+}
+
+/* 대화 기록 검색 칸 — 세션 기록 드롭다운·모두 보기 모달 맨 위. */
+.pet-chat__session-search {
+  width: 100%;
+  margin-bottom: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+/* 멈추기 버튼 — 글자 대신 채운 네모(툴팁에 "멈추기"). */
+.pet-chat__stop-square {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-xs, 1px);
+  background: currentColor;
 }

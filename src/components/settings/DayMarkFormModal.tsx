@@ -3,10 +3,11 @@ import { call } from "../../lib/invoke";
 import { t } from "../../i18n/t";
 import { ModalShell } from "../ModalShell";
 import { Select } from "../Select";
-import { SegGroup } from "./SegGroup";
-import { FormError, FormField, FormStack, FormToggleRow } from "./FormField";
+import { FORM_MODAL_WIDTH, FormError, FormFooter, FormGrid, FormRow, FormSpan, FormToggleRow } from "./FormField";
 import { maxSolarMarkDay } from "./dayMarkRows";
 import type { CalendarMark } from "../../lib/commands.gen";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
+import { Stepper } from "../common/Stepper";
 
 /**
  * 내 기념일 추가/편집 폼(docs/PLAN-2026-09-19-calendar-schedule.md §5.2). 저장 뒤 목록은 스토어 재로드가
@@ -135,26 +136,30 @@ export function DayMarkFormModal({
       title={mark ? t("dayMarks.form_edit_title") : t("dayMarks.form_add_title")}
       onClose={onClose}
       busy={saving}
-      width={480}
+      width={FORM_MODAL_WIDTH}
       footer={
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-3)" }}>
-          <button type="button" className="btn" onClick={onClose} disabled={saving} data-testid="day-mark-form-cancel">
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void save()}
-            disabled={saving}
-            data-testid="day-mark-form-save"
-          >
-            {saving ? t("note.saving") : t("common.save")}
-          </button>
-        </div>
+        <FormFooter
+          end={
+            <>
+              <button type="button" className="btn" onClick={onClose} disabled={saving} data-testid="day-mark-form-cancel">
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void save()}
+                disabled={saving}
+                data-testid="day-mark-form-save"
+              >
+                {saving ? t("note.saving") : t("common.save")}
+              </button>
+            </>
+          }
+        />
       }
     >
-      <FormStack>
-        <FormField label={t("dayMarks.form_name")}>
+      <FormGrid>
+        <FormRow as="label" label={t("dayMarks.form_name")}>
           <input
             type="text"
             className="field"
@@ -164,10 +169,10 @@ export function DayMarkFormModal({
             data-testid="day-mark-form-title"
             autoFocus
           />
-        </FormField>
+        </FormRow>
 
-        <FormField as="div" label={t("dayMarks.form_calendar")}>
-          <SegGroup
+        <FormRow label={t("dayMarks.form_calendar")}>
+          <SegmentedControl compact fill
             value={form.lunar ? "lunar" : "solar"}
             onChange={(v) => patch({ lunar: v === "lunar" })}
             ariaLabel={t("dayMarks.form_calendar")}
@@ -176,10 +181,9 @@ export function DayMarkFormModal({
               { value: "lunar", label: t("dayMarks.form_lunar") },
             ]}
           />
-        </FormField>
+        </FormRow>
 
-        <div style={{ display: "flex", gap: "var(--space-5)" }}>
-          <FormField as="div" label={t("dayMarks.form_month")} style={{ flex: 1 }}>
+          <FormRow label={t("dayMarks.form_month")}>
             <Select
               value={String(form.month)}
               onChange={(v) => patch({ month: Number(v) })}
@@ -187,22 +191,22 @@ export function DayMarkFormModal({
               testid="day-mark-form-month"
               options={Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))}
             />
-          </FormField>
-          <FormField label={t("dayMarks.form_day")} style={{ flex: 1 }}>
-            <input
-              type="number"
-              className="field"
+          </FormRow>
+          <FormRow as="label" label={t("dayMarks.form_day")}>
+            <Stepper
+              value={form.day === "" ? NaN : Number(form.day)}
               min={1}
               max={form.lunar ? 30 : 31}
-              value={form.day}
-              onChange={(e) => patch({ day: e.target.value })}
-              data-testid="day-mark-form-day"
+              ariaLabel={t("dayMarks.form_day")}
+              decLabel={t("settings.briefing_habit_n_dec")}
+              incLabel={t("settings.briefing_habit_n_inc")}
+              testIds={{ input: "day-mark-form-day" }}
+              onChange={(n) => patch({ day: Number.isFinite(n) ? String(n) : "" })}
             />
-          </FormField>
-        </div>
+          </FormRow>
 
-        <FormField as="div" label={t("dayMarks.form_repeat")}>
-          <SegGroup
+        <FormRow label={t("dayMarks.form_repeat")}>
+          <SegmentedControl compact fill
             value={repeat}
             onChange={(v) => patch({ repeat: v })}
             ariaLabel={t("dayMarks.form_repeat")}
@@ -216,31 +220,38 @@ export function DayMarkFormModal({
               },
             ]}
           />
-        </FormField>
+        </FormRow>
 
-        <FormField label={repeat === "once" ? t("dayMarks.form_year") : t("dayMarks.form_first_year")}>
-          <input
-            type="number"
-            className="field"
+        <FormRow as="label" label={repeat === "once" ? t("dayMarks.form_year") : t("dayMarks.form_first_year")}>
+          <Stepper
+            wide
+            value={form.year === "" ? NaN : Number(form.year)}
             min={1}
             max={9999}
-            value={form.year}
-            placeholder={repeat === "once" ? String(defaultYear) : ""}
-            onChange={(e) => patch({ year: e.target.value })}
-            data-testid="day-mark-form-year"
+            ariaLabel={repeat === "once" ? t("dayMarks.form_year") : t("dayMarks.form_first_year")}
+            decLabel={t("settings.briefing_habit_n_dec")}
+            incLabel={t("settings.briefing_habit_n_inc")}
+            testIds={{ input: "day-mark-form-year" }}
+            onChange={(n) => patch({ year: Number.isFinite(n) ? String(n) : "" })}
           />
-        </FormField>
+        </FormRow>
 
-        <FormToggleRow
-          label={t("dayMarks.form_day_off")}
-          hint={t("dayMarks.form_day_off_hint")}
-          checked={form.dayOff}
-          onChange={(next) => patch({ dayOff: next })}
-          data-testid="day-mark-form-day-off"
-        />
+        <FormSpan>
+          <FormToggleRow
+            label={t("dayMarks.form_day_off")}
+            hint={t("dayMarks.form_day_off_hint")}
+            checked={form.dayOff}
+            onChange={(next) => patch({ dayOff: next })}
+            data-testid="day-mark-form-day-off"
+          />
+        </FormSpan>
 
-        {error && <FormError data-testid="day-mark-form-error">{error}</FormError>}
-      </FormStack>
+        {error && (
+          <FormSpan>
+            <FormError data-testid="day-mark-form-error">{error}</FormError>
+          </FormSpan>
+        )}
+      </FormGrid>
     </ModalShell>
   );
 }

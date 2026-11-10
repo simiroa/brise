@@ -68,6 +68,48 @@ describe("AuxWindowChrome", () => {
     expect(screen.getByTestId("aux-close").parentElement?.getAttribute("style")).toBe("margin-left: auto;");
   });
 
+  it("controls 슬롯은 닫기 버튼 앞에 렌더되고, actions와 함께 넘기면 actions -> controls -> 닫기 순서다", () => {
+    const { rerender } = render(
+      <AuxWindowChrome
+        title="T"
+        closeTestId="aux-close"
+        controls={<div data-testid="aux-controls">ctrls</div>}
+      >
+        <div />
+      </AuxWindowChrome>,
+    );
+    const close = screen.getByTestId("aux-close");
+    const controls = screen.getByTestId("aux-controls");
+    expect(controls.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    rerender(
+      <AuxWindowChrome
+        title="T"
+        closeTestId="aux-close"
+        actions={<button data-testid="aux-action">act</button>}
+        controls={<div data-testid="aux-controls">ctrls</div>}
+      >
+        <div />
+      </AuxWindowChrome>,
+    );
+    const action = screen.getByTestId("aux-action");
+    const controlsRerendered = screen.getByTestId("aux-controls");
+    const closeRerendered = screen.getByTestId("aux-close");
+    // action before controls
+    expect(action.compareDocumentPosition(controlsRerendered) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // controls before close
+    expect(controlsRerendered.compareDocumentPosition(closeRerendered) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    rerender(
+      <AuxWindowChrome title="T" closeTestId="aux-close">
+        <div />
+      </AuxWindowChrome>,
+    );
+    expect(screen.queryByTestId("aux-controls")).toBeNull();
+    expect(screen.queryByTestId("aux-action")).toBeNull();
+    expect(screen.getByTestId("aux-close").parentElement?.getAttribute("style")).toBe("margin-left: auto;");
+  });
+
   it("renders title + children", () => {
     render(
       <AuxWindowChrome title="Settings" closeTestId="aux-close">

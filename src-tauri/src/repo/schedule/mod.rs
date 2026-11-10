@@ -156,11 +156,12 @@ fn candidates(conn: &Connection, workspace_id: &str) -> AppResult<Vec<ScheduleRo
              JOIN notes n ON n.id = nd.note_id
              JOIN folders f ON f.id = n.folder_id
              WHERE f.workspace_id = ?1 AND n.deleted_at IS NULL AND n.archived_at IS NULL
-               AND nd.remind = 1 AND (n.status IS NULL OR n.status <> 'done')",
+               AND nd.remind = 1 AND COALESCE(n.status, '') NOT IN (SELECT value FROM json_each(?2))",
         )
         .map_err(dberr)?;
+    let done = serde_json::to_string(&crate::repo::taxonomy::done_like_status_keys(conn, workspace_id)?).unwrap_or_else(|_| "[]".into());
     let rows = stmt
-        .query_map([workspace_id], |r| {
+        .query_map(rusqlite::params![workspace_id, done], |r| {
             let date_id: String = r.get(0)?;
             let position: i64 = r.get(1)?;
             Ok(ScheduleRow {
@@ -311,8 +312,20 @@ fn advance_watermark(conn: &mut Connection, now: &str) -> AppResult<()> {
 /// ponytail: 유실을 못 견디게 되면 collect_seen 과 같은 모양의
 /// `reminder_fired(note_id, occurrence_at)` 테이블이 업그레이드 경로다.
 pub fn tick(conn: &mut Connection, now: &str) -> AppResult<Vec<DueReminder>> {
+    Ok(tick_all(conn, now)?.notes)
+}
+
+/// 한 틱의 발화 대상 — 노트 일정 + 습관(GRILL-2026-11-03 F8). 같은 워터마크 창·같은 마스터 스위치.
+#[derive(Debug, Default)]
+pub struct TickDue {
+    pub notes: Vec<DueReminder>,
+    pub habits: Vec<crate::repo::habits::HabitReminder>,
+}
+
+/// tick() 의 본체 — 습관 알림도 같은 (after, now] 창에서 고른다(창이 단조 전진하므로 습관도 중복 발화가 없다).
+pub fn tick_all(conn: &mut Connection, now: &str) -> AppResult<TickDue> {
     let Some(now_min) = parse_stamp(now) else {
-        return Ok(Vec::new());
+        return Ok(TickDue::default());
     };
     let settings = crate::repo::settings::get_all(conn)?;
     let enabled = settings
@@ -320,7 +333,7 @@ pub fn tick(conn: &mut Connection, now: &str) -> AppResult<Vec<DueReminder>> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if !enabled {
-        return Ok(Vec::new());
+        return Ok(TickDue::default());
     }
 
     let last = settings
@@ -332,9 +345,14 @@ pub fn tick(conn: &mut Connection, now: &str) -> AppResult<Vec<DueReminder>> {
     let after = last.max(now_min - CATCHUP_MAX_MIN);
 
     let workspace_id = crate::repo::folders::active_workspace_id(conn)?;
-    let due = due_in_window(conn, &workspace_id, &format_stamp(after), now)?;
+    let notes = due_in_window(conn, &workspace_id, &format_stamp(after), now)?;
+    // 습관 쪽 실패가 노트 알림을 막지 않게 격리한다(리뷰 2) — 기록만 남기고 이 틱의 습관 알림은 건너뛴다.
+    let habits = crate::repo::habits::reminders_between(conn, &workspace_id, &format_stamp(after), now).unwrap_or_else(|e| {
+        crate::diag::error("schedule", "habit_reminders_failed", format!("{e}"));
+        Vec::new()
+    });
     advance_watermark(conn, now)?;
-    Ok(due)
+    Ok(TickDue { notes, habits })
 }
 
 /// 앱 부팅 시 1회 — 백그라운드 스레드를 띄우고 즉시 반환한다(블로킹 없음). embedding::start /
@@ -363,12 +381,16 @@ pub fn start(app: tauri::AppHandle, data_dir: std::path::PathBuf) {
             // but we don't rely on any invariant broken by a panicked-and-discarded iteration —
             // next iteration just re-reads state fresh, same posture as the Err(e) branch below.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match tick(&mut conn, &now_local_stamp()) {
-                    Ok(due) => {
-                        if !due.is_empty() {
+                match tick_all(&mut conn, &now_local_stamp()) {
+                    Ok(TickDue { notes: due, habits }) => {
+                        if !due.is_empty() || !habits.is_empty() {
                             let preset = crate::repo::settings::get_all(&conn)
                                 .ok()
                                 .and_then(|s| s.get("pet_persona_preset").and_then(|v| v.as_str()).map(str::to_string))
+                                .unwrap_or_default();
+                            let lang = crate::repo::settings::get_all(&conn)
+                                .ok()
+                                .and_then(|s| s.get("ui_lang").and_then(|v| v.as_str()).map(str::to_string))
                                 .unwrap_or_default();
                             // D6(AUDIT-2026-09-26-fallback-observability.md §4): 워터마크는 이미
                             // 전진했다(tick 계약, advance-then-fire) — fire() 하나가 패닉해도 이
@@ -387,6 +409,11 @@ pub fn start(app: tauri::AppHandle, data_dir: std::path::PathBuf) {
                                         ),
                                     );
                                 },
+                            );
+                            for_each_isolated(
+                                &habits,
+                                |h| fire_habit(&app, &preset, &lang, h),
+                                |h| crate::diag::error("schedule", "fire_habit_panic", format!("habit_id={}", h.habit_id)),
                             );
                         }
                     }
@@ -441,6 +468,27 @@ fn fire(app: &tauri::AppHandle, preset: &str, r: &DueReminder) {
             format!("both OS notification and pet notice failed for reminder note_id={}", r.note_id),
         );
     }
+}
+
+/// 습관 알림 — fire() 와 같은 채널(OS 알림 + 펫 말풍선 + app-notice). 열 노트가 없어 note_id 는 없다.
+fn fire_habit(app: &tauri::AppHandle, preset: &str, lang: &str, h: &crate::repo::habits::HabitReminder) {
+    use tauri_plugin_notification::NotificationExt;
+    let text = crate::repo::pet::habit_notice_text(preset, lang, &h.title);
+    let os_result = app.notification().builder().title(&h.title).body(&text).show();
+    let pet_result = crate::pet_window::show_habit_notice(app, text.clone());
+    crate::events::emit_desktop_json("app-notice", serde_json::json!({ "text": text }));
+    if os_result.is_err() && pet_result.is_err() {
+        crate::diag::warn("schedule", "habit_delivery_failed", format!("habit_id={}", h.habit_id));
+    }
+}
+
+/// 알림 후보 노트 id(정렬·중복 제거) — 다른 모듈 테스트가 후보 규칙(완료류 면제)을 확인할 때.
+#[cfg(test)]
+pub(crate) fn upcoming_note_ids_for_test(conn: &Connection, workspace_id: &str) -> Vec<String> {
+    let mut ids: Vec<String> = candidates(conn, workspace_id).unwrap().into_iter().map(|r| r.id).collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 #[cfg(test)]

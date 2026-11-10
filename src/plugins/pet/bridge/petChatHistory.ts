@@ -1,7 +1,9 @@
-import type { PetMessage, PetSearchHit } from "../../../lib/commands.gen";
+import type { BrainSummary, PetChatView, PetMessage, PetSearchHit, PlannedWrite } from "../../../lib/commands.gen";
 import type { ChatAttachPreview } from "./petChatContext";
 import type { PetChatItem } from "../PetChat";
 import { PET_EVENT } from "./petEvents";
+import { parseContextChips, type ContextChip } from "../../../lib/chatContext";
+import type { RunDraft, ScheduleDraft, ScheduleDone } from "../../../lib/chatSchedule";
 
 /** Broadcast after a successful pet_chat / clear / rewind / delete. Both webviews receive it. */
 export const PET_CHAT_UPDATED_EVENT = PET_EVENT.chatUpdated;
@@ -15,11 +17,68 @@ export function isSessionSwitch(reason: PetChatUpdatedReason | undefined): boole
   return reason === "session" || reason === "clear";
 }
 
+/** 매일 보고서 배달 카드(PLAN-2026-10-30 W6) — Rust 가 어시스턴트 행 meta.report 로 남긴다(본문 없음). */
+export interface ChatReportMeta {
+  run_id: string;
+  note_id: string;
+  date: string;
+  /** Rust `BrainSummary` 와 같은 구조(+ 보고서만의 점검 숫자) — 그리는 건 `BrainSummaryChips` 하나. */
+  counts: Partial<BrainSummary>;
+}
+
+/** 예약 실행 배달 카드(PLAN-2026-11-02 W8) — Rust 가 그 턴의 어시스턴트 행 meta.scheduled 로 바꿔 둔다. */
+export interface ChatScheduledMeta {
+  preset_id: string;
+  name: string;
+  note_id: string | null;
+  date: string;
+  status: "ok" | "failed";
+  /** 실패 이유 코드 — daily_cap · need_capability 종류(realtime·search_unconfigured…) · 오류 코드. */
+  reason: string | null;
+}
+
 export type ChatHistoryItem = PetChatItem & {
+  report?: ChatReportMeta;
+  scheduled?: ChatScheduledMeta;
   persisted?: boolean;
   attaches?: ChatAttachPreview[];
   /** UI label when `text` is a long preset prompt the model still receives. */
   displayText?: string;
+  /** 그 턴에 붙었던 칩(프리셋·노트·첨부) — 유저 행 meta.context. */
+  context?: ContextChip[];
+  /** 섹션 칩을 눌러 만든 결과(세션 한정) — 칩 자리에 "추가함 · 열기 · 되돌리기"가 남는다. */
+  /** newNote — 열린 노트가 없어 받은편지함 메모로 만들었다(되돌리기 = note_delete). */
+  sectionDone?: { noteId: string; sectionId: string; newNote?: boolean };
+  /** 섹션 넣기·되돌리기 진행 중 — 칩을 비활성으로(세션 한정). */
+  chipBusy?: boolean;
+  /** add_collect_source 답의 "수집 소스로 등록" 칩 — 누르면 이 글(사용자가 친 글)로 등록한다(세션 한정). */
+  collectInput?: string;
+  /** 등록 칩을 누른 결과 문구(세션 한정) — 칩 자리에 남는다. */
+  collectResult?: string;
+  /** need_capability 답 — 없는 기능 종류("realtime"). 안내 문구·대안 칩의 근거(영속: meta.capability). */
+  capability?: string;
+  /** 학습 지식으로 답한 턴 — "최신 아님" 배지(영속: meta.stale_knowledge). */
+  staleKnowledge?: boolean;
+  /** 이 턴에 읽기 도구가 돌려준 값 — 보기 칩의 재료(영속: meta.views, 8KB 안으로 잘려 있다). */
+  views?: PetChatView[];
+  /** 이 턴에 쓴 웹 출처(영속: meta.web_sources) — 섹션 출처 줄의 재료. */
+  webSources?: { title: string; url: string }[];
+  /** 저장 상한 때문에 뷰를 덜어 냈다(영속: meta.views_truncated). */
+  viewsTruncated?: boolean;
+  /** 사용자가 친 글에서 결정적으로 뽑은 일정 제안 — "일정 만들기" 칩(세션 한정, 모델 무관). */
+  scheduleDraft?: ScheduleDraft;
+  /** 일정 칩을 눌러 만든 결과(세션 한정) — 칩 자리에 "추가됨 · 열기 · 되돌리기". */
+  scheduleDone?: ScheduleDone;
+  /** 반복 실행 요청에서 뽑은 예약 제안 — [예약 만들기] 칩(세션 한정, 모델 무관, W8). */
+  runDraft?: RunDraft;
+  /** 배경 추출이 낸 기억 후보 — "맥락에 추가" 칩(세션 한정, 저장은 클릭 — 장기 유지 L4·R2). */
+  memoryDraft?: string[];
+  /** 모델이 쌓은 쓰기 제안(W9, 영속: meta.planned_writes) — 1건 = 칩, 2건 이상 = 묶음 모달. */
+  plannedWrites?: PlannedWrite[];
+  /** 저장 상한 때문에 args 를 덜어 낸 제안(영속: meta.planned_truncated) — 요약만, 적용 불가(다시 실행 안내). */
+  plannedStubs?: PlannedWrite[];
+  /** 화면 안의 안정 키(영속 안 함) — 같은 행이 다시 읽혀도 React 가 말풍선을 다시 만들지 않게. */
+  localId?: string;
 };
 
 // Session cache still holds thumbs/attaches (not in meta). Chips/failed/display persist
@@ -44,10 +103,25 @@ function extraFields(src: ChatHistoryItem | undefined): Partial<ChatHistoryItem>
   if (src.imagePreview !== undefined) out.imagePreview = src.imagePreview;
   if (src.attaches !== undefined) out.attaches = src.attaches;
   if (src.displayText !== undefined) out.displayText = src.displayText;
+  if (src.context !== undefined) out.context = src.context;
   if (src.failed !== undefined) out.failed = src.failed;
   if (src.sectionTitle !== undefined) out.sectionTitle = src.sectionTitle;
   if (src.sectionBody !== undefined) out.sectionBody = src.sectionBody;
   if (src.sectionInserted !== undefined) out.sectionInserted = src.sectionInserted;
+  if (src.sectionDone !== undefined) out.sectionDone = src.sectionDone;
+  if (src.collectInput !== undefined) out.collectInput = src.collectInput;
+  if (src.collectResult !== undefined) out.collectResult = src.collectResult;
+  if (src.capability !== undefined) out.capability = src.capability;
+  if (src.staleKnowledge !== undefined) out.staleKnowledge = src.staleKnowledge;
+  if (src.views !== undefined) out.views = src.views;
+  if (src.webSources !== undefined) out.webSources = src.webSources;
+  if (src.viewsTruncated !== undefined) out.viewsTruncated = src.viewsTruncated;
+  if (src.scheduleDraft !== undefined) out.scheduleDraft = src.scheduleDraft;
+  if (src.scheduleDone !== undefined) out.scheduleDone = src.scheduleDone;
+  if (src.runDraft !== undefined) out.runDraft = src.runDraft;
+  if (src.memoryDraft !== undefined) out.memoryDraft = src.memoryDraft;
+  if (src.plannedWrites !== undefined) out.plannedWrites = src.plannedWrites;
+  if (src.plannedStubs !== undefined) out.plannedStubs = src.plannedStubs;
   return out;
 }
 
@@ -63,10 +137,23 @@ function hasRenderableExtras(item: ChatHistoryItem): boolean {
     item.imagePreview ||
     item.attaches?.length ||
     item.displayText ||
+    item.context?.length ||
     item.failed ||
     item.sectionTitle ||
     item.sectionBody ||
-    item.sectionInserted
+    item.sectionInserted ||
+    item.sectionDone ||
+    item.collectInput ||
+    item.collectResult ||
+    item.capability ||
+    item.staleKnowledge ||
+    item.views?.length ||
+    item.webSources?.length ||
+    item.scheduleDraft ||
+    item.runDraft ||
+    item.memoryDraft?.length ||
+    item.plannedWrites?.length ||
+    item.plannedStubs?.length
   );
 }
 
@@ -102,6 +189,14 @@ function parseHits(raw: unknown): PetSearchHit[] | undefined {
   return hits;
 }
 
+function parseViews(raw: unknown): PetChatView[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((v) => {
+    const rec = v as Record<string, unknown> | null;
+    return rec && typeof rec.tool === "string" && rec.data && typeof rec.data === "object" ? [{ tool: rec.tool, data: rec.data }] : [];
+  });
+}
+
 function rawMetaJson(message: PetMessage): string | undefined {
   return typeof message.meta === "string" && message.meta.trim() ? message.meta : undefined;
 }
@@ -116,6 +211,8 @@ export function parsePetMessageMeta(raw: string | undefined | null): Partial<Cha
     if (typeof parsed.display_text === "string" && parsed.display_text) {
       out.displayText = parsed.display_text;
     }
+    const ctxChips = parseContextChips(parsed.context);
+    if (ctxChips) out.context = ctxChips;
     if (typeof parsed.action === "string" && parsed.action) {
       out.action = parsed.action;
     }
@@ -130,6 +227,46 @@ export function parsePetMessageMeta(raw: string | undefined | null): Partial<Cha
     const vision = asVisionStatus(parsed.vision_status);
     if (vision) out.visionStatus = vision;
     if (parsed.failed === true) out.failed = true;
+    if (typeof parsed.capability === "string" && parsed.capability) out.capability = parsed.capability;
+    if (parsed.stale_knowledge === true) out.staleKnowledge = true;
+    const views = parseViews(parsed.views);
+    if (views.length) out.views = views;
+    if (Array.isArray(parsed.web_sources)) {
+      const ws = (parsed.web_sources as { title?: unknown; url?: unknown }[])
+        .filter((w) => w && typeof w.url === "string" && w.url)
+        .map((w) => ({ title: typeof w.title === "string" ? w.title : "", url: w.url as string }));
+      if (ws.length) out.webSources = ws;
+    }
+    if (parsed.views_truncated === true) out.viewsTruncated = true;
+    if (Array.isArray(parsed.planned_writes)) {
+      const ws = (parsed.planned_writes as Partial<PlannedWrite>[]).flatMap((w) =>
+        w && typeof w.id === "string" && typeof w.tool === "string"
+          ? [{ id: w.id, tool: w.tool, args: w.args ?? null, summary: typeof w.summary === "string" ? w.summary : "", note_id: w.note_id, note_title: w.note_title, from_web: w.from_web === true }]
+          : [],
+      );
+      // 잘린 것(args 없음)은 따로 — 세션 캐시의 전체 args 를 서버 meta 가 덮지 않게.
+      if (ws.length) out[parsed.planned_truncated === true ? "plannedStubs" : "plannedWrites"] = ws;
+    }
+    const sc = parsed.scheduled as Partial<ChatScheduledMeta> | undefined;
+    if (sc && typeof sc.preset_id === "string") {
+      out.scheduled = {
+        preset_id: sc.preset_id,
+        name: typeof sc.name === "string" ? sc.name : "",
+        note_id: typeof sc.note_id === "string" ? sc.note_id : null,
+        date: typeof sc.date === "string" ? sc.date : "",
+        status: sc.status === "ok" ? "ok" : "failed",
+        reason: typeof sc.reason === "string" ? sc.reason : null,
+      };
+    }
+    const rep = parsed.report as Partial<ChatReportMeta> | undefined;
+    if (rep && typeof rep.run_id === "string" && typeof rep.note_id === "string") {
+      out.report = {
+        run_id: rep.run_id,
+        note_id: rep.note_id,
+        date: typeof rep.date === "string" ? rep.date : "",
+        counts: rep.counts && typeof rep.counts === "object" ? rep.counts : {},
+      };
+    }
     if (typeof parsed.section_title === "string" && parsed.section_title) {
       out.sectionTitle = parsed.section_title;
     }
@@ -140,8 +277,31 @@ export function parsePetMessageMeta(raw: string | undefined | null): Partial<Cha
 }
 
 export function rememberChatExtras(item: ChatHistoryItem): void {
-  if (!item.createdAt || !hasRenderableExtras(item)) return;
-  extrasCache.set(cacheKey(item.createdAt, item.role), { ...item });
+  if (!item.createdAt) return;
+  // 되돌려서 남길 게 없어졌으면 옛 캐시(추가됨 상태)도 같이 지운다.
+  if (!hasRenderableExtras(item)) {
+    extrasCache.delete(cacheKey(item.createdAt, item.role));
+    return;
+  }
+  extrasCache.set(cacheKey(item.createdAt, item.role), { ...item, chipBusy: undefined });
+}
+
+/** 이 세션 캐시에 적힌 "섹션 넣음" 결과 — 창이 달라도 같은 말풍선이 두 번 들어가지 않게 보는 단일 기록. */
+export function chatSectionDoneOf(createdAt: string): ChatHistoryItem["sectionDone"] {
+  return extrasCache.get(cacheKey(createdAt, "assistant"))?.sectionDone;
+}
+
+/** 다른 창(펫)이 넣은 섹션 결과를 이 창 캐시에 합쳐 적는다 — 사이드바 칩이 다음 재조회에서 "추가함 · 되돌리기"로 그려진다. */
+export function markChatSectionDone(createdAt: string, done: ChatHistoryItem["sectionDone"]): void {
+  const prev = extrasCache.get(cacheKey(createdAt, "assistant"));
+  rememberChatExtras({
+    role: "assistant",
+    text: prev?.text ?? "",
+    ...prev,
+    createdAt,
+    sectionInserted: !!done,
+    sectionDone: done,
+  });
 }
 
 export function resetChatExtrasCache(): void {
@@ -207,6 +367,7 @@ export function applyHistory(messages: PetMessage[], extras?: ChatHistoryItem[])
       ...extraFields(extra),
       // Server meta is the remount source of truth; session cache is thumbs/display fallback.
       ...parsePetMessageMeta(rawMetaJson(m)),
+      localId: extra?.localId ?? cacheKey(m.created_at, m.role),
     };
     rememberChatExtras(item);
     return item;

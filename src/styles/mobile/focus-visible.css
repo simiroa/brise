@@ -9,7 +9,7 @@
  * One descendant rule fixes the whole axis, including controls added later. Its specificity (0,2,0)
  * also beats the `outline: none` of `.mobile-search-input` / `.mobile-note-title-input` (0,1,0) while
  * focused, so those two inputs get a ring back too. */
-.mobile-app :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mobile-app :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
 /* 본문 에디터는 예외 — contenteditable 은 터치·프로그램 포커스에도 :focus-visible 이 켜져, 2026-10-07 S22 에서
  * 본문 첫 줄 높이만 한 주황 상자가 늘 떠 있었다. 글 쓰는 자리는 캐럿 자체가 포커스 표시다. (0,3,0) 로 위 규칙을 이긴다. */
 .mobile-app .ProseMirror:focus-visible { outline: none; }

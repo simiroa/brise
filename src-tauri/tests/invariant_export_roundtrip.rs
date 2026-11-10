@@ -12,7 +12,7 @@ fn seed(ctx: &mut common::Ctx) {
     taxonomy::add_era(&mut ctx.conn, None, "Custom Era", 1400, 1500).unwrap();
     // Wave 15: 사용자 추가 노트 상태도 사용자 콘텐츠라 번들 왕복에서 보존돼야 한다.
     let custom_status = taxonomy::add_status(&mut ctx.conn, None, "Relecture").unwrap();
-    let f2 = brise_lib::repo::folders::create(&mut ctx.conn, "Era2", None, None, None, None).unwrap();
+    let f2 = brise_lib::repo::folders::create(&mut ctx.conn, "Era2", None, None, None, None, None).unwrap();
     // Wave 11: 폴더 아이콘 색상도 번들 왕복에서 보존돼야 한다.
     brise_lib::repo::folders::set_color(&mut ctx.conn, &f2.id, Some(200)).unwrap();
     let d = notes::create(&mut ctx.conn, &f2.id, Some("Sejong".into()), Some(1443)).unwrap();
@@ -102,6 +102,10 @@ fn seed(ctx: &mut common::Ctx) {
     // 같은 계열의 누락, 위 주석 참조). "Sejong"은 다른 assertion 이 전부 이 노트를 조회하므로
     // 건드리지 않고, "Related Partner"를 아카이브해 행 수/검색 관련 assertion 을 흔들지 않는다.
     notes::archive(&mut ctx.conn, &partner.note.id).unwrap();
+    // 상태 전이 시각(status_at, V116)도 왕복에서 보존 — 가져오기 시각으로 재도장되면 완료 카드가 전부 '방금'이 된다.
+    ctx.conn
+        .execute("UPDATE notes SET status='done', status_at='2021-05-05T05:05:05.000Z' WHERE id=?1", [&partner.note.id])
+        .unwrap();
 
     // Wave 13 (V54): 루틴 완료 이력(routine_completions)도 번들 왕복에서 보존돼야 한다.
     brise_lib::repo::routine::toggle(&ctx.conn, &d.note.id, "2026-08-16", true).unwrap();
@@ -476,6 +480,11 @@ fn full_roundtrip() {
         .query_row("SELECT archived_at FROM notes WHERE title='Related Partner'", [], |r| r.get(0))
         .unwrap();
     assert!(partner_archived.is_some(), "archived note must stay archived after export -> reset -> import(replace)");
+    let partner_status_at: Option<String> = ctx
+        .conn
+        .query_row("SELECT status_at FROM notes WHERE title='Related Partner'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(partner_status_at.as_deref(), Some("2021-05-05T05:05:05.000Z"), "status_at survives export -> import");
 
     // 사용자 추가 지역/시대(workspace_regions/workspace_eras) 보존 검증 — Wave 14.
     let regions = taxonomy::list_regions(&ctx.conn, None).unwrap();

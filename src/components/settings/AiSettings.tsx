@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { t } from "../../i18n/t";
 import { Select } from "../Select";
-import { ENGINE_INSTRUCTION_DEFS } from "../../stores/aiPrompts";
+import { EDITABLE_INSTRUCTION_DEFS } from "../../stores/automationPrompts";
 import { useAiInstructionsStore } from "../../stores/aiInstructions";
 import { groupCardStyle } from "./shared";
 
@@ -12,7 +12,7 @@ import { groupCardStyle } from "./shared";
  * 앱이 AI 모델에 함께 보내는 핵심 엔진 지침들을 일반 AI 프리셋 목록과 분리하여
  * 고급 아코디언 UI 안에 안전하게 배치한다.
  */
-export function AiInternalInstructionsEditor() {
+export function AiInternalInstructionsEditor({ only, initialId }: { only?: readonly string[]; initialId?: string } = {}) {
   const instructions = useAiInstructionsStore((s) => s.instructions);
   const loaded = useAiInstructionsStore((s) => s.loaded);
   const load = useAiInstructionsStore((s) => s.load);
@@ -20,7 +20,9 @@ export function AiInternalInstructionsEditor() {
   const resetInstruction = useAiInstructionsStore((s) => s.resetInstruction);
   const resetAll = useAiInstructionsStore((s) => s.resetAll);
 
-  const [selectedId, setSelectedId] = useState<string>("metadata");
+  // only: 세컨드 브레인 카드처럼 일부 지침만 보여 줄 때(WB1). 없으면 전부.
+  const defs = only ? EDITABLE_INSTRUCTION_DEFS.filter((d) => only.includes(d.id)) : EDITABLE_INSTRUCTION_DEFS;
+  const [selectedId, setSelectedId] = useState<string>(initialId ?? defs[0]?.id ?? "metadata");
   const [draft, setDraft] = useState<{ id: string; prompt: string } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -28,7 +30,7 @@ export function AiInternalInstructionsEditor() {
     if (!loaded) void load();
   }, [loaded, load]);
 
-  const selectedDef = ENGINE_INSTRUCTION_DEFS.find((d) => d.id === selectedId) ?? ENGINE_INSTRUCTION_DEFS[0];
+  const selectedDef = defs.find((d) => d.id === selectedId) ?? defs[0];
   const customPrompt = instructions[selectedDef.id];
   const activePrompt = draft && draft.id === selectedDef.id ? draft.prompt : (customPrompt ?? selectedDef.prompt);
   const isCustomized = customPrompt !== undefined && customPrompt !== selectedDef.prompt;
@@ -37,7 +39,7 @@ export function AiInternalInstructionsEditor() {
     if (!draft) return;
     const { id, prompt } = draft;
     setDraft(null);
-    const def = ENGINE_INSTRUCTION_DEFS.find((d) => d.id === id);
+    const def = EDITABLE_INSTRUCTION_DEFS.find((d) => d.id === id);
     if (!def) return;
     if (prompt.trim() === def.prompt.trim()) {
       await resetInstruction(id);
@@ -56,7 +58,7 @@ export function AiInternalInstructionsEditor() {
     await resetInstruction(selectedDef.id);
   };
 
-  const options = ENGINE_INSTRUCTION_DEFS.map((d) => {
+  const options = defs.map((d) => {
     const customized = instructions[d.id] !== undefined && instructions[d.id] !== d.prompt;
     return {
       value: d.id,
@@ -106,7 +108,7 @@ export function AiInternalInstructionsEditor() {
         <span className="ai-instructions__custom-mark">
           {isCustomized ? `* ${t("ai.custom_edit_suffix")}` : ""}
         </span>
-        {Object.keys(instructions).length > 0 && (
+        {!only && Object.keys(instructions).length > 0 && (
           <button
             type="button"
             onClick={() => void resetAll()}

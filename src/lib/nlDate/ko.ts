@@ -17,9 +17,10 @@
  */
 import type { EventDate, EventEnd } from "../../components/titlebar/eventDate";
 import type { NlDateConfidence, NlDateParseResult } from "./types";
+import { pad2 } from "../dateUtils";
 
 const KO_WEEKDAY_ISO: Record<string, number> = { 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6, 일: 7 };
-const KO_WEEKDAY_RRULE: Record<string, string> = {
+export const KO_WEEKDAY_RRULE: Record<string, string> = {
   월: "MO",
   화: "TU",
   수: "WE",
@@ -28,10 +29,6 @@ const KO_WEEKDAY_RRULE: Record<string, string> = {
   토: "SA",
   일: "SU",
 };
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
 
 function addDays(date: Date, n: number): Date {
   const d = new Date(date);

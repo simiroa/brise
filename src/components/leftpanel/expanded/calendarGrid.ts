@@ -19,6 +19,12 @@ function isoDay(year: number, month: number, day: number): string {
   return `${year}-${pad2(month + 1)}-${pad2(day)}`;
 }
 
+/** 그 달 1일 앞에 비는 칸 수(주 시작 요일 반영) — 월 격자 계산의 한 곳. */
+function leadingBlanks(year: number, month: number, weekStart: "sunday" | "monday"): number {
+  const firstWeekday = new Date(Date.UTC(year, month, 1)).getUTCDay();
+  return weekStart === "monday" ? (firstWeekday + 6) % 7 : firstWeekday;
+}
+
 /**
  * UTC month grid, padded with null cells to full weeks — weekStart lets a caller (CalendarTab)
  * start weeks on Monday instead of Sunday (Wave R1-b dedup: this used to be a second, hand-synced
@@ -31,8 +37,7 @@ export function buildCalendarGridCustom(
   weekStart: "sunday" | "monday" = "sunday",
 ): CalendarCell[] {
   const total = daysInMonth(year, month + 1);
-  const firstWeekday = new Date(Date.UTC(year, month, 1)).getUTCDay();
-  const padStart = weekStart === "monday" ? (firstWeekday + 6) % 7 : firstWeekday;
+  const padStart = leadingBlanks(year, month, weekStart);
   const cells: CalendarCell[] = [];
   for (let i = 0; i < padStart; i++) cells.push({ day: null, dayOfMonth: null });
   for (let d = 1; d <= total; d++) cells.push({ day: isoDay(year, month, d), dayOfMonth: d });
@@ -69,4 +74,19 @@ export function dayFetchMonth(
   const year = Number(day.slice(0, 4));
   const month = Number(day.slice(5, 7)) - 1;
   return year === viewYear && month === viewMonth ? null : { year, month };
+}
+
+/**
+ * 공용 월 달력(MonthCalendar)의 칸 — 연·월·일을 **숫자 셋**으로 들고(기원전 연도가 있다: 노트 연도는 -9999..9999),
+ * iso 는 연도가 1 이상일 때만 채운다(음수 연도는 문자열 ISO 가 성립하지 않는다). 월은 1-12.
+ */
+export type MonthCell = { year: number; month: number; day: number; iso: string | null };
+
+/** 주 단위로 null 패딩한 월 격자 — buildCalendarGridCustom 과 같은 앞 빈칸 계산을 쓴다. */
+export function buildMonthCells(year: number, month: number, weekStart: "sunday" | "monday"): (MonthCell | null)[] {
+  const total = daysInMonth(year, month);
+  const cells: (MonthCell | null)[] = Array.from({ length: leadingBlanks(year, month - 1, weekStart) }, () => null);
+  for (let d = 1; d <= total; d++) cells.push({ year, month, day: d, iso: year < 1 ? null : isoDay(year, month - 1, d) });
+  while (cells.length % 7 !== 0) cells.push(null);
+  return cells;
 }

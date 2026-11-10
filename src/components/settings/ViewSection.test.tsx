@@ -67,7 +67,7 @@ describe("ViewSection (PLAN-2026-09-15 지역 및 날씨 R1~R6)", () => {
 
     const strip = screen.getByTestId("settings-region-strip");
     const cards = container.querySelectorAll(".card");
-    expect(cards).toHaveLength(1); // 지역 카드 하나 — 마스터 줄은 그 카드의 첫 줄로 흡수됐다(2026-10-27)
+    expect(cards).toHaveLength(1); // 지역 카드 하나 — 마스터 줄은 그 카드의 첫 줄로 흡수됐다(2026-10-27), 리드 카드는 철회(2026-11-09)
     // R1: 통계 띠는 박스에 넣지 않는다 — 스트립은 어떤 카드 안에도 없다.
     for (const card of Array.from(cards)) expect(card.contains(strip)).toBe(false);
     expect(strip.style.gridTemplateColumns).toBe("minmax(0, 3fr) minmax(0, 7fr)");

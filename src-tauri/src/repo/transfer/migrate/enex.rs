@@ -243,7 +243,7 @@ fn parse_note_chunk(chunk: &str) -> Option<NoteRaw> {
 fn stage_one(raw: NoteRaw) -> StagedNote {
     let title = raw.title.trim();
     let title = if title.is_empty() {
-        "Untitled Note".to_string()
+        crate::util::UNTITLED_NOTE.to_string()
     } else {
         title.to_string()
     };

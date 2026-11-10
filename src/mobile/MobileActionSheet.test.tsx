@@ -179,7 +179,8 @@ describe("MobileActionSheet — all 7 verbs route through lib/noteActions.ts/sto
     fireEvent.click(screen.getByTestId("mobile-action-select"));
 
     expect(useSelectionStore.getState().notes.ids).toEqual(["n1"]);
-    expect(call).not.toHaveBeenCalled();
+    // 시트가 열릴 때의 읽기 조회(brain_note_role)는 변경 호출이 아니다 — 그 밖의 호출만 금지.
+    expect(call.mock.calls.filter(([cmd]) => cmd !== "brain_note_role")).toEqual([]);
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -211,5 +212,23 @@ describe("MobileActionSheet — all 7 verbs route through lib/noteActions.ts/sto
     const calledCommands = call.mock.calls.map((c) => c[0]);
     expect(calledCommands).not.toContain("folder_list");
     expect(calledCommands).not.toContain("folder_list_meta");
+  });
+});
+
+describe("MobileActionSheet — 멈춘 위키 주제의 [AI에게 다시 맡기기] (장기 유지 L2 ⓒ)", () => {
+  it("stalled 일 때만 항목이 뜨고, 누르면 brain_summary_resume 후 시트가 닫힌다", async () => {
+    call.mockImplementation(async (cmd: string) => (cmd === "brain_note_role" ? { index: false, stalled: true } : {}));
+    const onClose = vi.fn();
+    render(<MobileActionSheet note={note()} pickableFolders={folders} onClose={onClose} />);
+    fireEvent.click(await screen.findByTestId("mobile-action-summary-resume"));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("brain_summary_resume", { note_id: "n1" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it("음성: 멈추지 않았으면 항목이 없다", async () => {
+    call.mockImplementation(async (cmd: string) => (cmd === "brain_note_role" ? { index: false, stalled: false } : {}));
+    render(<MobileActionSheet note={note()} pickableFolders={folders} onClose={() => {}} />);
+    await waitFor(() => expect(call).toHaveBeenCalledWith("brain_note_role", { note_id: "n1" }));
+    expect(screen.queryByTestId("mobile-action-summary-resume")).toBeNull();
   });
 });

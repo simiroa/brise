@@ -1,4 +1,4 @@
-import { BUILT_IN_STATUSES, customStatusName } from "../../lib/status";
+import { BUILT_IN_STATUSES, builtInStatusLabel, customStatusName } from "../../lib/status";
 import { DATE_RANGE_OPTIONS } from "./yearfilter/DateRangeFilter";
 import { t } from "../../i18n/t";
 import type { useSearchStore } from "../../stores/search";
@@ -50,7 +50,7 @@ export function buildActiveFilterChips(s: ActiveFilterChipInput, opts: { include
   }
   for (const key of s.statusFilter) {
     const builtIn = BUILT_IN_STATUSES.find((d) => d.key === key);
-    const label = builtIn ? t(builtIn.labelKey) : customStatusName(key, s.customStatuses) ?? key;
+    const label = builtIn ? builtInStatusLabel(builtIn.key) : customStatusName(key, s.customStatuses) ?? key;
     chips.push({ key: `status:${key}`, label, onRemove: () => s.toggleStatusFilter(key) });
   }
   for (const tag of s.selectedTags) {

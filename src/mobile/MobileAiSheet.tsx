@@ -4,7 +4,10 @@ import { useAiStore, selectAiAvailability, getAiDisabledHint } from "../stores/a
 import { useNotesStore } from "../stores/notes";
 import { useAiPresetsStore, menuActionPresets } from "../stores/aiPresets";
 import { runAiAction } from "../stores/runAiAction";
-import { isDiagramEditPreset, isSheetEditPreset, type AiActionPreset } from "../stores/aiPrompts";
+import { isDiagramEditPreset, isDiagramTidyPreset, isSheetEditPreset, type AiActionPreset } from "../stores/aiPrompts";
+
+/** 열린 관계도 섹션을 제자리에서 고치는 액션(수정하기·전체 정리) — 관계도 섹션이 열려 있을 때만 뜨고 그 섹션을 대상으로 받는다. */
+const replacesDiagram = (p: AiActionPreset) => isDiagramEditPreset(p) || isDiagramTidyPreset(p);
 import { flushAll, emitNotice } from "../lib/invoke";
 import { t } from "../i18n/t";
 import { MobileModal } from "./MobileModal";
@@ -64,7 +67,7 @@ export function MobileAiSheet({
 
   const visible = menuActionPresets(list)
     .filter((p) => !only || only.includes(p.id))
-    .filter((p) => !isDiagramEditPreset(p) || canEditDiagram)
+    .filter((p) => !replacesDiagram(p) || canEditDiagram)
     .filter((p) => !isSheetEditPreset(p) || canEditSheet);
 
   const run = async (preset: AiActionPreset) => {
@@ -89,7 +92,7 @@ export function MobileAiSheet({
         contextText,
         insertSection,
         targetNoteId,
-        ...(isDiagramEditPreset(preset) && replaceSection
+        ...(replacesDiagram(preset) && replaceSection
           ? { diagram: { sectionId: getActiveSection()?.id, source: contextText, instruction, replaceSection, getLive } }
           : {}),
         ...(isSheetEditPreset(preset) && replaceSection

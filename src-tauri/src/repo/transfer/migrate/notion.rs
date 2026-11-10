@@ -147,7 +147,7 @@ fn notion_title(entry_name: &str) -> String {
         .unwrap_or_else(|| entry_name.to_string());
     let title = strip_notion_id_suffix(&stem);
     if title.trim().is_empty() {
-        "Untitled Note".to_string()
+        crate::util::UNTITLED_NOTE.to_string()
     } else {
         title
     }

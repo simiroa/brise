@@ -87,10 +87,11 @@ describe("AiProviderSection — collapse when AI disabled", () => {
   it("the master AI toggle is the first row of this page and stays visible while collapsed", () => {
     const { container } = render(<AiProviderSection />);
     // 2026-10-27: 마스터 줄은 연결 카드의 첫 줄로 흡수됐다(맨 위는 정보 스트립 자리). 꺼진 상태에서도 카드 안에 늘 보인다.
-    const providerCard = screen.getByTestId("settings-ai-provider-card");
-    expect(providerCard.contains(screen.getByTestId("settings-ai-master-card"))).toBe(true);
-    expect(container.firstElementChild).toBe(providerCard);
+    // W9: 마스터 스위치는 리드 카드(페이지 맨 위)로 올라갔다 — 연결 카드 밖, 꺼진 상태에서도 늘 보인다.
+    const lead = screen.getByTestId("settings-ai-provider-card");
+    expect(container.firstElementChild).toBe(lead);
     const toggle = screen.getByTestId("settings-ai-enabled-toggle");
+    expect(lead.contains(toggle)).toBe(true);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByTestId("ai-off-banner")).toBeNull();
     expect(screen.queryByTestId("ai-off-link")).toBeNull();
@@ -263,7 +264,8 @@ describe("AiProviderSection — hero, badge, tiles, groups", () => {
     useSettingsStore.setState({ aiEnabled: true } as any);
   });
 
-  it("renders the reachability badge in the provider card header", () => {
+  it("renders the reachability badge in the first card's header", () => {
+    useSettingsStore.setState({ aiEnabled: true } as any);
     render(<AiProviderSection />);
     expect(screen.getByTestId("settings-ai-provider-card").contains(screen.getByTestId("ai-reach-badge"))).toBe(true);
     expect(screen.getByTestId("ai-reach-badge").textContent).toBe("Not checked");
@@ -279,18 +281,12 @@ describe("AiProviderSection — hero, badge, tiles, groups", () => {
     expect(screen.getByTestId("ai-reach-badge").textContent).toBe("Unreachable");
   });
 
-  it("tiles without data are not shown; model count and current model are", () => {
+  it("별도 통계 타일이 없고 현재 모델은 첫 카드 안에 있다", () => {
     useAiStore.setState({ availableModels: ["llama3", "gemma"] } as any);
     render(<AiProviderSection />);
-    expect(screen.queryByTestId("metric-tile-latency")).toBeNull();
-    expect(screen.getByTestId("metric-tile-models").textContent).toContain("2");
-    expect(screen.getByTestId("metric-tile-model").textContent).toContain("Default");
-  });
-
-  it("with no models known, only the current-model tile shows", () => {
-    render(<AiProviderSection />);
+    expect(screen.queryByTestId("metric-tile-model")).toBeNull();
     expect(screen.queryByTestId("metric-tile-models")).toBeNull();
-    expect(screen.getByTestId("metric-tile-model")).toBeTruthy();
+    expect(screen.getByTestId("settings-ai-provider-card").textContent).toContain("Default");
   });
 
   it("splits the body into auth / models / diag sub-groups and the link-model placeholder is translated", async () => {

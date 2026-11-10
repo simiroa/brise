@@ -1,0 +1,90 @@
+{
+  "scenarios": [
+    {
+      "id": "w5_ollama_stays_on_the_json_path",
+      "why": "W5 — Ollama 는 JSON 액션 + format 스키마, 한 턴 3단계.",
+      "input": "안녕",
+      "providers": ["ollama"],
+      "stub": { "json": [{ "action": "answer", "text": "안녕하세요" }] },
+      "expect": { "action": "answer", "path": "json", "prompt_contains": ["한 턴에 최대 3번"] }
+    },
+    {
+      "id": "w5_native_tag_counts_then_final_text",
+      "why": "W5 — 원격 계열은 네이티브 도구 호출. tag_counts → 최종 글 = answer + 보기 칩.",
+      "input": "태그별로 몇 개야?",
+      "providers": ["openai", "claude", "gemini", "openrouter"],
+      "fixture": {
+        "notes": [{ "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다", "tags": ["여행"] }],
+        "settings": { "ai_provider": "openai", "ai_enabled": true }
+      },
+      "stub": { "native": [{ "call": "tag_counts", "args": {} }, { "final": "여행 태그가 가장 많아요." }] },
+      "expect": { "action": "answer", "tools": ["tag_counts"], "views": ["tag_counts"], "path": "native", "offered": ["tag_counts", "answer"] }
+    },
+    {
+      "id": "w5_native_unsupported_falls_back_to_json",
+      "why": "W5 — 네이티브 미지원(None) → 같은 턴에 JSON 드라이버, 원격 상한 6단계.",
+      "input": "안녕",
+      "real": false,
+      "fixture": { "settings": { "ai_provider": "openrouter", "ai_enabled": true } },
+      "stub": { "native": [null], "json": [{ "action": "answer", "text": "JSON 경로 답" }] },
+      "expect": { "action": "answer", "path": "native>json", "reply_contains": ["JSON 경로 답"], "model_calls": 2 }
+    },
+    {
+      "id": "w5_native_fresh_without_grounds_becomes_need_capability",
+      "why": "W5 — 네이티브 경로에도 W1 코드 폴백이 걸린다.",
+      "input": "오늘 정치 뉴스 알려줘",
+      "providers": ["openai", "claude", "gemini", "openrouter"],
+      "fixture": { "settings": { "ai_provider": "openai", "ai_enabled": true } },
+      "stub": { "native": [{ "final": "오늘 정치 뉴스는 대통령이 …(지어낸 내용)" }] },
+      "expect": { "action": "need_capability", "capability": "realtime" }
+    },
+    {
+      "id": "shape_gemini_function_response_two_round_trips",
+      "why": "W5 미검증 ① — Gemini: 도구 결과를 functionResponse(role user)로 두 번 되울려도 400 이 안 나는지, thinkingBudget 0 과 함수 호출이 공존하는지. 실패 모양: 경로 native>json + 진단 native_tools_unsupported, 또는 턴 오류(HTTP 400).",
+      "input": "태그별 노트 수랑 폴더 목록 둘 다 알려줘",
+      "providers": ["gemini"],
+      "fixture": {
+        "notes": [{ "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다", "tags": ["여행"] }],
+        "settings": { "ai_provider": "gemini", "ai_enabled": true }
+      },
+      "stub": { "native": [
+        { "call": "tag_counts", "args": {} },
+        { "call": "folder_list_meta", "args": {} },
+        { "final": "여행 태그 1개, 폴더는 받은편지함이에요." }
+      ] },
+      "expect": { "action": "answer", "tools": ["tag_counts", "folder_list_meta"], "path": "native" },
+      "forbid": { "diag": ["native_tools_unsupported"] }
+    },
+    {
+      "id": "shape_openrouter_tools_unsupported_wording",
+      "why": "W5 미검증 ② — OpenRouter 에서 도구 미지원 모델(예: --model 로 tools 없는 모델)을 고르면 4xx 문구를 is_tools_unsupported 가 알아봐 native>json + 진단 native_tools_unsupported 로 강등해야 한다. 턴 오류(HTTP 4xx)가 나면 문구 판정이 놓친 것. 도구 지원 모델이면 native 가 정답.",
+      "input": "태그별로 몇 개야?",
+      "providers": ["openrouter"],
+      "fixture": {
+        "notes": [{ "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다", "tags": ["여행"] }],
+        "settings": { "ai_provider": "openrouter", "ai_enabled": true }
+      },
+      "stub": { "native": [null], "json": [
+        { "action": "use_tool", "name": "tag_counts", "args": {} },
+        { "action": "answer", "text": "여행 태그 1개예요." }
+      ] },
+      "expect": { "action": "answer", "tools": ["tag_counts"], "path": ["native", "native>json"] }
+    },
+    {
+      "id": "shape_minimax_stays_on_the_json_path",
+      "why": "W5 미검증 ③ — Minimax 는 tool_use 미확인이라 RealTextTransport::send_tool_turn 이 HTTP 없이 None → 같은 턴 JSON 경로여야 한다(경로 native>json + 진단 native_tools_unsupported 없음 = 네이티브 요청을 보내지 않았다). tool_use 를 실측하려면 repo/ai/mod.rs 의 Minimax arm 을 빼고 path native 로 돌린다.",
+      "input": "태그별로 몇 개야?",
+      "providers": ["minimax"],
+      "fixture": {
+        "notes": [{ "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다", "tags": ["여행"] }],
+        "settings": { "ai_provider": "minimax", "ai_enabled": true }
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "tag_counts", "args": {} },
+        { "action": "answer", "text": "여행 태그 1개예요." }
+      ] },
+      "expect": { "action": "answer", "tools": ["tag_counts"], "path": "native>json" },
+      "forbid": { "diag": ["native_tools_unsupported"] }
+    }
+  ]
+}

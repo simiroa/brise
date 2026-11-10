@@ -223,60 +223,6 @@ describe("PetChat — theme suggestion card (웨이브 ③ 테마 후행 제안)
   });
 });
 
-describe("PetChat — collect_post_process suggestion card (docs/SUGGESTIONS.md §3)", () => {
-  const collectSuggestion = {
-    kind: "collect" as const,
-    id: "s4",
-    noteTitle: "회의록 2026-08-29",
-    sourceName: "업무 메일함",
-  };
-
-  it("renders the source and note title with a '정리하기' action", () => {
-    render(<PetChat {...baseProps} suggestion={collectSuggestion} />);
-    const card = screen.getByTestId("pet-suggestion-card");
-    expect(card.textContent).toContain("업무 메일함");
-    expect(card.textContent).toContain("회의록 2026-08-29");
-    expect(screen.getByRole("button", { name: "정리하기" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "검토하기" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "추가하기" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "모으기" })).toBeNull();
-  });
-
-  it("falls back to '(제목 없음)' when the collected note has no title", () => {
-    render(<PetChat {...baseProps} suggestion={{ ...collectSuggestion, noteTitle: "" }} />);
-    expect(screen.getByTestId("pet-suggestion-card").textContent).toContain("(제목 없음)");
-  });
-
-  it("클릭 '정리하기' calls onAcceptCollect, not onDismissSuggestion/onAcceptTheme/onAcceptLink", async () => {
-    const onAcceptCollect = vi.fn();
-    const onDismissSuggestion = vi.fn();
-    const onAcceptTheme = vi.fn();
-    const onAcceptLink = vi.fn();
-    render(
-      <PetChat
-        {...baseProps}
-        suggestion={collectSuggestion}
-        onAcceptCollect={onAcceptCollect}
-        onDismissSuggestion={onDismissSuggestion}
-        onAcceptTheme={onAcceptTheme}
-        onAcceptLink={onAcceptLink}
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "정리하기" }));
-    expect(onAcceptCollect).toHaveBeenCalledTimes(1);
-    expect(onDismissSuggestion).not.toHaveBeenCalled();
-    expect(onAcceptTheme).not.toHaveBeenCalled();
-    expect(onAcceptLink).not.toHaveBeenCalled();
-  });
-
-  it("클릭 '무시' still works for a collect card", async () => {
-    const onDismissSuggestion = vi.fn();
-    render(<PetChat {...baseProps} suggestion={collectSuggestion} onDismissSuggestion={onDismissSuggestion} />);
-    await userEvent.click(screen.getByRole("button", { name: "무시" }));
-    expect(onDismissSuggestion).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe("PetChat — conversation close prompt", () => {
   it("asks whether to save a non-empty conversation before closing", async () => {
     const onClose = vi.fn();

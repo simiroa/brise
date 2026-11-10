@@ -10,6 +10,7 @@ import { useSettingsStore } from "../../stores/settings";
 import { SCHEDULE_TTL_MS } from "../scheduleCache";
 import { cachedRequest, invalidate } from "../requestCache";
 import type { DueReminder, ScheduleTodayResult } from "../../lib/commands.gen";
+import { useBriefActive } from "../openNote";
 import { useReloadOnScheduleChange, type LoadStatus } from "./useBriefingData";
 
 const same = (a: DueReminder, b: DueReminder) => a.note_id === b.note_id && a.related_date_id === b.related_date_id;
@@ -26,10 +27,11 @@ export function useOverdue(): {
   const loadedAt = useRef(0);
   const fresh = useRef(false); // reload()/포커스 복귀 뒤 다음 로드는 캐시 우회
   const itemsRef = useRef<DueReminder[]>([]);
+  const active = useBriefActive(); // 숨은 브리프는 조회하지 않는다(N1)
   itemsRef.current = state.items;
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || !active) return;
     let cancelled = false;
     const bypass = fresh.current;
     fresh.current = false;
@@ -45,7 +47,7 @@ export function useOverdue(): {
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, tick]);
+  }, [workspaceId, tick, active]);
 
   const reload = useCallback(() => {
     fresh.current = true;
@@ -55,12 +57,13 @@ export function useOverdue(): {
   useReloadOnScheduleChange(reload);
   // 본 창에서 끈 알림·새 알림 반영 — 창이 포커스로 돌아왔고 마지막 로드가 TTL 보다 오래됐으면 새로 읽는다.
   useEffect(() => {
+    if (!active) return;
     const onFocus = () => {
       if (Date.now() - loadedAt.current > SCHEDULE_TTL_MS) reload();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [reload]);
+  }, [reload, active]);
 
   const dismiss = useCallback(async (r: DueReminder) => {
     const at = itemsRef.current.findIndex((x) => same(x, r));

@@ -26,7 +26,6 @@ describe("AiChatSection", () => {
     callMock.mockClear();
     useSettingsStore.setState({
       userName: "",
-      chatMemory: [],
       aiChatMemory: true,
       uiLang: "ko",
       chatReadHistory: true,
@@ -43,13 +42,13 @@ describe("AiChatSection", () => {
     } as never);
   });
 
-  it("페르소나와 인터페이스, 권한 링크, 대화 기억의 3카드 구조로 구성된다 (onNavigate 전달 시)", () => {
+  it("페르소나와 인터페이스, 권한 링크, 대화 기억의 구조로 구성된다 — 권한 링크는 어시스턴트 카드 제목 줄 (onNavigate 전달 시)", () => {
     const { container } = render(<AiChatSection onNavigate={vi.fn()} />);
     const cards = container.querySelectorAll(".card");
-    expect(cards.length).toBe(3);
-    // 게이지·표는 카드 밖(오너 R1): 통계 스트립과 표는 박스에 넣지 않는다.
-    expect(screen.getByTestId("settings-chat-memory-gauge").closest(".card")).toBeNull();
-    expect(screen.getByText("기억 내용").closest(".card")).toBeNull();
+    expect(cards.length).toBe(2);
+    expect(screen.queryByTestId("settings-scheduled-runs")).toBeNull(); // 예약은 브레인 화면의 질문 답변 역할로 옮겼다(W5)
+    // 기억 목록은 노트북 맥락 모달로 옮겼다(장기 유지 L4) — 카드엔 토글과 여는 줄만.
+    expect(screen.getByTestId("settings-open-context").closest(".card")).toBeTruthy();
 
     // Card 1: 페르소나 및 사용자 이름, 사이드바 토글
     expect(screen.getByTestId("settings-pet-persona-section")).toBeTruthy();
@@ -58,9 +57,8 @@ describe("AiChatSection", () => {
     const input = screen.getByPlaceholderText("이름 입력 (선택)");
     expect(input.getAttribute("maxlength")).toBe("64");
 
-    // Card 2: 권한 링크
-    expect(screen.getByTestId("settings-ai-chat-permissions-card")).toBeTruthy();
-    expect(screen.getByTestId("settings-ai-chat-permissions-link")).toBeTruthy();
+    // 권한 링크는 어시스턴트 카드 actions
+    expect(screen.getByTestId("settings-ai-chat-persona-card").contains(screen.getByTestId("settings-ai-chat-permissions-link"))).toBe(true);
 
     // Card 3: 대화 기억 및 자동 기억 추출 토글
     expect(screen.getByText("챗 메모리 자동 추출")).toBeTruthy();
@@ -95,7 +93,6 @@ describe("AiChatSection", () => {
   it("onNavigate가 전달되지 않으면 권한 링크 행/카드를 렌더하지 않는다", () => {
     render(<AiChatSection />);
     expect(screen.queryByTestId("settings-ai-chat-permissions-link")).toBeNull();
-    expect(screen.queryByTestId("settings-ai-chat-permissions-card")).toBeNull();
   });
 
   it("사이드바 AI 채팅 토글을 누르면 filterRoster 가 업데이트된다", async () => {
@@ -125,23 +122,6 @@ describe("AiChatSection", () => {
     );
   });
 
-  it("기억을 추가하면 chat_memory 로 저장된다", async () => {
-    render(<AiChatSection />);
-
-    expect(screen.getByTestId("settings-chat-memory-section")).toBeTruthy();
-    await userEvent.type(screen.getByTestId("settings-chat-memory-input"), "고양이를 키움");
-    await userEvent.click(screen.getByTestId("settings-chat-memory-add-btn"));
-
-    expect(callMock).toHaveBeenCalledWith(
-      "settings_set",
-      expect.objectContaining({
-        entries: expect.objectContaining({
-          chat_memory: expect.arrayContaining([expect.objectContaining({ text: "고양이를 키움" })]),
-        }),
-      }),
-    );
-  });
-
   it("자동 기억 추출 토글이 ai_chat_memory 를 저장한다", async () => {
     render(<AiChatSection />);
     await userEvent.click(screen.getByTestId("settings-ai-chat-memory-toggle"));
@@ -159,18 +139,16 @@ describe("AiChatSection", () => {
     expect(screen.queryByTestId("ai-chat-sidebar-badge")).toBeNull();
   });
 
-  it("카드 1 은 어시스턴트 / 프로필 SubGroup 2개이고, '페르소나' 는 그룹 제목으로 겹쳐 쓰지 않는다", async () => {
+  it("카드 1 은 어시스턴트 한 카드(행만)이고, '페르소나' 는 그룹 제목으로 겹쳐 쓰지 않는다", async () => {
     useSettingsStore.setState({ aiEnabled: true } as never);
     render(<AiChatSection />);
-    const group = screen.getByTestId("settings-pet-persona-section");
-    expect(group.textContent).toContain("어시스턴트");
     const card1 = screen.getByTestId("settings-ai-chat-persona-card");
     expect(card1.querySelector("[data-testid=settings-pet-persona-section]")).toBeTruthy();
     // 편집면이 열리면(AI 켜짐) "페르소나" 는 행 라벨 한 번뿐이다.
     expect(await screen.findByTestId("settings-pet-persona")).toBeTruthy();
     expect(screen.getAllByText("페르소나").length).toBe(1);
     const profile = screen.getByTestId("settings-ai-chat-profile");
-    expect(profile.textContent).toContain("프로필");
+    expect(card1.textContent).toContain("어시스턴트");
     expect(profile.contains(screen.getByTestId("settings-ai-chat-sidebar-toggle"))).toBe(true);
   });
 });

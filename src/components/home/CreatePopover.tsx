@@ -72,6 +72,7 @@ export function CreatePopover({
       ref={ref}
       data-testid={testId}
       className="overlay"
+      data-float-layer=""
       role="dialog"
       aria-label={ariaLabel}
       style={{

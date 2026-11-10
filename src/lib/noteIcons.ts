@@ -14,6 +14,11 @@ import {
   IconFeather,
   IconStar,
   IconFolder,
+  IconInbox,
+  IconBrain,
+  IconLibrary,
+  IconNotebookPen,
+  IconBookOpen,
   IconClock,
   IconTimeline,
   IconGraph,
@@ -117,4 +122,18 @@ export function noteIconComp(
 ): ComponentType<IconProps> {
   if (!key) return fallback;
   return BY_KEY.get(key) ?? fallback;
+}
+
+/** 세컨드 브레인 폴더의 기본 아이콘 — 묶음 · 받은편지함 · 자료 · 기록 · 위키. 역할 id 는 DB 값(`folders.auto_role`) 그대로. */
+const ROLE_ICON: Record<string, ComponentType<IconProps>> = {
+  source: IconInbox,
+  material: IconLibrary,
+  record: IconNotebookPen,
+  wiki: IconBookOpen,
+};
+
+/** 폴더 아이콘 — 사용자가 고른 아이콘이 먼저, 없거나 기본("folder")이면 세컨드 브레인 역할 아이콘, 그것도 없으면 폴더. */
+export function folderIconComp(f: { icon?: string | null; auto_role?: string | null; brain_bundle?: boolean } | null | undefined): ComponentType<IconProps> {
+  const fallback = f?.brain_bundle ? IconBrain : (f?.auto_role && ROLE_ICON[f.auto_role]) || IconFolder;
+  return f?.icon && f.icon !== "folder" ? noteIconComp(f.icon, fallback) : fallback;
 }

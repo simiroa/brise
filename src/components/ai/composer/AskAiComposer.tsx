@@ -18,7 +18,7 @@ import { useDismiss, useMenuPos } from "../../../lib/ui";
 import { dismissTopOverlay } from "../../../lib/overlayStack";
 import { TRANSLATE_LANGUAGES } from "../askAiTypes";
 import { docToPM, pmToDoc, TONE_KEYS } from "./serialize";
-import { SlashCtx, type CtxItem } from "./slashSuggestion";
+import { AtCtx, SlashCtx, type CtxItem } from "./slashSuggestion";
 import { SLOT_NODE, SlotNode } from "./slotNode";
 import type { ComposerDoc, SlotKind } from "./types";
 
@@ -29,6 +29,10 @@ export interface AskAiComposerProps {
   onChange: (doc: ComposerDoc) => void;
   placeholder?: string;
   ctxItems: CtxItem[];
+  /** 있으면 `@` 로도 같은 메뉴가 열린다(노트·최근 첨부) — 사이드바 챗. 없으면 `@` 는 그냥 글자. */
+  atItems?: CtxItem[];
+  /** 입력이 비었을 때 Backspace — true 를 돌려주면 먹는다(사이드바 챗: 마지막 칩 선택). */
+  onBackspaceEmpty?: () => boolean;
   /** Enter(Shift 없음, IME 조합 중 아님). */
   onSubmit: () => void;
   disabled?: boolean;
@@ -87,7 +91,7 @@ interface SlotPick {
 }
 
 export function AskAiComposer({
-  value, onChange, placeholder, ctxItems, onSubmit, disabled, ghost, autoFocus, editorRef,
+  value, onChange, placeholder, ctxItems, atItems, onBackspaceEmpty, onSubmit, disabled, ghost, autoFocus, editorRef,
 }: AskAiComposerProps) {
   // 콜백·항목은 ref 로 — 에디터는 한 번만 만들고(함정 #2) 옵션 함수가 최신 값을 읽는다.
   const onChangeRef = useRef(onChange);
@@ -96,6 +100,10 @@ export function AskAiComposer({
   onChangeRef.current = onChange;
   onSubmitRef.current = onSubmit;
   ctxItemsRef.current = ctxItems;
+  const backspaceRef = useRef(onBackspaceEmpty);
+  backspaceRef.current = onBackspaceEmpty;
+  const atItemsRef = useRef(atItems);
+  atItemsRef.current = atItems;
 
   const lastEmitted = useRef<ComposerDoc | null>(null);
   const [pick, setPick] = useState<SlotPick | null>(null);
@@ -110,6 +118,7 @@ export function AskAiComposer({
       Placeholder.configure({ placeholder: placeholder ?? "" }),
       SlotNode,
       SlashCtx.configure({ getItems: () => ctxItemsRef.current }),
+      ...(atItems ? [AtCtx.configure({ getItems: () => atItemsRef.current ?? [] })] : []),
       SubmitKey.configure({ onSubmit: () => onSubmitRef.current() }),
     ],
     content: docToPM(value),
@@ -117,6 +126,12 @@ export function AskAiComposer({
     autofocus: autoFocus ? "end" : false,
     editorProps: {
       attributes: { class: "field askai-composer__editor", role: "textbox", "aria-multiline": "false" },
+      handleKeyDown: (view, event) => {
+        if (event.key !== "Backspace" || event.isComposing || view.state.doc.content.size > 2) return false;
+        if (!backspaceRef.current?.()) return false;
+        event.preventDefault();
+        return true;
+      },
       // 붙여넣기는 평문만 — 서식·줄바꿈은 문장에 들어오지 않는다.
       handlePaste: (view, event) => {
         const text = event.clipboardData?.getData("text/plain");

@@ -11,6 +11,7 @@ import { RAW_IMAGE_EXTS, CODE_PREVIEW_EXTS, PLAIN_MONO_EXTS } from "../../lib/fi
 import { MarkdownBody } from "./MarkdownBody";
 import { CodeBody } from "./CodeBody";
 import { PendingIndicator } from "../common/PendingIndicator";
+import { openSettings } from "../../lib/openSettings";
 
 /** 슬라이드는 변환기가 있을 때만 pdf 로 보인다 — 없으면 조용히 텍스트로 폴백한다. */
 type SlideState = { pdfPath: string | null; reason: string | null } | "pending" | null;
@@ -160,7 +161,7 @@ export function DocPreview({
           <span>{t(slideHintKey(slide.reason))}</span>
           <button
             type="button"
-            onClick={() => void callSilent("settings_window_open", {}).catch(() => {})}
+            onClick={() => void openSettings(undefined, { silent: true })}
             style={{ background: "transparent", border: "none", padding: 0, cursor: "pointer", color: "var(--accent)", fontSize: "inherit", textDecoration: "underline" }}
           >
             {t("attachments.slide_open_settings")}

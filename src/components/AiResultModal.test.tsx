@@ -427,9 +427,10 @@ describe("AiResultModal", () => {
     it("유효한 관계도 결과 시 요약 통계와 노드 칩을 렌더링한다", () => {
       const gate = openAiResultGate({ title: "관계도 결과", target: "새 섹션으로 삽입 예정", kind: "diagram" });
       const validDiagram = JSON.stringify({
+        v: 2,
         nodes: [
           { id: "n1", label: "노드1" },
-          { id: "n2", label: "노드2" },
+          { id: "n2", label: "노드2", parent: "n1" },
         ],
         edges: [
           { id: "e1", from: "n1", to: "n2", label: "연결" },
@@ -438,7 +439,7 @@ describe("AiResultModal", () => {
       gate.setResult(validDiagram);
       render(<AiResultModal />);
 
-      expect(screen.getByTestId("ai-result-diagram-stats")).toBeTruthy();
+      expect(screen.getByTestId("ai-result-diagram-stats").textContent).toBe(t("aiResult.diagram_summary", { nodes: 2, edges: 1, roots: 1 }));
       expect(screen.getByText("노드1")).toBeTruthy();
       expect(screen.getByText("노드2")).toBeTruthy();
     });

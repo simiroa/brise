@@ -13,7 +13,6 @@ export const CHAT_BUBBLE_LABELS = {
   // U3(AUDIT-2026-09-26): the pet-bubble window cannot know whether the auto-sent create-section
   // request actually landed on the (often hidden) main window — this is deliberately "sent", not
   // "inserted", inert status copy rather than a button implying a confirmed result.
-  sectionSent: "메인 창으로 보냈어요",
 };
 
 export function ChatBubble({
@@ -80,7 +79,7 @@ export function ChatBubble({
           {item.noteTitle || labels.openNote}
         </button>
       ) : null}
-      {item.sectionBody && !item.sectionInserted && !item.sectionAutoSent ? (
+      {item.sectionBody && !item.sectionInserted ? (
         <button
           type="button"
           className="pet-chip pet-chip--plan"
@@ -89,13 +88,6 @@ export function ChatBubble({
         >
           {labels.insertSection}
         </button>
-      ) : null}
-      {/* U3(AUDIT-2026-09-26): already auto-sent, but not confirmed inserted — inert status text,
-          never a re-clickable button (clicking it again would double-send the same section). */}
-      {item.sectionBody && !item.sectionInserted && item.sectionAutoSent ? (
-        <span className="pet-chip pet-chip--sent" data-testid="chat-section-sent">
-          {labels.sectionSent}
-        </span>
       ) : null}
       {onOpenPlan && (item.planKind || item.planId) && !item.sectionBody ? (
         <button

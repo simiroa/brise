@@ -1,0 +1,33 @@
+/* 폼 모달 공용 선택 부품 — Stepper · ReminderField · DateField (docs/DESIGN.md "폼 모달 — 선택 UI 규칙").
+   컨트롤 높이는 폼 모달 계약과 같은 32px. 색은 토큰만. */
+
+/* ── Stepper [− n +] ── */
+.fc-step { display: inline-flex; align-items: center; flex: none; height: 32px; box-sizing: border-box; border: 1px solid var(--divider); border-radius: var(--radius-sm); overflow: hidden; }
+.fc-step__btn { width: 28px; height: 100%; padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-md); line-height: 1; cursor: pointer; }
+.fc-step__btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.fc-step__btn:disabled { opacity: 0.35; cursor: default; }
+.fc-step__btn:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+.fc-step__input { width: 36px; height: 100%; padding: 0; border: 0; border-left: 1px solid var(--divider); border-right: 1px solid var(--divider); border-radius: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--text-sm); text-align: center; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
+.fc-step__input--wide { width: 56px; }
+.fc-step__input::-webkit-outer-spin-button, .fc-step__input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.fc-step__input:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+
+/* ── ReminderField — 왼쪽 종 버튼 + 오른쪽 값 칸(같은 자리, 같은 크기) ── */
+.fc-reminder { display: flex; align-items: center; gap: var(--space-2); flex: 1; min-width: 0; }
+.fc-reminder__bell { flex: none; width: 32px; min-width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--divider); background: transparent; color: var(--muted); cursor: pointer; }
+.fc-reminder__bell:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.fc-reminder__bell[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.fc-reminder__bell:disabled { opacity: 0.45; cursor: default; }
+.fc-reminder__bell:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.fc-reminder__value { flex: 1; min-width: 0; display: flex; }
+.fc-reminder__value > * { flex: 1; min-width: 0; }
+.fc-reminder__off { height: 32px; box-sizing: border-box; display: flex; align-items: center; padding: 0 var(--space-3); border: 1px solid var(--divider); border-radius: var(--radius-sm); color: var(--faint); font-size: var(--text-sm); opacity: 0.7; user-select: none; }
+
+/* ── DateField — 텍스트 "2026.11.09" + 달력 버튼 ── */
+.fc-date { display: flex; align-items: center; gap: var(--space-2); flex: 1; min-width: 0; }
+.fc-date__input { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.fc-date__btn { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 1px solid var(--divider); border-radius: var(--radius-sm); background: transparent; color: var(--muted); cursor: pointer; }
+.fc-date__btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.fc-date__btn:disabled { opacity: 0.45; cursor: default; }
+.fc-date__btn:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.fc-date__pop { padding: var(--space-4); width: 280px; box-sizing: border-box; }

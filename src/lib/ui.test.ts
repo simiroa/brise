@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { act, render, screen } from "@testing-library/react";
-import { formatFileSize, useMediaQuery, useMenuPos } from "./ui";
+import { FOLDER_PRESET_HUES, formatFileSize, habitHue, useMediaQuery, useMenuPos } from "./ui";
 
 describe("formatFileSize", () => {
   it("returns the default empty label for null", () => {
@@ -102,5 +102,43 @@ describe("useMediaQuery", () => {
       fire();
     });
     expect(screen.getByTestId("m").textContent).toBe("true");
+  });
+});
+
+describe("habitHue", () => {
+  it("고른 hue 가 있으면 그대로(0 도 값이다)", () => {
+    expect(habitHue({ id: "h1", hue: 200 })).toBe(200);
+    expect(habitHue({ id: "h1", hue: 0 })).toBe(0);
+  });
+
+  it("hue 가 null 이면 id 해시로 견본색 — 같은 id 는 항상 같은 색, 순서와 무관하다", () => {
+    const presets: readonly number[] = FOLDER_PRESET_HUES;
+    const ids = ["a", "b", "habit-1", "0b3f2c1e-9d77-4a8e-b1d2-5f6a7c8d9e0f", "물 마시기"];
+    for (const id of ids) {
+      const hue = habitHue({ id, hue: null });
+      expect(presets).toContain(hue);
+      expect(habitHue({ id, hue: null })).toBe(hue);
+    }
+    // 서로 다른 id 가 전부 한 색으로 쏠리지는 않는다(견본 8개에 흩어진다).
+    const spread = new Set(Array.from({ length: 40 }, (_, i) => habitHue({ id: "id-" + i, hue: null })));
+    expect(spread.size).toBeGreaterThan(3);
+  });
+});
+
+describe("popoverRoot — data-float-layer (PLAN-2026-11-09 S6)", () => {
+  it("층 표식 안의 앵커는 그 층으로, 밖은 body 로 포털한다", async () => {
+    const { popoverRoot } = await import("./ui");
+    document.body.innerHTML = `<div id="layer" data-float-layer=""><div><button id="in"></button></div></div><button id="out"></button>`;
+    expect(popoverRoot(document.getElementById("in"))).toBe(document.getElementById("layer"));
+    expect(popoverRoot(document.getElementById("out"))).toBe(document.body);
+    expect(popoverRoot(null)).toBe(document.body);
+    document.body.innerHTML = "";
+  });
+
+  it("ModalShell 스크림·CreatePopover 가 표식을 단다", async () => {
+    const { readFileSync } = await import("node:fs");
+    for (const f of ["src/components/ModalShell.tsx", "src/components/home/CreatePopover.tsx"]) {
+      expect(readFileSync(f, "utf8")).toContain("data-float-layer");
+    }
   });
 });

@@ -32,6 +32,8 @@ shared_shapes:
       # region_names와 같은 이유로 optional로 둔다: 이 필드를 모르는 기존 NoteSummary 테스트
       # 픽스처(수십 곳)가 전부 깨지지 않게. 프런트에서 읽을 때는 `note.content_locked` (falsy 취급).
       content_locked?: boolean,
+      # 지난 노트(지식 봉투 수명 지난 · 만료 시점 지남, 장기 유지 L8) — 트리가 흐리게. Rust 는 항상 채운다, TS 는 위와 같은 이유로 optional.
+      past?: boolean,
       exported_at: "timestamp|null", has_image: boolean,
       tag_names: "string[]",
       # Wave 12: 사이드바 "Région" 필터 축 — 태그와 달리 노트당 정확히 하나의 값(1급 필드).
@@ -132,4 +134,13 @@ shared_shapes:
   Folder:     { id: uuid, workspace_id: uuid, name: string, position: integer,
                 is_open: boolean, note_count: integer, color_hue: "integer|null",
                 icon: "string|null", rules: "string|null",
-                search_excluded: boolean, ai_excluded: boolean }
+                search_excluded: boolean, ai_excluded: boolean,
+                auto_role?: "string|null",
+                # 하위 폴더의 부모(깊이 1, V102). null = 최상위. Rust 는 항상 채운다(TS optional — 기존 픽스처 보호)
+                parent_id?: "string|null",
+                # 세컨드 브레인 묶음 폴더("세컨드 브레인")인가 — 노트북 설정 포인터 brain_folder_id 가 가리키는 폴더만 true(읽을 때 접는 값, 칸 아님).
+                # Rust 는 항상 채운다(TS optional — 기존 픽스처 보호)
+                brain_bundle?: boolean,
+                # 유효 제외 표식 = 자기 OR 부모(folders::effective_exclusions 와 같은 식, 읽을 때 접는 값). 화면은 상속을 다시 계산하지 말고 이것을 본다.
+                # Rust 는 항상 채운다(TS optional — 기존 픽스처 보호)
+                effective_search_excluded?: boolean, effective_ai_excluded?: boolean }   # 세컨드 브레인 역할(source|material|record|wiki). Rust 는 항상 채운다(TS optional — 기존 픽스처 보호)

@@ -158,14 +158,12 @@ pub async fn dispatch<R: tauri::Runtime>(
                 #[serde(default)]
                 pub custom_prompt: Option<String>,
                 #[serde(default)]
-                pub origin: Option<String>,
-                #[serde(default)]
                 pub request_id: Option<String>,
             }
             let a: AiOrganizeNoteArgs = serde_json::from_value(args)
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
-            let out = crate::commands::ai::ai_organize_note(a.id, a.fields, a.provider, a.endpoint, a.api_key, a.model, a.custom_prompt, a.origin, a.request_id, state).await?;
+            let out = crate::commands::ai::ai_organize_note(a.id, a.fields, a.provider, a.endpoint, a.api_key, a.model, a.custom_prompt, a.request_id, state).await?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "ai_test_connection" => {
@@ -392,6 +390,132 @@ pub async fn dispatch<R: tauri::Runtime>(
             let out = crate::commands::transfer::backup_auto_status(state)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
+        "brain_digest" => {
+            #[derive(serde::Deserialize)]
+            struct BrainDigestArgs {
+                pub workspace_id: String,
+                pub since: String,
+            }
+            let a: BrainDigestArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::automation::brain_digest(state, a.workspace_id, a.since)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "brain_note_role" => {
+            #[derive(serde::Deserialize)]
+            struct BrainNoteRoleArgs {
+                pub note_id: String,
+            }
+            let a: BrainNoteRoleArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::automation::brain_note_role(state, a.note_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "brain_proposals" => {
+            #[derive(serde::Deserialize)]
+            struct BrainProposalsArgs {
+                pub workspace_id: String,
+            }
+            let a: BrainProposalsArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::automation::brain_proposals(state, a.workspace_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "brain_review_done" => {
+            #[derive(serde::Deserialize)]
+            struct BrainReviewDoneArgs {
+                pub note_id: String,
+            }
+            let a: BrainReviewDoneArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::automation::brain_review_done(state, a.note_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "brain_run_get" => {
+            #[derive(serde::Deserialize)]
+            struct BrainRunGetArgs {
+                pub run_id: String,
+            }
+            let a: BrainRunGetArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::automation::brain_run_get(state, a.run_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "brain_runs_list" => {
+            #[derive(serde::Deserialize)]
+            struct BrainRunsListArgs {
+                pub workspace_id: String,
+                #[serde(default)]
+                pub limit: Option<i64>,
+                #[serde(default)]
+                pub surface: Option<String>,
+            }
+            let a: BrainRunsListArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::automation::brain_runs_list(state, a.workspace_id, a.limit, a.surface)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "brain_summary_resume" => {
+            #[derive(serde::Deserialize)]
+            struct BrainSummaryResumeArgs {
+                pub note_id: String,
+            }
+            let a: BrainSummaryResumeArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::automation::brain_summary_resume(state, a.note_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "briefing_note_quote" => {
+            #[derive(serde::Deserialize)]
+            struct BriefingNoteQuoteArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+                #[serde(default)]
+                pub exclude_note_id: Option<String>,
+            }
+            let a: BriefingNoteQuoteArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::briefing::briefing_note_quote(state, a.workspace_id, a.exclude_note_id).await?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "briefing_recent_collected" => {
+            #[derive(serde::Deserialize)]
+            struct BriefingRecentCollectedArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+                #[serde(default)]
+                pub since: Option<String>,
+                #[serde(default)]
+                pub limit: Option<i64>,
+            }
+            let a: BriefingRecentCollectedArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::briefing::briefing_recent_collected(state, a.workspace_id, a.since, a.limit)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "briefing_recent_notes" => {
+            #[derive(serde::Deserialize)]
+            struct BriefingRecentNotesArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+                #[serde(default)]
+                pub limit: Option<i64>,
+            }
+            let a: BriefingRecentNotesArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::briefing::briefing_recent_notes(state, a.workspace_id, a.limit)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
         "calendar_marks_list" => {
             #[derive(serde::Deserialize)]
             struct CalendarMarksListArgs {
@@ -402,6 +526,24 @@ pub async fn dispatch<R: tauri::Runtime>(
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
             let out = crate::commands::calendar_marks::calendar_marks_list(state, a.workspace_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "collected_recent" => {
+            #[derive(serde::Deserialize)]
+            struct CollectedRecentArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+                #[serde(default)]
+                pub since: Option<String>,
+                #[serde(default)]
+                pub source: Option<String>,
+                #[serde(default)]
+                pub limit: Option<i64>,
+            }
+            let a: CollectedRecentArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::collect::collected_recent(state, a.workspace_id, a.since, a.source, a.limit)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "dashboard_board" => {
@@ -491,11 +633,13 @@ pub async fn dispatch<R: tauri::Runtime>(
                 pub icon: Option<String>,
                 #[serde(default)]
                 pub rules: Option<String>,
+                #[serde(default)]
+                pub parent_id: Option<String>,
             }
             let a: FolderCreateArgs = serde_json::from_value(args)
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
-            let out = crate::commands::notes::folder_create(state, a.name, a.workspace_id, a.color_hue, a.icon, a.rules)?;
+            let out = crate::commands::notes::folder_create(state, a.name, a.workspace_id, a.color_hue, a.icon, a.rules, a.parent_id)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "folder_files" => {
@@ -531,6 +675,21 @@ pub async fn dispatch<R: tauri::Runtime>(
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
             let out = crate::commands::notes::folder_list_meta(state, a.workspace_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "folder_move" => {
+            #[derive(serde::Deserialize)]
+            struct FolderMoveArgs {
+                pub id: String,
+                #[serde(default)]
+                pub parent_id: Option<String>,
+                #[serde(default)]
+                pub before_id: Option<String>,
+            }
+            let a: FolderMoveArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::folder_move(state, a.id, a.parent_id, a.before_id)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "folder_rename" => {
@@ -594,6 +753,19 @@ pub async fn dispatch<R: tauri::Runtime>(
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
             let out = crate::commands::notes::folder_set_open(state, a.id, a.is_open)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "folder_set_parent" => {
+            #[derive(serde::Deserialize)]
+            struct FolderSetParentArgs {
+                pub id: String,
+                #[serde(default)]
+                pub parent_id: Option<String>,
+            }
+            let a: FolderSetParentArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::folder_set_parent(state, a.id, a.parent_id)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "folder_set_rules" => {
@@ -667,6 +839,132 @@ pub async fn dispatch<R: tauri::Runtime>(
             let out = crate::commands::suggestions::graph_suggestion_dismiss(state, a.id)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
+        "habit_check" => {
+            #[derive(serde::Deserialize)]
+            struct HabitCheckArgs {
+                pub habit_id: String,
+                pub day: String,
+                pub done: bool,
+                #[serde(default)]
+                pub count: Option<i64>,
+            }
+            let a: HabitCheckArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::habits::habit_check(state, a.habit_id, a.day, a.done, a.count)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "habit_history" => {
+            #[derive(serde::Deserialize)]
+            struct HabitHistoryArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+                pub from: String,
+                pub to: String,
+                #[serde(default)]
+                pub habit_id: Option<String>,
+                #[serde(default)]
+                pub week_start: Option<String>,
+            }
+            let a: HabitHistoryArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::habits::habit_history(state, a.workspace_id, a.from, a.to, a.habit_id, a.week_start)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "habit_list" => {
+            #[derive(serde::Deserialize)]
+            struct HabitListArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+            }
+            let a: HabitListArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::habits::habit_list(state, a.workspace_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "habit_today" => {
+            #[derive(serde::Deserialize)]
+            struct HabitTodayArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+                #[serde(default)]
+                pub day: Option<String>,
+            }
+            let a: HabitTodayArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::habits::habit_today(state, a.workspace_id, a.day)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "habit_week" => {
+            #[derive(serde::Deserialize)]
+            struct HabitWeekArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+                pub day: String,
+                #[serde(default)]
+                pub week_start: Option<String>,
+                #[serde(default)]
+                pub goal_week_start: Option<String>,
+            }
+            let a: HabitWeekArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::habits::habit_week(state, a.workspace_id, a.day, a.week_start, a.goal_week_start)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "knowledge_drop" => {
+            #[derive(serde::Deserialize)]
+            struct KnowledgeDropArgs {
+                pub client: String,
+                pub body: String,
+                #[serde(default)]
+                pub title: Option<String>,
+            }
+            let a: KnowledgeDropArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::knowledge_drop(state, a.client, a.body, a.title)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "knowledge_get" => {
+            #[derive(serde::Deserialize)]
+            struct KnowledgeGetArgs {
+                pub note_id: String,
+            }
+            let a: KnowledgeGetArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::knowledge_get(state, a.note_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "knowledge_index" => {
+            #[derive(serde::Deserialize)]
+            struct KnowledgeIndexArgs {
+                #[serde(default)]
+                pub folder_id: Option<String>,
+            }
+            let a: KnowledgeIndexArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::knowledge_index(state, a.folder_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "knowledge_log" => {
+            #[derive(serde::Deserialize)]
+            struct KnowledgeLogArgs {
+                pub since: String,
+                #[serde(default)]
+                pub until: Option<String>,
+            }
+            let a: KnowledgeLogArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::knowledge_log(state, a.since, a.until)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
         "link_preview" => {
             #[derive(serde::Deserialize)]
             struct LinkPreviewArgs {
@@ -729,6 +1027,17 @@ pub async fn dispatch<R: tauri::Runtime>(
             let out = crate::commands::notes::note_archived_list(state, a.workspace_id)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
+        "note_citations_list" => {
+            #[derive(serde::Deserialize)]
+            struct NoteCitationsListArgs {
+                pub note_id: String,
+            }
+            let a: NoteCitationsListArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::note_citations_list(state, a.note_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
         "note_cover_image" => {
             #[derive(serde::Deserialize)]
             struct NoteCoverImageArgs {
@@ -738,17 +1047,6 @@ pub async fn dispatch<R: tauri::Runtime>(
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
             let out = crate::commands::dashboard::note_cover_image(state, a.note_id)?;
-            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
-        }
-        "note_cover_images" => {
-            #[derive(serde::Deserialize)]
-            struct NoteCoverImagesArgs {
-                pub note_ids: Vec<String>,
-            }
-            let a: NoteCoverImagesArgs = serde_json::from_value(args)
-                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
-            let state = app.state::<crate::commands::AppState>();
-            let out = crate::commands::dashboard::note_cover_images(state, a.note_ids)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "note_create" => {
@@ -915,6 +1213,34 @@ pub async fn dispatch<R: tauri::Runtime>(
             let out = crate::commands::notes::note_get_many(state, a.ids).await?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
+        "note_knowledge_get" => {
+            #[derive(serde::Deserialize)]
+            struct NoteKnowledgeGetArgs {
+                pub note_id: String,
+            }
+            let a: NoteKnowledgeGetArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::note_knowledge_get(state, a.note_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "note_lifecycle_set" => {
+            #[derive(serde::Deserialize)]
+            struct NoteLifecycleSetArgs {
+                pub note_id: String,
+                #[serde(default)]
+                pub lifecycle: Option<String>,
+                #[serde(default)]
+                pub superseded_by: Option<String>,
+                #[serde(default)]
+                pub stale_after: Option<String>,
+            }
+            let a: NoteLifecycleSetArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::note_lifecycle_set(state, a.note_id, a.lifecycle, a.superseded_by, a.stale_after)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
         "note_purge" => {
             #[derive(serde::Deserialize)]
             struct NotePurgeArgs {
@@ -933,6 +1259,8 @@ pub async fn dispatch<R: tauri::Runtime>(
                 pub workspace_id: Option<String>,
                 #[serde(default)]
                 pub folder_ids: Option<Vec<String>>,
+                #[serde(default)]
+                pub include_children: Option<bool>,
                 #[serde(default)]
                 pub year_from: Option<i64>,
                 #[serde(default)]
@@ -971,7 +1299,7 @@ pub async fn dispatch<R: tauri::Runtime>(
             let a: NoteQueryArgs = serde_json::from_value(args)
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
-            let out = crate::commands::notes::note_query(state, a.workspace_id, a.folder_ids, a.year_from, a.year_to, a.updated_from, a.updated_to, a.created_from, a.created_to, a.favorites_only, a.include_archived, a.tags, a.tag_mode, a.region, a.statuses, a.coords, a.query, a.sort, a.offset, a.limit)?;
+            let out = crate::commands::notes::note_query(state, a.workspace_id, a.folder_ids, a.include_children, a.year_from, a.year_to, a.updated_from, a.updated_to, a.created_from, a.created_to, a.favorites_only, a.include_archived, a.tags, a.tag_mode, a.region, a.statuses, a.coords, a.query, a.sort, a.offset, a.limit)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "note_record_histogram" => {
@@ -1286,6 +1614,18 @@ pub async fn dispatch<R: tauri::Runtime>(
             let out = crate::commands::notes::note_update(state, a.id, a.title, a.year, a.folder_id, a.remind)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
+        "note_verify" => {
+            #[derive(serde::Deserialize)]
+            struct NoteVerifyArgs {
+                pub note_id: String,
+                pub verified: bool,
+            }
+            let a: NoteVerifyArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::notes::note_verify(state, a.note_id, a.verified)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
         "note_year_histogram" => {
             #[derive(serde::Deserialize)]
             struct NoteYearHistogramArgs {
@@ -1296,6 +1636,18 @@ pub async fn dispatch<R: tauri::Runtime>(
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
             let out = crate::commands::notes::note_year_histogram(state, a.workspace_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "notebook_context_get" => {
+            #[derive(serde::Deserialize)]
+            struct NotebookContextGetArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+            }
+            let a: NotebookContextGetArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::workspaces::notebook_context_get(state, a.workspace_id)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "pet_chat" => {
@@ -1315,16 +1667,24 @@ pub async fn dispatch<R: tauri::Runtime>(
                 #[serde(default)]
                 pub display_text: Option<String>,
                 #[serde(default)]
+                pub context: Option<String>,
+                #[serde(default)]
                 pub allow_write: Option<bool>,
                 #[serde(default)]
                 pub show_evidence: Option<bool>,
                 #[serde(default)]
                 pub fail_text: Option<String>,
+                #[serde(default)]
+                pub allow_model_knowledge: Option<bool>,
+                #[serde(default)]
+                pub allow_web: Option<bool>,
+                #[serde(default)]
+                pub request_id: Option<String>,
             }
             let a: PetChatArgs = serde_json::from_value(args)
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
-            let out = crate::commands::pet::pet_chat(a.message, a.active_note_id, a.active_note_title, a.active_note_excerpt, a.image_base64, a.image_mime, a.display_text, a.allow_write, a.show_evidence, a.fail_text, state).await?;
+            let out = crate::commands::pet::pet_chat(a.message, a.active_note_id, a.active_note_title, a.active_note_excerpt, a.image_base64, a.image_mime, a.display_text, a.context, a.allow_write, a.show_evidence, a.fail_text, a.allow_model_knowledge, a.allow_web, a.request_id, state).await?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "pet_chat_clear" => {
@@ -1399,6 +1759,17 @@ pub async fn dispatch<R: tauri::Runtime>(
             let out = crate::commands::pet::pet_note_create(a.text, a.title, state)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
+        "pet_session_delete" => {
+            #[derive(serde::Deserialize)]
+            struct PetSessionDeleteArgs {
+                pub session_id: String,
+            }
+            let a: PetSessionDeleteArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::pet::pet_session_delete(state, a.session_id)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
         "pet_session_list" => {
             #[derive(serde::Deserialize)]
             struct PetSessionListArgs {
@@ -1430,6 +1801,17 @@ pub async fn dispatch<R: tauri::Runtime>(
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
             let out = crate::commands::pet::pet_session_open(a.session_id, state)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "pet_session_search" => {
+            #[derive(serde::Deserialize)]
+            struct PetSessionSearchArgs {
+                pub query: String,
+            }
+            let a: PetSessionSearchArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::pet::pet_session_search(state, a.query)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "region_registry" => {
@@ -1796,6 +2178,18 @@ pub async fn dispatch<R: tauri::Runtime>(
                 .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
             let state = app.state::<crate::commands::AppState>();
             let out = crate::commands::notes::tag_set_color(state, a.name, a.color_hue)?;
+            serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
+        }
+        "timeline_routine_list" => {
+            #[derive(serde::Deserialize)]
+            struct TimelineRoutineListArgs {
+                #[serde(default)]
+                pub workspace_id: Option<String>,
+            }
+            let a: TimelineRoutineListArgs = serde_json::from_value(args)
+                .map_err(|e| DispatchError::BadArgs(e.to_string()))?;
+            let state = app.state::<crate::commands::AppState>();
+            let out = crate::commands::timeline_routine::timeline_routine_list(state, a.workspace_id)?;
             serde_json::to_value(out).map_err(|e| DispatchError::BadArgs(e.to_string()))
         }
         "todo_toggle" => {

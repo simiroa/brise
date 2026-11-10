@@ -5,57 +5,46 @@ import { t } from "../../../i18n/t";
 import { TableSection } from "../TableSection";
 import { SettingsTable, SettingsTableRow } from "../SettingsTable";
 import { IconAction } from "../IconAction";
-import { FormError, FormField, FormStack, WeekdayMaskField } from "../FormField";
 import { IconArrowDown, IconArrowUp, IconEdit, IconPlus, IconSmile, IconTrash } from "../../icons";
-import { ModalShell } from "../../ModalShell";
+import { Badge } from "../Badge";
 import { PromptDialog } from "../../PromptDialog";
-import { Select } from "../../Select";
 import { weekdayShortLabels } from "../../home/dateFmt";
 import { useSettingsStore } from "../../../stores/settings";
 import { reportFallback } from "../../../lib/diag";
+import { habitColorCss } from "../../../lib/ui";
 import type { Habit, HabitListOutput } from "../../../lib/commands.gen";
+import { ALL_DAYS, asTimeOfDay, HabitForm, type TimeOfDay } from "./HabitForm";
+import { isoLocal } from "../../../lib/dateUtils";
 
 /**
  * 습관 표(PLAN-2026-09-30-briefing D1·D2) — `habits` 테이블 CRUD. 시간 없는 "매일 체크" 항목이라
  * 시간대 반복 일정(TimelineRoutineSection)과는 별개다. 표 블록(TableSection)·모달 폼(FormField)·삭제 확인
  * 문법은 그 섹션과 같다. 삭제를 묻는 이유: 되돌리기로 다시 만들면 체크 기록이 따라오지 않는다.
  *
- * 삭제·순서 변경은 낙관적 갱신 + 실패 시 롤백(CLAUDE.md 함정 #9). 아이콘·색은 이 편집기에서 다루지 않고
- * 수정 때 기존 값을 그대로 되돌려 보낸다(`habit_update` 는 icon/hue 를 통째 교체 — W1 보고).
+ * 추가·수정 폼은 HabitForm.tsx(3줄 폼 — 아이콘·색·목표·알림·기한 규칙은 거기 주석). 여기는 목록·순서·삭제만 갖는다.
+ * 삭제·순서 변경은 낙관적 갱신 + 실패 시 롤백(CLAUDE.md 함정 #9). 아이콘(이모지 한 글자)·색(견본 8개 + 자동)은 이 폼이 정한다
+ * (GRILL-2026-11-03 H5) — `habit_update` 는 icon/hue 를 통째 교체하므로 만들 때도 고칠 때도 폼 값을 그대로 보내고, 비우면(null) 지워진다.
+ * 색을 안 고르면(자동) 카드와 같은 함수(habitHue)가 id 해시로 견본색을 고른다.
+ * 주 N회 목표(target_per_week)와 기한(ends_on, 그날 포함)도 같은 규칙(H4) — 통째 교체라 비우면 지워진다. N 은 고른 요일 수를 못 넘는다(서버도 검증).
  * 저장 실패는 call() 토스트 하나로 알리고, 폼 아래 오류 줄은 클라이언트 검증 문구만 보여준다.
  */
 
-/** weekday_mask: 비트0=월..비트6=일 고정(사용자 weekStart 와 무관). 기본 = 매일. */
-const ALL_DAYS = 0b1111111;
-
-interface FormState {
-  id?: string;
-  title: string;
-  weekdayMask: number;
-  icon: string | null;
-  hue: number | null;
-  timeOfDay: TimeOfDay;
-}
-
-const TIMES_OF_DAY = ["any", "morning", "evening"] as const;
-type TimeOfDay = (typeof TIMES_OF_DAY)[number];
 const TOD_LABEL: Record<TimeOfDay, string> = {
   any: "settings.briefing_habit_time_any",
   morning: "settings.briefing_habit_time_morning",
   evening: "settings.briefing_habit_time_evening",
 };
-const asTimeOfDay = (v: string): TimeOfDay => (TIMES_OF_DAY as readonly string[]).includes(v) ? (v as TimeOfDay) : "any";
 
-const NEW_FORM: FormState = { title: "", weekdayMask: ALL_DAYS, icon: null, hue: null, timeOfDay: "any" };
+/** 목록의 기한 글자 — "~11.30", 올해가 아니면 연도까지. */
+const shortDeadline = (iso: string, nowIso: string) => `~${iso.slice(0, 4) === nowIso.slice(0, 4) ? iso.slice(5) : iso}`.replace(/-/g, ".");
 
 export function HabitsEditor() {
   const uiLang = useSettingsStore((s) => s.uiLang) || "en";
   const weekdayLabels = weekdayShortLabels(uiLang, "monday");
+  const nowIso = isoLocal(new Date());
 
   const [habits, setHabits] = useState<Habit[]>([]);
-  const [form, setForm] = useState<FormState | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formFor, setFormFor] = useState<{ habit: Habit | null } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Habit | null>(null);
   const alive = useRef(true);
   useEffect(() => {
@@ -77,36 +66,6 @@ export function HabitsEditor() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const save = async () => {
-    if (!form) return;
-    const title = form.title.trim();
-    if (!title) return setFormError(t("settings.timeline_routine_title_required"));
-    if (form.weekdayMask === 0) return setFormError(t("settings.timeline_routine_weekday_required"));
-    setSaving(true);
-    setFormError(null);
-    try {
-      if (form.id) {
-        await call("habit_update", {
-          id: form.id,
-          title,
-          weekday_mask: form.weekdayMask,
-          icon: form.icon ?? undefined,
-          hue: form.hue ?? undefined,
-          time_of_day: form.timeOfDay,
-        });
-      } else {
-        await call("habit_create", { title, weekday_mask: form.weekdayMask, time_of_day: form.timeOfDay });
-      }
-      if (!alive.current) return;
-      setForm(null);
-      await load();
-    } catch {
-      /* call() 이 토스트를 띄웠다 — 폼은 열어 둔 채 입력을 지킨다 */
-    } finally {
-      if (alive.current) setSaving(false);
-    }
-  };
 
   const remove = async (h: Habit) => {
     const prev = habits;
@@ -130,11 +89,7 @@ export function HabitsEditor() {
     }
   };
 
-  const openNew = () => {
-    setForm(NEW_FORM);
-    setFormError(null);
-  };
-  const closeForm = () => setForm(null);
+  const openNew = () => setFormFor({ habit: null });
 
   // 딥링크 habits_add — 추가 폼을 1회 연다(패널이 앵커를 지우므로 닫은 폼은 다시 안 열린다).
   useSettingsAnchorOnce("habits_add", openNew);
@@ -172,13 +127,38 @@ export function HabitsEditor() {
       >
         {habits.map((h, i) => (
           <SettingsTableRow key={h.id} isLast={i === habits.length - 1} data-testid={`habit-row-${h.id}`}>
-            <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {h.title}
+            <span style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
+              <span
+                aria-hidden
+                data-testid={`habit-color-dot-${h.id}`}
+                style={{ flex: "none", width: 8, height: 8, borderRadius: "50%", background: habitColorCss(h) }}
+              />
+              {h.icon && <span aria-hidden>{h.icon}</span>}
+              <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.title}</span>
+              {h.ends_on && h.ends_on < nowIso && (
+                <span style={{ flex: "none" }} data-testid={`habit-ended-${h.id}`}>
+                  <Badge>{t("settings.briefing_habit_ended")}</Badge>
+                </span>
+              )}
             </span>
             <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>
-              {h.weekday_mask === ALL_DAYS
-                ? t("settings.briefing_habit_every_day")
-                : weekdayLabels.filter((_, b) => (h.weekday_mask & (1 << b)) !== 0).join(" ")}
+              <div>
+                {h.weekday_mask === ALL_DAYS
+                  ? t("settings.briefing_habit_every_day")
+                  : weekdayLabels.filter((_, b) => (h.weekday_mask & (1 << b)) !== 0).join(" ")}
+              </div>
+              {(h.target_per_week != null || h.target_per_month != null || h.ends_on || h.remind_at) && (
+                <div data-testid={`habit-goal-${h.id}`}>
+                  {[
+                    h.target_per_week != null ? t("settings.briefing_habit_goal_n", { n: h.target_per_week }) : null,
+                    h.target_per_month != null ? t("settings.briefing_habit_goal_month_n", { n: h.target_per_month }) : null,
+                    h.ends_on ? shortDeadline(h.ends_on, nowIso) : null,
+                    h.remind_at ? `🔔 ${h.remind_at}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              )}
             </div>
             <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>
               {t(TOD_LABEL[asTimeOfDay(h.time_of_day)])}
@@ -205,17 +185,7 @@ export function HabitsEditor() {
                 label={t("settings.timeline_routine_edit")}
                 size="sm"
                 data-testid={`habit-edit-${h.id}`}
-                onClick={() => {
-                  setForm({
-                    id: h.id,
-                    title: h.title,
-                    weekdayMask: h.weekday_mask,
-                    icon: h.icon,
-                    hue: h.hue,
-                    timeOfDay: asTimeOfDay(h.time_of_day),
-                  });
-                  setFormError(null);
-                }}
+                onClick={() => setFormFor({ habit: h })}
               />
               <IconAction
                 icon={<IconTrash size={14} strokeWidth={1.8} />}
@@ -230,66 +200,14 @@ export function HabitsEditor() {
         ))}
       </SettingsTable>
 
-      {form && (
-        <ModalShell
-          title={form.id ? t("settings.briefing_habit_edit_title") : t("settings.briefing_habit_add_title")}
-          onClose={closeForm}
-          // 저장 중엔 Escape·바깥 클릭으로 닫히지 않는다(취소 버튼도 꺼진다).
-          busy={saving}
-          width={440}
-          footer={
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-3)" }}>
-              <button type="button" className="btn" onClick={closeForm} disabled={saving}>
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-testid="habit-form-save-btn"
-                onClick={() => void save()}
-                disabled={saving}
-              >
-                {saving ? t("note.saving") : t("common.save")}
-              </button>
-            </div>
-          }
-        >
-          <FormStack>
-            <FormField label={t("settings.timeline_routine_title_label")}>
-              <input
-                type="text"
-                className="field"
-                value={form.title}
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-                data-testid="habit-title-input"
-                autoFocus
-              />
-            </FormField>
-            <WeekdayMaskField
-              label={t("settings.timeline_routine_weekday_label")}
-              labels={weekdayLabels}
-              mask={form.weekdayMask}
-              onToggle={(bit) => setForm({ ...form, weekdayMask: form.weekdayMask ^ bit })}
-              testIdPrefix="habit-weekday-"
-            />
-            <FormField as="div" label={t("settings.briefing_habit_time_label")}>
-              <Select
-                value={form.timeOfDay}
-                onChange={(v) => setForm({ ...form, timeOfDay: asTimeOfDay(v) })}
-                ariaLabel={t("settings.briefing_habit_time_label")}
-                testid="habit-time-select"
-                options={TIMES_OF_DAY.map((v) => ({ value: v, label: t(TOD_LABEL[v]) }))}
-              />
-            </FormField>
-            {formError && <FormError data-testid="habit-form-error">{formError}</FormError>}
-          </FormStack>
-        </ModalShell>
+      {formFor && (
+        <HabitForm key={formFor.habit?.id ?? "new"} habit={formFor.habit} onClose={() => setFormFor(null)} onSaved={load} />
       )}
 
       {pendingDelete && (
         <PromptDialog
-          title={t("settings.briefing_habit_delete_title")}
-          description={t("settings.briefing_habit_delete_confirm", { name: pendingDelete.title })}
+          title={t("settings.briefing_habit_delete_title", { name: pendingDelete.title })}
+          description={t("settings.briefing_habit_delete_confirm")}
           mode="confirm"
           danger
           confirmLabel={t("common.delete")}

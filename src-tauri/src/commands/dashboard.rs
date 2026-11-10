@@ -126,17 +126,3 @@ pub fn note_cover_image(
     dashboard::note_cover_image(&conn, &state.data_dir, &note_id)
 }
 
-#[derive(serde::Serialize)]
-pub struct NoteCoverImagesResult {
-    pub items: Vec<CoverImageResult>,
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn note_cover_images(
-    state: State<AppState>,
-    note_ids: Vec<String>,
-) -> Result<NoteCoverImagesResult, AppError> {
-    let conn = state.db.lock();
-    let items = dashboard::note_cover_images(&conn, &state.data_dir, &note_ids)?;
-    Ok(NoteCoverImagesResult { items })
-}

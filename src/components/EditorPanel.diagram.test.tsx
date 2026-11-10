@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { resolveActiveSection, buildDiagramSectionArgs, buildAiInsertSectionArgs } from "./EditorPanel";
-import { DIAGRAM_STARTER, DIAGRAM_TEMPLATE_IDS, diagramTemplateSource } from "./diagram/diagramStarter";
-import { parseDiagram } from "./diagram/diagramModel";
+import { diagramBody, STARTER_IDS, starterBody } from "./diagram/starters";
+import { parseMap } from "./diagram/model";
 import type { Section } from "../lib/commands.gen";
 
 // Scope: the two pure pieces that decide (a) which section is "active" for render purposes
@@ -11,7 +11,7 @@ import type { Section } from "../lib/commands.gen";
 // EditorPanel.presetGhost.test.tsx.
 
 const text = (id: string): Section => ({ id, name: "Text", body_md: "hello", position: 0, kind: "text" });
-const diagram = (id: string): Section => ({ id, name: "Relations", body_md: "flowchart TD", position: 1, kind: "diagram" });
+const diagram = (id: string): Section => ({ id, name: "Relations", body_md: diagramBody(), position: 1, kind: "diagram" });
 
 describe("resolveActiveSection — which section EditorPanel renders", () => {
   it("prefers the section matching activeId", () => {
@@ -33,9 +33,9 @@ describe("resolveActiveSection — which section EditorPanel renders", () => {
 });
 
 describe("buildDiagramSectionArgs — the '+' picker's 관계도 option contract", () => {
-  it("sends kind:'diagram' and the starter body (JSON IR now, mermaid text before the 2026-09-04 rebuild), never empty", () => {
+  it("sends kind:'diagram' and the v2 starter body, never empty", () => {
     const args = buildDiagramSectionArgs("note-1");
-    expect(args).toEqual({ note_id: "note-1", body_md: DIAGRAM_STARTER, kind: "diagram" });
+    expect(args).toEqual({ note_id: "note-1", body_md: diagramBody(), kind: "diagram" });
     expect(args.body_md.trim().length).toBeGreaterThan(0);
   });
 });
@@ -70,21 +70,21 @@ describe("buildAiInsertSectionArgs — the AI-insert bridge's section_create_wit
 // aiPrompts.ts handles both, post JSON IR rebuild), so an answer that is nothing but an empty fence
 // reaches the inserter as "" — guarded here, at the create boundary every path shares.
 describe("diagram creation paths — non-empty, parseable body per path", () => {
-  const parseable = (body: string) => {
-    const model = parseDiagram(body);
-    expect(model.empty).toBe(false);
-    expect(model.structured).toBe(true);
-    expect(model.nodes.length).toBeGreaterThan(0);
+  // v2: 빈 관계도도 올바른 본문이다(열자마자 첫 노드 입력이 뜬다) — 파싱되고, 시작 템플릿은 노드까지 있다.
+  const parseable = (body: string, nonEmpty = false) => {
+    const model = parseMap(body);
+    expect(model).not.toBeNull();
+    if (nonEmpty) expect(model!.nodes.length).toBeGreaterThan(0);
   };
 
   it("path: '+ 관계도' with no template (default starter)", () => {
     parseable(buildDiagramSectionArgs("note-1").body_md);
-    expect(buildDiagramSectionArgs("note-1").body_md).toBe(DIAGRAM_STARTER);
+    expect(buildDiagramSectionArgs("note-1").body_md).toBe(diagramBody());
   });
 
-  it("path: '+ 관계도' → template gallery (desktop modal AND the mobile sheet share these sources)", () => {
-    for (const id of DIAGRAM_TEMPLATE_IDS) {
-      parseable(buildDiagramSectionArgs("note-1", diagramTemplateSource(id)).body_md);
+  it("path: '+ 관계도' → starter templates (desktop assist AND the mobile sheet share these)", () => {
+    for (const id of STARTER_IDS) {
+      parseable(buildDiagramSectionArgs("note-1", starterBody(id)).body_md, true);
     }
   });
 

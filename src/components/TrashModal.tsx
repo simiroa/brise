@@ -7,6 +7,8 @@ import { PromptDialog } from "./PromptDialog";
 import { IconNote } from "./icons";
 import { noteIconComp } from "../lib/noteIcons";
 import { t } from "../i18n/t";
+import { useSettingsStore } from "../stores/settings";
+import { formatRelativeTime } from "../lib/dateUtils";
 
 /** section: true 면 같은 확인 다이얼로그가 섹션을 지운다 — 노트 행과 같은 관례를 쓴다. */
 type TrashDialog =
@@ -44,12 +46,18 @@ export function TrashModal() {
   const purgeSection = useTrashStore((s) => s.purgeSection);
 
   const [dialog, setDialog] = useState<TrashDialog | null>(null);
+  const uiLang = useSettingsStore((s) => s.uiLang);
   const [emptyConfirm, setEmptyConfirm] = useState("");
 
   useEffect(() => {
     if (open) {
       void loadTrash();
       void loadSectionTrash();
+    } else {
+      // 이 컴포넌트는 닫혀도 마운트된 채라(`return null`) 확인 대화상자가 열린 채 휴지통을 닫으면 다음에 열 때
+      // 그 확인이 그대로 떠 있었다(2026-10-30 시각 재점검).
+      setDialog(null);
+      setEmptyConfirm("");
     }
   }, [open, loadTrash, loadSectionTrash]);
 
@@ -79,7 +87,8 @@ export function TrashModal() {
                   style={{ cursor: "default" }}
                 >
                   <NIcon size={15} strokeWidth={1.7} style={{ color: "var(--muted)", flex: "none" }} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                  {/* "완전히 삭제"는 숨어 있어도 자리를 차지한다 — "복원" 앞에 두어 복원이 행 오른쪽 끝(헤더 ×와 같은 선)에 붙게. */}
+                <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
                         fontSize: "var(--text-md)",
@@ -95,26 +104,21 @@ export function TrashModal() {
                   </div>
                   <button
                     type="button"
+                    onClick={() =>
+                      setDialog({ kind: "purgeOne", id: n.id, title: displayTitle(n.title) })
+                    }
+                    className="btn trash-purge"
+                    style={{ fontSize: "var(--text-sm)", padding: "6px 10px" }}
+                  >
+                    {t("trash.delete_forever")}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void restoreNote(n.id)}
                     className="btn"
                     style={{ fontSize: "var(--text-sm)", padding: "6px 10px" }}
                   >
                     {t("trash.restore")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDialog({ kind: "purgeOne", id: n.id, title: displayTitle(n.title) })
-                    }
-                    className="btn"
-                    style={{
-                      fontSize: "var(--text-sm)",
-                      padding: "6px 10px",
-                      color: "var(--danger)",
-                      borderColor: "var(--danger)",
-                    }}
-                  >
-                    {t("trash.delete_forever")}
                   </button>
                 </div>
               );
@@ -127,19 +131,29 @@ export function TrashModal() {
             )}
             {sectionTrash.map((s) => (
               <div key={s.id} className="menu-row menu-item" style={{ cursor: "default" }}>
+                {/* 두 줄 — 섹션 이름 / 노트 이름 · 지운 때(그릴 2026-10-29 Q6). 한 줄 "A — B 에서"는 어색했고 길면 잘렸다. */}
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div
                     style={{
                       fontSize: "var(--text-md)",
+                      fontWeight: 600,
                       whiteSpace: "nowrap",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                     }}
                   >
-                    {t("trash.section_from", {
-                      name: s.name,
-                      note: displayTitle(s.note_title),
-                    })}
+                    {s.name}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "var(--text-label)",
+                      color: "var(--muted)",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {displayTitle(s.note_title)} · {formatRelativeTime(s.deleted_at, uiLang)}
                   </div>
                   {s.note_deleted && (
                     <div style={{ fontSize: "var(--text-label)", color: "var(--muted)" }}>
@@ -147,6 +161,15 @@ export function TrashModal() {
                     </div>
                   )}
                 </div>
+                <button
+                  type="button"
+                  data-testid={`section-trash-purge-${s.id}`}
+                  onClick={() => setDialog({ kind: "purgeOne", id: s.id, title: s.name, section: true })}
+                  className="btn trash-purge"
+                  style={{ fontSize: "var(--text-sm)", padding: "6px 10px" }}
+                >
+                  {t("trash.delete_forever")}
+                </button>
                 <button
                   type="button"
                   data-testid={`section-trash-restore-${s.id}`}
@@ -158,20 +181,6 @@ export function TrashModal() {
                   style={{ fontSize: "var(--text-sm)", padding: "6px 10px" }}
                 >
                   {t("trash.restore")}
-                </button>
-                <button
-                  type="button"
-                  data-testid={`section-trash-purge-${s.id}`}
-                  onClick={() => setDialog({ kind: "purgeOne", id: s.id, title: s.name, section: true })}
-                  className="btn"
-                  style={{
-                    fontSize: "var(--text-sm)",
-                    padding: "6px 10px",
-                    color: "var(--danger)",
-                    borderColor: "var(--danger)",
-                  }}
-                >
-                  {t("trash.delete_forever")}
                 </button>
               </div>
             ))}
@@ -202,8 +211,8 @@ export function TrashModal() {
 
       {dialog?.kind === "purgeOne" && (
         <PromptDialog
-          title={t("trash.delete_forever")}
-          description={t("trash.delete_confirm", { title: dialog.title })}
+          title={t("trash.delete_confirm_title", { title: dialog.title })}
+          description={t("trash.delete_confirm_body")}
           mode="confirm"
           danger
           confirmLabel={t("trash.delete_forever")}

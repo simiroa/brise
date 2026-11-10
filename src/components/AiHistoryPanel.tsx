@@ -4,9 +4,12 @@ import { useSettingsStore } from "../stores/settings";
 import { useNotesStore } from "../stores/notes";
 import { callSilent } from "../lib/invoke";
 import { t } from "../i18n/t";
-import { toIsoDateLocal } from "./titlebar/dueDate";
 import { DiagnosticsTab } from "./diag/DiagnosticsTab";
+import { EfficiencyTab } from "./ai/EfficiencyTab";
+import { SheetChart } from "../lazySurfaces";
+import { preloadIntentProps } from "../lib/lazyPreload";
 import type { CallLogEntry, CallsSummary, NoteSummary } from "../lib/commands.gen";
+import { isoLocal, formatDateTime } from "../lib/dateUtils";
 
 const actionLabelKeys: Record<string, string> = {
   fill_metadata: "ai.action_default_name_metadata",
@@ -16,7 +19,6 @@ const actionLabelKeys: Record<string, string> = {
   list: "ai.action_default_name_list",
   diagram: "ai.action_default_name_diagram",
   diagram_edit: "ai.action_default_name_diagram_edit",
-  collect_post_process: "settings.collect_ai_post_process",
 };
 
 function translated(path: string, fallback: string): string {
@@ -55,9 +57,12 @@ function tabBtnStyle(on: boolean): CSSProperties {
   };
 }
 
-const scopeHintKeys: Record<"audit" | "calls" | "diag", string> = {
+type HistoryTab = "audit" | "calls" | "efficiency" | "diag";
+
+const scopeHintKeys: Record<HistoryTab, string> = {
   audit: "ai.call_log_scope_hint_audit",
   calls: "ai.call_log_scope_hint_calls",
+  efficiency: "ai.call_log_scope_hint_efficiency",
   diag: "diag.scope_hint",
 };
 
@@ -69,7 +74,7 @@ const scopeHintKeys: Record<"audit" | "calls" | "diag", string> = {
  * 새 OS 창을 만들지 않는다 — 기존 ai-history 창(aux_window.rs) 안의 탭 전환일 뿐.
  */
 export function AiHistoryPanel() {
-  const [tab, setTab] = useState<"audit" | "calls" | "diag">("audit");
+  const [tab, setTab] = useState<HistoryTab>("audit");
 
   return (
     <>
@@ -101,6 +106,17 @@ export function AiHistoryPanel() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "efficiency"}
+          data-testid="ai-history-tab-efficiency"
+          {...preloadIntentProps(SheetChart)}
+          onClick={() => setTab("efficiency")}
+          style={tabBtnStyle(tab === "efficiency")}
+        >
+          {t("ai.call_log_tab_efficiency")}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "diag"}
           data-testid="ai-history-tab-diag"
           onClick={() => setTab("diag")}
@@ -120,7 +136,7 @@ export function AiHistoryPanel() {
       >
         {t(scopeHintKeys[tab])}
       </div>
-      {tab === "audit" ? <AuditLogTab /> : tab === "calls" ? <CallLogTab /> : <DiagnosticsTab />}
+      {tab === "audit" ? <AuditLogTab /> : tab === "calls" ? <CallLogTab /> : tab === "efficiency" ? <EfficiencyTab /> : <DiagnosticsTab />}
     </>
   );
 }
@@ -141,7 +157,7 @@ function AuditLogTab() {
 
   // ai_usage 는 백엔드에서 today_ymd_local(로컬 달력일) 로 키가 매겨진다 — UTC 슬라이스를 쓰면
   // KST 00:00~09:00 사이 "오늘 호출"이 어제로 잡힌다.
-  const todayStr = toIsoDateLocal();
+  const todayStr = isoLocal();
   const todayCalls = usageRows.filter((r) => r.day === todayStr).reduce((sum, r) => sum + r.calls, 0);
   const totalCalls = usageRows.reduce((sum, r) => sum + r.calls, 0);
 
@@ -243,7 +259,7 @@ function AuditLogTab() {
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--text-sm)", marginBottom: 4, gap: 12 }}>
                   <span style={{ fontWeight: 600, color: "var(--accent)" }}>{actionLabel(item.action_type)}</span>
                   <span style={{ color: "var(--muted)", flexShrink: 0 }}>
-                    {new Date(item.created_at).toLocaleString()}
+                    {formatDateTime(item.created_at, useSettingsStore.getState().uiLang)}
                   </span>
                 </div>
                 {item.prompt_or_input && (
@@ -557,7 +573,7 @@ function CallLogRow({
       }}
     >
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", fontSize: "var(--text-sm)" }}>
-        <span style={{ color: "var(--muted)", flexShrink: 0 }}>{new Date(entry.ts).toLocaleString()}</span>
+        <span style={{ color: "var(--muted)", flexShrink: 0 }}>{formatDateTime(entry.ts, useSettingsStore.getState().uiLang)}</span>
         <span style={{ fontWeight: 600 }}>
           {entry.provider} · {entry.model}
         </span>

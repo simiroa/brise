@@ -21,7 +21,7 @@
   "head_result_with_format": "결과 · {{format}}",
   "view_raw": "원문 보기",
   "view_rendered": "서식 보기",
-  "diagram_summary": "노드 {{nodes}} · 연결 {{edges}}",
+  "diagram_summary": "노드 {{nodes}} · 연결 {{edges}} · 맨 위 {{roots}}",
   "sheet_parse_error": "시트 데이터를 파싱할 수 없습니다.",
   "diagram_parse_error": "관계도 데이터를 파싱할 수 없습니다.",
   "error_title": "생성 실패",

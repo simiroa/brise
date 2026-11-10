@@ -1,4 +1,5 @@
 {
+  "brief_tab": "Brief",
   "back": "Retour",
   "search_hint": "Recherchez un titre ou un contenu de note.",
   "search_no_results": "Aucun résultat.",
@@ -101,9 +102,7 @@
   "save_conflict_overwrite": "Supprimer les changements de l'autre appareil et écraser avec ma version",
   "media_loading": "Chargement de l'original…",
   "media_load_failed": "Impossible de charger l'original. Vérifiez la connexion et rouvrez.",
-  "timeline_loading": "Chargement…",
   "timeline_load_failed": "Impossible de charger les notes. Vérifiez la connexion.",
-  "calendar_loading": "Chargement…",
   "calendar_load_failed": "Échec du chargement — réessayer",
   "calendar_schedule_group": "Programme",
   "calendar_allday": "Toute la journée"

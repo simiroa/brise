@@ -18,6 +18,7 @@ import {
 } from "../../lib/sheet/navigation";
 import type { SheetDoc } from "../../lib/sheet/types";
 import type { CellRange, SheetSelection } from "./useSheetState";
+import { pad2 } from "../../lib/dateUtils";
 
 /** 화살표 키 → jumpTarget 방향. Ctrl/Ctrl+Shift 화살표 처리에서 공용으로 쓴다. */
 const ARROW_DIR: Record<string, Dir> = {
@@ -29,9 +30,6 @@ const ARROW_DIR: Record<string, Dir> = {
 
 /** 오늘/지금 — Ctrl+; / Ctrl+Shift+;. 서식은 건드리지 않는다(plain 텍스트로 들어간다).
  *  편집 중 캐럿 삽입도 같은 값을 쓰므로 SheetGrid 의 CellEditor 가 이 둘을 그대로 가져다 쓴다. */
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
 export function todayYMD(): string {
   const d = new Date();
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;

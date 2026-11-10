@@ -11,7 +11,7 @@ import { insertAiSection } from "../lib/aiSectionBridge";
 import { useNotesStore } from "../stores/notes";
 import { runAiAction } from "../stores/runAiAction";
 import { runMetadataProposal } from "./AskAiModal";
-import { DIAGRAM_PRESET_SEED } from "./diagram/diagramStarter";
+import { starterBody } from "./diagram/starters";
 
 // PLAN-2026-09-21 W1: strips(어시스트) 분기는 assist/AssistPanel.tsx 로 옮겼다(테스트는
 // assist/AssistPanel.test.tsx). 이 파일엔 variant="menu"(탭바 "+")·mode="manage"(관리 모달) 케이스만
@@ -131,7 +131,7 @@ describe("PresetList component", () => {
       expect.objectContaining({ title: null, sectionName: t("presets.diagram_name") })
     );
     const call = vi.mocked(applyDiagramPreset).mock.calls[0][0];
-    expect(call.bodyMd).toBe(DIAGRAM_PRESET_SEED);
+    expect(call.bodyMd).toBe(starterBody("concept"));
   });
 
   it("어시스트 패널(panel): 열린 노트에 append 되면 renameOnInsert, 노트 없음/초안이면 아님", async () => {

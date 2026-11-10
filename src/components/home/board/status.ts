@@ -4,8 +4,8 @@
  */
 import type { BoardColumn as BoardColumnData, BoardNote } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
-import { isBuiltInStatus } from "../../../lib/status";
-import { toIsoDateLocal } from "../../titlebar/dueDate";
+import { builtInStatusLabel, isBuiltInStatus, isDoneLikeStatus, type StatusStyle } from "../../../lib/status";
+import { isoLocal } from "../../../lib/dateUtils";
 
 /** Drop target id prefix so tree drop handlers ignore board-column drops (and vice versa). */
 export const BOARD_DROP_PREFIX = "board-status:";
@@ -27,20 +27,20 @@ export function parseStatusTarget(targetId: string): string | null {
  * pins only when the user explicitly opted in (remind=true), the end date has full day precision
  * (year-only/year-month never pins), that date is strictly before today (no time-window cutoff —
  * an ancient remind-flagged note still pins, that's the point of an explicit flag), and the
- * column isn't "done" (a finished note is never pinned/dotted — the original complaint this
- * whole model replaces). Mirrors repo::dashboard::is_pinned exactly.
+ * column isn't done-like (열 종류 '완료류' — 기본 내보냄·완료, status_style 의 kind 가 덮는다; a finished note is
+ * never pinned/dotted — the original complaint this whole model replaces). Mirrors repo::dashboard::is_pinned exactly.
  */
-export function isPinned(note: BoardNote, columnStatus: string | null): boolean {
-  if (!note.remind || columnStatus === "done") return false;
+export function isPinned(note: BoardNote, columnStatus: string | null, style?: StatusStyle): boolean {
+  if (!note.remind || isDoneLikeStatus(columnStatus, style)) return false;
   if (note.end_year == null || note.end_month == null || note.end_day == null) return false;
   const endIso = `${String(note.end_year).padStart(4, "0")}-${String(note.end_month).padStart(2, "0")}-${String(note.end_day).padStart(2, "0")}`;
-  return endIso < toIsoDateLocal();
+  return endIso < isoLocal();
 }
 
-export function columnLabel(col: BoardColumnData): string {
+export function columnLabel(col: BoardColumnData, style?: StatusStyle): string {
   if (col.status === null) return t("note.no_status");
   if (isBuiltInStatus(col.status)) {
-    return t(`status.${col.status}`);
+    return builtInStatusLabel(col.status, style);
   }
   // Custom: server sends the workspace name in status_label.
   return col.status_label ?? col.status;

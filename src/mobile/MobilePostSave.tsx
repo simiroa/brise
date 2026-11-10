@@ -9,7 +9,8 @@ import { IconCheck } from "../components/icons";
 import { stripHtmlForDisplay } from "./mobileEditorSupport";
 import { MobileAiSheet } from "./MobileAiSheet";
 import { useAiPresetsStore } from "../stores/aiPresets";
-import { diagramBody } from "../components/diagram/diagramStarter";
+import { diagramBody } from "../components/diagram/starters";
+import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 /** "이어쓰기" made no sense once the user has already left the editor — "리스트로 만들기"/"데이터
  *  자동 채우기" don't fit a screen with no live editor either, same reasoning extended to the new
@@ -39,7 +40,7 @@ export function MobilePostSave({ onNextNote, onBackToFeed }: MobilePostSaveProps
   if (!activeNote) return null;
   const note = activeNote.note;
   const lastSection = activeNote.sections[activeNote.sections.length - 1];
-  const title = note.title.trim() && note.title !== "Untitled Note" ? note.title : null;
+  const title = storedTitleOrEmpty(note.title) || null;
   const firstLine = lastSection ? stripHtmlForDisplay(lastSection.body_md).split("\n")[0] : "";
   const availability = selectAiAvailability({ aiEnabled }, { aiReachable });
   const aiReady = availability === "ready";

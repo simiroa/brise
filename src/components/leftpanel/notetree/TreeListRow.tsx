@@ -1,7 +1,6 @@
 import React from "react";
 import { type RowComponentProps } from "react-window";
-import { folderColorCss } from "../../../lib/ui";
-import { noteIconComp } from "../../../lib/noteIcons";
+import { folderIconComp } from "../../../lib/noteIcons";
 import type { Folder } from "../../../lib/commands.gen";
 import {
   IconFolder,
@@ -20,16 +19,20 @@ import {
 import { t } from "../../../i18n/t";
 import { NoteIconControl } from "../NoteIconControl";
 import type { TreeRow } from "./rows";
+
+/** AI 가 채우는 역할 폴더 — 원천(받은편지함)은 사람이 넣는 곳이라 아니다. */
+const aiManaged = (f: { auto_role?: string | null }) => f.auto_role === "material" || f.auto_role === "record" || f.auto_role === "wiki";
 import { TreeHeaderRow } from "./TreeHeaderRow";
 import { TreeRowBadges } from "./TreeRowBadges";
 import { TreeRowInlineEditor } from "./TreeRowInlineEditor";
 
 import { HighlightedText, splitByQuery, splitSnippet } from "./highlight";
 
-import { startNoteDrag, noteDropTargetProps } from "../../../lib/noteDrag";
+import { startNoteDrag, noteDropTargetProps, folderRowProps, consumeDragClick } from "../../../lib/noteDrag";
+import { isAiExcluded, isBrainRoleFolder, isSearchExcluded } from "../../../lib/folderScope";
 import { DRAG_THRESHOLD_PX } from "../../../lib/pointerContract";
 import { useAiGlow, AI_GLOW_KEYS } from "../../../stores/ai";
-import { displayTitle } from "../../../stores/notes";
+import { displayTitle, folderColorOfHue } from "../../../stores/notes";
 import { useUiStore } from "../../../stores/ui";
 import { beginLongPress, cancelLongPress, consumeLongPress } from "../../../lib/longPress";
 import "./treeRow.css";
@@ -111,10 +114,13 @@ export type ListRowProps = {
  * 반환값 null = 표시할 것 없음(정상 폴더).
  */
 function folderExclusionLabel(f: Folder): string | null {
-  if (f.search_excluded && f.ai_excluded) return t("tree.folder_excluded_both");
-  if (f.search_excluded) return t("tree.folder_excluded_search");
-  if (f.ai_excluded) return t("tree.folder_excluded_ai");
-  return null;
+  // 유효값(부모 상속 포함)으로 그린다 — 하위 폴더도 부모 제외면 같은 자물쇠, 이유는 tooltip 끝에 붙는다.
+  const search = isSearchExcluded(f);
+  const ai = isAiExcluded(f);
+  const base = search && ai ? t("tree.folder_excluded_both") : search ? t("tree.folder_excluded_search") : ai ? t("tree.folder_excluded_ai") : null;
+  if (!base) return null;
+  const inherited = (search && !f.search_excluded) || (ai && !f.ai_excluded);
+  return inherited ? `${base} · ${t("tree.folder_excluded_inherited")}` : base;
 }
 
 function TreeListRowImpl({
@@ -190,7 +196,8 @@ function TreeListRowImpl({
     indented: boolean,
     isMatchCursor: boolean,
     multiSelected: boolean,
-    isRevealed = false
+    isRevealed = false,
+    deep = false
   ): React.CSSProperties => {
     const shadows: string[] = [];
     if (id === activeId) shadows.push("inset 2px 0 0 var(--accent)");
@@ -199,7 +206,8 @@ function TreeListRowImpl({
     return {
       gap: "var(--space-3)",
       padding: indented
-        ? "var(--space-2) var(--sidebar-pad) var(--space-2) 24px"
+        // deep = 하위 폴더 안의 노트 — 하위 폴더 행(아래 folder 분기)보다 한 칸 더 안쪽이다.
+        ? `var(--space-2) var(--sidebar-pad) var(--space-2) ${deep ? 40 : 24}px`
         : "var(--space-2) var(--sidebar-pad) var(--space-2) var(--space-3)",
       position: "relative",
       boxShadow: shadows.length > 0 ? shadows.join(", ") : undefined,
@@ -222,6 +230,7 @@ function TreeListRowImpl({
     case "note": {
       const n = row.note;
       const indented = row.indented;
+      const deep = row.deep ?? false;
       const isMatchCursor = matchCursorNoteId === n.id;
       const multiSelected = selectedIds.has(n.id);
       const isRevealed = revealedNoteId === n.id;
@@ -235,7 +244,7 @@ function TreeListRowImpl({
           <div
             className="treerow menu-row menu-item"
             data-selected={n.id === activeId}
-            style={noteRowStyle(n.id, indented, isMatchCursor, false, isRevealed)}
+            style={noteRowStyle(n.id, indented, isMatchCursor, false, isRevealed, deep)}
           >
             <NoteIconControl
               noteId={n.id}
@@ -273,6 +282,7 @@ function TreeListRowImpl({
           aria-selected={multiSelected || undefined}
           data-match-cursor={isMatchCursor || undefined}
           data-revealed={isRevealed || undefined}
+          data-past={n.past || undefined} /* 지난 노트(수명 지난·만료, L8) — 흐리게(treeRow.css) */
           data-ai-glow={isNoteGlow || undefined} /* "active" | "fading" */
           data-ai-glow-inset="true"
           // W3: 섹션 탭을 여기 놓으면 그 노트의 마지막 섹션으로 옮겨진다(section_move). 처리는
@@ -338,7 +348,7 @@ function TreeListRowImpl({
             e.preventDefault();
             onOpenCtx(n.id, e.clientX, e.clientY);
           }}
-          style={noteRowStyle(n.id, indented, isMatchCursor, multiSelected, isRevealed)}
+          style={noteRowStyle(n.id, indented, isMatchCursor, multiSelected, isRevealed, deep)}
         >
           {multiSelected ? (
             // W7-g: 다중선택은 아이콘 자리를 체크마크로 바꿔 배경 틴트와 다른 축으로 신호한다
@@ -557,13 +567,17 @@ function TreeListRowImpl({
       );
     case "folder": {
       const f = row.folder;
+      // 하위 폴더 행은 한 단 들여쓴다(노트 행의 들여쓰기 24px 와 같은 계열 — 하위 폴더 안의 노트는 40px).
+      const folderPad = row.sub
+        ? "var(--space-2) var(--sidebar-pad) var(--space-2) 24px"
+        : "var(--space-2) var(--sidebar-pad) var(--space-2) var(--space-3)";
       if (editingId === f.id) {
         return wrap(
           <div
             className="menu-row menu-item"
             style={{
               gap: "var(--space-3)",
-              padding: "var(--space-2) var(--sidebar-pad) var(--space-2) var(--space-3)",
+              padding: folderPad,
               color: "var(--text)",
               height: "100%",
               width: "100%",
@@ -575,12 +589,12 @@ function TreeListRowImpl({
               style={{ color: "var(--faint)" }}
             />
             {(() => {
-              const Glyph = noteIconComp(f.icon, IconFolder);
+              const Glyph = folderIconComp(f);
               return (
                 <Glyph
                   size={15}
                   strokeWidth={1.8}
-                  style={{ color: f.color_hue != null ? folderColorCss(f.color_hue) : "var(--accent)" }}
+                  style={{ color: folderColorOfHue(f.color_hue) }}
                 />
               );
             })()}
@@ -619,11 +633,22 @@ function TreeListRowImpl({
               setPressingId(null);
               useUiStore.getState().openFolderFiles(f.id);
             }, FOLDER_LONG_PRESS_MS);
+            // 끌어 옮기기(순서·안으로/밖으로) — 임계값을 넘겨 드래그가 시작되면 길게 누르기는 취소. 드롭은 notetree/index.tsx 의
+            // registerFolderDropHandler 가 받는다. 편집 중 브랜치엔 핸들러가 없어 끌리지 않는다.
+            // 묶음 폴더는 맨 아래 고정(결정 0-10)이라 끌리지 않는다.
+            if (!f.brain_bundle) {
+              startNoteDrag(e, f.id, f.name, {
+                folder: { id: f.id, hasChildren: !!row.kids, locked: isBrainRoleFolder(f) && !!row.inBundle, brainRole: isBrainRoleFolder(f) },
+                onDragStart: endLongPress,
+              });
+            }
           }}
           onPointerUp={endLongPress}
           onPointerLeave={endLongPress}
           onPointerCancel={endLongPress}
           onClick={() => {
+            // 끌다가 제자리에 놓았으면 뒤따르는 click 은 삼킨다(접힘/펼침이 같이 일어나지 않게).
+            if (consumeDragClick()) return;
             // 길게 눌러 모달이 떴으면 뒤따라오는 click 은 삼킨다 — 안 그러면 모달을 열면서
             // 폴더가 같이 접힌다.
             if (consumeLongPress()) return;
@@ -644,9 +669,10 @@ function TreeListRowImpl({
             onOpenCtx(f.id, e.clientX, e.clientY);
           }}
           {...noteDropTargetProps(`folder:${f.id}`)}
+          {...folderRowProps(!!row.sub, { bundle: f.brain_bundle, inBundle: !!row.inBundle })}
           style={{
             gap: "var(--space-3)",
-            padding: "var(--space-2) var(--sidebar-pad) var(--space-2) var(--space-3)",
+            padding: folderPad,
             color: "var(--text)",
             height: "100%",
             width: "100%",
@@ -662,16 +688,19 @@ function TreeListRowImpl({
               제외가 모두 폴더 설정 모달(우클릭)에 모인 뒤로는 두 벌 두지 않는다. 핸들러가 없으니
               클릭은 그대로 행으로 올라가 폴더가 열리고 닫힌다(편집 중 브랜치와 같은 렌더). */}
           {(() => {
-            const Glyph = noteIconComp(f.icon, IconFolder);
+            const Glyph = folderIconComp(f);
             return (
               <Glyph
                 size={15}
                 strokeWidth={1.8}
-                style={{ flex: "none", color: f.color_hue != null ? folderColorCss(f.color_hue) : "var(--accent)" }}
+                style={{ flex: "none", color: folderColorOfHue(f.color_hue) }}
               />
             );
           })()}
-          <span style={{ fontSize: "var(--text-md)", fontWeight: 600 }}>{f.name}</span>
+          {/* AI 가 채우는 역할 폴더(자료·기록·위키)는 이름을 연하게 — 배지·설명 줄 없이 서식만으로 다름을 알린다. 역할은 폴더 설정에서 본다. */}
+          <span data-ai-managed={aiManaged(f) || undefined} style={aiManaged(f) ? { fontSize: "var(--text-md)", fontWeight: 400, color: "var(--muted)" } : { fontSize: "var(--text-md)", fontWeight: 600 }}>
+            {f.name}
+          </span>
           {/* 검색/AI 제외 표식. 폴더명 바로 뒤(카운트 셀의 marginLeft:auto 앞) 라 폴더의 속성으로
               읽힌다. 정상 폴더에서는 아예 렌더되지 않으므로 기존 행 레이아웃은 그대로다.
               핸들러를 달지 않는다 — 클릭은 그대로 부모로 올라가 폴더 열기/닫기가 된다. */}
@@ -745,7 +774,7 @@ function TreeListRowImpl({
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              {f.note_count}
+              {row.count ?? f.note_count}
             </span>
           </span>
         </div>

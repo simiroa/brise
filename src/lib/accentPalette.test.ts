@@ -109,27 +109,28 @@ describe("색역 클램프", () => {
 });
 
 describe("기본값과 초기화", () => {
-  it("초기화는 기본 청자색 #9cc5a4 를 **정확히** 낸다", () => {
-    expect(DEFAULT_ACCENT).toBe("#9cc5a4");
-    expect(renderAccent(DEFAULT_ACCENT, "dark")).toBe("#9cc5a4");
+  it("초기화는 기본 강조색 #aabbcb 를 **정확히** 낸다", () => {
+    expect(DEFAULT_ACCENT).toBe("#aabbcb");
+    expect(renderAccent(DEFAULT_ACCENT, "dark")).toBe("#aabbcb");
   });
 
-  it("기본값이 사다리 한가운데 칩과 같은 색이다 — 초기화 뒤 선택 표시가 비지 않는다", () => {
-    expect(accentHex(DEFAULT_ACCENT_HUE, ACCENT_CHROMA_STEPS[2], "dark")).toBe(DEFAULT_ACCENT);
-    expect(accentStepOf(DEFAULT_ACCENT)).toBe(2);
+  it("기본값은 옅음 칩에 가장 가깝다 — 초기화 뒤 선택 표시가 비지 않는다", () => {
+    // 2026-11-09 기본 #aabbcb 는 C 0.0296 이라 사다리 위에 정확히 앉지 않는다(옛 #9cc5a4 는 가운데 칸 그 자체였다).
+    expect(accentStepOf(DEFAULT_ACCENT)).toBe(1);
     expect(accentHueOf(DEFAULT_ACCENT)).toBeCloseTo(DEFAULT_ACCENT_HUE, 6);
   });
 
-  it("라이트 테마의 기본 강조색은 tokens.css 의 --accent:#7da98c 와 같다", () => {
-    expect(renderAccent("#7da98c", "light")).toBe("#7da98c");
+  it("라이트 테마의 기본 강조색은 tokens.css 의 --accent:#8e9faf 와 같다", () => {
+    expect(renderAccent(DEFAULT_ACCENT, "light")).toBe("#8e9faf");
+    expect(renderAccent("#8e9faf", "light")).toBe("#8e9faf");
   });
 
   it("테마를 바꾸면 같은 저장값이 그 배경의 명도로 옮겨간다", () => {
     const light = renderAccent(DEFAULT_ACCENT, "light");
     expect(light).not.toBe(DEFAULT_ACCENT);
     expect(hexToOklch(light).L).toBeCloseTo(ACCENT_L.light, 2);
-    // 색상·채도는 사용자 것이라 그대로다.
-    expect(hexToOklch(light).H).toBeCloseTo(hexToOklch(DEFAULT_ACCENT).H, 1);
+    // 색상·채도는 사용자 것이라 그대로다(기본값은 저채도라 8비트 양자화로 hue 가 0.07° 흔들린다).
+    expect(hexToOklch(light).H).toBeCloseTo(hexToOklch(DEFAULT_ACCENT).H, 0);
     expect(hexToOklch(light).C).toBeCloseTo(hexToOklch(DEFAULT_ACCENT).C, 2);
   });
 

@@ -267,14 +267,21 @@ export function PetPackageGallery({
   packages,
   onSelect,
   onChanged,
+  onClose,
   preview,
+  className,
+  style,
 }: {
   packages: PetPackage[];
   onSelect: (id: string) => void;
   /** 설치/삭제 후 목록을 다시 읽어달라는 신호(소유는 PetSection). */
   onChanged: () => void;
-  /** 갤러리 왼쪽에 붙는 큰 미리보기(소유는 PetSection). */
+  /** 팝오버 닫기 콜백 */
+  onClose?: () => void;
+  /** 갤러리 왼쪽에 붙는 큰 미리보기(선택적). */
   preview?: ReactNode;
+  className?: string;
+  style?: CSSProperties;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [pendingRemove, setPendingRemove] = useState<PetPackage | null>(null);
@@ -389,11 +396,12 @@ export function PetPackageGallery({
   return (
     <div
       ref={rootRef}
-      className="card"
+      className={className !== undefined ? className : "card"}
       style={{
-        ...groupCardStyle,
+        ...(className !== undefined ? {} : groupCardStyle),
         outline: dragOver ? "1px dashed var(--accent)" : undefined,
         outlineOffset: dragOver ? -1 : undefined,
+        ...style,
       }}
       data-testid="settings-pet-gallery"
     >
@@ -435,12 +443,21 @@ export function PetPackageGallery({
             background: dragOver ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "transparent",
           }}
         >
-          <DefaultCharacterTile selected={defaultSelected} onSelect={() => onSelect("default")} />
+          <DefaultCharacterTile
+            selected={defaultSelected}
+            onSelect={() => {
+              onSelect("default");
+              onClose?.();
+            }}
+          />
           {packages.map((pkg) => (
             <PetPackageThumb
               key={pkg.id}
               pkg={pkg}
-              onSelect={onSelect}
+              onSelect={(id) => {
+                onSelect(id);
+                onClose?.();
+              }}
               onRequestRemove={setPendingRemove}
             />
           ))}
@@ -536,7 +553,7 @@ export function PetPackageGallery({
         <PromptDialog
           mode="confirm"
           danger
-          title={t("settings.pet_package_delete")}
+          title={t("settings.pet_package_delete_confirm_title", { name: pendingRemove.display_name })}
           description={t("settings.pet_package_delete_confirm", { name: pendingRemove.display_name })}
           confirmLabel={t("settings.pet_package_delete")}
           onSubmit={() => void remove(pendingRemove.id)}

@@ -15,11 +15,7 @@ import {
   ENGINE_INSTRUCTION_DEFS,
   METADATA_PROMPT,
   METADATA_PROMPT_LEGACY_V1,
-  DIAGRAM_EDIT_ID,
-  DIAGRAM_PROGRESS_ID,
-  healDiagramEditPrompt,
-  healDiagramPrompt,
-  healDiagramProgressPrompt,
+  healEngineInstruction,
   BUILTIN_DEFS,
   isAgentPlanPreset,
   isChatBuiltinPreset,
@@ -106,9 +102,7 @@ const ENGINE_IDS = new Set<string>(ENGINE_INSTRUCTION_DEFS.map((d) => d.id));
 function normalizeStoredEngine(id: string, prompt: string): string {
   let p = prompt;
   if (id === "metadata" && p === METADATA_PROMPT_LEGACY_V1) p = METADATA_PROMPT;
-  if (id === "diagram") p = healDiagramPrompt(p);
-  if (id === DIAGRAM_EDIT_ID) p = healDiagramEditPrompt(p);
-  if (id === DIAGRAM_PROGRESS_ID) p = healDiagramProgressPrompt(p);
+  p = healEngineInstruction(id, p);
   return p.split("워크스페이스").join("노트북").trim();
 }
 
@@ -289,12 +283,15 @@ function sidebarSaveMemoPreset(): AiActionPreset {
   };
 }
 
-/** 사이드바 챗 프리셋: 가상 내용저장 + 메뉴에 뜨는 AI 작업 + 챗 전용 빌트인 5 (숨김·템플릿·agent_* 제외). */
+/** 챗에서 말이 되는 변환 빌트인 — 나머지 엔진 지침(메타데이터 JSON 계약·관계도/시트 편집 규칙)은 챗 지시문이 아니다. */
+const CHAT_TRANSFORM_IDS = new Set(["list", "organize", "summarize", "proofread", "diagram"]);
+
+/** 사이드바 챗 프리셋: 가상 내용저장 + 변환 빌트인 5 + 챗 전용 빌트인 5 + 사용자 프리셋 (숨김·템플릿·tool 제외). */
 export function sidebarChatPresets(list: AiActionPreset[]): AiActionPreset[] {
   const items = runnableActionPresets(list).filter((p) => {
     if (p.hidden || p.kind === "template" || p.kind === "tool") return false;
     if (isChatBuiltinPreset(p)) return true;
-    return !isAgentPlanPreset(p);
+    return p.isBuiltin ? CHAT_TRANSFORM_IDS.has(p.id) : !isAgentPlanPreset(p);
   });
   return [sidebarSaveMemoPreset(), ...items];
 }
@@ -329,6 +326,8 @@ interface AiPresetsState {
   setHidden: (id: string, hidden: boolean) => Promise<void>;
   restoreHiddenBuiltins: () => Promise<void>;
   reorder: (id: string, dir: "up" | "down") => Promise<void>;
+  /** 질문 답변 역할이 참조할 텍스트 프리셋을 새로 만든다(챗 [예약 만들기]) — 저장된 id, 실패면 null(되돌리기 = deleteItem(id)). */
+  addForAnswerRole: (name: string, prompt: string) => Promise<string | null>;
 }
 
 async function persist(list: AiActionPreset[]) {
@@ -336,7 +335,13 @@ async function persist(list: AiActionPreset[]) {
   // kind "text"|"metadata"|"diagram"|"template" — the true kind round-trips as-is, no wire-format
   // sanitizing needed (Rust round-trip test: settings_schema.rs::
   // test_ai_action_presets_template_kind_round_trips).
-  await call("settings_set", { entries: { ai_action_presets: list } });
+  // 옛 `schedule` 필드(V119 가 역할로 옮기며 지웠다)가 낡은 사본에 남아 있으면 떼고 보낸다 — 검증이 목록째 거부한다.
+  const wire = list.map((p) => {
+    const copy: Record<string, unknown> = { ...p };
+    delete copy.schedule;
+    return copy;
+  });
+  await call("settings_set", { entries: { ai_action_presets: wire } });
 }
 
 async function withPersist(
@@ -451,6 +456,21 @@ export const useAiPresetsStore = create<AiPresetsState>((set, get) => ({
     const prev = get().list;
     const next = prev.map((p) => (p.isBuiltin && p.hidden ? { ...p, hidden: false } : p));
     await withPersist(set, prev, next);
+  },
+
+  addForAnswerRole: async (name, prompt) => {
+    const trimmedName = name.trim();
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedName || !trimmedPrompt) return null;
+    if (!(get().loaded && !get().loadFailed) && !(await ensureWritable(get))) return null;
+    const prev = get().list;
+    const id = uniqueId();
+    const next: AiActionPreset[] = [
+      ...prev,
+      { id, name: trimmedName, prompt: trimmedPrompt, kind: "text", isBuiltin: false, hidden: false, targets: ["note"] },
+    ];
+    await withPersist(set, prev, next);
+    return get().list.some((p) => p.id === id) ? id : null;
   },
 
   reorder: async (id, dir) => {

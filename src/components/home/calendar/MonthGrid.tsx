@@ -19,10 +19,11 @@ import {
   type CellLine,
   type DayCellPlan,
 } from "../calendarLayout";
+import { openBriefOnDay } from "../../../lib/openBriefOnDay";
+import type { DdayMark } from "../../../lib/ddayDays";
 import { weatherCodeToVisual, weatherLabelKey, weatherTempColorVar, type DailyForecast } from "../../../lib/weather";
 import { forecastDayMap } from "./useMonthForecast";
-import { useNotesStore, displayTitle } from "../../../stores/notes";
-import { folderColorCss } from "../../../lib/ui";
+import { displayTitle, useFolderColor } from "../../../stores/notes";
 import { RemindBadge } from "./RemindBadge";
 import { dayTone, headerTone, toneColor, recordTint } from "../../../lib/calendarDay";
 
@@ -46,11 +47,12 @@ export function MonthGrid({
   forecast,
   weekStart = "sunday",
   searchHits = null,
-  folderFilter = null,
+  folderScope = null,
   focusedNoteId = null,
   onFocusNote = () => {},
   holidays = null,
   dayLabels = null,
+  ddayDays = null,
 }: {
   weekdayLabels: string[];
   cells: CalendarCell[];
@@ -77,14 +79,14 @@ export function MonthGrid({
   forecast: DailyForecast | null;
   weekStart?: "sunday" | "monday";
   searchHits?: Set<string> | null;
-  folderFilter?: string | null;
+  folderScope?: ReadonlySet<string> | null;
   /** ISO day → holiday name (lib/holidays.ts, per the holiday_region setting). Null = off. */
   holidays?: ReadonlyMap<string, string> | null;
   /** 빨간 날이 아닌 기념일 이름표(결혼기념일 등) — lib/calendarDay::useDayMarkMaps().labels. */
   dayLabels?: ReadonlyMap<string, string> | null;
+  /** D-day 목표일 표지(W12 D4) — lib/ddayDays. 표지를 누르면 그 날을 브리프(시간표)로 연다. */
+  ddayDays?: ReadonlyMap<string, DdayMark[]> | null;
 }) {
-  const folders = useNotesStore((s) => s.folders);
-  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   // Chunk into weeks (buildCalendarGrid always pads to a multiple of 7) so span tracks can be
   // assigned once per week (calendarLayout.assignWeekSpanTracks) — a note's track must stay the
@@ -192,12 +194,12 @@ export function MonthGrid({
             onContextMenuDay={onContextMenuDay}
             forecastByDay={forecastByDay}
             searchHits={searchHits}
-            folderFilter={folderFilter}
-            folderById={folderById}
+            folderScope={folderScope}
             focusedNoteId={focusedNoteId}
             onFocusNote={onFocusNote}
             holidayName={cell.day !== null ? (holidays?.get(cell.day) ?? null) : null}
             markLabel={cell.day !== null ? (dayLabels?.get(cell.day) ?? null) : null}
+            ddayMarks={cell.day !== null ? (ddayDays?.get(cell.day) ?? null) : null}
           />
         )),
       )}
@@ -227,12 +229,12 @@ const DayCell = memo(function DayCell({
   onContextMenuDay,
   forecastByDay,
   searchHits = null,
-  folderFilter = null,
-  folderById,
+  folderScope = null,
   focusedNoteId = null,
   onFocusNote,
   holidayName = null,
   markLabel = null,
+  ddayMarks = null,
 }: {
   cell: CalendarCell;
   plan: DayPlan | null;
@@ -249,12 +251,12 @@ const DayCell = memo(function DayCell({
   onContextMenuDay?: (day: string, e: React.MouseEvent) => void;
   forecastByDay: Map<string, { code: number; max: number; min: number }> | null;
   searchHits?: Set<string> | null;
-  folderFilter?: string | null;
-  folderById: Map<string, { color_hue: number | null }>;
+  folderScope?: ReadonlySet<string> | null;
   focusedNoteId?: string | null;
   onFocusNote: (noteId: string) => void;
   holidayName?: string | null;
   markLabel?: string | null;
+  ddayMarks?: DdayMark[] | null;
 }) {
   if (cell.day === null || plan === null) {
     return (
@@ -442,6 +444,34 @@ const DayCell = memo(function DayCell({
             {markLabel}
           </span>
         )}
+        {ddayMarks && ddayMarks.length > 0 && (
+          // D-day 목표일 표지(W12 D4) — 기존 이름표·기록 점과 같은 작은 스케일의 배지. 누르면 그 날을 브리프(시간표)로 연다(셀의 선택·드래그는 막는다).
+          <button
+            type="button"
+            className="home-cal-dday"
+            data-testid={`home-cal-dday-${day}`}
+            title={ddayMarks.map((m) => m.title).join(", ")}
+            aria-label={t("home.cal_dday_mark", { title: ddayMarks.map((m) => m.title).join(", ") })}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              openBriefOnDay(day);
+            }}
+            style={{
+              flex: "none",
+              border: "1px solid var(--accent)",
+              borderRadius: "var(--radius-pill)",
+              background: "transparent",
+              color: "var(--accent)",
+              fontSize: "var(--text-2xs)",
+              lineHeight: 1,
+              padding: "1px var(--space-1)",
+              cursor: "pointer",
+            }}
+          >
+            D{ddayMarks.length > 1 ? `×${ddayMarks.length}` : ""}
+          </button>
+        )}
         {hasRecord && (
           <span
             aria-hidden="true"
@@ -520,8 +550,7 @@ const DayCell = memo(function DayCell({
                 onOpen={onOpenNote}
                 focusedNoteId={focusedNoteId}
                 searchHits={searchHits}
-                folderFilter={folderFilter}
-                folderById={folderById}
+                folderScope={folderScope}
               />
             ))}
           </div>
@@ -544,8 +573,7 @@ const DayCell = memo(function DayCell({
               onOpen={onOpenNote}
               focusedNoteId={focusedNoteId}
               searchHits={searchHits}
-              folderFilter={folderFilter}
-              folderById={folderById}
+              folderScope={folderScope}
             />
           ))}
           {overflow > 0 && (
@@ -583,8 +611,7 @@ function SpanBarView({
   onOpen,
   focusedNoteId = null,
   searchHits,
-  folderFilter = null,
-  folderById,
+  folderScope = null,
 }: {
   line: Extract<CellLine, { kind: "span" }>;
   day: string;
@@ -600,15 +627,13 @@ function SpanBarView({
   // this used to fall back to its own useDashboardSearchHits() subscription when the prop was
   // null, which is every render with no active search, i.e. almost always a wasted subscription.
   searchHits: Set<string> | null;
-  folderFilter?: string | null;
-  folderById?: Map<string, { color_hue: number | null }>;
+  folderScope?: ReadonlySet<string> | null;
 }) {
   const dim =
     (searchHits !== null && !searchHits.has(line.item.note_id)) ||
-    (folderFilter !== null && line.item.folder_id !== folderFilter);
+    (folderScope != null && !folderScope.has(line.item.folder_id));
   const focused = focusedNoteId === line.item.note_id;
-  const folder = folderById?.get(line.item.folder_id);
-  const color = folder?.color_hue != null ? folderColorCss(folder.color_hue) : "var(--accent)";
+  const color = useFolderColor(line.item.folder_id);
   const showTitle = line.showTitle;
   const radius =
     line.role === "single"
@@ -684,8 +709,7 @@ function CellLineView({
   onOpen,
   focusedNoteId = null,
   searchHits,
-  folderFilter = null,
-  folderById,
+  folderScope = null,
 }: {
   line: Extract<CellLine, { kind: "event" }>;
   /** Single-click focus (map view pattern) — box-shadow underline in place, never opens. */
@@ -696,15 +720,13 @@ function CellLineView({
   focusedNoteId?: string | null;
   // See SpanBarView's searchHits comment — always supplied by DayCell now.
   searchHits: Set<string> | null;
-  folderFilter?: string | null;
-  folderById?: Map<string, { color_hue: number | null }>;
+  folderScope?: ReadonlySet<string> | null;
 }) {
   const dim =
     (searchHits !== null && !searchHits.has(line.item.note_id)) ||
-    (folderFilter !== null && line.item.folder_id !== folderFilter);
+    (folderScope != null && !folderScope.has(line.item.folder_id));
   const focused = focusedNoteId === line.item.note_id;
-  const folder = folderById?.get(line.item.folder_id);
-  const color = folder?.color_hue != null ? folderColorCss(folder.color_hue) : "var(--muted)";
+  const color = useFolderColor(line.item.folder_id);
   const text = displayTitle(line.item.title);
   // 2026-09-10 (§D4): 관련 날짜인지는 kind 가 아니라 position 이 말한다("extra" 은퇴).
   const isRelated = line.item.position !== 0;
@@ -736,7 +758,7 @@ function CellLineView({
         // secondary mark next to the note's own event/span chip — no new inline surface color.
         border: isRelated ? "1px dashed var(--divider)" : undefined,
         borderRadius: "var(--radius-xs)",
-        padding: "1px 5px",
+        padding: "1px 5px", /* type-scale-exempt: 월 칸 안 D-day 배지 — 사다리 최소 간격(4px)보다 작아야 칸에 들어간다 */
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",

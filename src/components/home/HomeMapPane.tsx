@@ -13,9 +13,10 @@ import {
 } from "../map/WorldMapAuto";
 import { useSearchStore } from "../../stores/search";
 import { useSettingsStore } from "../../stores/settings";
-import { useNotesStore, displayTitle } from "../../stores/notes";
+import { useNotesStore, displayTitle, folderColorOfHue } from "../../stores/notes";
 import { useUiStore } from "../../stores/ui";
 import { noteQuery, useNoteQueryVersion } from "../../lib/noteQuery";
+import { useFolderFilter } from "../../lib/useFolderFilter";
 import { noteHasCoords } from "../leftpanel/expanded/viewData";
 import { useViewportMarkers, MAP_MARKER_LIMIT } from "../map/useViewportMarkers";
 import { IconClose } from "../icons";
@@ -32,7 +33,6 @@ import { useDashboardSearchHits } from "./useDashboardSearchHits";
 import { useDashboardReveal } from "./useDashboardReveal";
 import { useNoteWaypoints } from "./useNoteWaypoints";
 import { useActiveTabResize } from "./useActiveTabResize";
-import { folderColorCss } from "../../lib/ui";
 import { snippetText } from "../../lib/ui";
 import { t } from "../../i18n/t";
 
@@ -81,7 +81,8 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
   // Dashboard-wide folder filter (nav row dot control, stores/ui.ts) — replaces the old local
   // useState + the home-map-legend rail. Removal (not dim) semantics below (filteredLocated /
   // markers) are unchanged from before the move.
-  const folderFilter = useUiStore((s) => s.dashboardFolderFilter);
+  // 폴더 필터 = 고른 폴더 + 하위 폴더(PLAN-2026-10-29-subfolders 0-6) — 다섯 탭이 같은 범위(useFolderFilter). null = 필터 없음(낡은 id 포함).
+  const { id: folderFilter, scope: folderScope } = useFolderFilter();
   const containerRef = useRef<HTMLDivElement>(null);
 
   /** Every axis that changes *which* notes belong on this map, in the form the *user* chose it.
@@ -163,7 +164,7 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
   const folderById = useMemo(() => new Map(folders.map((folder) => [folder.id, folder])), [folders]);
 
   // Toggling the filter used to also clear a stale selectedId inline (same click handler, the
-  // legend bubble). The click now happens in a sibling component (FolderDotFilter, nav row), so
+  // legend bubble). The click now happens in a sibling component (the sidebar search folder filter), so
   // replicate the side effect declaratively: react only when folderFilter itself actually changes
   // (prevFilterRef guard — a same-value re-render, e.g. from `located` refetching, must not
   // re-fire this).
@@ -173,13 +174,13 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
     prevFolderFilterRef.current = folderFilter;
     if (!folderFilter || !selectedId) return;
     const sel = located.find((n) => n.id === selectedId);
-    if (sel && sel.folder_id !== folderFilter) setSelectedId(null);
-  }, [folderFilter, located, selectedId]);
+    if (sel && !folderScope?.has(sel.folder_id)) setSelectedId(null);
+  }, [folderFilter, folderScope, located, selectedId]);
 
   const filteredLocated = useMemo(() => {
-    if (!folderFilter) return located;
-    return located.filter((n) => n.folder_id === folderFilter);
-  }, [located, folderFilter]);
+    if (!folderScope) return located;
+    return located.filter((n) => folderScope.has(n.folder_id));
+  }, [located, folderScope]);
 
   // Fit-to-notes runs only as the answer to a user-made filter change (filterSig above). A data
   // refetch under the same signature — any note write bumps noteQueryVersion: create from the
@@ -210,6 +211,7 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
         const r = await noteQuery({
           workspaceId: activeWorkspaceId ?? undefined,
           folderIds: folderFilter ? [folderFilter] : undefined,
+          includeChildren: true,
           yearFrom,
           yearTo,
           selectedTags,
@@ -272,9 +274,9 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
       located.find((n) => n.id === selectedId) ??
       noteIndex.get(selectedId) ??
       null;
-    if (candidate && folderFilter && candidate.folder_id !== folderFilter) return null;
+    if (candidate && folderScope && !folderScope.has(candidate.folder_id)) return null;
     return candidate;
-  }, [filteredLocated, located, selectedId, noteIndex, folderFilter]);
+  }, [filteredLocated, located, selectedId, noteIndex, folderScope]);
 
   const stripEntries = useMemo(() => {
     if (!selectedNote) return [];
@@ -352,7 +354,7 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
       selectedNote &&
       selectedNote.lat != null &&
       selectedNote.lng != null &&
-      (!folderFilter || selectedNote.folder_id === folderFilter) &&
+      (!folderScope || folderScope.has(selectedNote.folder_id)) &&
       !list.some((m) => m.id === selectedNote.id)
     ) {
       list.push({
@@ -378,7 +380,7 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
     // Selected note's waypoints
     list.push(...waypointPins);
     return list;
-  }, [filteredLocated, selectedId, selectedNote, folderFilter, createPin, waypointPins, searchHits]);
+  }, [filteredLocated, selectedId, selectedNote, folderScope, createPin, waypointPins, searchHits]);
 
   const onMarkerClick = useCallback(
     (id: string) => {
@@ -470,8 +472,8 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
           uiLang={uiLang}
         />
 
-        {/* Left rail: place search only now — folder legend moved to the nav row's dot control
-            (FolderDotFilter), shared by every dashboard tab. */}
+        {/* Left rail: place search only now — folder legend moved to the sidebar search's folder filter
+            (useFolderFilter), shared by every dashboard tab. */}
         <div className="dashboard-rail-left" data-testid="home-map-rail-left">
           <div className="dashboard-rail-left__top">
             <MapPlaceSearch onPick={onSearchPick} />
@@ -537,7 +539,7 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
             <header>
               {(() => {
                 const folder = folderById.get(selectedNote.folder_id);
-                const color = folder?.color_hue == null ? "var(--muted)" : folderColorCss(folder.color_hue);
+                const color = folderColorOfHue(folder?.color_hue);
                 return (
                   <span className="dashboard-folder-chip">
                     <i style={{ background: color }} />
@@ -639,7 +641,7 @@ function NearbyList({
     <div className="dashboard-list">
       {entries.map(({ note, km }) => {
         const folder = folderById.get(note.folder_id);
-        const color = folder?.color_hue == null ? "var(--muted)" : folderColorCss(folder.color_hue);
+        const color = folderColorOfHue(folder?.color_hue);
         const dist = formatKm(km);
         const isSel = note.id === selectedId;
         return (

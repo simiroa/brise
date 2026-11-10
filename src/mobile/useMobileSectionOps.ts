@@ -11,7 +11,7 @@ import { patchSectionBodyCache } from "../lib/sectionBodyCache";
 import { clearSaveFailed, hasSaveFailed, markSaveFailed } from "../lib/sectionSaveFailures";
 import { isSectionGated } from "../lib/sectionTokens";
 import { prepareAiInsertNoteId } from "../lib/aiSectionBridge";
-import { diagramBody } from "../components/diagram/diagramStarter";
+import { diagramBody } from "../components/diagram/starters";
 import { createBudgetSheetJson } from "../components/sheet/sheetStarter";
 import { t } from "../i18n/t";
 import type { MobileBodyEditor } from "./useMobileBodyEditor";
@@ -69,6 +69,10 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
   const deleteSection = async (id: string) => {
     const n = useNotesStore.getState().activeNote;
     if (!n) return;
+    if (n.note.content_locked) {
+      emitNotice(t("editor.content_locked_tooltip"));
+      return;
+    }
     if (n.sections.length <= 1) {
       emitNotice(t("editor.section_last_cannot_delete"));
       return;
@@ -99,6 +103,11 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
   ) => {
     // P0-3: 지금 섹션의 대기분을 먼저 보내고, 그 저장이 실패했으면 새 섹션으로 옮기지 않는다 — 옮기면 실패한 본문이 화면에서
     // 사라진다(실패 배너가 떠 있다). 초안이면 prepareAiInsertNoteId 가 노트를 만들기 전에 본문부터 가야 한다.
+    // 내용 잠금 — 데스크톱 useSectionActions 와 같은 첫 방어선(서버 관문은 repo::sections::ensure_unlocked).
+    if (useNotesStore.getState().activeNote?.note.content_locked) {
+      emitNotice(t("editor.content_locked_tooltip"));
+      return;
+    }
     await flushRef.current();
     const curId = sectionRef.current?.id;
     if (curId && hasSaveFailed(curId)) return;
@@ -145,9 +154,9 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
     if (noteId) return insertSection(name, source, noteId, "diagram");
   };
 
-  // 관계도 수정하기 (AI, owner item ⑤) — the AI returns the FULL updated diagram source (JSON IR;
-  // mermaid text before the 2026-09-04 rebuild) for the section that's already open, so this
-  // REPLACES its body instead of inserting a new section.
+  // 관계도 수정하기·전체 정리 (AI, owner item ⑤) — runAiAction validates the model's text-grammar
+  // answer and hands back the FULL updated v2 JSON body (PLAN-2026-10-30 R5) for the section that's
+  // already open, so this REPLACES its body instead of inserting a new section.
   // Writes through the same two steps DiagramSection.saveNow uses (updateSectionBody +
   // patchSectionBodyCache — lib/sectionBodyCache.ts says why the local patch is required), then
   // remounts DiagramSection.

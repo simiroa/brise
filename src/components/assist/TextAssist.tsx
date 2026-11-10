@@ -15,7 +15,8 @@ import { useNotesStore } from "../../stores/notes";
 import { emitNotice } from "../../lib/invoke";
 import { findMarkdownTables, listToDiagramText } from "../../lib/textDerive";
 import { extractTableAiSnapshot } from "../editor/tableAiPlan";
-import { parseDiagramText, type DiagramTextParseResult } from "../diagram/diagramText";
+import { parseText } from "../diagram/text";
+import { serializeMap } from "../diagram/model";
 import { applyDiagramPreset, applySheetPreset } from "../../lib/presetBridge";
 import { sheetFromMatrix } from "../../lib/sheet/fromMatrix";
 import { serializeSheet } from "../../lib/sheet/types";
@@ -92,8 +93,8 @@ function TextDeriveGroup() {
   const bodyMd = getActiveSection()?.body_md ?? "";
   const tableMatrix = findTableMatrix(bodyMd);
   const diagramTextSrc = listToDiagramText(bodyMd);
-  const diagramParsed: DiagramTextParseResult | null = diagramTextSrc ? parseDiagramText(diagramTextSrc) : null;
-  const diagramJson = diagramParsed?.ok ? diagramParsed.json : null;
+  const diagramParsed = diagramTextSrc ? parseText(diagramTextSrc) : null;
+  const diagramJson = diagramParsed?.ok ? serializeMap(diagramParsed.diagram) : null;
   const hasSelection = !!editor && !editor.state.selection.empty;
 
   if (!tableMatrix && !diagramJson && !hasSelection) return null;
@@ -117,7 +118,7 @@ function TextDeriveGroup() {
           onClick={() =>
             void applyDiagramPreset({
               title: null,
-              bodyMd: JSON.stringify(diagramJson),
+              bodyMd: diagramJson,
               sectionName: t("presets.diagram_name"),
               landing: "new-section",
             })

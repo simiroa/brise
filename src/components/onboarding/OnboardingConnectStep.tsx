@@ -6,6 +6,7 @@ import { openExternalUrl } from "../../lib/urls";
 import { isBrowser } from "../../lib/env";
 import { IconCopy, IconExternalLink, IconGlobe, IconLink, IconSmartphone } from "../icons";
 import { Badge } from "../settings/Badge";
+import { useOnboardingSession } from "../../stores/onboardingSession";
 
 const TAILSCALE_PRICING_URL = "https://tailscale.com/pricing";
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
@@ -48,13 +49,22 @@ export function ConnectQr({ svg }: { svg: string }) {
   );
 }
 
-export function OnboardingConnectStep({
-  onStatusChange,
-}: {
-  onStatusChange: (s: { enabled: boolean; qrSvg: string | null }) => void;
-}) {
+/** 서버 상태 → 요약·QR 이 읽는 값. 세션 스토어에 올리는 한 길 — 쪽이 언마운트된 뒤 도착한 응답도 여기로 반영된다. */
+function applyStatus(s: SyncStatusOutput): void {
+  const enabled = !!s.enabled;
+  const qrSvg = s.running && !isLoopback(s.bound_addr) && s.qr_svg ? s.qr_svg : null;
+  const cur = useOnboardingSession.getState().connect;
+  if (cur.enabled === enabled && cur.qrSvg === qrSvg) return; // 폴링이 같은 값을 계속 올려 위저드 전체를 다시 그리지 않게
+  useOnboardingSession.getState().patch({ connect: { enabled, qrSvg } });
+}
+
+export function OnboardingConnectStep() {
   const browser = isBrowser();
-  const [status, setStatus] = useState<SyncStatusOutput | null>(null);
+  const [status, setLocalStatus] = useState<SyncStatusOutput | null>(null);
+  const setStatus = (s: SyncStatusOutput) => {
+    applyStatus(s); // 컴포넌트가 이미 사라졌어도 세션 스토어에는 남는다
+    setLocalStatus(s);
+  };
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -88,17 +98,6 @@ export function OnboardingConnectStep({
   const isEnabled = !!status?.enabled;
   const isRunning = !!status?.running;
   const loopback = isLoopback(status?.bound_addr);
-  const qrSvg = isRunning && !loopback && status?.qr_svg ? status.qr_svg : null;
-
-  // Report status upward (the QR itself now renders in the wizard's left column) on mount,
-  // activation and every poll. Keyed on the derived values rather than on onStatusChange itself —
-  // the wizard passes a fresh inline callback on every render, and depending on it directly would
-  // re-fire this effect (and the wizard's setState) every render, in a loop.
-  const onStatusChangeRef = useRef(onStatusChange);
-  onStatusChangeRef.current = onStatusChange;
-  useEffect(() => {
-    onStatusChangeRef.current({ enabled: isEnabled, qrSvg });
-  }, [isEnabled, qrSvg]);
 
   // 켜기·다시 확인·끄기 모두 같은 커맨드다 — sync_set_enabled(true) 는 서버를 멈췄다 다시 띄우며
   // 바인딩 주소(Tailscale/loopback)를 다시 고르므로, Tailscale 을 방금 켠 뒤의 "다시 확인" 이 된다.

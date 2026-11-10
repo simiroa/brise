@@ -1,7 +1,7 @@
 // repo::transfer::import::add_notebook — `add_notebook` 모드: remap_bundle_ids로 번들 전체
 // (워크스페이스/폴더/노트/자식 엔터티) id를 새로 발급해 충돌 없이 새 노트북으로 추가한다.
 // 태그만 예외 — 이름(COLLATE NOCASE) 기준으로 기존/신규를 병합한다(super::plan_tag_merge).
-use crate::error::{db as dberr, io, AppError, AppResult};
+use crate::error::{db as dberr, AppError, AppResult};
 use crate::repo::fts;
 use crate::util::new_id;
 use rusqlite::{params, Connection};
@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::super::bundle::{
     AttachmentRow, Bundle, CalendarMarkHideRow, FolderRow, NoteDateRow, NoteRegionRow, NoteRelatedExclusionRow, NoteRow,
-    NoteTagRow, RoutineCompletionRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow, TagRow,
+    NoteTagRow, RoutineCompletionRow, SectionRoleRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow, TagRow,
     TimelineRoutineRow, WorkspaceEraRow, WorkspaceRegionRow, WorkspaceRow, WorkspaceSettingRow,
     WorkspaceStatusRow,
 };
@@ -138,6 +138,10 @@ fn remap_bundle_ids(bundle: &Bundle, tag_id_map: &HashMap<String, String>) -> (B
         calendar_sources,
         calendar_marks,
         calendar_mark_hides,
+        section_roles,
+        knowledge,
+        notebook_context,
+        habits,
     } = bundle;
 
     let maps = IdMaps::build(bundle, tag_id_map);
@@ -168,6 +172,13 @@ fn remap_bundle_ids(bundle: &Bundle, tag_id_map: &HashMap<String, String>) -> (B
         calendar_sources: remap_calendar_sources(calendar_sources, &maps),
         calendar_marks: remap_calendar_marks(calendar_marks, &maps),
         calendar_mark_hides: remap_calendar_mark_hides(calendar_mark_hides, &maps),
+        section_roles: remap_section_roles(section_roles, &maps),
+        // 노트 id 는 넣을 때 노트 맵으로 옮긴다(insert_knowledge) — note:// 출처의 대상까지 같은 맵이라 여기서 따로 옮기지 않는다.
+        knowledge: knowledge.clone(),
+        // 노트북 id 는 넣을 때 노트북 맵으로 옮긴다(insert_notebook_context).
+        notebook_context: notebook_context.clone(),
+        // 노트북 id 는 넣을 때 옮기고 습관 id 는 insert_habits 가 정한다.
+        habits: habits.clone(),
     };
 
     let IdMaps { ws, folder, note, section, rel, .. } = maps;
@@ -198,6 +209,9 @@ fn remap_folders(rows: &[FolderRow], maps: &IdMaps) -> Vec<FolderRow> {
             rules: f.rules.clone(),
             search_excluded: f.search_excluded,
             ai_excluded: f.ai_excluded,
+            // 하위 폴더의 부모도 같은 folder_map 으로 — 번들 밖을 가리키는 parent_id 는 sanitize_nesting 이 이미 비웠다.
+            parent_id: f.parent_id.as_ref().map(|p| map_or(&maps.folder, p)),
+            auto_role: f.auto_role.clone(),
         })
         .collect()
 }
@@ -234,6 +248,9 @@ fn remap_notes(rows: &[NoteRow], maps: &IdMaps) -> Vec<NoteRow> {
                 // 순수 타임스탬프 — 다른 시각 컬럼(created_at/updated_at)과 같은 이유로 remap 없이
                 // 그대로 옮긴다(bundle.rs NoteRow archived_at 주석).
                 archived_at: n.archived_at.clone(),
+                taint: n.taint.clone(),
+                content_locked: n.content_locked,
+                status_at: n.status_at.clone(),
             }
         })
         .collect()
@@ -242,18 +259,24 @@ fn remap_notes(rows: &[NoteRow], maps: &IdMaps) -> Vec<NoteRow> {
 fn remap_sections(rows: &[SectionRow], maps: &IdMaps) -> Vec<SectionRow> {
     rows.iter()
         .map(|s| {
-            // Rewrite wiki-links `note://<old>` so in-body references keep working after remap.
-            let body = super::rewrite_note_links(&s.body_md, &maps.note);
-            // …and inline images, which spell out the attachment's rel_path verbatim.
-            let body = super::rewrite_attachment_rel_paths(&body, &maps.rel);
+            // 본문 속 참조(note:// 링크·인라인 이미지·관계도 link)는 한 관문에서.
+            let body = super::rewrite_section_refs(&s.kind, &s.body_md, &maps.note, &maps.section, &maps.rel);
             SectionRow {
                 id: map_or(&maps.section, &s.id),
                 note_id: map_or(&maps.note, &s.note_id),
                 name: s.name.clone(),
                 body_md: body,
                 position: s.position,
+                kind: s.kind.clone(),
+                ai_origin: s.ai_origin.clone(),
             }
         })
+        .collect()
+}
+
+fn remap_section_roles(rows: &[SectionRoleRow], maps: &IdMaps) -> Vec<SectionRoleRow> {
+    rows.iter()
+        .filter_map(|r| maps.section.get(&r.section_id).map(|id| SectionRoleRow { section_id: id.clone(), role: r.role.clone(), user_released: r.user_released }))
         .collect()
 }
 
@@ -559,7 +582,7 @@ pub(super) fn import_add_notebook(
 /// remap_bundle_ids 가 이미 정확한 새 workspace id 를 알고 있다).
 pub(super) fn import_add_notebook_with_extras(
     conn: &mut Connection,
-    _data_dir: &Path,
+    data_dir: &Path,
     bundle: &Bundle,
     bundle_att: &Path,
     data_att: &Path,
@@ -574,6 +597,7 @@ pub(super) fn import_add_notebook_with_extras(
     let remapped;
     let new_ws_id: String;
     let imported_note_ids: Vec<String>;
+    let staged = super::StagedAttachments::new(data_dir, data_att)?;
     {
         let tx = conn.transaction().map_err(dberr)?;
         let tag_id_map = super::plan_tag_merge(&tx, &bundle.tags)?;
@@ -630,13 +654,9 @@ pub(super) fn import_add_notebook_with_extras(
             )
             .map_err(dberr)?;
         }
-        for f in &remapped.folders {
-            tx.execute(
-                "INSERT INTO folders(id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params![f.id, f.workspace_id, f.name, f.position, f.is_open, f.created_at, f.color_hue, f.icon, f.rules, f.search_excluded, f.ai_excluded],
-            )
-            .map_err(dberr)?;
+        let roles = super::roles_before(&tx)?;
+        for f in crate::repo::transfer::bundle::parents_first(&remapped.folders) {
+            super::insert_folder(&tx, f, false, &roles)?;
         }
         for n in &remapped.notes {
             super::insert_note(&tx, n)?;
@@ -657,7 +677,7 @@ pub(super) fn import_add_notebook_with_extras(
             }
             for nt in remapped.note_tags.iter().filter(|nt| nt.note_id == n.id) {
                 tx.execute(
-                    "INSERT OR IGNORE INTO note_tags(note_id, tag_id) VALUES (?1,?2)",
+                    "INSERT OR IGNORE INTO note_tags(note_id, tag_id, set_by) VALUES (?1,?2,'import')",
                     params![nt.note_id, nt.tag_id],
                 )
                 .map_err(dberr)?;
@@ -670,6 +690,19 @@ pub(super) fn import_add_notebook_with_extras(
         for x in &remapped.note_related_exclusions {
             super::insert_note_related_exclusion(&tx, x)?;
         }
+        super::insert_section_roles(&tx, &remapped.section_roles, &|id| Some(id.to_string()))?;
+        super::insert_knowledge(&tx, &remapped.knowledge, &|id| note_map.get(id).cloned())?;
+        super::insert_notebook_context(&tx, &remapped.notebook_context, &|id| ws_map.get(id).cloned())?;
+        super::insert_habits(&tx, &remapped.habits, &|id| ws_map.get(id).cloned())?;
+        // 세컨드 브레인 포인터 — 노트북 id 는 remap_workspace_settings 가 옮겼고, 값(폴더·노트 id)은 여기서 같은 매핑으로 옮긴다.
+        super::carry_brain_pointers(
+            &tx,
+            &remapped.workspace_settings,
+            &new_ws_ids,
+            &|id| folder_map.get(id).cloned(),
+            &|id| note_map.get(id).cloned(),
+            "add_notebook_brain_pointer_dropped",
+        )?;
         for s in &remapped.spaces {
             super::insert_space(&tx, s)?;
             tx.execute(
@@ -690,28 +723,29 @@ pub(super) fn import_add_notebook_with_extras(
 
         super::prune_dangling_internal(&tx)?;
         imported_note_ids = remapped.notes.iter().map(|n| n.id.clone()).collect();
+
+        // 소스 경로(번들 안, 옛 note_id)와 대상 경로(DB 에 쓰인 remapped.attachments 의 rel_path, 새
+        // note_id)가 remap 이후 갈라지므로 쌍으로 뽑는다. bundle.attachments 와 remapped.attachments
+        // 는 remap_bundle_ids 가 filter 없이 1:1 map 으로 만들어 순서·개수가 항상 같다.
+        let copy_pairs: Vec<(String, String)> = bundle
+            .attachments
+            .iter()
+            .zip(remapped.attachments.iter())
+            .filter(|(_, new_a)| imported_note_ids.contains(&new_a.note_id))
+            .filter_map(|(orig, new_a)| Some((orig.rel_path.clone()?, new_a.rel_path.clone()?)))
+            .collect();
+        staged.stage(&copy_pairs, bundle_att)?;
+        let space_map: HashMap<String, String> = bundle
+            .spaces
+            .iter()
+            .zip(remapped.spaces.iter())
+            .map(|(o, n)| (o.id.clone(), n.id.clone()))
+            .collect();
+        staged.stage(&crate::repo::canvas_page_image::remapped_copy_pairs(&bundle.space_items, &space_map), bundle_att)?;
+
         tx.commit().map_err(dberr)?;
     }
-
-    // 소스 경로(번들 안, 옛 note_id)와 대상 경로(DB 에 쓰인 remapped.attachments 의 rel_path, 새
-    // note_id)가 remap 이후 갈라지므로 쌍으로 뽑는다. bundle.attachments 와 remapped.attachments
-    // 는 remap_bundle_ids 가 filter 없이 1:1 map 으로 만들어 순서·개수가 항상 같다.
-    let copy_pairs: Vec<(String, String)> = bundle
-        .attachments
-        .iter()
-        .zip(remapped.attachments.iter())
-        .filter(|(_, new_a)| imported_note_ids.contains(&new_a.note_id))
-        .filter_map(|(orig, new_a)| Some((orig.rel_path.clone()?, new_a.rel_path.clone()?)))
-        .collect();
-    std::fs::create_dir_all(data_att).map_err(io)?;
-    super::copy_attachments_remapped(&copy_pairs, bundle_att, data_att)?;
-    let space_map: HashMap<String, String> = bundle
-        .spaces
-        .iter()
-        .zip(remapped.spaces.iter())
-        .map(|(o, n)| (o.id.clone(), n.id.clone()))
-        .collect();
-    super::copy_space_images_remapped(&bundle.space_items, &space_map, bundle_att, data_att)?;
+    staged.publish()?;
 
     Ok((
         new_ws_id,
@@ -776,7 +810,7 @@ mod tests {
             end_time: None,
             remind_offset_min: None,
             rrule: None,
-            archived_at: None,
+            archived_at: None, taint: None, content_locked: 0, status_at: None,
         };
         let bundle = Bundle {
             version: 9,
@@ -797,6 +831,8 @@ mod tests {
                 rules: None,
                 search_excluded: false,
                 ai_excluded: false,
+                parent_id: None,
+                auto_role: None,
             }],
             // note-a 는 커스텀 상태(리맵 대상), note-b 는 빌트인 키(그대로).
             notes: vec![note_row("note-a", Some("sta-1")), note_row("note-b", Some("done"))],
@@ -805,7 +841,7 @@ mod tests {
                 note_id: "note-a".to_string(),
                 name: "Body".to_string(),
                 body_md: "note://note-a 와 ![i](note-a/img.png)".to_string(),
-                position: 0,
+                position: 0, kind: "text".into(), ai_origin: None,
             }],
             sources: vec![SourceRow {
                 id: "src-1".to_string(),
@@ -1030,7 +1066,7 @@ mod tests {
                 workspace_id: "ws-1".to_string(),
                 source: "csrc-1".to_string(),
                 iso_day: "2026-01-01".to_string(),
-            }],
+            }], section_roles: vec![], knowledge: Default::default(), notebook_context: vec![], habits: Default::default(),
         };
         let tag_id_map: HashMap<String, String> =
             [("tag-1".to_string(), "tag-merged".to_string())].into();
@@ -1359,6 +1395,44 @@ mod tests {
     // 재현해, note_id 가 remap 된 뒤에도 rel_path 가 새 note_id 를 따라가고 파일이 실제로 그
     // 경로에 있는지, 그리고 부팅 시 orphan_cleanup 이 그 디렉토리를 고아로 오인해 지우지 않는지
     // 확인한다.
+    #[test]
+    fn add_notebook_failed_attachment_copy_rolls_back_and_leaves_no_staging() {
+        use crate::repo::transfer::export::export_workspace_bundle;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::run(&mut conn).unwrap();
+        let (ws, _folder, note) = seed_notebook_bundle_source(&mut conn);
+        let rel = format!("{note}/broken.png");
+        conn.execute(
+            "INSERT INTO attachments(id, note_id, name, kind, rel_path, position, created_at)
+             VALUES (?1,?2,'broken.png','doc',?3,99,?4)",
+            params![new_id(), note, rel, crate::util::now_iso()],
+        )
+        .unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let exp = export_workspace_bundle(&conn, data_dir.path(), &ws, dest.path()).unwrap();
+
+        // 번들의 첨부 자리에 폴더를 두면 fs::copy 가 실패한다 — 디스크 가득과 같은 "복사 중 IO 실패".
+        let bundle_path = Path::new(&exp.bundle_path);
+        std::fs::create_dir_all(bundle_path.parent().unwrap().join("attachments").join(&rel)).unwrap();
+
+        let mut fresh = Connection::open_in_memory().unwrap();
+        migrations::run(&mut fresh).unwrap();
+        let notes_before: i64 = fresh.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
+        let fresh_data = tempfile::tempdir().unwrap();
+        let result = import_bundle(&mut fresh, fresh_data.path(), bundle_path, "add_notebook", None, false);
+
+        assert!(result.is_err(), "첨부 복사 실패는 가져오기 실패다");
+        let notes_after: i64 = fresh.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
+        assert_eq!(notes_after, notes_before, "행만 있고 파일은 없는 반쪽 가져오기를 남기면 안 된다");
+        let leftovers = std::fs::read_dir(fresh_data.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("attachments.incoming-"))
+            .count();
+        assert_eq!(leftovers, 0, "스테이징 폴더를 치운다");
+    }
+
     #[test]
     fn add_notebook_remaps_attachment_rel_path_and_survives_orphan_cleanup() {
         use crate::repo::transfer::export::export_workspace_bundle;
@@ -1885,33 +1959,25 @@ mod tests {
         )
         .unwrap();
 
-        // 수집 소스 2개 — 하나는 target_folder_id 가 이 노트북 폴더, last_status/last_error 도 채움.
-        let source_with_folder = new_id();
-        conn.execute(
-            "INSERT INTO collect_sources (id, workspace_id, kind, name, config, enabled, dry_run, target_folder_id, post_process, post_process_model, interval_minutes, last_run_at, last_status, last_error, created_at, updated_at)
-             VALUES (?1,?2,'rss','Feed',?3,1,0,?4,'none',NULL,30,?5,'error','boom',?5,?5)",
-            params![source_with_folder, ws, r#"{"url":"https://example.com/feed.xml"}"#, folder, now],
-        )
-        .unwrap();
-        let source_plain = new_id();
-        conn.execute(
-            "INSERT INTO collect_sources (id, workspace_id, kind, name, config, enabled, dry_run, target_folder_id, post_process, post_process_model, interval_minutes, last_run_at, last_status, last_error, created_at, updated_at)
-             VALUES (?1,?2,'web','Page','{\"url\":\"https://example.com\"}',1,0,NULL,'none',NULL,NULL,NULL,NULL,NULL,?3,?3)",
-            params![source_plain, ws, now],
-        )
-        .unwrap();
-        // 이미 꺼져 있던 소스 — 사본에서도 꺼진 채로 남아야 한다(원본이 켜져 있던 두 소스와 구분).
-        let source_disabled = new_id();
-        conn.execute(
-            "INSERT INTO collect_sources (id, workspace_id, kind, name, config, enabled, dry_run, target_folder_id, post_process, post_process_model, interval_minutes, last_run_at, last_status, last_error, created_at, updated_at)
-             VALUES (?1,?2,'web','Off','{\"url\":\"https://example.com/off\"}',0,0,NULL,'none',NULL,NULL,NULL,NULL,NULL,?3,?3)",
-            params![source_disabled, ws, now],
-        )
-        .unwrap();
-        conn.execute("INSERT INTO collect_seen(source_id, guid) VALUES (?1,'g1')", params![source_with_folder])
-            .unwrap();
-        conn.execute("INSERT INTO collect_seen(source_id, guid) VALUES (?1,'g2')", params![source_with_folder])
-            .unwrap();
+        // 수집 소스(들여오기 역할, W6) 3개 — 하나는 목적지가 이 노트북 폴더 + 마지막 실행이 실패(boom), 하나는 그냥, 하나는 이미 꺼짐.
+        let mk = |kind: &str, name: &str, cfg: &str, target: Option<&str>| {
+            crate::repo::collect::create_with_options(
+                &conn,
+                crate::repo::collect::CreateCollectSourceParams {
+                    workspace_id: &ws, kind, name, config: cfg, dry_run: false, target_folder_id: target,
+                    post_process: "none", post_process_model: None, interval_minutes: Some(30), show_in_briefing: true,
+                },
+            )
+            .unwrap()
+            .id
+        };
+        let source_with_folder = mk("rss", "Feed", r#"{"url":"https://example.com/feed.xml"}"#, Some(&folder));
+        let source_plain = mk("web", "Page", r#"{"url":"https://example.com"}"#, None);
+        let source_disabled = mk("web", "Off", r#"{"url":"https://example.com/off"}"#, None);
+        crate::repo::collect::record_result(&conn, &source_with_folder, "schedule", "error", Some("boom")).unwrap();
+        crate::repo::collect::set_enabled(&conn, &source_disabled, false).unwrap();
+        crate::repo::collect::claim_seen(&conn, &source_with_folder, "g1").unwrap();
+        crate::repo::collect::claim_seen(&conn, &source_with_folder, "g2").unwrap();
 
         // 스냅샷 1개 — 아래 "내보내기 번들에는 안 실린다" 체크가 실제로 뭔가 있는 상태에서
         // 검증하도록(빈 데이터에서의 "포함 안 함"은 공허하게 참이 된다).
@@ -1985,13 +2051,11 @@ mod tests {
         assert_eq!(meta_value["hits"][0]["note_id"], new_note_id, "meta.hits[].note_id remapped to the copy's note");
 
         // --- 수집 소스 ---
-        let copied_sources: Vec<(String, Option<String>, Option<String>, Option<String>, bool)> = conn
-            .prepare("SELECT id, target_folder_id, last_status, last_error, enabled FROM collect_sources WHERE workspace_id=?1")
+        let copied_sources: Vec<(String, Option<String>, Option<String>, Option<String>, bool)> = crate::repo::collect::list(&conn, &copy)
             .unwrap()
-            .query_map([&copy], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
+            .into_iter()
+            .map(|s| (s.id, s.target_folder_id, s.last_status, s.last_error, s.enabled))
+            .collect();
         assert_eq!(copied_sources.len(), 3);
         assert!(
             copied_sources.iter().all(|(id, ..)| *id != source_with_folder && *id != source_plain && *id != source_disabled),
@@ -2010,35 +2074,23 @@ mod tests {
         assert_eq!(with_folder.3, None, "last_error not copied — copying it would lie about a run that never happened");
 
         let copied_seen: i64 = conn
-            .query_row("SELECT COUNT(*) FROM collect_seen WHERE source_id=?1", [&with_folder.0], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM collect_seen WHERE automation_id=?1", [&with_folder.0], |r| r.get(0))
             .unwrap();
         assert_eq!(copied_seen, 2, "collect_seen carried so the copy doesn't re-collect items already seen");
 
         // --- 원본은 그대로 (개수 + 내용, enabled 포함) ---
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM pet_sessions WHERE workspace_id=?1", [&ws], |r| r.get::<_, i64>(0)).unwrap(), 2);
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM pet_messages WHERE workspace_id=?1", [&ws], |r| r.get::<_, i64>(0)).unwrap(), 3);
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM collect_sources WHERE workspace_id=?1", [&ws], |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(crate::repo::collect::list(&conn, &ws).unwrap().len(), 3);
+        let original = crate::repo::collect::get(&conn, &source_with_folder).unwrap().unwrap();
+        assert_eq!(original.last_error.as_deref(), Some("boom"), "original last_error untouched");
+        assert_eq!(original.target_folder_id.as_deref(), Some(folder.as_str()), "original target folder untouched");
         assert_eq!(
-            conn.query_row("SELECT last_error FROM collect_sources WHERE id=?1", [&source_with_folder], |r| r.get::<_, Option<String>>(0))
-                .unwrap(),
-            Some("boom".to_string()),
-            "original last_error untouched"
-        );
-        assert_eq!(
-            conn.query_row("SELECT target_folder_id FROM collect_sources WHERE id=?1", [&source_with_folder], |r| r
-                .get::<_, Option<String>>(0))
-                .unwrap(),
-            Some(folder.clone()),
-            "original target_folder_id untouched"
-        );
-        assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE source_id=?1", [&source_with_folder], |r| r.get::<_, i64>(0))
+            conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE automation_id=?1", [&source_with_folder], |r| r.get::<_, i64>(0))
                 .unwrap(),
             2
         );
-        let enabled_of = |c: &Connection, id: &str| -> bool {
-            c.query_row("SELECT enabled FROM collect_sources WHERE id=?1", [id], |r| r.get::<_, i64>(0)).unwrap() != 0
-        };
+        let enabled_of = |c: &Connection, id: &str| -> bool { crate::repo::collect::get(c, id).unwrap().unwrap().enabled };
         assert!(enabled_of(&conn, &source_with_folder), "original stays enabled");
         assert!(enabled_of(&conn, &source_plain), "original stays enabled");
         assert!(!enabled_of(&conn, &source_disabled), "already-disabled original stays disabled");
@@ -2202,16 +2254,15 @@ mod tests {
         let make_source = |name: &str| super::super::extras::CollectSourceRow {
             id: dup_id.clone(),
             workspace_id: ws.clone(),
-            kind: "rss".to_string(),
+            kind: "fetch_rss".to_string(),
             name: name.to_string(),
-            config: "{}".to_string(),
-            enabled: true,
-            dry_run: false,
-            show_in_briefing: true,
-            target_folder_id: None,
-            post_process: "none".to_string(),
-            post_process_model: None,
-            interval_minutes: None,
+            trigger_kind: "repeat".to_string(),
+            trigger_json: r#"{"every_min":60}"#.to_string(),
+            scope_json: "{}".to_string(),
+            result_json: r#"{"where":"new_note","notify":"silent"}"#.to_string(),
+            config_json: r#"{"source":{}}"#.to_string(),
+            model: None,
+            rank: 0,
             last_run_at: None,
             created_at: now.clone(),
             updated_at: now.clone(),
@@ -2228,14 +2279,14 @@ mod tests {
         let before_notes: i64 = conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
 
         import_add_notebook_with_extras(&mut conn, data_dir.path(), &bundle, &att, &att, &corrupted_extras)
-            .expect_err("duplicate collect_sources.id inside one extras payload must fail the PRIMARY KEY constraint");
+            .expect_err("duplicate automations.id (fetch role) inside one extras payload must fail the PRIMARY KEY constraint");
 
         let after_ws: i64 = conn.query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0)).unwrap();
         let after_notes: i64 = conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
         assert_eq!(after_ws, before_ws, "extras 실패는 새로 삽입된 노트북 행까지 함께 롤백해야 한다 — 반쪽짜리 노트북 금지");
         assert_eq!(after_notes, before_notes, "extras 실패는 새로 삽입된 노트들도 함께 롤백해야 한다");
         let leaked: i64 = conn
-            .query_row("SELECT COUNT(*) FROM collect_sources WHERE name IN ('A','B')", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM automations WHERE name IN ('A','B')", [], |r| r.get(0))
             .unwrap();
         assert_eq!(leaked, 0, "실패한 extras 삽입 자체도 아무것도 남지 않아야 한다");
     }

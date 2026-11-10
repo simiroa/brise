@@ -28,17 +28,19 @@ import {
 import { IconAction } from "./IconAction";
 import { t } from "../../i18n/t";
 import { type ImportDialog } from "./shared";
-import { IconChip } from "./IconChip";
 import { SettingsRow } from "./SettingsRow";
 import { Banner } from "./Banner";
 import { TestDataSection } from "./TestDataSection";
 import { anchorId } from "./settingsAnchor";
-import { StorageBackupCard, StorageGaugeStrip } from "./StorageBackupCard";
+import { IconChip } from "./IconChip";
+import { StorageBackupCard } from "./StorageBackupCard";
 import { runExclusive, useSettingsBusy } from "./settingsBusy";
 import { isBrowser } from "../../lib/env";
 import { exportCalendarIcs, importIcsToDatabase, pickAndReadIcsFile } from "../../lib/ical";
 import { importThemeFromPicker } from "../../lib/themeTransfer";
+import { todayIso } from "../../lib/dateUtils";
 import { SettingsCard } from "./SettingsCard";
+import { OkfMirrorCard } from "./OkfMirrorCard";
 
 interface DataManagementSectionProps {
   onClose: () => void;
@@ -119,6 +121,21 @@ export function DataManagementSection({ onClose }: DataManagementSectionProps) {
       }
     });
 
+  /** 노트북을 OKF v0.2 폴더로(지식 봉투 K5) — 디스크 미러와 같은 모양, AI 제외 폴더는 뺀다. */
+  const exportOkf = () =>
+    runExclusive("export", async () => {
+      if (browser || !activeWorkspaceId) return;
+      try {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const dest = await open({ directory: true, multiple: false });
+        if (!dest || Array.isArray(dest)) return;
+        const result = await call<{ path: string }>("export_okf", { id: activeWorkspaceId, dest_dir: dest });
+        emitNotice(t("settings.export_okf_done", { path: result.path }));
+      } catch {
+        /* call() 이 토스트를 띄웠다 · 다이얼로그는 Tauri 밖에서 없다 */
+      }
+    });
+
   const importBundle = () =>
     runExclusive("import", async () => {
       if (browser) return;
@@ -143,7 +160,7 @@ export function DataManagementSection({ onClose }: DataManagementSectionProps) {
       if (browser) return;
       try {
         const { save } = await import("@tauri-apps/plugin-dialog");
-        const today = new Date().toISOString().slice(0, 10);
+        const today = todayIso();
         const dest = await save({
           defaultPath: withExportDir(`brise-backup-${today}.zip`),
           filters: [{ name: t("settings.backup_zip_filter"), extensions: ["zip"] }],
@@ -273,6 +290,7 @@ export function DataManagementSection({ onClose }: DataManagementSectionProps) {
 
   const transferMenuItems: { id: string; label: string; testId?: string; run: () => void }[] = [
     { id: "export-all", label: t("settings.export_all"), run: () => void exportAll() },
+    { id: "okf-export", label: t("settings.export_okf"), testId: "data-export-okf", run: () => void exportOkf() },
     { id: "ics-export", label: t("settings.calendar_export_ics"), run: () => void exportCalendar() },
     { id: "ics-import", label: t("settings.calendar_import_ics"), run: () => void importCalendar() },
     // PLAN-2026-09-19 §5: 테마 파일 또는 전체 내보내기 번들에서 **모양만** 가져온다 —
@@ -288,8 +306,6 @@ export function DataManagementSection({ onClose }: DataManagementSectionProps) {
   return (
     <>
       {/* 저장 공간 게이지 → 첨부 저장 → 저장 및 백업(PLAN-2026-10-24 D6: 일반에서 이사) → 이동 → 위험 작업 */}
-      <StorageGaugeStrip />
-
       {/* 복구 목록의 복원도 같은 스냅샷 안내(→ 닫으면 창 닫기·다시 불러오기)로 끝난다 */}
       <StorageBackupCard onRestored={setSnapshotPath} />
 
@@ -342,6 +358,9 @@ export function DataManagementSection({ onClose }: DataManagementSectionProps) {
           }
         />
       </SettingsCard>
+
+      {/* 1½. OKF 디스크 미러(지식 봉투 K5) — 노트북을 폴더로 계속 비춘다(한 방향), _inbox/ 는 놓기 폴더. */}
+      {!browser && <OkfMirrorCard />}
 
       {/* 2. 위험 작업 — 다른 섹션과 같은 카드. 되돌릴 수 없는 동작이라 단추는 글자로 이름을 말한다. */}
       {!browser && (

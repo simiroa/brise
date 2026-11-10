@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { SectionPreview } from "./SectionPreview";
-import { diagramTemplateSource } from "../diagram/diagramStarter";
-import { parseDiagramJson } from "../diagram/diagramSchema";
+import { starterBody } from "../diagram/starters";
+import { parseMap } from "../diagram/model";
 import { t } from "../../i18n/t";
 
 const callMock = vi.fn();
@@ -29,15 +29,15 @@ describe("SectionPreview — 관계도 분기", () => {
   });
 
   it("관계도 섹션은 라벨 칩이 아니라 정적 SVG 로 그린다 — 노드 수 = <g data-node> 수, 개수 줄은 유지", async () => {
-    const source = diagramTemplateSource("people");
+    const source = starterBody("pipeline");
     noteWith({ id: "s1", name: "관계도", kind: "diagram", body_md: source });
     const { container } = render(<SectionPreview noteId="n1" sectionId="s1" />);
     await waitFor(() => expect(screen.getByTestId("section-preview-diagram")).toBeTruthy());
 
-    const model = parseDiagramJson(source);
+    const model = parseMap(source)!;
     expect(container.querySelectorAll('svg[data-testid="diagram-static-svg"]').length).toBe(1);
     expect(container.querySelectorAll("g[data-node]").length).toBe(model.nodes.length);
-    expect(container.querySelectorAll("g[data-edge]").length).toBe(model.edges.length);
+    expect(container.querySelectorAll("[data-edge]").length).toBe(model.edges.length);
     expect(screen.getByText(t("editor.diagram_count_nodes", { n: model.nodes.length }))).toBeTruthy();
     expect(screen.getByText(t("editor.diagram_count_edges", { n: model.edges.length }))).toBeTruthy();
   });

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSettingsStore } from "../stores/settings";
 import { t } from "../i18n/t";
 import { IconCaret, IconCheck } from "../components/icons";
+import { TimeField } from "../components/TimeField";
 import { fetchPing, type MobilePing } from "./mobileApi";
 import { MobileModal } from "./MobileModal";
 import { MobileSettingsRoster } from "./MobileSettingsRoster";
@@ -135,14 +136,15 @@ export function MobileSettings() {
           </div>
           <div className="mobile-settings-row" data-testid="mobile-settings-reminder-time">
             <span>{t("settings.notifications_all_day_at")}</span>
-            <input
-              type="time"
+            <TimeField
+              immediate
               className="mobile-preset-ai-input mobile-settings-time"
               value={reminderAllDayAt}
               disabled={!notificationsEnabled}
-              onChange={(e) => {
+              ariaLabel={t("settings.notifications_all_day_at")}
+              onCommit={(v) => {
                 if (!notificationsEnabled) return;
-                void setReminderAllDayAt(e.target.value);
+                void setReminderAllDayAt(v);
               }}
             />
           </div>

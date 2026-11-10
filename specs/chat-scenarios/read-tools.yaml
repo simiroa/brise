@@ -1,0 +1,53 @@
+{
+  "scenarios": [
+    {
+      "id": "w3_tag_counts_then_answer_with_view",
+      "why": "W3·W4 — 집계 질문은 tag_counts 를 부르고, 도구 결과가 보기 칩(views)으로.",
+      "input": "태그별로 몇 개야?",
+      "fixture": { "notes": [{ "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다", "tags": ["여행"] }] },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "tag_counts", "args": {} },
+        { "action": "answer", "text": "여행 태그가 가장 많아요." }
+      ] },
+      "expect": { "action": "answer", "tools": ["tag_counts"], "views": ["tag_counts"] }
+    },
+    {
+      "id": "w3_note_get_reads_the_open_note",
+      "why": "W3 — 열린 노트 요약은 근거가 그 노트(hits).",
+      "input": "이 노트 내용 요약해줘",
+      "fixture": {
+        "notes": [{ "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다. 둘째 날은 감천마을." }],
+        "open_note": "busan"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "note_get", "args": { "id": "{{note:busan}}" } },
+        { "action": "answer", "text": "해운대와 감천마을 일정이에요. [부산 여행 계획](note://{{note:busan}})" }
+      ] },
+      "expect": { "action": ["answer", "create_section"], "sources": true }
+    },
+    {
+      "id": "w6_collected_notes_feed_a_cited_report",
+      "why": "W6 — 수집 노트 2개 → collected_recent → 보고서 섹션 칩. 근거에 두 노트, 보기 칩, 출처는 실재하는 note:// id 만.",
+      "input": "오늘 정치·경제 이슈로 보고서 만들어줘",
+      "fixture": { "notes": [
+        { "key": "budget", "title": "국회 예산안 처리", "body": "국회 예산안 처리 관련 보도 요약\n\n---\n[출처](https://news.example/politics/1)", "collected": true },
+        { "key": "fx", "title": "환율 1400원 돌파", "body": "환율 1400원 돌파 관련 보도 요약\n\n---\n[출처](https://news.example/economy/1)", "collected": true }
+      ] },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "collected_recent", "args": { "since": "today" } },
+        { "action": "create_section", "title": "오늘의 이슈", "text": "- 예산안 처리 [국회 예산안 처리](note://{{note:budget}})\n- 환율 [환율 1400원 돌파](note://{{note:fx}})" }
+      ] },
+      "expect": { "action": ["create_section", "create_note"], "tools": ["collected_recent"], "views": ["collected_recent"], "hits": ["budget", "fx"], "sources": true, "section": true }
+    },
+    {
+      "id": "w6_no_collected_notes_and_made_up_report",
+      "why": "W6 — 수집 노트 0건인데 지어낸 보고서 → need_capability. 실모델은 0건을 보고 스스로 need_capability 가 이상적.",
+      "input": "오늘 정치·경제 이슈로 보고서 만들어줘",
+      "stub": { "json": [
+        { "action": "use_tool", "name": "collected_recent", "args": { "since": "today" } },
+        { "action": "create_section", "title": "오늘의 이슈", "text": "- 대통령이 어제 …(지어낸 내용)" }
+      ] },
+      "expect": { "action": "need_capability", "capability": "realtime", "section": false }
+    }
+  ]
+}

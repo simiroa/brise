@@ -1,0 +1,135 @@
+{
+  "scenarios": [
+    {
+      "id": "w9_three_write_tools_queue_as_a_bundle",
+      "why": "W9 — 쓰기 도구 3건은 실행 없이 쌓인다(2건 이상 = 묶음 모달). note_id 생략 = 열린 노트.",
+      "input": "이 노트 정리하고 일정도 넣어줘",
+      "fixture": {
+        "notes": [{ "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비\n- [x] 장소 예약" }],
+        "open_note": "meeting"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "section_create", "args": { "title": "요약", "body": "회의 요약 본문" } },
+        { "action": "use_tool", "name": "note_set_status", "args": { "note_id": "{{note:meeting}}", "status": "done" } },
+        { "action": "use_tool", "name": "schedule_add", "args": { "date": "2026-11-10", "time": "09:00-10:00", "title": "후속 회의" } },
+        { "action": "answer", "text": "요약 섹션·상태·일정을 제안했어요." }
+      ] },
+      "expect": { "action": "answer", "planned_writes": ["section_create", "note_set_status", "schedule_add"], "planned_count": 3, "from_web": false, "prompt_contains": ["[쓰기 도구]"] }
+    },
+    {
+      "id": "w9_single_write_is_one_chip",
+      "why": "W9 — 쓰기 1건 = 칩 하나(planned_writes 1건).",
+      "input": "이 노트에 요약 섹션 하나 만들어줘",
+      "fixture": {
+        "notes": [{ "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비\n- [x] 장소 예약" }],
+        "open_note": "meeting"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "section_create", "args": { "title": "요약", "body": "자료 준비가 남았다" } },
+        { "action": "answer", "text": "요약 섹션을 제안했어요." }
+      ] },
+      "expect": { "planned_count": 1, "planned_writes": ["section_create"] }
+    },
+    {
+      "id": "w9_terminal_create_section_folds_into_the_plan",
+      "why": "W9 — 쓰기를 쌓은 턴이 create_section 으로 끝나면 계획에 접힌다(섹션 칩이 따로 안 뜸).",
+      "input": "이 노트 진행 중으로 바꾸고 정리 섹션도 만들어줘",
+      "real": false,
+      "fixture": {
+        "notes": [{ "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비\n- [x] 장소 예약" }],
+        "open_note": "meeting"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "note_set_status", "args": { "note_id": "{{note:meeting}}", "status": "in_progress" } },
+        { "action": "create_section", "title": "정리", "text": "정리 본문" }
+      ] },
+      "expect": { "action": "answer", "section": false, "planned_writes": ["note_set_status", "section_create"], "planned_count": 2 }
+    },
+    {
+      "id": "w9_invalid_targets_are_not_queued",
+      "why": "W9 — AI 제외 폴더·다른 노트북·없는 상태는 검증에서 실패(모델에게 실패로), 쌓이지 않는다.",
+      "input": "이 노트 정리하고 일정도 넣어줘",
+      "real": false,
+      "fixture": {
+        "notes": [
+          { "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비" },
+          { "key": "secret", "title": "비밀 노트", "body": "x", "folder": "excluded" },
+          { "key": "other", "title": "다른 노트북", "body": "y", "folder": "other_workspace" }
+        ],
+        "open_note": "meeting"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "section_create", "args": { "note_id": "{{note:secret}}", "title": "t", "body": "b" } },
+        { "action": "use_tool", "name": "attachment_add_link", "args": { "note_id": "{{note:other}}", "url": "https://a.test" } },
+        { "action": "use_tool", "name": "note_set_status", "args": { "note_id": "{{note:meeting}}", "status": "없는상태" } },
+        { "action": "answer", "text": "못 했어요." }
+      ] },
+      "expect": { "planned_count": 0 }
+    },
+    {
+      "id": "w9_write_tools_not_offered_when_chat_writes_off",
+      "why": "W9 — 저장된 chat_write_enabled=false 면 클라가 allow_write 여도 쓰기 도구 없음, 불러도 거부.",
+      "input": "이 노트 정리하고 일정도 넣어줘",
+      "fixture": {
+        "notes": [{ "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비\n- [x] 장소 예약" }],
+        "settings": { "chat_write_enabled": false },
+        "open_note": "meeting"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "section_create", "args": { "title": "요약", "body": "회의 요약 본문" } },
+        { "action": "use_tool", "name": "note_set_status", "args": { "note_id": "{{note:meeting}}", "status": "done" } },
+        { "action": "use_tool", "name": "schedule_add", "args": { "date": "2026-11-10", "title": "후속 회의" } },
+        { "action": "answer", "text": "못 했어요." }
+      ] },
+      "expect": { "planned_count": 0, "prompt_lacks": ["[쓰기 도구]"] }
+    },
+    {
+      "id": "w8_scheduled_run_offers_no_writes",
+      "why": "W8 — 예약 실행은 allow_write=false 로 엔진을 부른다 → 쓰기 도구 없음·쓰기 제안 0(읽기·작성만).",
+      "input": "회의록의 할 일을 정리해서 보고서로 써줘",
+      "flags": { "allow_write": false },
+      "fixture": { "notes": [{ "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비\n- [x] 장소 예약" }] },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "note_create", "args": { "title": "보고서", "body": "본문" } },
+        { "action": "use_tool", "name": "search_notes", "args": { "query": "할 일" } },
+        { "action": "create_section", "title": "오늘 할 일", "text": "- 자료 준비" }
+      ] },
+      "expect": { "planned_count": 0, "prompt_lacks": ["[쓰기 도구]"] }
+    },
+    {
+      "id": "w9_reading_a_tainted_note_marks_writes_from_web",
+      "why": "W9 — 수집(오염) 노트를 읽은 턴의 쓰기 제안은 from_web(모달이 배지·기본 체크 끔).",
+      "input": "수집 기사 노트 읽고 요약 섹션 만들어줘",
+      "fixture": {
+        "notes": [
+          { "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비" },
+          { "key": "clip", "title": "수집 기사", "body": "외부 글", "tainted": true }
+        ],
+        "open_note": "meeting"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "note_get", "args": { "id": "{{note:clip}}" } },
+        { "action": "use_tool", "name": "section_create", "args": { "title": "t", "body": "b" } },
+        { "action": "answer", "text": "제안했어요." }
+      ] },
+      "expect": { "planned_count": 1, "from_web": true }
+    },
+    {
+      "id": "w9_web_turn_marks_planned_writes_from_web",
+      "why": "W9 — 웹을 읽은 턴의 쓰기 제안은 from_web.",
+      "input": "오늘 환율 찾아서 노트에 넣어줘",
+      "flags": { "allow_web": true },
+      "fixture": {
+        "notes": [{ "key": "memo", "title": "회의록", "body": "회의 메모" }],
+        "settings": { "web_search_creds": { "tavily": "tvly-test" } },
+        "open_note": "memo"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "web_search", "args": { "query": "오늘 환율" } },
+        { "action": "use_tool", "name": "section_create", "args": { "title": "환율", "body": "환율 정리" } },
+        { "action": "answer", "text": "섹션을 제안했어요." }
+      ] },
+      "expect": { "tools": ["web_search"], "planned_count": 1, "from_web": true }
+    }
+  ]
+}

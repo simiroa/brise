@@ -2,6 +2,7 @@
 // 통합 테스트에서 직접 호출 가능.
 pub mod activity;
 pub mod ai;
+pub mod automation;
 pub mod attachment_query;
 pub mod attachments;
 pub mod canvas_page_image;
@@ -20,9 +21,13 @@ pub mod fts;
 pub mod geocode;
 pub mod import_ext;
 pub mod import_scan;
+pub mod knowledge;
+pub mod notebook_context;
+pub mod okf;
 pub mod note_query;
 pub mod note_summary_row;
 pub mod note_tags;
+pub mod provenance;
 pub mod notes;
 pub mod orphan_hold;
 pub mod paths;
@@ -50,6 +55,7 @@ pub mod tombstone;
 pub mod transfer;
 pub mod weather;
 pub mod web_reader;
+pub mod web_search;
 pub mod workspaces;
 pub mod xlsx_import;
 

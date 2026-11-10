@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useNotesStore } from "../../../stores/notes";
 import { useSettingsStore } from "../../../stores/settings";
 import { useSearchStore } from "../../../stores/search";
-import { useUiStore } from "../../../stores/ui";
 import { useAiStore } from "../../../stores/ai";
 import type { NoteSummary, Suggestion } from "../../../lib/commands.gen";
 
@@ -190,9 +189,9 @@ describe("GraphTab user boundaries", () => {
     zoomInMock.mockReset();
     zoomOutMock.mockReset();
     useSettingsStore.setState({ activeWorkspaceId: "A", aiEnabled: false, uiLang: "ko", graphNodeCap: 0 } as never);
-    useNotesStore.setState({ folders: [], selectNote: vi.fn() } as never);
+    useNotesStore.setState({ folders: [], inboxId: "inbox-1", selectNote: vi.fn() } as never);
     useSearchStore.setState({ query: "", searchResults: [] });
-    useUiStore.setState({ dashboardFolderFilter: null });
+    useSearchStore.setState({ folderFilter: null } as never);
   });
 
   it("ignores a late graph response from the previous workspace", async () => {
@@ -350,7 +349,7 @@ describe("GraphTab user boundaries", () => {
     expect(screen.getByText("2024")).toBeTruthy();
   });
 
-  it("filters graph nodes by active dashboardFolderFilter", async () => {
+  it("filters graph nodes by active folderFilter", async () => {
     const g: DashboardGraphResult = {
       nodes: [
         { id: "note-in-f1", folder_id: "folder-1", title: "In Folder 1", year: 2026, snippet: "", degree: 1 },
@@ -370,7 +369,8 @@ describe("GraphTab user boundaries", () => {
       return Promise.resolve({});
     });
 
-    useUiStore.setState({ dashboardFolderFilter: "folder-1" });
+    useNotesStore.setState({ folders: [{ id: "folder-1", workspace_id: "w", name: "folder-1", position: 1, is_open: true, note_count: 0, icon: null, color_hue: null, rules: null, search_excluded: false, ai_excluded: false, parent_id: null }, { id: "folder-2", workspace_id: "w", name: "folder-2", position: 1, is_open: true, note_count: 0, icon: null, color_hue: null, rules: null, search_excluded: false, ai_excluded: false, parent_id: null }] } as never); // 폴더 필터는 실제 폴더에만 걸린다(useFolderFilter)
+    useSearchStore.setState({ folderFilter: "folder-1" } as never);
     render(<GraphTab />);
 
     expect(await screen.findByTestId("graph-node-note-in-f1")).toBeTruthy();
@@ -1393,8 +1393,10 @@ describe("GraphTab user boundaries", () => {
       fireEvent.click(endTrigger);
 
       await waitFor(() => {
+        // folder_id 는 Rust 에서 필수 — 빠지면 생성이 통째로 실패한다(2026-10-28).
         expect(callMock).toHaveBeenCalledWith("note_create", expect.objectContaining({
           title: "",
+          folder_id: expect.any(String),
         }));
         expect(callMock).toHaveBeenCalledWith("attachment_add_internal", expect.objectContaining({
           note_id: "drag-s1",

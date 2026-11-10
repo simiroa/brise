@@ -28,8 +28,7 @@ import type { CalendarItem } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
 import { buildCalendarGridCustom, itemKey } from "../calendarLayout";
 import { formatMonthShort, weekdayShortLabels } from "../dateFmt";
-import { useNotesStore } from "../../../stores/notes";
-import { folderColorCss } from "../../../lib/ui";
+import { useNotesStore, folderColorOfHue } from "../../../stores/notes";
 import { dayTone, headerTone } from "../../../lib/calendarDay";
 
 /** remindFolder = folder of the first remind-flagged item that day (its colour paints the dot). */
@@ -48,7 +47,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function indexHeat(
   items: CalendarItem[],
   searchHits: Set<string> | null,
-  folderFilter: string | null,
+  folderScope: ReadonlySet<string> | null,
 ): Map<string, DayHeat> {
   const map = new Map<string, DayHeat>();
   // Month queries can hand back the same clipped piece twice (e.g. a mocked or cached month) —
@@ -62,7 +61,7 @@ function indexHeat(
     seen.add(key);
     const dim =
       (searchHits !== null && !searchHits.has(item.note_id)) ||
-      (folderFilter !== null && item.folder_id !== folderFilter);
+      (folderScope != null && !folderScope.has(item.folder_id));
     const start = Date.parse(`${item.span_start}T00:00:00Z`);
     const end = Date.parse(`${item.span_end}T00:00:00Z`);
     if (Number.isNaN(start) || Number.isNaN(end)) continue;
@@ -102,7 +101,7 @@ export function YearGrid({
   holidays,
   dayLabels = null,
   searchHits = null,
-  folderFilter = null,
+  folderScope = null,
   scrollRequest = null,
   onCenterYearChange,
   onPickDay,
@@ -121,7 +120,7 @@ export function YearGrid({
   /** 기념일 이름표 — 칸 툴팁에만(연간 칸은 이름을 그릴 자리가 없다). */
   dayLabels?: ReadonlyMap<string, string> | null;
   searchHits?: Set<string> | null;
-  folderFilter?: string | null;
+  folderScope?: ReadonlySet<string> | null;
   scrollRequest?: YearScrollRequest | null;
   /** The year block under the viewport's vertical centre changed (fires from scrolling only). */
   onCenterYearChange: (year: number) => void;
@@ -130,11 +129,11 @@ export function YearGrid({
   /** Drill into month view for this month. */
   onPickMonth: (year: number, month0: number) => void;
 }) {
-  const heat = useMemo(() => indexHeat(items, searchHits, folderFilter), [items, searchHits, folderFilter]);
+  const heat = useMemo(() => indexHeat(items, searchHits, folderScope), [items, searchHits, folderScope]);
   const folders = useNotesStore((s) => s.folders);
   const folderColor = useMemo(() => {
     const m = new Map<string, string>();
-    for (const f of folders) m.set(f.id, f.color_hue != null ? folderColorCss(f.color_hue) : "var(--accent)");
+    for (const f of folders) m.set(f.id, folderColorOfHue(f.color_hue));
     return m;
   }, [folders]);
   const weekdayLetters = useMemo(

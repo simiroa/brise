@@ -41,7 +41,12 @@ pub type AppResult<T> = Result<T, AppError>;
 
 /// rusqlite 에러 → AppError::Db 매핑 (repo 계층 `.map_err(db)`용).
 pub fn db(e: rusqlite::Error) -> AppError {
-    AppError::Db(e.to_string())
+    let msg = e.to_string();
+    // 하위 폴더 불변식 트리거(specs/db/schemas/folders_nesting.sql)가 낸 위반 — 사용자가 고칠 수 있는 입력 오류다.
+    if msg.contains("folder_nesting:") {
+        return AppError::Validation(msg);
+    }
+    AppError::Db(msg)
 }
 
 /// std::io 에러 → AppError::Io 매핑.

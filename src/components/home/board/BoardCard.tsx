@@ -2,85 +2,20 @@
  * Board card (collapsed/expanded + todo checklist) — extracted from BoardPane (pure move,
  * same behavior).
  *
- * Cover thumbnail (Wave: kanban card polish): lazy-loaded, only once the card actually scrolls
- * into view — SCALABILITY.md §0 (cost ∝ visible items), never fetched eagerly for a whole (up to
- * BOARD_NOTE_CAP) column. lib/noteCoverImage coalesces cards that become visible together into
- * one note_cover_images IPC, and its module-level cache dedupes across remounts (sort/filter/
- * expand re-render cards constantly).
+ * Card face = pin dot · title · date range · open-checkbox count. No cover thumbnail — removed
+ * with its per-card IntersectionObserver and note_cover_images IPC (GRILL-2026-11-10 Q1).
  */
-import { memo, useEffect, useRef, useState, type RefObject } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { BoardNote, BoardTodoItem } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
-import { useAttachmentsBase } from "../../../lib/attachmentsBase";
 import { formatEventBadge } from "../../titlebar/eventDate";
 import { startNoteDrag } from "../../../lib/noteDrag";
 import { displayTitle } from "../../../stores/notes";
 import { useSettingsStore } from "../../../stores/settings";
 import { IconCheckboxEmpty, IconCaret } from "../../icons";
+import type { ClickMods } from "../../../stores/selection";
 import { NO_STATUS_TARGET, isPinned } from "./status";
-
-import {
-  fetchCoverImage,
-  getCachedCoverImage,
-  resetCoverImageCache as __resetCoverCache,
-} from "../../../lib/noteCoverImage";
-export { __resetCoverCache };
-
-/** Fetches (and caches) a note's cover image, but only once `active` — the visibility gate. */
-function useCardCover(noteId: string, active: boolean): string | null {
-  const [rel, setRel] = useState<string | null>(() => getCachedCoverImage(noteId) ?? null);
-
-  useEffect(() => {
-    if (!active) return;
-    const cached = getCachedCoverImage(noteId);
-    if (cached !== undefined) {
-      setRel(cached);
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      const result = await fetchCoverImage(noteId);
-      if (!cancelled) setRel(result);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [noteId, active]);
-
-  return rel;
-}
-
-/**
- * True once `ref`'s element has intersected the viewport at least once, then stops observing
- * (a cover thumbnail never needs to unload once fetched). One observer per card — fine at the
- * board's note cap; ponytail: a single shared observer keyed by element would cut allocations
- * further if this ever measures hot.
- */
-function useOnceInView(ref: RefObject<HTMLElement | null>): boolean {
-  const [inView, setInView] = useState(false);
-
-  useEffect(() => {
-    if (inView) return;
-    // Lazy-load is an optimization only — environments without IntersectionObserver (jsdom
-    // tests) just never trigger it, same guard as SettingsNav.tsx.
-    if (typeof IntersectionObserver === "undefined") return;
-    const el = ref.current;
-    if (!el) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setInView(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "200px" },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [inView, ref]);
-
-  return inView;
-}
+import { BoardCardPreview } from "./BoardCardPreview";
 
 /**
  * Neutral date-range text (start[–end]) — always shown, no urgency coloring. Dashboard Wave 3
@@ -95,6 +30,10 @@ function DateRangeText({ note }: { note: BoardNote }) {
         fontSize: "var(--text-2xs)",
         color: "var(--faint)",
         fontVariantNumeric: "tabular-nums",
+        minWidth: 0,
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
       }}
     >
       {formatEventBadge(note.year, note.month, note.day, {
@@ -111,9 +50,10 @@ export const BoardCard = memo(function BoardCard({
   columnStatus,
   expanded,
   dim = false,
-  focused = false,
+  selected = false,
+  dragLabel,
   onToggleExpand,
-  onFocus,
+  onSelect,
   onOpen,
   onToggleTodo,
   onContextMenu,
@@ -125,54 +65,67 @@ export const BoardCard = memo(function BoardCard({
   /** True when a dashboard search is active and this note isn't among the hits — dims the card
    *  in place rather than removing it (owner decision: keep card position, less jarring). */
   dim?: boolean;
-  /** Single-click focus (map view pattern) — outlined in place, never opens. */
-  focused?: boolean;
+  /** 열 안 선택(클릭·Ctrl/Shift·빈 곳 끌기) — 테두리로 표시, 열지 않는다. */
+  selected?: boolean;
+  /** 여러 장 선택 중인 카드면 드래그 고스트 문구("N개") — 놓으면 선택 전체가 옮겨진다(BoardPane). */
+  dragLabel?: string;
   onToggleExpand: (noteId: string) => void;
-  onFocus: (noteId: string) => void;
+  onSelect: (noteId: string, mods: ClickMods) => void;
   onOpen: (noteId: string) => void;
   onToggleTodo: (note: BoardNote, item: BoardTodoItem) => void;
   onContextMenu: (noteId: string, x: number, y: number) => void;
   onDragStartCollapse: (noteId: string) => void;
 }) {
   const hasTodos = note.items.length > 0;
+  const doneRatio = hasTodos ? (note.items.length - note.unchecked_count) / note.items.length : 0;
+
+  // 펼친 몸통(미리보기·할 일)은 접힐 때도 미끄러져 닫힌다 — 닫는 애니메이션이 끝날 때까지 붙여 둔다. 애니메이션이 없으면
+  // (모션 줄이기, CSS 없는 테스트) 기다리지 않고 바로 뗀다 — animationend 가 안 와서 영영 남는 일이 없게.
+  const [listMounted, setListMounted] = useState(expanded);
+  if (expanded && !listMounted) setListMounted(true);
+  const listRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (expanded || !listMounted) return;
+    const name = listRef.current ? getComputedStyle(listRef.current).animationName : "";
+    if (!name || name === "none") setListMounted(false);
+  }, [expanded, listMounted]);
   const pinned = isPinned(note, columnStatus);
   // 새 노트의 저장 제목은 센티널 "Untitled Note" — 트리·탭과 같은 판정으로 "제목 없음"을 그린다.
   const title = displayTitle(note.title);
 
-  const cardRef = useRef<HTMLDivElement>(null);
-  const inView = useOnceInView(cardRef);
-  // 설정 › 대시보드 › 칸반의 카드 표시 요소 — 꺼진 썸네일은 내려받지도 않는다.
-  const showThumb = useSettingsStore((s) => s.boardCardThumb);
+  // 설정 › 대시보드 › 칸반의 카드 표시 요소.
   const showDate = useSettingsStore((s) => s.boardCardDate);
-  const coverRel = useCardCover(note.id, inView && showThumb);
-  const { baseDir, convert } = useAttachmentsBase();
-  const thumbSrc = coverRel && baseDir && convert ? convert(`${baseDir}/${coverRel}`) : null;
 
   return (
     <div
-      ref={cardRef}
       className="board-card"
       data-testid="board-card"
       data-note-id={note.id}
       data-status={columnStatus ?? NO_STATUS_TARGET}
       data-expanded={expanded ? "true" : "false"}
       data-search-dim={dim ? "true" : undefined}
-      data-focused={focused ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
       role="button"
       tabIndex={0}
-      // Single click focuses (map view pattern, see HomeMapPane); double click opens.
-      // Both stop propagation so they never bubble to BoardPane's empty-space click, which clears
-      // focus.
+      // 한 번 클릭 = 고르고 펼침/접기(2026-11-10 오너), Ctrl/Cmd = 토글·Shift = 범위 선택(펼치지 않음), 두 번 클릭 = 열기.
+      // 모두 전파를 막는다 — BoardPane 의 빈 곳 클릭(선택 해제)으로 올라가지 않게.
       onClick={(e) => {
         e.stopPropagation();
-        onFocus(note.id);
+        const mods = { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey };
+        onSelect(note.id, mods);
+        if (!mods.toggle && !mods.range) onToggleExpand(note.id);
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();
         onOpen(note.id);
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        // Space = 펼침/접기(클릭과 같은 짝), Enter = 열기(두 번 클릭과 같은 짝). 펼친 체크박스에서 온 키는 그쪽 몫.
+        if (e.target !== e.currentTarget) return;
+        if (e.key === " ") {
+          e.preventDefault();
+          onToggleExpand(note.id);
+        } else if (e.key === "Enter") {
           e.preventDefault();
           onOpen(note.id);
         }
@@ -183,19 +136,23 @@ export const BoardCard = memo(function BoardCard({
         onContextMenu(note.id, e.clientX, e.clientY);
       }}
       onPointerDown={(e) => {
-        // Spec §3.2: collapse expanded card as soon as drag starts.
-        if (e.button === 0) {
-          onDragStartCollapse(note.id);
-          startNoteDrag(e, note.id, title);
+        if (e.button !== 0) return;
+        // Ctrl/Cmd/Shift 클릭은 선택 제스처 — 드래그를 시작하지 않는다(트리 행과 같은 규칙, TreeListRow).
+        // Shift 범위가 글자를 긁지 않도록 텍스트 선택도 막는다.
+        if (e.ctrlKey || e.metaKey || e.shiftKey) {
+          e.preventDefault();
+          return;
         }
+        // Spec §3.2: collapse expanded card as soon as drag starts.
+        onDragStartCollapse(note.id);
+        startNoteDrag(e, note.id, dragLabel ?? title);
       }}
       style={{
         // Dashboard search dim (owner decision): keep the card's column position, just fade it —
         // matches MonthGrid's existing out-of-month-cell opacity (0.35).
         opacity: dim ? 0.35 : 1,
-        // Focus ring (outline, not border — an outline never fights the card's elevation box-shadow).
-        outline: focused ? "2px solid var(--accent)" : "none",
-        outlineOffset: 2,
+        // 선택 테두리·키보드 포커스 링은 CSS(dashboardList.css .board-card[data-selected] / :focus-visible) —
+        // 인라인 outline:none 이 :focus-visible 을 덮어 Tab 으로 카드를 지나가도 아무것도 안 보였다.
       }}
     >
       {pinned && (
@@ -215,44 +172,36 @@ export const BoardCard = memo(function BoardCard({
         />
       )}
 
-      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
-        {showThumb && thumbSrc && (
-          <img
-            src={thumbSrc}
-            alt=""
-            draggable={false}
-            data-testid="board-card-thumb"
-            style={{
-              width: 32,
-              height: 32,
-              flex: "none",
-              borderRadius: "var(--radius-sm)",
-              objectFit: "cover",
-              outline: "1px solid color-mix(in srgb, var(--text) 10%, transparent)",
-              outlineOffset: -1,
-            }}
-          />
-        )}
-        <div
-          style={{
-            minWidth: 0,
-            fontSize: "var(--text-md)",
-            lineHeight: 1.4,
-            color: "var(--text)",
-            wordBreak: "break-word",
-          }}
-        >
-          {title}
-        </div>
+      {/* 접힌 카드 높이는 하나로 고정(2026-11-10 오너): 제목은 최대 두 줄(그 이상은 말줄임, 전체는 title 속성), 메타 줄은
+          날짜·할 일 배지 유무와 무관하게 늘 같은 높이로 자리를 잡는다 — 늘어나는 건 제목이 두 줄일 때뿐. */}
+      <div
+        data-testid="board-card-title"
+        title={title}
+        style={{
+          minWidth: 0,
+          fontSize: "var(--text-md)",
+          lineHeight: 1.4,
+          color: "var(--text)",
+          wordBreak: "break-word",
+          display: "-webkit-box",
+          WebkitLineClamp: 2,
+          WebkitBoxOrient: "vertical",
+          overflow: "hidden",
+        }}
+      >
+        {title}
       </div>
 
       <div
+        data-testid="board-card-meta"
         style={{
           display: "flex",
           alignItems: "center",
           gap: "var(--space-3)",
           marginTop: "var(--space-2)",
-          flexWrap: "wrap",
+          height: 16,
+          lineHeight: 1,
+          overflow: "hidden",
         }}
       >
         {showDate && <DateRangeText note={note} />}
@@ -273,16 +222,20 @@ export const BoardCard = memo(function BoardCard({
             }
             style={{
               marginLeft: "auto",
+              flex: "none",
               display: "inline-flex",
               alignItems: "center",
               gap: 3,
+              // font 축약형을 쓰지 않는다 — 예전 `font: "inherit"` 가 위 fontSize 를 덮어 배지가 본문 크기로 커지고,
+              // 할 일 있는 카드만 한 줄 높아졌다.
+              fontFamily: "inherit",
               fontSize: "var(--text-2xs)",
+              lineHeight: 1,
               color: expanded ? "var(--accent)" : "var(--faint)",
               cursor: "pointer",
               background: "none",
               border: "none",
               padding: 0,
-              font: "inherit",
             }}
           >
             <IconCheckboxEmpty size={11} strokeWidth={2} />
@@ -292,7 +245,25 @@ export const BoardCard = memo(function BoardCard({
         )}
       </div>
 
-      {expanded && hasTodos && (
+      {/* 체크 달성률 — 접힌 채로도 카드 아래 가장자리에 얕게. 숫자는 배지가 말한다. */}
+      {hasTodos && (
+        <span aria-hidden data-testid="board-todo-progress" className="board-todo-progress">
+          <span style={{ width: `${Math.round(doneRatio * 100)}%` }} />
+        </span>
+      )}
+
+      {listMounted && (
+        <div
+          ref={listRef}
+          className="board-todo-slide"
+          data-state={expanded ? "open" : "closing"}
+          onAnimationEnd={(e) => {
+            if (e.target === e.currentTarget && !expanded) setListMounted(false);
+          }}
+        >
+        <div inert={!expanded || undefined} style={{ overflow: "hidden", minHeight: 0 }}>
+        <BoardCardPreview noteId={note.id} />
+        {hasTodos && (
         <div
           data-testid="board-todo-list"
           onClick={(e) => e.stopPropagation()}
@@ -336,6 +307,9 @@ export const BoardCard = memo(function BoardCard({
               <span style={{ minWidth: 0, wordBreak: "break-word" }}>{item.text}</span>
             </label>
           ))}
+        </div>
+        )}
+        </div>
         </div>
       )}
     </div>

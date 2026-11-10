@@ -13,5 +13,6 @@
   "delete_attachments_title": "Supprimer {{n}} pièces jointes ?",
   "delete_attachments_body": "Elles sont effacées du disque et ne peuvent pas être récupérées.",
   "batch_done": "{{n}} terminé(s)",
-  "batch_partial": "{{ok}} terminé(s), {{failed}} en échec — les éléments en échec restent sélectionnés"
+  "batch_partial": "{{ok}} terminé(s), {{failed}} en échec — les éléments en échec restent sélectionnés",
+  "status_moved": "{{n}} notes → {{to}}"
 }

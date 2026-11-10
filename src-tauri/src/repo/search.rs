@@ -145,6 +145,8 @@ pub fn search(
     // 노트들처럼 bm25 가 완전히 같으면 SQLite 가 돌려주는 순서가 사실상 임의(id 인덱스 순)라
     // 같은 질의가 실행마다 다른 순서를 낼 수 있었다. 관련도 자체의 우선순위는 그대로다 —
     // 동점 구간 안에서만 이 앱의 기본 축(사건 연도)으로 정렬한다.
+    // 낮춤(장기 유지 L9 · 지식 봉투 K2) — 관련도 순서는 그대로 두고(안정 정렬) 대체된 노트·지난 노트·매일 보고서 노트만 뒤로.
+    demote(conn, &mut ids)?;
     let total = ids.len() as i64;
     let capped_ids = if ids.len() > effective_limit {
         &ids[..effective_limit]
@@ -156,6 +158,44 @@ pub fn search(
         populate_snippets(conn, &mut results, q)?;
     }
     Ok(SearchResult { results, total })
+}
+
+/// 검색 결과 낮춤 열쇠(작을수록 앞): 대체된 노트 2 · 지난 노트(수명 지난·만료)·매일 보고서 노트(태그 `보고서`) 1 · 그 밖 0.
+/// 챗 근거 순서(`pet::evidence_order`)의 ① 과 같은 판정 — 검색창은 폴더 역할·신뢰로는 다시 매기지 않는다(관련도가 우선).
+/// 후보 묶음을 한 번에(IN 청크) 읽어 후보 수만큼 질의하지 않는다.
+fn demote(conn: &Connection, ids: &mut Vec<String>) -> AppResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut rank: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+    for chunk in ids.chunks(crate::util::IN_CHUNK) {
+        let ph = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT n.id,
+                    CASE WHEN k.superseded_by IS NOT NULL AND EXISTS(SELECT 1 FROM notes s WHERE s.id=k.superseded_by AND s.deleted_at IS NULL) THEN 2
+                         WHEN k.lifecycle='past' OR k.stale_after<=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                           OR EXISTS(SELECT 1 FROM note_tags nt JOIN tags t ON t.id=nt.tag_id WHERE nt.note_id=n.id AND t.name=?) THEN 1
+                         ELSE 0 END
+             FROM notes n LEFT JOIN note_knowledge k ON k.note_id=n.id WHERE n.id IN ({ph})"
+        );
+        let mut binds: Vec<Value> = vec![Value::Text(crate::automation::report::REPORT_TAG.to_string())];
+        binds.extend(chunk.iter().map(|s| Value::Text(s.clone())));
+        let mut stmt = conn.prepare(&sql).map_err(dberr)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(binds), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(dberr)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(dberr)?;
+        for (id, k) in rows {
+            if k > 0 {
+                rank.insert(id, k as u8);
+            }
+        }
+    }
+    if !rank.is_empty() {
+        ids.sort_by_key(|id| rank.get(id).copied().unwrap_or(0));
+    }
+    Ok(())
 }
 
 /// FTS MATCH 쿼리 문자열 조립 — notes_fts는 trigram 토크나이저(migrations.rs V10)라 토큰은
@@ -192,10 +232,10 @@ fn year_scoped_ids(
 ) -> AppResult<Vec<String>> {
     let sql = format!(
         "SELECT n.id FROM notes n
-         WHERE n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0) AND n.deleted_at IS NULL{}
+         WHERE n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0 AND {inh}) AND n.deleted_at IS NULL{}
          ORDER BY n.year, n.created_at
          LIMIT {limit}",
-        year_filter.clause()
+        year_filter.clause(), inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
     );
     let mut binds: Vec<Value> = vec![Value::Text(ws.to_string())];
     year_filter.push_binds(&mut binds);
@@ -234,8 +274,8 @@ const BM25_WEIGHTS: &str = "0.0, 10.0, 1.0, 2.0, 5.0";
 /// 결과를 바꾸지 않는다(열 친화도만 뗀다 — 바인딩은 정수·텍스트 그대로). 등가성 테스트가 확인한다.
 fn row_filter(year_clause: &str) -> String {
     format!(
-        "+n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0) AND +n.deleted_at IS NULL{}",
-        year_clause.replace("n.year", "+n.year")
+        "+n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0 AND {inh}) AND +n.deleted_at IS NULL{}",
+        year_clause.replace("n.year", "+n.year"), inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
     )
 }
 
@@ -285,10 +325,10 @@ fn like_sql(year_clause: &str) -> String {
          WHERE n.id IN (SELECT note_id FROM notes_fts
                          WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
                             OR source_body LIKE ? ESCAPE '\\' OR tag_names LIKE ? ESCAPE '\\')
-           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0) AND n.deleted_at IS NULL{}
+           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0 AND {inh}) AND n.deleted_at IS NULL{}
          ORDER BY n.year, n.created_at, n.id
          LIMIT {LIKE_SCAN_CAP}",
-        year_clause
+        year_clause, inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
     )
 }
 
@@ -1007,7 +1047,7 @@ mod search_invariants {
         let mut conn = setup_db();
         let visible_fid = folder_id(&conn);
         let ws = ws_id(&conn);
-        let hidden_fid = folders::create(&mut conn, "숨김 폴더", Some(ws.clone()), None, None, None)
+        let hidden_fid = folders::create(&mut conn, "숨김 폴더", Some(ws.clone()), None, None, None, None)
             .unwrap()
             .id;
         folders::set_exclusions(&mut conn, &hidden_fid, true, false).unwrap();
@@ -1039,6 +1079,24 @@ mod search_invariants {
     /// inverting the intended tag(5.0) > source_body(2.0) order. The tag and source_body fields
     /// below hold the exact same keyword-only string so BM25's length normalization can't mask
     /// the weight bug either.
+    #[test]
+    fn l9_report_superseded_and_past_notes_sink_but_keep_relevance_otherwise() {
+        let mut conn = setup_db();
+        let fid = folder_id(&conn);
+        let mk = |c: &mut Connection, title: &str| notes::create(c, &fid, Some(title.to_string()), Some(1900)).unwrap().note.id;
+        // 제목 일치가 가장 관련도가 높다 — 낮춤이 없으면 셋이 먼저 나온다.
+        let report = mk(&mut conn, "ZebraWord 보고");
+        let old = mk(&mut conn, "ZebraWord 옛 판");
+        let newer = mk(&mut conn, "새 판");
+        let plain = mk(&mut conn, "보통 노트");
+        let sid = notes::note_detail(&conn, &plain).unwrap().sections[0].id.clone();
+        crate::repo::sections::update(&mut conn, &sid, None, Some("본문에 ZebraWord".into()), None).unwrap();
+        crate::repo::note_tags::set_tags(&mut conn, &report, vec![crate::automation::report::REPORT_TAG.to_string()]).unwrap();
+        crate::repo::knowledge::set_lifecycle(&conn, &old, Some("past"), Some(&newer)).unwrap();
+        let ids: Vec<String> = search(&conn, "ZebraWord", None, None, None, None).unwrap().results.into_iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![plain, report, old], "보통 → 보고서(1) → 대체됨(2)");
+    }
+
     #[test]
     fn test_bm25_ranking_prioritizes_title_matches() {
         let mut conn = setup_db();
@@ -1206,11 +1264,11 @@ mod equivalence {
             format!(
                 "SELECT n.id FROM notes n
          WHERE n.id IN (SELECT note_id FROM notes_fts WHERE notes_fts MATCH ?)
-           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0) AND n.deleted_at IS NULL{}
+           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0 AND {inh}) AND n.deleted_at IS NULL{}
          ORDER BY (SELECT bm25(notes_fts, {BM25_WEIGHTS}) FROM notes_fts WHERE notes_fts MATCH ? AND note_id = n.id),
                   n.year, n.created_at, n.id
          LIMIT {limit}",
-                year_clause
+                year_clause, inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
             )
         }
 
@@ -1228,10 +1286,10 @@ mod equivalence {
          WHERE n.id IN (SELECT note_id FROM notes_fts
                          WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
                             OR source_body LIKE ? ESCAPE '\\' OR tag_names LIKE ? ESCAPE '\\')
-           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0) AND n.deleted_at IS NULL{}
+           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0 AND {inh}) AND n.deleted_at IS NULL{}
          ORDER BY n.year, n.created_at, n.id
          LIMIT {LIKE_SCAN_CAP}",
-                year_clause
+                year_clause, inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
             )
         }
 
@@ -1411,7 +1469,7 @@ mod equivalence {
         note_tags::set_tags(&mut conn, &tagged, vec!["여행".into(), "Busan".into()]).unwrap();
         let sourced = note(&mut conn, &folder, "출처 노트", "본문");
         sources::add_text(&mut conn, &sourced, "src.txt", "해운대 광안리\n\nSOURCE text").unwrap();
-        let hidden_folder = folders::create(&mut conn, "숨김", Some(ws.clone()), None, None, None).unwrap().id;
+        let hidden_folder = folders::create(&mut conn, "숨김", Some(ws.clone()), None, None, None, None).unwrap().id;
         folders::set_exclusions(&mut conn, &hidden_folder, true, false).unwrap();
         let hidden = note(&mut conn, &hidden_folder, "숨김 커피", "커피 여행 부산 여행 프로젝트 마감");
         let gone = note(&mut conn, &folder, "지운 커피", "커피 여행 부산 여행 프로젝트 마감");

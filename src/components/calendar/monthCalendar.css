@@ -1,0 +1,48 @@
+/* 공용 월 달력(MonthCalendar) — 에디터 날짜 칩·브리프 시간축 팝오버·습관 기록이 같은 모양을 쓴다.
+   칸의 기본 모양은 :where 로 특이도 0 — 쓰는 쪽이 className(.brf-hcal-cell 등)으로 덮는다. */
+.mc-head { display: flex; align-items: center; gap: var(--space-3); padding-bottom: var(--space-3); }
+.mc-label { flex: 1; text-align: center; font-size: var(--text-xs); font-weight: 600; font-family: var(--font-heading); font-variant-numeric: tabular-nums; }
+.mc-aside { flex: none; font-size: var(--text-xs); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mc-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); row-gap: var(--space-1); user-select: none; } /* 행 간격 = 사다리 한 칸(전엔 칸마다 margin 2px — 사다리 밖 값) */
+.mc-dow { font-size: var(--text-2xs); color: var(--faint); text-align: center; padding: var(--space-2) 0; font-weight: 600; }
+
+:where(.mc-cell) {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  height: 28px; margin: 0; padding: 0; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--mc-tone, var(--text)); font: inherit;
+  font-size: var(--text-xs); font-variant-numeric: tabular-nums; cursor: pointer;
+  transition: background var(--dur-fast) cubic-bezier(0.16, 1, 0.3, 1);
+}
+:where(.mc-cell:disabled) { cursor: default; }
+:where(.mc-cell:not(:disabled):hover) { background: var(--hover); }
+:where(.mc-cell:focus-visible) { outline: 2px solid var(--accent-ink); outline-offset: -1px; }
+:where(.mc-cell[data-today]) { color: var(--accent); font-weight: 600; }
+.mc-num { position: relative; }
+
+/* 범위 띠는 옅은 면, 시작/끝(하루 선택의 선택일 포함)은 28×28 진한 원 — 셀이 열 폭을 다 써서 border-radius:50% 는 타원이 된다. */
+.mc-cell[data-highlight="in-range"] { background: var(--hover); }
+.mc-cell[data-highlight="start"], .mc-cell[data-highlight="end"] { color: var(--on-accent); font-weight: 600; animation: mc-pop var(--dur-fast) cubic-bezier(0.16, 1, 0.3, 1); }
+.mc-cell[data-highlight="start"]::before, .mc-cell[data-highlight="end"]::before {
+  content: ""; position: absolute; top: 0; left: 50%; width: 28px; height: 28px;
+  transform: translateX(-50%); border-radius: 50%; background: var(--accent); pointer-events: none;
+}
+@keyframes mc-pop { from { transform: scale(.85); } to { transform: scale(1); } }
+.mc-grid[data-dragging="true"] .mc-cell { transition: none; }
+.mc-grid[data-dragging="true"] .mc-cell[data-highlight] { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .mc-cell { transition: none; }
+  .mc-cell[data-highlight] { animation: none; }
+}
+
+/* 칸 위에 덧그리는 것들 — 날씨는 오른쪽 위 모서리, 점은 칸 아래 틈(시작/끝 원의 가장자리와 겹치지 않는다). */
+.mc-wx { position: absolute; top: -2px; right: -2px; line-height: 0; pointer-events: none; }
+.mc-dot { position: absolute; bottom: -3px; left: 50%; width: 4px; height: 4px; transform: translateX(-50%); border-radius: 50%; background: var(--info); pointer-events: none; }
+/* 습관 달성 농도(브리프 시간축) — 칸 전체 틴트, 단계 1..4 = 12/24/38/52%. 틴트 위에서는 점을 글자색으로. */
+.mc-cell[data-tint] { box-shadow: inset 0 0 0 100px color-mix(in srgb, var(--accent) var(--mc-tint, 0%), transparent); }
+.mc-cell[data-tint="1"] { --mc-tint: 12%; }
+.mc-cell[data-tint="2"] { --mc-tint: 24%; }
+.mc-cell[data-tint="3"] { --mc-tint: 38%; }
+.mc-cell[data-tint="4"] { --mc-tint: 52%; }
+.mc-cell[data-tint] .mc-dot { background: var(--text); }
+/* D-day 목표일 — 속 빈 고리(꽉 찬 점 = 일정, 모서리 아이콘 = 날씨). */
+.mc-ring { position: absolute; top: 2px; left: 2px; width: 6px; height: 6px; box-sizing: border-box; border: 1.5px solid var(--accent); border-radius: var(--radius-pill); pointer-events: none; }

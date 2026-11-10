@@ -121,7 +121,7 @@ describe("CollectSection", () => {
     useSettingsStore.setState({ collectPausedUntil: "" } as any);
   });
 
-  it("renders today / 7-day / active-source metric tiles from collect_get_stats and the source list", async () => {
+  it("renders today / 7-day / active-source stat rows from collect_get_stats and the source list", async () => {
     callSilentMock.mockImplementation((cmd: string) => {
       if (cmd === "collect_get_stats") {
         return Promise.resolve({
@@ -136,11 +136,12 @@ describe("CollectSection", () => {
     render(<CollectSection />);
     await screen.findByText("Example Feed");
 
-    await waitFor(() => expect(screen.getByTestId("metric-tile-collect-today").textContent).toContain("4"));
-    expect(screen.getByTestId("metric-tile-collect-week").textContent).toContain("27");
-    expect(screen.getByTestId("metric-tile-collect-week").textContent).toContain("3");
+    await waitFor(() => expect(screen.getByTestId("collect-stat-today").textContent).toContain("4"));
+    expect(screen.getByTestId("collect-stat-week").textContent).toContain("27");
+    // per_action 호출 수는 그 행의 힌트에 붙는다.
+    expect(screen.getByTestId("settings-collect-master-card").textContent).toContain("Link suggestions 3");
     // 2 of 3 sources enabled (errorSource is disabled)
-    expect(screen.getByTestId("metric-tile-collect-active").textContent).toContain("2 / 3");
+    expect(screen.getByTestId("collect-stat-active").textContent).toContain("2 / 3");
     expect(screen.getByTestId("settings-collect-master-card").textContent ?? "").not.toContain("Paused");
   });
 
@@ -165,7 +166,7 @@ describe("CollectSection", () => {
       config: JSON.stringify({ url: "https://example.com/feed.xml" }),
       target_folder_id: "folder-9",
       interval_minutes: 180,
-      post_process: "suggest",
+      post_process: "summary",
     };
     mockList([configuredSource]);
     render(<CollectSection />);
@@ -175,7 +176,7 @@ describe("CollectSection", () => {
     expect(axes).toContain("3 hours");
     expect(screen.getByTestId("collect-address-s4").textContent).toContain("https://example.com/feed.xml");
     expect(axes).toContain("folder-9"); // no matching folder in store -> raw id fallback
-    expect(axes).toContain("AI Suggest");
+    expect(axes).toContain("Summary");
   });
 
   it("renders the add-source action and does not render chatbot register toggle here", async () => {
@@ -327,7 +328,7 @@ describe("CollectSection", () => {
       expect(callSilentMock).toHaveBeenCalledWith("collect_source_create", expect.objectContaining({
         kind: "rss",
         name: "Tech RSS",
-        config: JSON.stringify({ url: "https://tech.example.com/rss", interval_minutes: 60 }),
+        config: JSON.stringify({ url: "https://tech.example.com/rss" }),
       })),
     );
   });
@@ -830,7 +831,6 @@ describe("CollectSection", () => {
               profile: "MyProfile",
               min_seconds: 30,
               backfill_days: 14,
-              interval_minutes: 60,
             }),
           })),
         { timeout: 5000 },
@@ -874,14 +874,14 @@ describe("CollectSection", () => {
         expect(callSilentMock).toHaveBeenCalledWith("collect_source_create", expect.objectContaining({
           kind: "claude_prompts",
           name: "My prompts",
-          config: JSON.stringify({ backfill_days: 30, interval_minutes: 60 }),
+          config: JSON.stringify({ backfill_days: 30 }),
         })),
       );
     });
   });
 
   describe("summary post-process option", () => {
-    it("offers the Summary option alongside None and AI Suggest", async () => {
+    it("offers Summary alongside None — the retired organize suggestion (W6) is gone", async () => {
       mockList([]);
       render(<CollectSection />);
       await userEvent.click(screen.getByTestId("collect-table-add-row"));
@@ -889,8 +889,9 @@ describe("CollectSection", () => {
       // Advanced options is collapsed by default for new sources; open it to access AI Post-Processing
       await userEvent.click(screen.getByTestId("collect-form-advanced-toggle"));
 
-      await userEvent.click(screen.getByRole("button", { name: "AI Post-Processing (Suggest)" }));
+      await userEvent.click(screen.getByRole("button", { name: "AI Post-Processing" }));
       expect(screen.getByRole("option", { name: "Summary" })).toBeTruthy();
+      expect(screen.queryByRole("option", { name: "Generate Organize & Tag Suggestions" })).toBeNull();
 
       await userEvent.click(screen.getByRole("option", { name: "Summary" }));
       expect(screen.getByText(/Summarizes the day's prompts/)).toBeTruthy();
@@ -908,7 +909,7 @@ describe("CollectSection", () => {
       await userEvent.click(screen.getByTestId("collect-form-advanced-toggle"));
 
       // Set post-process to summary so AI prompt input is rendered
-      await userEvent.click(screen.getByRole("button", { name: "AI Post-Processing (Suggest)" }));
+      await userEvent.click(screen.getByRole("button", { name: "AI Post-Processing" }));
       await userEvent.click(screen.getByRole("option", { name: "Summary" }));
 
       // Type custom prompt

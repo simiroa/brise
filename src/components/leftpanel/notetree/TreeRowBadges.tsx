@@ -1,7 +1,7 @@
 import React from "react";
 import { IconShare, IconStar } from "../../icons";
 import { t } from "../../../i18n/t";
-import { statusColorVar } from "../../../lib/status";
+import { statusColorVar, useStatusStyle } from "../../../lib/status";
 
 export interface TreeRowBadgesProps {
   exportedAt?: string | null;
@@ -19,6 +19,7 @@ function TreeRowBadgesImpl({
   isFavorite,
   status,
 }: TreeRowBadgesProps): React.ReactElement | null {
+  const style = useStatusStyle();
   const hasBadges = Boolean(exportedAt || isFavorite || status);
 
   if (!hasBadges) return null;
@@ -51,7 +52,7 @@ function TreeRowBadgesImpl({
             width: 6,
             height: 6,
             borderRadius: "50%",
-            background: statusColorVar(status),
+            background: statusColorVar(status, style),
             flex: "none",
           }}
         />

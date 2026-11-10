@@ -3,7 +3,7 @@
 # PLAN-2026-09-30-briefing.md W7 — 브리핑 창 전용 조회. 수집 출처는 notes.origin_source_id/collected_at (migration v90).
 commands:
   briefing_recent_collected:
-    http: false   # 로컬 UI 성격 — habit_* 과 같은 판단.
+    http: true   # PLAN-2026-11-08-brief-tab W8 — 폰 습관 탭(브리프 mobile 호스트)이 읽는다. 옛 '로컬 UI 성격' 판단 번복.
     input:
       workspace_id: "uuid|omit=active"
       since: "string|omit"   # RFC3339. 이 시각 이후 수집된 것이 new_count. 없으면 지금-24h.
@@ -23,6 +23,9 @@ commands:
       start_time: string   # "HH:MM" 00:00..23:59
       end_time: string     # "HH:MM" 00:00..23:59, start_time 보다 엄격히 뒤. 자정까지는 23:59 로(프런트 clampStoredEndMin).
       title: string        # trim 후 비면 VALIDATION — 제목 없는 노트를 만들지 않는다.
+      folder_id: "uuid|omit"          # 생략 = 받은편지함. 있으면 그 노트북의 폴더여야 한다(아니면 VALIDATION, 쓰기 0).
+      memo: "string|omit"             # 첫 섹션 초기 본문(trim). 생략·빈 = 빈 본문.
+      remind_offset_min: "integer|omit"   # 시작 N분 전 알림(0..40320). 생략 = 알림 없음.
     output:
       note_id: uuid
       date_id: uuid        # 대표(position 0) note_dates 행 — 옮기기·늘리기는 이 행을 note_date_update 로.
@@ -38,7 +41,7 @@ commands:
   # PLAN-2026-10-19-briefing-rewrite.md §6 — 문구 팩 '내 노트 인용'. 프런트 noteIndex 의 snippet 은 늘 비어 있어
   # 대시보드에서도 한 번도 동작하지 않았다(§2.4 ③) — 서버가 직접 고른다.
   briefing_note_quote:
-    http: false
+    http: true   # PLAN-2026-11-08-brief-tab W8 — 폰 습관 탭(브리프 mobile 호스트)이 읽는다. 옛 '로컬 UI 성격' 판단 번복.
     input:
       workspace_id: "uuid|omit=active"
       exclude_note_id: "uuid|omit"   # 새로고침 때 같은 노트를 피한다. 인용할 수 있는 노트가 그것뿐이면 그대로 준다.
@@ -52,7 +55,7 @@ commands:
 
   # PLAN-2026-10-19-briefing-rewrite — 브리핑 오른쪽 열 "최근 작업 노트" 카드.
   briefing_recent_notes:
-    http: false
+    http: true   # PLAN-2026-11-08-brief-tab W8 — 폰 습관 탭(브리프 mobile 호스트)이 읽는다. 옛 '로컬 UI 성격' 판단 번복.
     input:
       workspace_id: "uuid|omit=active"
       limit: "integer|omit"   # 기본 5, 1..20 로 클램프.

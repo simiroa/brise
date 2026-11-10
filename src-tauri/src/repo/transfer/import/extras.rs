@@ -1,5 +1,5 @@
 // repo::transfer::import::extras — 노트북 복제(duplicate_notebook) 전용 "비공개 부속":
-// 펫 대화(pet_sessions/pet_messages)·수집 소스(collect_sources/collect_seen)·에디터 자동저장
+// 펫 대화(pet_sessions/pet_messages)·수집 소스(들여오기 역할 = automations surface='collect' 행 + automation_state, collect_seen — W6)·에디터 자동저장
 // 스냅샷(note_snapshots). 2026-09-20 오너 결정("펫 대화·수집 소스도 복제에 포함해줘" +
 // "스냅샷도 복제에 포함해줘").
 //
@@ -20,10 +20,10 @@
 // 대상 5테이블 최종 컬럼(db/migrations.rs, ALTER 로 늘어난 것까지):
 // - pet_sessions(V47): id, workspace_id, title, created_at, closed_at, message_count
 // - pet_messages(V35 + V46 meta + V47 session_id): id, workspace_id, role, text, created_at, meta, session_id
-// - collect_sources(V40 + V60 컬럼 5개): id, workspace_id, kind, name, config, enabled, dry_run,
-//   target_folder_id, post_process, post_process_model, interval_minutes, last_run_at, last_status,
-//   last_error, created_at, updated_at
-// - collect_seen(V40): source_id, guid (복합 PK, workspace_id 컬럼 없음 — collect_sources 를 거쳐 좁힌다)
+// - automations(V118, kind = fetch_* 만 — 들여오기 역할, V120): id, workspace_id, kind, name, trigger_kind, trigger_json, scope_json,
+//   result_json(목적지 폴더 into.folders), config_json(어댑터 설정 source + 옵션), model, rank, created_at, updated_at · automation_state 는
+//   켜짐(항상 꺼짐으로)·last_run_at 만. 브레인 역할(정돈·보고서·사용자 역할)은 예전처럼 복제하지 않는다 — 기기 로컬 엔진 행이다(automation_v2.sql 머리).
+// - collect_seen(V120): automation_id, guid (복합 PK, workspace_id 컬럼 없음 — automations 를 거쳐 좁힌다)
 // - note_snapshots(V31, ALTER 없이 그대로): id, note_id, taken_at, payload (workspace_id 컬럼
 //   없음 — notes→folders 를 거쳐 좁힌다. payload 는 PayloadSection{section_id,title,kind,body_md}
 //   JSON 배열, repo/snapshots.rs)
@@ -71,20 +71,20 @@ pub(super) struct PetMessageRow {
     pub(super) session_id: Option<String>,
 }
 
+/// 들여오기 역할 한 행(automations, kind = fetch_*) + 그 state 의 last_run_at. 켜짐은 싣지 않는다 — 사본은 언제나 꺼진 채(아래).
 #[derive(Debug, Clone)]
 pub(super) struct CollectSourceRow {
     pub(super) id: String,
     pub(super) workspace_id: String,
     pub(super) kind: String,
     pub(super) name: String,
-    pub(super) config: String,
-    pub(super) enabled: bool,
-    pub(super) dry_run: bool,
-    pub(super) show_in_briefing: bool,
-    pub(super) target_folder_id: Option<String>,
-    pub(super) post_process: String,
-    pub(super) post_process_model: Option<String>,
-    pub(super) interval_minutes: Option<i64>,
+    pub(super) trigger_kind: String,
+    pub(super) trigger_json: String,
+    pub(super) scope_json: String,
+    pub(super) result_json: String,
+    pub(super) config_json: String,
+    pub(super) model: Option<String>,
+    pub(super) rank: i64,
     pub(super) last_run_at: Option<String>,
     pub(super) created_at: String,
     pub(super) updated_at: String,
@@ -144,8 +144,10 @@ pub(super) fn dump_notebook_extras(conn: &Connection, workspace_id: &str) -> App
 
     let collect_sources = conn
         .prepare(
-            "SELECT id, workspace_id, kind, name, config, enabled, dry_run, target_folder_id, post_process, post_process_model, interval_minutes, last_run_at, created_at, updated_at, show_in_briefing
-             FROM collect_sources WHERE workspace_id=?1",
+            "SELECT a.id, a.workspace_id, a.kind, a.name, a.trigger_kind, a.trigger_json, a.scope_json, a.result_json, a.config_json, a.model, a.rank,
+                    s.last_run_at, a.created_at, a.updated_at
+             FROM automations a JOIN automation_kinds k ON k.id=a.kind LEFT JOIN automation_state s ON s.automation_id=a.id
+             WHERE a.workspace_id=?1 AND k.surface='collect'",
         )
         .map_err(dberr)?
         .query_map(params![workspace_id], |r| {
@@ -154,29 +156,28 @@ pub(super) fn dump_notebook_extras(conn: &Connection, workspace_id: &str) -> App
                 workspace_id: r.get(1)?,
                 kind: r.get(2)?,
                 name: r.get(3)?,
-                config: r.get(4)?,
-                enabled: r.get::<_, i64>(5)? != 0,
-                dry_run: r.get::<_, i64>(6)? != 0,
-                target_folder_id: r.get(7)?,
-                post_process: r.get(8)?,
-                post_process_model: r.get(9)?,
-                interval_minutes: r.get(10)?,
+                trigger_kind: r.get(4)?,
+                trigger_json: r.get(5)?,
+                scope_json: r.get(6)?,
+                result_json: r.get(7)?,
+                config_json: r.get(8)?,
+                model: r.get(9)?,
+                rank: r.get(10)?,
                 last_run_at: r.get(11)?,
                 created_at: r.get(12)?,
                 updated_at: r.get(13)?,
-                show_in_briefing: r.get::<_, i64>(14)? != 0,
             })
         })
         .map_err(dberr)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(dberr)?;
 
-    // collect_seen 은 workspace_id 컬럼이 없다 — collect_sources 를 거쳐 이 노트북 소유 source_id 로 좁힌다.
+    // collect_seen 은 workspace_id 컬럼이 없다 — automations 를 거쳐 이 노트북 소유 들여오기 역할로 좁힌다.
     let collect_seen = conn
         .prepare(
-            "SELECT cs.source_id, cs.guid FROM collect_seen cs
-             JOIN collect_sources s ON s.id = cs.source_id
-             WHERE s.workspace_id=?1",
+            "SELECT cs.automation_id, cs.guid FROM collect_seen cs
+             JOIN automations a ON a.id = cs.automation_id
+             WHERE a.workspace_id=?1",
         )
         .map_err(dberr)?
         .query_map(params![workspace_id], |r| Ok(CollectSeenRow { source_id: r.get(0)?, guid: r.get(1)? }))
@@ -257,13 +258,16 @@ fn remap_snapshot_payload(
     };
     let remapped: Vec<PayloadSection> = sections
         .into_iter()
-        .map(|s| PayloadSection {
-            section_id: section_map.get(&s.section_id).cloned().unwrap_or(s.section_id),
-            title: s.title,
-            kind: s.kind,
-            // 섹션 본문과 **같은 두 치환**을 같은 순서로 — 스냅샷은 그 본문의 과거 사본이라 인라인
-            // 이미지 경로도 똑같이 품고 있다(복원하면 그대로 본문이 된다).
-            body_md: super::rewrite_attachment_rel_paths(&super::rewrite_note_links(&s.body_md, note_map), rel_map),
+        .map(|s| {
+            // 섹션 본문과 **같은 관문**으로 — 스냅샷은 그 본문의 과거 사본이라 같은 참조를 품고 있다
+            // (복원하면 그대로 본문이 된다).
+            let body_md = super::rewrite_section_refs(&s.kind, &s.body_md, note_map, section_map, rel_map);
+            PayloadSection {
+                section_id: section_map.get(&s.section_id).cloned().unwrap_or(s.section_id),
+                title: s.title,
+                kind: s.kind,
+                body_md,
+            }
         })
         .collect();
     serde_json::to_string(&remapped).unwrap_or_else(|_| raw.to_string())
@@ -348,30 +352,18 @@ pub(super) fn remap_notebook_extras(
             workspace_id: map_or(ws_map, &s.workspace_id),
             kind: s.kind.clone(),
             name: s.name.clone(),
-            // config(JSON) 안에는 다른 행을 가리키는 id 가 없다 — collect::config 의 kind 별 스키마
-            // (RssConfig/ClaudePromptsConfig/CodexPromptsConfig/WebConfig/YoutubeConfig/
-            // BrowserHistoryConfig, 전부 #[serde(deny_unknown_fields)])는 url/dir/project/prompt/
-            // browser/profile/backfill_days/min_seconds 류만 갖고 folder/note/tag id 를 담지
-            // 않는다(직접 확인, src-tauri/src/collect/config.rs) — 그대로 복사해도 원본 노트북을
-            // 침범하지 않는다. 실제로 다른 행을 가리키는 것은 컬럼으로 승격된 target_folder_id 뿐
-            // (V60, 바로 아래).
-            config: s.config.clone(),
-            // 2026-09-20 오너 결정("수집 소스는 꺼진 채로 복사"): 원본이 켜져 있었든 꺼져 있었든
-            // 사본은 항상 enabled=false 로 시작한다 — 조용히 백그라운드에서 같은 피드를 다시
-            // 수집하기 시작하면 네트워크 요청이 두 배가 되고, 사용자가 아직 열어보지도 않은
-            // 노트북을 채운다. 원하는 소스는 사용자가 나중에 직접 켠다(collect::find_due 가
-            // `WHERE enabled = 1` 로 걸러 꺼진 소스는 애초에 스케줄러 눈에 띄지 않는다).
-            enabled: false,
-            dry_run: s.dry_run,
-            show_in_briefing: s.show_in_briefing,
-            // 폴더는 이 노트북(workspace_id) 소유일 때만 유효하다(collect::mod::resolve_target_folder_id
-            // 가 실행마다 workspace_id 로 재확인 후 아니면 인박스로 폴백) — folder_map 에 없으면
-            // (있을 수 없는 경우지만) 원본의 남 노트북 폴더 id 를 사본에 그대로 들려 보내느니
-            // None 으로 비워 같은 폴백 규칙(인박스)에 맡긴다.
-            target_folder_id: s.target_folder_id.as_ref().and_then(|fid| folder_map.get(fid).cloned()),
-            post_process: s.post_process.clone(),
-            post_process_model: s.post_process_model.clone(),
-            interval_minutes: s.interval_minutes,
+            trigger_kind: s.trigger_kind.clone(),
+            trigger_json: s.trigger_json.clone(),
+            scope_json: s.scope_json.clone(),
+            // config_json(어댑터 설정 source + summary·dry_run·briefing) 안에는 다른 행을 가리키는 id 가 없다 — collect::config 의 kind 별
+            // 스키마(전부 #[serde(deny_unknown_fields)])는 url/dir/project/prompt/browser/profile/backfill_days/min_seconds 류만 갖는다.
+            // 다른 행을 가리키는 것은 결과 칸의 목적지 폴더(result_json.into.folders) 뿐이다(바로 아래).
+            config_json: s.config_json.clone(),
+            // 폴더는 이 노트북(workspace_id) 소유일 때만 유효하다(collect::mod::resolve_target_folder_id 가 실행마다 재확인 후 아니면
+            // 인박스로 폴백) — folder_map 에 없으면 원본의 남 노트북 폴더 id 를 들려 보내느니 목적지를 비워 같은 폴백(인박스)에 맡긴다.
+            result_json: remap_fetch_result(&s.result_json, folder_map),
+            model: s.model.clone(),
+            rank: s.rank,
             // 실행 이력 3종(last_run_at/last_status/last_error) 결정:
             // - last_run_at 은 그대로 복사한다. **재검토(2026-09-20, enabled=false 도입 이후)**:
             //   이 값을 그대로 두는 원래 이유("복제 직후 모든 소스가 일제히 재실행되는 걸 막는다")는
@@ -384,11 +376,9 @@ pub(super) fn remap_notebook_extras(
             //   반영한다 — NULL 로 비워도(=한 번도 안 돎) 켜는 즉시 도래 판정되는 건 똑같지만,
             //   NULL 은 "이 소스가 실제로 한 번도 실행된 적 없다"는 거짓 신호가 된다. collect_seen
             //   을 함께 옮기므로 켠 뒤 재실행돼도 이미 본 항목은 다시 수집하지 않는다(아래).
-            // - last_status/last_error 는 NULL 로 비운다 — 이 복제본은 실제로 한 번도 실행된 적이
-            //   없으므로 "ok"/"error"/"partial" 어느 것도 사본의 사실이 아니다. last_error 를 그대로
-            //   옮기면 실행조차 안 한 소스가 실패했다고 거짓말하는 꼴이다. is_due 의 partial 특례는
-            //   last_status 로만 판정하므로(== Some("partial")) None 이면 자연히 일반 interval
-            //   경로를 탄다 — 스케줄 판정이 깨지지 않는다.
+            // - last_status/last_error 는 옮기지 않는다 — W6 부터 실행 기록(automation_runs)의 마지막 행이 상태이고, 실행 기록은
+            //   복제하지 않는다. 이 복제본은 실제로 한 번도 실행된 적이 없으므로 "ok"/"error"/"partial" 어느 것도 사본의 사실이
+            //   아니다. is_due 의 partial 특례는 마지막 실행 상태로만 판정하므로 기록이 없으면 일반 주기 경로를 탄다.
             last_run_at: s.last_run_at.clone(),
             created_at: s.created_at.clone(),
             updated_at: s.updated_at.clone(),
@@ -424,6 +414,21 @@ pub(super) fn remap_notebook_extras(
     NotebookExtras { pet_sessions, pet_messages, collect_sources, collect_seen, note_snapshots }
 }
 
+/// 들여오기 역할의 결과 칸(`{where, notify, into:{folders:[id]}}`)에서 목적지 폴더만 사본의 폴더로 — 맵에 없으면 목적지를 뺀다(받은편지함).
+fn remap_fetch_result(raw: &str, folder_map: &HashMap<String, String>) -> String {
+    let Ok(serde_json::Value::Object(mut m)) = serde_json::from_str::<serde_json::Value>(raw) else { return raw.to_string() };
+    let target = m.get("into").and_then(|i| i.get("folders")).and_then(|f| f.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()).and_then(|f| folder_map.get(f)).cloned();
+    match target {
+        Some(f) => {
+            m.insert("into".into(), serde_json::json!({ "folders": [f] }));
+        }
+        None => {
+            m.remove("into");
+        }
+    }
+    serde_json::Value::Object(m).to_string()
+}
+
 /// remap_notebook_extras 가 만든 행을 그대로 넣는다. 세션→메시지, 소스→seen 순서로 넣어(FK 는
 /// 걸려있지 않지만) 읽는 사람이 참조 방향을 좇기 쉽게 한다. 호출자(add_notebook.rs)가 이미 연
 /// 트랜잭션 위에서 부른다 — 여기서 커밋/롤백을 하지 않는다.
@@ -444,30 +449,16 @@ pub(super) fn insert_notebook_extras(tx: &rusqlite::Transaction, extras: &Notebo
     }
     for s in &extras.collect_sources {
         tx.execute(
-            "INSERT INTO collect_sources (id, workspace_id, kind, name, config, enabled, dry_run, target_folder_id, post_process, post_process_model, interval_minutes, last_run_at, created_at, updated_at, show_in_briefing)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            params![
-                s.id,
-                s.workspace_id,
-                s.kind,
-                s.name,
-                s.config,
-                s.enabled as i64,
-                s.dry_run as i64,
-                s.target_folder_id,
-                s.post_process,
-                s.post_process_model,
-                s.interval_minutes,
-                s.last_run_at,
-                s.created_at,
-                s.updated_at,
-                s.show_in_briefing as i64,
-            ],
+            "INSERT INTO automations (id, workspace_id, kind, builtin_key, name, trigger_kind, trigger_json, scope_json, result_json, config_json, trial_left, rank, model, def_hash, created_at, updated_at)
+             VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9,0,?10,?11,'',?12,?13)",
+            params![s.id, s.workspace_id, s.kind, s.name, s.trigger_kind, s.trigger_json, s.scope_json, s.result_json, s.config_json, s.rank, s.model, s.created_at, s.updated_at],
         )
         .map_err(dberr)?;
+        // 2026-09-20 오너 결정("수집 소스는 꺼진 채로 복사") — 사본은 언제나 꺼진 채(enabled=0, 표 기본값) 시작한다.
+        tx.execute("INSERT INTO automation_state (automation_id, enabled, last_run_at) VALUES (?1, 0, ?2)", params![s.id, s.last_run_at]).map_err(dberr)?;
     }
     for r in &extras.collect_seen {
-        tx.execute("INSERT INTO collect_seen (source_id, guid) VALUES (?1,?2)", params![r.source_id, r.guid])
+        tx.execute("INSERT INTO collect_seen (automation_id, guid) VALUES (?1,?2)", params![r.source_id, r.guid])
             .map_err(dberr)?;
     }
     for s in &extras.note_snapshots {

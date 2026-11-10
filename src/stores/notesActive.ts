@@ -32,6 +32,7 @@ import {
 } from "../lib/sectionTokens";
 import { patchSectionBodyCache } from "../lib/sectionBodyCache";
 import type { NotesState } from "./notes";
+import { displayTitleOf, storedTitleOrEmpty, UNTITLED_NOTE_SENTINEL } from "../lib/noteTitle";
 
 export type SavedState = "saved" | "saving" | "failed" | "ai_organized";
 
@@ -62,8 +63,7 @@ export function isNoteBodyEmpty(sections: { body_md: string }[]): boolean {
   return sections.every((s) => s.body_md.replace(/<[^>]*>/g, "").trim().length === 0);
 }
 
-export const displayTitle = (title: string) =>
-  title.trim() && title !== "Untitled Note" ? title : t("note.untitled_note");
+export const displayTitle = displayTitleOf;
 
 export interface NotesActiveSlice {
   activeNote: NoteDetail | null;
@@ -88,6 +88,8 @@ export interface NotesActiveSlice {
    *  "overwrite": 서버 토큰을 새로 읽어 이 기기의 본문으로 덮는다. 본문은 에디터가 아니라 충돌 게이트가
    *  쥔 값(lib/sectionTokens.ts)이다 — 먼저 flushAll() 로 마지막 편집을 거기 모은다. 성공하면 true. */
   resolveSaveConflict: (mode: "copy" | "overwrite") => Promise<boolean>;
+  /** 창이 닫힐 때 열린 충돌의 본문을 사본 섹션으로 남긴다(노트 전환 때와 같은 경로). 호출자가 먼저 flushAll. */
+  preserveConflictOnClose: () => Promise<boolean>;
   /** Applies a preset's title/body onto the CURRENT note when it's an existing (materialized)
    *  note — in place when that note is empty, as a NEW section when it isn't (see the
    *  implementation's targetState branch). Never spins up a competing draft in either case.
@@ -233,14 +235,46 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
     }
   };
 
-  // 노트를 떠날 때 열린 충돌을 버린다. 데스크톱엔 나가기 차단이 없어 이 기기의 미저장 본문이 여기서
-  // 사라진다 — 진단에 남긴다(폰은 MobileNote 의 나가기 차단이 먼저 막는다).
-  const dropConflictOnLeave = (nextNoteId: string | null) => {
+  // 게이트가 쥔 본문을 같은 노트의 새 섹션으로 남긴다 — [사본으로 저장]과 노트 이탈이 함께 쓴다.
+  // 실패 시 call() 이 토스트한 채 던진다. 내 본문의 유일한 사본은 여전히 게이트에 있다.
+  const copyHeldConflictBodies = async (noteId: string, held: Array<[string, string]>) => {
+    const sections = get().activeNote?.sections ?? [];
+    for (const [sectionId, body] of held) {
+      const kind = sections.find((s) => s.id === sectionId)?.kind ?? "text";
+      await call("section_create_with_body", {
+        note_id: noteId,
+        name: t("editor.conflict_copy_name"),
+        body_md: body,
+        kind,
+      });
+    }
+  };
+
+  // 노트를 떠날 때 열린 충돌의 본문을 버리지 않고 사본 섹션으로 남긴다. 떠나도 되면 true. 호출자가 먼저
+  // flushAll 로 마지막 편집을 게이트에 모은다. 동시에 두 번 불려도(빠른 노트 전환) 사본은 한 벌만 만든다.
+  let preservingConflict: Promise<boolean> | null = null;
+  const preserveConflictOnLeave = (nextNoteId: string | null): Promise<boolean> => {
     const c = get().saveConflict;
-    if (!c || c.noteId === nextNoteId) return;
-    reportFallback("section-save", "conflict_dropped_on_switch");
-    clearConflictBodies();
-    set({ saveConflict: null });
+    if (!c || c.noteId === nextNoteId) return Promise.resolve(true);
+    preservingConflict ??= (async () => {
+      const held = heldConflictBodies();
+      try {
+        await copyHeldConflictBodies(c.noteId, held);
+      } catch (e) {
+        // 노트 자체가 사라졌으면 사본을 둘 곳이 없다 — 막으면 영영 못 떠나므로 기록하고 놓아 준다.
+        if ((e as { code?: string } | null)?.code !== "NOT_FOUND") return false;
+        reportFallback("section-save", "conflict_dropped_on_switch");
+      }
+      // 돌아왔을 때 에디터 캐시의 옛 본문이 아니라 서버본을 보게 한다.
+      runBodyCacheDiscardHooks(held.map(([id]) => id));
+      clearConflictBodies();
+      set({ saveConflict: null });
+      emitNotice(t("editor.conflict_copied", { name: t("editor.conflict_copy_name") }));
+      return true;
+    })().finally(() => {
+      preservingConflict = null;
+    });
+    return preservingConflict;
   };
 
   // Title guard (P1-3): presets used to always overwrite. Only fill when the note has no real
@@ -248,7 +282,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
   // note without clobbering a title the user already chose. Shared verbatim by all three
   // applyPreset branches (in place / new section / fresh draft).
   const fillPresetTitle = (currentTitle: string, title: string | null) => {
-    if (title && (!currentTitle || currentTitle === "Untitled Note" || !currentTitle.trim())) {
+    if (title && !storedTitleOrEmpty(currentTitle)) {
       get().setTitle(title);
     }
   };
@@ -430,7 +464,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
                 });
               }
             };
-            if (draft.note.title !== "Untitled Note") {
+            if (draft.note.title !== UNTITLED_NOTE_SENTINEL) {
               await sendField("title", () => call("note_update", { id: detail.note.id, title: draft.note.title }));
             }
             if (draft.note.tag_names.length > 0) {
@@ -560,6 +594,8 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
 
     saveConflict: null,
 
+    preserveConflictOnClose: () => preserveConflictOnLeave(null),
+
     resolveSaveConflict: async (mode) => {
       const c = get().saveConflict;
       if (!c) return false;
@@ -567,17 +603,8 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
       await flushAll();
       const held = heldConflictBodies();
       if (mode === "copy") {
-        const sections = get().activeNote?.sections ?? [];
         try {
-          for (const [sectionId, body] of held) {
-            const kind = sections.find((s) => s.id === sectionId)?.kind ?? "text";
-            await call("section_create_with_body", {
-              note_id: c.noteId,
-              name: t("editor.conflict_copy_name"),
-              body_md: body,
-              kind,
-            });
-          }
+          await copyHeldConflictBodies(c.noteId, held);
         } catch {
           // call() 이 토스트했다. 사본이 없으면 다시 불러오지 않는다 — 내 본문의 유일한 사본이 게이트에 있다.
           // ponytail: 여러 섹션 중 일부만 복사된 뒤 실패하면 재시도가 앞 사본을 한 번 더 만든다(중복이지 유실 아님).
@@ -706,11 +733,14 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
       // spin up a competing draft while this note is still loading.
       set({ loadingNoteId: id });
       await flushAll();
+      if (!(await preserveConflictOnLeave(id))) {
+        set({ loadingNoteId: null }); // 사본을 못 남겼으면 머문다 — 충돌 배너가 그대로 있다.
+        return;
+      }
       const seq = ++selectNoteSeq;
       try {
         const detail = await call<NoteDetail>("note_get", { id });
         if (seq !== selectNoteSeq) return;
-        dropConflictOnLeave(id);
         seedSectionTokens(detail.sections);
         set({
           activeNote: detail,
@@ -795,7 +825,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
       if (!folderId && get().activeDraft) return;
 
       await flushAll();
-      dropConflictOnLeave(null);
+      if (!(await preserveConflictOnLeave(null))) return;
       get().discardDraft();
 
       // Ambiguous entry (no folderId) must not await ensureInboxId() here — this is also the
@@ -812,7 +842,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         note: {
           id: "__draft__",
           folder_id: targetFolderId,
-          title: "Untitled Note",
+          title: UNTITLED_NOTE_SENTINEL,
           year: now.getFullYear(),
           is_favorite: false,
           content_locked: false,
@@ -963,7 +993,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         // .trim() (not just !== "Untitled Note") — matches updateSectionBody's body_md.trim()
         // check below: typing only whitespace into the title must not materialize an
         // effectively-empty note (§ draft leaves no DB trace when nothing real was entered).
-        if (title.trim() && title !== "Untitled Note") { get().ensureMaterialized(); }
+        if (storedTitleOrEmpty(title)) { get().ensureMaterialized(); }
         return;
       }
       set({

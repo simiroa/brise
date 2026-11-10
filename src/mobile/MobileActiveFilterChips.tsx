@@ -3,6 +3,7 @@ import { useTaxonomyStore } from "../stores/taxonomy";
 import { buildActiveFilterChips } from "../components/leftpanel/buildActiveFilterChips";
 import { IconClose } from "../components/icons";
 import { t } from "../i18n/t";
+import { useStatusStyle } from "../lib/status";
 
 interface MobileActiveFilterChipsProps {
   /** Tapping a chip's label (not its ×) — opens the filter sheet. */
@@ -16,6 +17,7 @@ interface MobileActiveFilterChipsProps {
  * the phone home has no search input and MobileNoteTree narrows by it. Renders nothing at zero axes.
  */
 export function MobileActiveFilterChips({ onOpenSheet }: MobileActiveFilterChipsProps) {
+  useStatusStyle(); // 이름을 바꾸면 칩도 다시 그린다
   const query = useSearchStore((s) => s.query);
   const setQuery = useSearchStore((s) => s.setQuery);
   const statusFilter = useSearchStore((s) => s.statusFilter);

@@ -3,7 +3,7 @@
 // provider별 8개 함수 복붙을 테이블화한 결과물이 R4에서 그대로 이 파일로 이동했다. mod.rs의
 // RealTransport/RealTranslateTransport/RealTextTransport/test_connection이 여기 함수들을 호출한다.
 use super::{
-    call_log, Provider, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_FALLBACK_MODEL, DEFAULT_GEMINI_MODEL,
+    call_log, Provider, ToolChatMsg, ToolDef, ToolTurn, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_FALLBACK_MODEL, DEFAULT_GEMINI_MODEL,
     DEFAULT_MINIMAX_MODEL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_OPENROUTER_MODEL,
 };
 use crate::error::{AppError, AppResult};
@@ -317,7 +317,10 @@ where
     let last_model_ref = last_model.clone();
     // 재시도/폴백 루프(with_model_fallback_until) 전체를 감싸 select 한다 — 안쪽에서 감쌌다면
     // 취소 뒤에도 폴백 모델로 한 번 더 나갔을 것이다(run_cancellable 주석).
-    let result = run_cancellable(
+    // E0: 이 호출(재시도·폴백 포함)의 HTTP 응답들이 `note_usage` 로 토큰을 여기에 더한다 —
+    // CALL_CTX 와 같은 task-local 이라 트레잇·클로저 시그니처를 바꾸지 않는다.
+    let usage_sink: UsageSink = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let result = USAGE_SINK.scope(usage_sink.clone(), run_cancellable(
         cancel_token,
         with_model_fallback_until_policy(
             provider,
@@ -337,12 +340,20 @@ where
                 call(model)
             },
         ),
-    )
+    ))
     .await;
 
     let duration_ms = started.elapsed().as_millis() as i64;
     let attempts_n = attempts.load(std::sync::atomic::Ordering::Relaxed);
-    let fallback_used = *last_model.lock().unwrap() != primary_model;
+    let answered_model = last_model.lock().unwrap().clone();
+    let fallback_used = answered_model != primary_model;
+    let reported = *usage_sink.lock().unwrap();
+    // 응답 usage 가 있으면 그 값, 응답은 있는데 usage 가 없으면 크기 추정, 응답 없는 실패는 None.
+    let usage_for = |response_bytes: Option<usize>| match (reported, response_bytes) {
+        (Some((i, o)), _) => Some(call_log::TokenUsage { tokens_in: i, tokens_out: o, estimated: false }),
+        (None, Some(rb)) => Some(call_log::TokenUsage::estimate(request_text.len(), rb)),
+        (None, None) => None,
+    };
     if let Ok(response_text) = &result {
         if let Err(e) = validate(response_text) {
             call_log::finish(
@@ -354,6 +365,8 @@ where
                 "error",
                 Some(e.to_string()),
                 call_log::capture_head(response_text),
+                usage_for(Some(response_text.len())),
+                &answered_model,
             );
             return Err(e);
         }
@@ -368,6 +381,8 @@ where
             "ok",
             None,
             call_log::capture_head(response_text),
+            usage_for(Some(response_text.len())),
+            &answered_model,
         ),
         Err(e) => {
             let outcome = if matches!(e, AppError::Io(msg) if msg == DEADLINE_EXCEEDED) {
@@ -377,10 +392,62 @@ where
             } else {
                 "error"
             };
-            call_log::finish(&call_id, attempts_n, fallback_used, duration_ms, None, outcome, Some(e.to_string()), None);
+            call_log::finish(&call_id, attempts_n, fallback_used, duration_ms, None, outcome, Some(e.to_string()), None, usage_for(None), &answered_model);
         }
     }
     result
+}
+
+// ── E0: 공급자 응답의 토큰 사용량 ──────────────────────────────────────────────────────────────
+
+type UsageSink = std::sync::Arc<std::sync::Mutex<Option<(u64, u64)>>>;
+
+tokio::task_local! {
+    /// `logged_call_validated` 가 호출마다 세운다. 밖(테스트·핑 등)에서는 `note_usage` 가 no-op.
+    static USAGE_SINK: UsageSink;
+}
+
+/// 공급자 응답 JSON 의 (입력, 출력) 토큰. 필드가 없으면 None — 호출부가 크기 추정으로 넘어간다.
+/// Claude 캐시 읽기/쓰기·Gemini 생각 토큰도 과금 대상이라 각각 입력·출력에 더한다.
+pub(super) fn extract_usage(provider: &Provider, v: &Value) -> Option<(u64, u64)> {
+    let n = |x: &Value| x.as_u64().unwrap_or(0);
+    match provider {
+        Provider::OpenAI | Provider::OpenRouter => {
+            let u = v.get("usage")?;
+            Some((n(&u["prompt_tokens"]), n(&u["completion_tokens"])))
+        }
+        Provider::Claude | Provider::Minimax => {
+            let u = v.get("usage")?;
+            Some((
+                n(&u["input_tokens"]) + n(&u["cache_creation_input_tokens"]) + n(&u["cache_read_input_tokens"]),
+                n(&u["output_tokens"]),
+            ))
+        }
+        Provider::Gemini => {
+            let u = v.get("usageMetadata")?;
+            Some((n(&u["promptTokenCount"]), n(&u["candidatesTokenCount"]) + n(&u["thoughtsTokenCount"])))
+        }
+        Provider::Ollama => {
+            if v.get("prompt_eval_count").is_none() && v.get("eval_count").is_none() {
+                return None;
+            }
+            Some((n(&v["prompt_eval_count"]), n(&v["eval_count"])))
+        }
+    }
+}
+
+/// HTTP 응답 본문 하나의 usage 를 지금 호출의 합에 더한다(재시도·폴백 응답도 각각 과금되므로 합).
+/// 스코프 밖이면 본문을 파싱하지도 않는다.
+fn note_usage(provider: &Provider, body: &str) {
+    let _ = USAGE_SINK.try_with(|sink| {
+        let Ok(v) = serde_json::from_str::<Value>(body) else { return };
+        if let Some((i, o)) = extract_usage(provider, &v) {
+            let mut g = sink.lock().unwrap();
+            let cur = g.get_or_insert((0, 0));
+            cur.0 += i;
+            cur.1 += o;
+        }
+    });
 }
 
 /// `sk-…`/Google `AIza…`/`Bearer …`/`api_key=…` 패턴을 지운다. 세 정규식은 history.rs::summarize_error_for_history
@@ -558,6 +625,20 @@ pub(super) async fn post_chat(
     model: &str,
     payload: Value,
 ) -> AppResult<String> {
+    let text = post_chat_raw(client, provider, endpoint, api_key, model, payload).await?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| AppError::Io(e.to_string()))?;
+    response_content(provider, &v)
+}
+
+/// post_chat 의 HTTP 반쪽 — 상태 검사까지 하고 응답 본문 원문을 돌려준다(도구 왕복은 본문 전체를 해석한다).
+async fn post_chat_raw(
+    client: &reqwest::Client,
+    provider: &Provider,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    payload: Value,
+) -> AppResult<String> {
     let url = chat_url(provider, endpoint, model);
     let res = apply_auth(client.post(&url), provider, api_key)
         .json(&payload)
@@ -567,8 +648,8 @@ pub(super) async fn post_chat(
     let status = res.status();
     let text = res.text().await.map_err(|e| AppError::Io(e.to_string()))?;
     check_ai_status(provider_label(provider), status, &text)?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| AppError::Io(e.to_string()))?;
-    response_content(provider, &v)
+    note_usage(provider, &text);
+    Ok(text)
 }
 
 /// translate/cleanup/generate 공용 평문 payload. claude max_tokens는 이전 claude_translate와
@@ -791,6 +872,271 @@ fn gemini_generation_config(model: &str) -> Value {
     } else {
         serde_json::json!({ "thinkingConfig": { "thinkingBudget": 0 } })
     }
+}
+
+/// 챗 JSON 액션 경로의 Ollama 구조화 출력(W5) — 평문 payload + `format: <JSON 스키마>`. 기존
+/// `provider_json_payload`(`format:"json"`, 정돈·손질 경로)는 건드리지 않는다.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn provider_send_schema_text(
+    client: &reqwest::Client,
+    provider: &Provider,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    sys: &str,
+    text: &str,
+    schema: &Value,
+) -> AppResult<String> {
+    let mut payload = provider_text_payload(provider, model, sys, text);
+    payload["format"] = schema.clone();
+    post_chat(client, provider, endpoint, api_key, model, payload).await
+}
+
+// ── 네이티브 도구 호출(PLAN-2026-11-02 W5, GRILL Q12) ─────────────────────────────────────
+// 원격 3계열의 모양 차이는 여기 두 순수 함수(tool_payload·parse_tool_turn_body)에만 있다. 기존 평문
+// 경로(provider_text_payload·response_content)는 그대로 — 손질·정돈·AskAi 는 이 코드를 지나지 않는다.
+
+fn args_object(args: &Value) -> Value {
+    if args.is_object() { args.clone() } else { serde_json::json!({}) }
+}
+
+/// 도구 루프 한 왕복의 요청 본문. Ollama·Minimax 는 호출자(`send_tool_turn`)가 여기 오기 전에 None 으로 돌린다.
+pub(super) fn tool_payload(provider: &Provider, model: &str, sys: &str, msgs: &[ToolChatMsg], tools: &[ToolDef]) -> Value {
+    match provider {
+        // ponytail: Ollama 는 여기 오지 않는다(JSON 액션 경로) — OpenAI 모양에 stream:false 만 얹어 둔다.
+        Provider::OpenAI | Provider::OpenRouter | Provider::Ollama => {
+            let mut messages = vec![serde_json::json!({"role": "system", "content": sys})];
+            for m in msgs {
+                messages.push(match m {
+                    ToolChatMsg::User(t) => serde_json::json!({"role": "user", "content": t}),
+                    ToolChatMsg::Assistant(t) => serde_json::json!({"role": "assistant", "content": t}),
+                    ToolChatMsg::Call { id, name, args, .. } => serde_json::json!({
+                        "role": "assistant",
+                        "content": null,
+                        // arguments 는 JSON **문자열**(요청·응답 모두).
+                        "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args_object(args).to_string()}}]
+                    }),
+                    ToolChatMsg::Result { id, content, .. } => serde_json::json!({"role": "tool", "tool_call_id": id, "content": content}),
+                });
+            }
+            let tools: Vec<Value> = tools
+                .iter()
+                .map(|t| serde_json::json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
+                .collect();
+            let mut payload = serde_json::json!({"model": model, "messages": messages, "tools": tools});
+            if matches!(provider, Provider::Ollama) {
+                payload["stream"] = Value::Bool(false);
+            }
+            payload
+        }
+        Provider::Claude | Provider::Minimax => {
+            let messages: Vec<Value> = msgs
+                .iter()
+                .map(|m| match m {
+                    ToolChatMsg::User(t) => serde_json::json!({"role": "user", "content": t}),
+                    ToolChatMsg::Assistant(t) => serde_json::json!({"role": "assistant", "content": t}),
+                    // tool_result 앞에는 그 tool_use 를 되울린 assistant 메시지가 있어야 한다.
+                    ToolChatMsg::Call { id, name, args, .. } => serde_json::json!({
+                        "role": "assistant",
+                        "content": [{"type": "tool_use", "id": id, "name": name, "input": args_object(args)}]
+                    }),
+                    ToolChatMsg::Result { id, content, .. } => serde_json::json!({
+                        "role": "user",
+                        "content": [{"type": "tool_result", "tool_use_id": id, "content": content}]
+                    }),
+                })
+                .collect();
+            let tools: Vec<Value> = tools
+                .iter()
+                .map(|t| serde_json::json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
+                .collect();
+            serde_json::json!({"model": model, "system": sys, "messages": messages, "tools": tools, "max_tokens": 4096})
+        }
+        Provider::Gemini => {
+            let contents: Vec<Value> = msgs
+                .iter()
+                .map(|m| match m {
+                    ToolChatMsg::User(t) => serde_json::json!({"role": "user", "parts": [{"text": t}]}),
+                    ToolChatMsg::Assistant(t) => serde_json::json!({"role": "model", "parts": [{"text": t}]}),
+                    // 모델이 준 part 를 그대로 되울린다 — 새 Gemini 는 functionCall part 의 thoughtSignature 가 빠지면 거부한다.
+                    ToolChatMsg::Call { name, args, raw, .. } => serde_json::json!({
+                        "role": "model",
+                        "parts": [raw.clone().unwrap_or_else(|| serde_json::json!({"functionCall": {"name": name, "args": args_object(args)}}))]
+                    }),
+                    // ⚠️ 가정: functionResponse 는 role "user"(REST 문서 예시). 옛 문서의 "function" 이 필요하면 여기 한 줄.
+                    ToolChatMsg::Result { name, content, .. } => serde_json::json!({
+                        "role": "user",
+                        "parts": [{"functionResponse": {"name": name, "response": {"content": content}}}]
+                    }),
+                })
+                .collect();
+            let decls: Vec<Value> = tools
+                .iter()
+                .map(|t| {
+                    let mut d = serde_json::json!({"name": t.name, "description": t.description});
+                    // Gemini 는 properties 가 빈 OBJECT 스키마를 거부한다 — 인자 없는 도구는 parameters 를 뺀다.
+                    if t.parameters["properties"].as_object().is_some_and(|p| !p.is_empty()) {
+                        d["parameters"] = t.parameters.clone();
+                    }
+                    d
+                })
+                .collect();
+            serde_json::json!({
+                "systemInstruction": {"parts": [{"text": sys}]},
+                "contents": contents,
+                "tools": [{"functionDeclarations": decls}],
+                "generationConfig": gemini_generation_config(model)
+            })
+        }
+    }
+}
+
+fn truncated_error() -> AppError {
+    AppError::Validation("AI response was truncated (exceeded maximum output tokens)".to_string())
+}
+
+/// 도구 왕복 응답 본문 → 호출 하나 또는 최종 글.
+pub(super) fn parse_tool_turn_body(provider: &Provider, raw: &str) -> AppResult<ToolTurn> {
+    let v: Value = serde_json::from_str(raw).map_err(|e| AppError::Io(e.to_string()))?;
+    let text: String = match provider {
+        Provider::OpenAI | Provider::OpenRouter | Provider::Ollama => {
+            if v["choices"][0]["finish_reason"].as_str() == Some("length") {
+                return Err(truncated_error());
+            }
+            let msg = &v["choices"][0]["message"];
+            // ponytail: 병렬 호출(tool_calls 여러 개)은 첫 것만 — 나머지는 다음 왕복에서 모델이 다시 부른다.
+            if let Some(call) = msg["tool_calls"].as_array().and_then(|a| a.first()) {
+                let name = call["function"]["name"].as_str().unwrap_or("").to_string();
+                let args = match &call["function"]["arguments"] {
+                    Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| serde_json::json!({})),
+                    other => args_object(other),
+                };
+                let id = call["id"].as_str().map(str::to_string).unwrap_or_else(|| name.clone());
+                return Ok(ToolTurn::Call { id, name, args, raw: None });
+            }
+            msg["content"].as_str().unwrap_or("").to_string()
+        }
+        Provider::Claude | Provider::Minimax => {
+            if v["stop_reason"].as_str() == Some("max_tokens") {
+                return Err(truncated_error());
+            }
+            let blocks = v["content"].as_array().cloned().unwrap_or_default();
+            // text 블록이 tool_use 앞에 오는 일이 흔하다 — 전체를 훑는다.
+            if let Some(b) = blocks.iter().find(|b| b["type"] == "tool_use") {
+                let name = b["name"].as_str().unwrap_or("").to_string();
+                let id = b["id"].as_str().map(str::to_string).unwrap_or_else(|| name.clone());
+                return Ok(ToolTurn::Call { id, name, args: args_object(&b["input"]), raw: None });
+            }
+            blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("")
+        }
+        Provider::Gemini => {
+            if v["candidates"][0]["finishReason"].as_str() == Some("MAX_TOKENS") {
+                return Err(truncated_error());
+            }
+            let parts = v["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
+            if let Some(p) = parts.iter().find(|p| p.get("functionCall").is_some()) {
+                let fc = &p["functionCall"];
+                let name = fc["name"].as_str().unwrap_or("").to_string();
+                // Gemini 는 호출 id 가 없을 수 있다 — 이름으로 짝짓는다(functionResponse 도 이름으로 맞춘다).
+                let id = fc["id"].as_str().map(str::to_string).unwrap_or_else(|| name.clone());
+                return Ok(ToolTurn::Call { id, name, args: args_object(&fc["args"]), raw: Some(p.clone()) });
+            }
+            parts
+                .iter()
+                .filter(|p| p["thought"].as_bool() != Some(true))
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        }
+    };
+    if text.trim().is_empty() {
+        return Err(AppError::Io(format!("AI response from {} is empty", provider_label(provider))));
+    }
+    Ok(ToolTurn::Final(text))
+}
+
+/// "이 모델은 tools 를 못 받는다" 류 4xx — 호출자가 JSON 액션 경로로 강등한다(OpenRouter 의 도구 미지원 모델).
+/// check_ai_status 의 Validation 문구(`status 404 Not Found: <본문>`)를 본다.
+pub(super) fn is_tools_unsupported(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    ["status 400", "status 404", "status 422"].iter().any(|s| m.contains(s)) && (m.contains("tool") || m.contains("function"))
+}
+
+/// Ollama 가 스키마 `format` 을 거부했나 — 구버전은 문자열 `"json"` 만 받아 400(+ `format`/`unmarshal`)을 낸다.
+/// 모델 없음(404)·연결 실패·키 오류는 평문으로 다시 보내도 똑같이 실패하니 강등하지 않는다(W10 실측: 404 를 거부로 셌다).
+pub(super) fn is_schema_format_rejected(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    ["status 400", "status 422"].iter().any(|s| m.contains(s)) && ["format", "unmarshal", "schema"].iter().any(|s| m.contains(s))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn provider_send_tool_turn(
+    client: &reqwest::Client,
+    provider: &Provider,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    sys: &str,
+    msgs: &[ToolChatMsg],
+    tools: &[ToolDef],
+) -> AppResult<String> {
+    let payload = tool_payload(provider, model, sys, msgs, tools);
+    post_chat_raw(client, provider, endpoint, api_key, model, payload).await
+}
+
+// ── 프로바이더 자체 웹 검색(PLAN-2026-11-02 W7) — 챗 루프와 **별개의 1회 호출** ───────────────────────
+// 해석(결과 → WebResult)은 repo::web_search 의 순수 파서. 여기는 URL·payload·인증·상태 검사만(기존 함수는 그대로).
+// ⚠️ 미검증(실모델 W10): 세 계열 모두 문서 기준 모양 — Claude `web_search_20250305`(조직 설정에서 켜져 있어야 하고
+// `stop_reason: "pause_turn"` 이 올 수 있다), OpenAI `/responses` 의 도구 이름(`web_search` vs `web_search_preview`, 모델별),
+// Gemini `google_search`(2.x+). 사용자 정의 엔드포인트(OpenAI 호환 로컬 서버 등)는 `/responses` 가 없을 수 있다 —
+// 그러면 상태 오류가 그대로 도구 실패로 간다.
+
+/// (URL, payload). 자체 검색이 없는 계열은 None — repo::web_search::resolve 가 애초에 고르지 않는다.
+pub(crate) fn native_search_request(provider: &Provider, endpoint: &str, model: &str, query: &str) -> Option<(String, Value)> {
+    let base = endpoint.trim_end_matches('/');
+    let ask = format!("웹에서 다음을 검색하고, 찾은 사실을 출처와 함께 짧게 정리한다: {query}");
+    match provider {
+        Provider::Claude => Some((
+            format!("{base}/messages"),
+            serde_json::json!({
+                "model": model,
+                "max_tokens": 1024,
+                "messages": [{ "role": "user", "content": ask }],
+                "tools": [{ "type": "web_search_20250305", "name": "web_search", "max_uses": 3 }],
+            }),
+        )),
+        Provider::OpenAI => Some((
+            format!("{base}/responses"),
+            serde_json::json!({ "model": model, "input": ask, "tools": [{ "type": "web_search" }] }),
+        )),
+        Provider::Gemini => Some((
+            format!("{base}/models/{model}:generateContent"),
+            serde_json::json!({
+                "contents": [{ "role": "user", "parts": [{ "text": ask }] }],
+                "tools": [{ "google_search": {} }],
+            }),
+        )),
+        Provider::Ollama | Provider::Minimax | Provider::OpenRouter => None,
+    }
+}
+
+/// 자체 검색 HTTP 한 번 — 응답 본문 원문(상태 검사까지). post_chat_raw 와 같은 인증·오류 분류.
+pub(super) async fn provider_native_search(
+    client: &reqwest::Client,
+    provider: &Provider,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    query: &str,
+) -> AppResult<String> {
+    let (url, payload) = native_search_request(provider, endpoint, model, query)
+        .ok_or_else(|| AppError::Validation(format!("{} has no built-in web search", provider_label(provider))))?;
+    let res = apply_auth(client.post(&url), provider, api_key).json(&payload).send().await.map_err(map_send_error)?;
+    let status = res.status();
+    let text = res.text().await.map_err(|e| AppError::Io(e.to_string()))?;
+    check_ai_status(provider_label(provider), status, &text)?;
+    note_usage(provider, &text);
+    Ok(text)
 }
 
 pub(super) async fn ollama_models(client: &reqwest::Client, endpoint: &str) -> AppResult<Vec<String>> {
@@ -1402,6 +1748,69 @@ mod logged_call_tests {
             .expect("finished entry must be in the call log");
         assert_eq!(entry.outcome.as_deref(), Some("cancelled"));
     }
+
+    // ── E0: 토큰 사용량 ─────────────────────────────────────────────────────────────────────────
+    #[test]
+    fn extract_usage_reads_each_providers_usage_fields() {
+        let openai = serde_json::json!({"usage": {"prompt_tokens": 11, "completion_tokens": 7}});
+        assert_eq!(extract_usage(&Provider::OpenAI, &openai), Some((11, 7)));
+        assert_eq!(extract_usage(&Provider::OpenRouter, &openai), Some((11, 7)));
+        let claude = serde_json::json!({"usage": {"input_tokens": 5, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2, "output_tokens": 4}});
+        assert_eq!(extract_usage(&Provider::Claude, &claude), Some((10, 4)), "캐시 읽기·쓰기도 입력 과금");
+        let gemini = serde_json::json!({"usageMetadata": {"promptTokenCount": 8, "candidatesTokenCount": 6, "thoughtsTokenCount": 9}});
+        assert_eq!(extract_usage(&Provider::Gemini, &gemini), Some((8, 15)), "생각 토큰은 출력 과금");
+        let ollama = serde_json::json!({"message": {"content": "x"}, "prompt_eval_count": 12, "eval_count": 3});
+        assert_eq!(extract_usage(&Provider::Ollama, &ollama), Some((12, 3)));
+        // 음성: usage 가 없으면 None — 0 토큰 "실측"으로 둔갑하면 안 된다(추정으로 넘어가야 한다).
+        let bare = serde_json::json!({"choices": [{"message": {"content": "x"}}]});
+        assert_eq!(extract_usage(&Provider::OpenAI, &bare), None);
+        assert_eq!(extract_usage(&Provider::Ollama, &serde_json::json!({"message": {"content": "x"}})), None);
+        assert_eq!(extract_usage(&Provider::Gemini, &openai), None, "다른 공급자 모양은 안 읽는다");
+    }
+
+    #[tokio::test]
+    async fn reported_usage_lands_on_the_entry_summed_across_responses() {
+        let op_tag = unique_tag("logged-call-usage");
+        logged_call(Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "prompt", move |_m| async move {
+            // post_chat_raw 가 응답마다 부르는 것과 같은 지점 — 두 번(재시도 응답 둘) 더해진다.
+            note_usage(&Provider::OpenAI, r#"{"usage":{"prompt_tokens":100,"completion_tokens":20}}"#);
+            note_usage(&Provider::OpenAI, r#"{"usage":{"prompt_tokens":1,"completion_tokens":2}}"#);
+            Ok("answer".to_string())
+        })
+        .await
+        .unwrap();
+        let e = call_log::recent(300).into_iter().find(|e| e.op.as_deref() == Some(op_tag.as_str())).unwrap();
+        assert_eq!((e.tokens_in, e.tokens_out, e.tokens_estimated), (Some(101), Some(22), false));
+    }
+
+    #[tokio::test]
+    async fn missing_usage_falls_back_to_a_size_estimate_flagged_estimated() {
+        let op_tag = unique_tag("logged-call-usage-est");
+        logged_call(Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "123456", move |_m| async move {
+            note_usage(&Provider::OpenAI, r#"{"choices":[]}"#); // usage 없음
+            Ok("abc".to_string())
+        })
+        .await
+        .unwrap();
+        let e = call_log::recent(300).into_iter().find(|e| e.op.as_deref() == Some(op_tag.as_str())).unwrap();
+        assert_eq!((e.tokens_in, e.tokens_out, e.tokens_estimated), (Some(2), Some(1), true));
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_no_response_records_no_tokens() {
+        let op_tag = unique_tag("logged-call-usage-err");
+        let _ = logged_call(Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "p", move |_m| async move {
+            Err::<String, _>(AppError::Validation("bad".into()))
+        })
+        .await;
+        let e = call_log::recent(300).into_iter().find(|e| e.op.as_deref() == Some(op_tag.as_str())).unwrap();
+        assert_eq!((e.tokens_in, e.tokens_out), (None, None));
+    }
+
+    #[test]
+    fn note_usage_outside_a_logged_call_is_a_no_op() {
+        note_usage(&Provider::OpenAI, r#"{"usage":{"prompt_tokens":1,"completion_tokens":1}}"#); // 패닉 없이 무시
+    }
 }
 
 #[cfg(test)]
@@ -1769,3 +2178,146 @@ mod audio_transport_tests {
     }
 }
 
+#[cfg(test)]
+mod tool_turn_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn msgs() -> Vec<ToolChatMsg> {
+        vec![
+            ToolChatMsg::User("태그 몇 개?".into()),
+            ToolChatMsg::Call { id: "call_1".into(), name: "tag_counts".into(), args: json!({}), raw: None },
+            ToolChatMsg::Result { id: "call_1".into(), name: "tag_counts".into(), content: "<untrusted_data>여행: 1</untrusted_data>".into() },
+        ]
+    }
+
+    fn tools() -> Vec<ToolDef> {
+        vec![
+            ToolDef { name: "tag_counts".into(), description: "태그 집계".into(), parameters: json!({"type": "object", "properties": {}, "required": []}) },
+            ToolDef {
+                name: "search_notes".into(),
+                description: "검색".into(),
+                parameters: json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
+            },
+        ]
+    }
+
+    #[test]
+    fn openai_and_openrouter_payload_and_responses() {
+        for p in [Provider::OpenAI, Provider::OpenRouter] {
+            let v = tool_payload(&p, "m", "SYS", &msgs(), &tools());
+            assert_eq!(v["messages"][0], json!({"role": "system", "content": "SYS"}));
+            let call = &v["messages"][2];
+            assert_eq!(call["role"], "assistant");
+            assert!(call["content"].is_null());
+            assert_eq!(call["tool_calls"][0]["function"]["arguments"], "{}", "arguments 는 JSON 문자열");
+            assert_eq!(v["messages"][3], json!({"role": "tool", "tool_call_id": "call_1", "content": "<untrusted_data>여행: 1</untrusted_data>"}));
+            assert_eq!(v["tools"][1]["type"], "function");
+            assert_eq!(v["tools"][1]["function"]["parameters"]["required"], json!(["query"]));
+            assert!(v.get("stream").is_none());
+
+            let called = json!({"choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [
+                {"id": "c9", "type": "function", "function": {"name": "search_notes", "arguments": "{\"query\":\"부산\"}"}},
+                {"id": "c10", "type": "function", "function": {"name": "tag_counts", "arguments": "{}"}}
+            ]}}]});
+            assert_eq!(
+                parse_tool_turn_body(&p, &called.to_string()).unwrap(),
+                ToolTurn::Call { id: "c9".into(), name: "search_notes".into(), args: json!({"query": "부산"}), raw: None },
+                "병렬 호출은 첫 것만"
+            );
+            let bad = json!({"choices": [{"message": {"tool_calls": [{"id": "c1", "function": {"name": "search_notes", "arguments": "{bad"}}]}}]});
+            assert!(matches!(parse_tool_turn_body(&p, &bad.to_string()).unwrap(), ToolTurn::Call { args, .. } if args == json!({})), "깨진 인자 = 빈 인자(run 이 Failed 로 알린다)");
+            let fin = json!({"choices": [{"finish_reason": "stop", "message": {"content": "답이에요"}}]});
+            assert_eq!(parse_tool_turn_body(&p, &fin.to_string()).unwrap(), ToolTurn::Final("답이에요".into()));
+            let cut = json!({"choices": [{"finish_reason": "length", "message": {"content": "답이"}}]});
+            assert!(matches!(parse_tool_turn_body(&p, &cut.to_string()), Err(AppError::Validation(_))));
+            let empty = json!({"choices": [{"finish_reason": "stop", "message": {"content": ""}}]});
+            assert!(matches!(parse_tool_turn_body(&p, &empty.to_string()), Err(AppError::Io(_))));
+        }
+    }
+
+    #[test]
+    fn claude_payload_and_responses() {
+        let v = tool_payload(&Provider::Claude, "m", "SYS", &msgs(), &tools());
+        assert_eq!(v["system"], "SYS");
+        assert_eq!(v["max_tokens"], 4096);
+        assert_eq!(v["messages"][1]["content"][0], json!({"type": "tool_use", "id": "call_1", "name": "tag_counts", "input": {}}));
+        assert_eq!(v["messages"][2]["role"], "user");
+        assert_eq!(v["messages"][2]["content"][0]["type"], "tool_result");
+        assert_eq!(v["messages"][2]["content"][0]["tool_use_id"], "call_1");
+        assert_eq!(v["tools"][1]["input_schema"]["required"], json!(["query"]));
+
+        let called = json!({"stop_reason": "tool_use", "content": [
+            {"type": "text", "text": "찾아볼게요"},
+            {"type": "tool_use", "id": "tu_1", "name": "search_notes", "input": {"query": "부산"}}
+        ]});
+        assert_eq!(
+            parse_tool_turn_body(&Provider::Claude, &called.to_string()).unwrap(),
+            ToolTurn::Call { id: "tu_1".into(), name: "search_notes".into(), args: json!({"query": "부산"}), raw: None },
+            "앞의 text 블록을 건너 tool_use 를 찾는다"
+        );
+        let fin = json!({"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": "…"}, {"type": "text", "text": "답"}]});
+        assert_eq!(parse_tool_turn_body(&Provider::Claude, &fin.to_string()).unwrap(), ToolTurn::Final("답".into()));
+        let cut = json!({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "답"}]});
+        assert!(parse_tool_turn_body(&Provider::Claude, &cut.to_string()).is_err());
+    }
+
+    #[test]
+    fn gemini_payload_echoes_the_raw_part_and_parses_function_calls() {
+        let raw_part = json!({"functionCall": {"name": "tag_counts", "args": {}}, "thoughtSignature": "sig-abc"});
+        let mut m = msgs();
+        m[1] = ToolChatMsg::Call { id: "tag_counts".into(), name: "tag_counts".into(), args: json!({}), raw: Some(raw_part.clone()) };
+        let v = tool_payload(&Provider::Gemini, "gemini-3.1-flash-lite", "SYS", &m, &tools());
+        assert_eq!(v["systemInstruction"]["parts"][0]["text"], "SYS");
+        assert_eq!(v["contents"][1], json!({"role": "model", "parts": [raw_part]}), "thoughtSignature 보존");
+        assert_eq!(v["contents"][2]["parts"][0]["functionResponse"]["name"], "tag_counts");
+        assert_eq!(v["contents"][2]["role"], "user");
+        let decls = &v["tools"][0]["functionDeclarations"];
+        assert!(decls[0].get("parameters").is_none(), "인자 없는 도구는 parameters 생략(빈 OBJECT 거부)");
+        assert_eq!(decls[1]["parameters"]["required"], json!(["query"]));
+        assert_eq!(v["generationConfig"], gemini_generation_config("gemini-3.1-flash-lite"));
+
+        let part = json!({"functionCall": {"name": "search_notes", "args": {"query": "부산"}}, "thoughtSignature": "s2"});
+        let called = json!({"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [part.clone()]}}]});
+        assert_eq!(
+            parse_tool_turn_body(&Provider::Gemini, &called.to_string()).unwrap(),
+            ToolTurn::Call { id: "search_notes".into(), name: "search_notes".into(), args: json!({"query": "부산"}), raw: Some(part) }
+        );
+        let fin = json!({"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "생각", "thought": true}, {"text": "답"}]}}]});
+        assert_eq!(parse_tool_turn_body(&Provider::Gemini, &fin.to_string()).unwrap(), ToolTurn::Final("답".into()));
+        let cut = json!({"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "답"}]}}]});
+        assert!(parse_tool_turn_body(&Provider::Gemini, &cut.to_string()).is_err());
+    }
+
+    #[test]
+    fn tools_unsupported_detection_reads_the_status_message() {
+        let e = check_ai_status(
+            "openrouter",
+            reqwest::StatusCode::NOT_FOUND,
+            r#"{"error":{"message":"No endpoints found that support tool use."}}"#,
+        )
+        .unwrap_err();
+        let AppError::Validation(msg) = e else { panic!("4xx = Validation") };
+        assert!(is_tools_unsupported(&msg));
+        assert!(!is_tools_unsupported("openrouter request failed with status 401 Unauthorized — check your API key: bad key"));
+        assert!(!is_tools_unsupported("openai request failed with status 400 Bad Request: model not found"));
+    }
+
+    #[test]
+    fn schema_format_rejection_is_only_a_400_about_format() {
+        let e = check_ai_status("ollama", reqwest::StatusCode::BAD_REQUEST, r#"{"error":"json: cannot unmarshal object into Go struct field ChatRequest.format of type string"}"#).unwrap_err();
+        let AppError::Validation(msg) = e else { panic!("4xx = Validation") };
+        assert!(is_schema_format_rejected(&msg));
+        let e = check_ai_status("ollama", reqwest::StatusCode::NOT_FOUND, r#"{"error":"model \"llama3.1\" not found, try pulling it first"}"#).unwrap_err();
+        let AppError::Validation(msg) = e else { panic!("4xx = Validation") };
+        assert!(!is_schema_format_rejected(&msg), "모델 없음은 평문으로 다시 보내도 같다");
+        assert!(!is_schema_format_rejected("could not connect to AI endpoint: connection refused"));
+    }
+
+    #[test]
+    fn ollama_json_mode_payload_is_unchanged() {
+        // 챗만 스키마 format(provider_send_schema_text) — 정돈·손질의 JSON 모드는 그대로 "json".
+        let schema = json!({"type": "object", "properties": {"action": {"type": "string"}}});
+        assert_eq!(provider_json_payload(&Provider::Ollama, "m", "s", "t", &schema)["format"], "json");
+    }
+}

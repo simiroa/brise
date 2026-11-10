@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { emitNotice } from "../lib/invoke";
+import { reportFallback } from "../lib/diag";
+import { PET_CHAT_UPDATED_EVENT } from "../plugins/pet/bridge/petChatHistory";
 import { generatePetChatPlan, PET_REVIEW_CHAT_PLAN_EVENT, type PetChatPlanRequest } from "../plugins/pet/bridge/petChatPlan";
 import {
-  applyChatSection,
+  applyChatSectionFromPet,
   generateAndInsertFillSection,
   PET_APPLY_CHAT_SECTION_EVENT,
+  PET_APPLY_CHAT_SECTION_RESULT_EVENT,
   type PetChatSectionRequest,
 } from "../plugins/pet/bridge/petChatSection";
 import { t } from "../i18n/t";
@@ -34,7 +37,13 @@ export function PetChatPlanReviewBridge() {
       else unPlan = fn;
     });
     void listen<PetChatSectionRequest>(PET_APPLY_CHAT_SECTION_EVENT, (e) => {
-      void applyChatSection(e.payload);
+      void applyChatSectionFromPet(e.payload)
+        .then(async (res) => {
+          // 사이드바가 같은 말풍선을 "추가함"으로 다시 그리게 — 캐시는 이미 갱신됐고, 재조회만 부른다.
+          if (res.done) await emit(PET_CHAT_UPDATED_EVENT, { reason: "append" });
+          await emit(PET_APPLY_CHAT_SECTION_RESULT_EVENT, res);
+        })
+        .catch((err) => reportFallback("chat", "pet_section_result_emit_failed", String(err?.message ?? err).slice(0, 80)));
     }).then((fn) => {
       if (cancelled) fn();
       else unSection = fn;

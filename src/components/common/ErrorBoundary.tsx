@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { emitNotice } from "../../lib/invoke";
+import { emitNotice, flushAll } from "../../lib/invoke";
 import { reportDiag } from "../../lib/diag";
 import { t } from "../../i18n/t";
 
@@ -13,6 +13,12 @@ function firstComponentStackFrame(componentStack: string | null | undefined): st
     if (trimmed) return trimmed;
   }
   return "";
+}
+
+/** 지연 청크를 못 받은 오류(Chromium·WebKit·Firefox·Vite CSS 문구). `React.lazy` 는 이 거부를 캐시하고 브라우저 모듈
+ *  맵도 실패를 기억할 수 있어, 다시 마운트해도 같은 오류다 — 새로고침만 실제로 다시 받는다. */
+export function isChunkLoadError(error: Error | null): boolean {
+  return /dynamically imported module|Importing a module script failed|Unable to preload CSS/i.test(error?.message ?? "");
 }
 
 interface Props {
@@ -51,7 +57,17 @@ export class ErrorBoundary extends Component<Props, State> {
     }
   }
 
-  private handleRetry = (): void => {
+  private handleRetry = async (): Promise<void> => {
+    if (isChunkLoadError(this.state.error)) {
+      // ponytail: onLine 은 tailnet 만 끊긴 경우를 못 잡는다 — 그때 폰은 새로고침 후 셸의 연결 실패 화면으로 간다.
+      if (navigator.onLine === false) {
+        emitNotice(t("common.chunk_reload_offline"));
+        return;
+      }
+      await flushAll(); // 항상 resolve 한다(invoke.ts) — 새로고침이 다른 화면의 미저장 편집을 버리지 않게.
+      window.location.reload();
+      return;
+    }
     this.setState({ hasError: false, error: null });
     this.props.onReset?.();
   };

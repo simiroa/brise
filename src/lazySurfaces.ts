@@ -20,20 +20,25 @@ export const AiPermissionsSection = lazyPreload(() => import("./components/setti
 export const AiPresetsSection = lazyPreload(() => import("./components/settings/AiPresetsSection").then((m) => ({ default: m.AiPresetsSection })), { name: "AiPresetsSection", idle: "settings" });
 export const AiProviderSection = lazyPreload(() => import("./components/settings/AiProviderSection").then((m) => ({ default: m.AiProviderSection })), { name: "AiProviderSection", idle: "settings" });
 export const AskAiModal = lazyPreload(() => import("./components/AskAiModal").then((m) => ({ default: m.AskAiModal })), { name: "AskAiModal", idle: "main" });
-export const BriefingSection = lazyPreload(() => import("./components/settings/BriefingSection").then((m) => ({ default: m.BriefingSection })), { name: "BriefingSection", idle: "settings" });
+export const BrainSection = lazyPreload(() => import("./components/settings/BrainSection").then((m) => ({ default: m.BrainSection })), { name: "BrainSection", idle: "settings" });
+export const BriefTab = lazyPreload(() => import("./components/home/BriefTab").then((m) => ({ default: m.BriefTab })), { name: "BriefTab", idle: "main" });
 export const CalendarTab = lazyPreload(() => import("./components/home/CalendarTab").then((m) => ({ default: m.CalendarTab })), { name: "CalendarTab", idle: "main" });
+export const ChatViewPanel = lazyPreload(() => import("./components/leftpanel/chat/ChatViewPanel").then((m) => ({ default: m.ChatViewPanel })), { name: "ChatViewPanel" });
 export const ChartEditor = lazyPreload(() => import("./components/sheet/ChartEditor").then((m) => ({ default: m.ChartEditor })), { name: "ChartEditor" });
 export const ChartRefPreview = lazyPreload(() => import("./components/preview/ChartRefPreview").then((m) => ({ default: m.ChartRefPreview })), { name: "ChartRefPreview" });
 export const CollectSection = lazyPreload(() => import("./components/settings/CollectSection").then((m) => ({ default: m.CollectSection })), { name: "CollectSection", idle: "settings" });
-export const DashboardTabsSection = lazyPreload(() => import("./components/settings/DashboardTabsSection").then((m) => ({ default: m.DashboardTabsSection })), { name: "DashboardTabsSection", idle: "settings" });
+export const DashboardSection = lazyPreload(() => import("./components/settings/DashboardSection").then((m) => ({ default: m.DashboardSection })), { name: "DashboardSection", idle: "settings" });
 export const AttachmentsSection = lazyPreload(() => import("./components/settings/AttachmentsSection").then((m) => ({ default: m.AttachmentsSection })), { name: "AttachmentsSection", idle: "settings" });
 export const DataManagementSection = lazyPreload(() => import("./components/settings/DataManagementSection").then((m) => ({ default: m.DataManagementSection })), { name: "DataManagementSection", idle: "settings" });
 export const DiagramSection = lazyPreload(() => import("./components/diagram/DiagramSection").then((m) => ({ default: m.DiagramSection })), { name: "DiagramSection", idle: "main" });
 export const DocPreview = lazyPreload(() => import("./components/preview/DocPreview").then((m) => ({ default: m.DocPreview })), { name: "DocPreview" });
 export const EditorPanel = lazyPreload(() => import("./components/EditorPanel").then((m) => ({ default: m.EditorPanel })), { name: "EditorPanel", idle: "main" });
 export const EmojiGrid = lazyPreload(() => import("./components/emoji/EmojiGrid").then((m) => ({ default: m.EmojiGrid })), { name: "EmojiGrid" });
-export const FlowCanvas = lazyPreload(() => import("./components/diagram/FlowCanvas").then((m) => ({ default: m.FlowCanvas })), { name: "FlowCanvas", idle: "main" });
+export const ReportModal = lazyPreload(() => import("./components/leftpanel/chat/ReportModal").then((m) => ({ default: m.ReportModal })), { name: "ReportModal" });
+export const NotebookContextModal = lazyPreload(() => import("./components/NotebookContextModal").then((m) => ({ default: m.NotebookContextModal })), { name: "NotebookContextModal" });
+export const MapCanvas = lazyPreload(() => import("./components/diagram/MapCanvas").then((m) => ({ default: m.MapCanvas })), { name: "MapCanvas", idle: "main" });
 export const FootnotePreview = lazyPreload(() => import("./components/preview/FootnotePreview").then((m) => ({ default: m.FootnotePreview })), { name: "FootnotePreview" });
+export const HabitForm = lazyPreload(() => import("./components/settings/briefing/HabitForm").then((m) => ({ default: m.HabitForm })), { name: "HabitForm" });
 export const GraphTab = lazyPreload(() => import("./components/home/graph/GraphTab").then((m) => ({ default: m.GraphTab })), { name: "GraphTab", idle: "main" });
 export const HomeMapPane = lazyPreload(() => import("./components/home/HomeMapPane").then((m) => ({ default: m.HomeMapPane })), { name: "HomeMapPane", idle: "main" });
 export const ImagePreview = lazyPreload(() => import("./components/preview/ImagePreview").then((m) => ({ default: m.ImagePreview })), { name: "ImagePreview", idle: "main" });
@@ -57,6 +62,7 @@ export const NoteRegionsList = lazyPreload(() => import("./components/attachment
 export const NotificationsSection = lazyPreload(() => import("./components/settings/NotificationsSection").then((m) => ({ default: m.NotificationsSection })), { name: "NotificationsSection", idle: "settings" });
 export const PetSection = lazyPreload(() => import("./components/settings/PetSection").then((m) => ({ default: m.PetSection })), { name: "PetSection", idle: "settings" });
 export const PresetManageModal = lazyPreload(() => import("./components/presets/PresetManageModal").then((m) => ({ default: m.PresetManageModal })), { name: "PresetManageModal" });
+export const MobileBriefView = lazyPreload(() => import("./mobile/MobileBriefView").then((m) => ({ default: m.MobileBriefView })), { name: "MobileBriefView" });
 export const RegionExpanded = lazyPreload(() => import("./components/leftpanel/expanded/RegionExpanded").then((m) => ({ default: m.RegionExpanded })), { name: "RegionExpanded" });
 export const RegionPreview = lazyPreload(() => import("./components/preview/RegionPreview").then((m) => ({ default: m.RegionPreview })), { name: "RegionPreview" });
 export const SectionPreview = lazyPreload(() => import("./components/preview/SectionPreview").then((m) => ({ default: m.SectionPreview })), { name: "SectionPreview", idle: "main" });
@@ -70,3 +76,8 @@ export const TimelineTab = lazyPreload(() => import("./components/home/timeline/
 export const VideoPreview = lazyPreload(() => import("./components/preview/VideoPreview").then((m) => ({ default: m.VideoPreview })), { name: "VideoPreview" });
 export const ViewSection = lazyPreload(() => import("./components/settings/ViewSection").then((m) => ({ default: m.ViewSection })), { name: "ViewSection", idle: "settings" });
 export const WorldMapGL = lazyPreload(() => import("./components/map/WorldMapGL").then((m) => ({ default: m.WorldMapGL })), { name: "WorldMapGL", idle: "main" });
+export const LazyChatPlacesMap = lazyPreload(() => import("./components/leftpanel/chat/formats/PlacesMap"), { name: "LazyChatPlacesMap" });
+// 챗 마크다운 렌더러 — tiptap markdown·확장 세트(mdSerialize 청크 ≈718KB)를 끌고 와서 부팅 번들에 들이면 안 된다(check:bundle).
+export const LazyChatMarkdown = lazyPreload(() => import("./components/leftpanel/chat/ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })), { name: "LazyChatMarkdown", idle: "main" });
+// 사이드바 챗 입력 상자(TipTap) — 정적으로 import 하면 tiptap 코어·확장(≈400KB)이 부팅 번들에 들어온다(check:bundle).
+export const LazyAskAiComposer = lazyPreload(() => import("./components/ai/composer/AskAiComposer").then((m) => ({ default: m.AskAiComposer })), { name: "LazyAskAiComposer", idle: "main" });

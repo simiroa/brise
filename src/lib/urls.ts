@@ -59,8 +59,10 @@ const NON_HTML_URL_EXTS: ReadonlySet<string> = new Set([
 ]);
 
 /** 사용자의 링크를 **앱 밖에서** 연다 — 데스크톱은 OS 기본 브라우저(plugin-opener), 플러그인이
- *  없는 브라우저 모드면 새 탭. 앱 웹뷰 안에서 열지 않는다(돌아올 길이 없다). */
+ *  없는 브라우저 모드면 새 탭. 앱 웹뷰 안에서 열지 않는다(돌아올 길이 없다).
+ *  http(s) 만 — 호출자 검사에 기대지 않는다(opener 가 거절하면 아래 window.open 폴백이 javascript:/file: 를 웹뷰로 연다). */
 export async function openExternalUrl(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url.trim())) return;
   try {
     const { openUrl } = await import("@tauri-apps/plugin-opener");
     await openUrl(url);

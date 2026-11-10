@@ -242,6 +242,21 @@ pub fn export_workspace_bundle(
     transfer::export_workspace_bundle(&conn, &state.data_dir, &id, Path::new(&dest_dir))
 }
 
+#[derive(serde::Serialize)]
+pub struct ExportOkfResult {
+    pub path: String,
+}
+
+/// OKF 내보내기(K5) — 노트 수만큼 렌더하므로 async + block_in_place(메인 스레드를 막지 않게).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn export_okf(state: State<'_, AppState>, id: String, dest_dir: String) -> Result<ExportOkfResult, AppError> {
+    tokio::task::block_in_place(|| {
+        let conn = state.db.lock();
+        let root = crate::repo::transfer::mirror::export_okf(&conn, &id, Path::new(&dest_dir), &crate::util::now_iso())?;
+        Ok(ExportOkfResult { path: root.to_string_lossy().into_owned() })
+    })
+}
+
 /// 데이터 전체가 갈아끼워졌다(초기화·백업 복원·대체 가져오기) — 데스크톱의 오래 사는 창(본 창·브리핑·활동)은
 /// 이걸 받고 통째로 다시 불러온다. 노트북·폴더·설정·열린 탭까지 전부 무효라 coarse 재조회로는 모자란다
 /// (본 창이 지워진 폴더·노트를 계속 보여 줬다). 설정 창은 스냅샷 안내 뒤 스스로 다시 불러온다.

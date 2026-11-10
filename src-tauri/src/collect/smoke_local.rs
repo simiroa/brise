@@ -151,7 +151,7 @@ fn real_summary_through_gemini_gemma() {
     .unwrap();
     let rt = rt();
     let result = collect_source(&source, &rt, data_dir.path().to_path_buf());
-    let (outcome, note_ids) = finish_run_now_collecting_notes(&mut conn, &source, result).unwrap();
+    let (outcome, note_ids, run_id) = finish_run_now_collecting_notes(&mut conn, &source, result, "manual").unwrap();
     eprintln!("ingest: added={} notes={}", outcome.added, note_ids.len());
     // 줄이 가장 많은 노트를 고른다 — 한 줄짜리 노트 요약은 검증이 안 된다.
     let note_id: String = conn
@@ -165,7 +165,7 @@ fn real_summary_through_gemini_gemma() {
     drop(conn);
     let t0 = std::time::Instant::now();
     let path = crate::db::db_path(data_dir.path());
-    summary::maybe_summarize(|| crate::db::open(&path), &ctx(&rt, data_dir.path(), None), &source, &note_id);
+    summary::maybe_summarize(|| crate::db::open(&path), &ctx(&rt, data_dir.path(), None), &source, &note_id, run_id.as_deref());
     let conn = crate::db::open(&path).unwrap();
     let body: String = conn
         .query_row("SELECT s.body_md FROM sections s WHERE s.note_id = ?1 ORDER BY s.position LIMIT 1", [&note_id], |r| r.get(0))

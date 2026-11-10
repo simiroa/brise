@@ -2559,6 +2559,200 @@ pub const V97_SQL: &str = "INSERT OR IGNORE INTO settings(key, value) SELECT 'br
 // ANALYZE 는 붙이지 않는다 — V21 주석: 빈 테이블의 0 행 통계가 플래너를 망친다(scrub_zero_row_stats 가 걷어내는 바로 그것).
 pub const V98_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_attachments_name ON attachments(name COLLATE NOCASE, id);";
 
+// v99 (2026-10-28): 세컨드 브레인 M1 저장 계층(PLAN-2026-10-28-second-brain-M1 §2 W3, 표 SSOT = specs/db/schemas/automation.sql).
+// 기존 표엔 **칸 추가만**(재생성 없음 — ALTER ADD COLUMN 은 기본 NULL 이라 CHECK 를 달아도 기존 행을 건드리지 않는다):
+// folders.auto_role(역할 폴더, 위키는 노트북당 하나 — 부분 UNIQUE) · notes.taint(수집 오염 표식, W8) · activity_log.actor(W6).
+// 이 칸들은 내보내기·번들 컬럼 목록(명시 목록)에 일부러 넣지 않는다 — W9 전까지 역할은 노트북과 함께 이동하지 않는다.
+pub const V99_SQL: &str = concat!(
+    "ALTER TABLE folders ADD COLUMN auto_role TEXT NULL CHECK (auto_role IS NULL OR auto_role IN ('source','material','record','wiki'));
+",
+    "CREATE UNIQUE INDEX idx_folders_one_wiki ON folders(workspace_id) WHERE auto_role = 'wiki';
+",
+    "ALTER TABLE notes ADD COLUMN taint TEXT NULL CHECK (taint IS NULL OR taint IN ('collected','derived'));
+",
+    "ALTER TABLE activity_log ADD COLUMN actor TEXT NULL;
+",
+    include_str!("../../../specs/db/schemas/automation.sql"),
+);
+
+// v100 (2026-10-28): 위키 씨앗 표(specs/db/schemas/automation_seeds.sql) — 주제 노트는 근거가 둘 이상일 때만 만든다(Q8).
+pub const V100_SQL: &str = include_str!("../../../specs/db/schemas/automation_seeds.sql");
+
+// v101 (2026-10-28): 격리 추출 캐시 표(specs/db/schemas/automation_isolation.sql) — 오염 노트당 격리 호출 1회(W8).
+pub const V101_SQL: &str = include_str!("../../../specs/db/schemas/automation_isolation.sql");
+
+// v102 (2026-10-29): 하위 폴더(1단 중첩) — folders.parent_id + 불변식 트리거 2개(specs/db/schemas/folders_nesting.sql,
+// PLAN-2026-10-29-subfolders §1). 기존 폴더는 parent_id NULL = 최상위 그대로. 칸 추가뿐이라 재생성 없음.
+pub const V102_SQL: &str = include_str!("../../../specs/db/schemas/folders_nesting.sql");
+
+// v103 (2026-11-03): AI 효율 장부 일별 집계 표 ai_usage_daily(specs/db/schemas/ai_usage.sql, PLAN-2026-11-02-token-economy E0).
+// 기기 로컬 통계 — 노트북 FK·동기화·내보내기 없음. 표 추가뿐.
+pub const V103_SQL: &str = include_str!("../../../specs/db/schemas/ai_usage.sql");
+
+// v104 (GRILL-2026-11-03-habit-cards H4): 습관 목표·기한 — habits.target_per_week(주 N회, 요일 마스크 안에서 센다, null=요일
+// 지정만)·ends_on(기한 로컬일, 그날 포함, null=무기한). 둘 다 NULL 허용 ALTER ADD COLUMN — 기존 행은 그대로. 습관은 동기화 대상이 아니다.
+pub const V104_SQL: &str = "ALTER TABLE habits ADD COLUMN target_per_week INTEGER NULL CHECK (target_per_week BETWEEN 1 AND 7);
+ALTER TABLE habits ADD COLUMN ends_on TEXT NULL;
+";
+
+// v105 (GRILL-2026-11-03-habit-cards F4): 월 N회 목표 — habits.target_per_month(요일 마스크 안에서 센다). target_per_week 와
+// 함께 둘 수 없다(repo 검증). v104 는 개발 DB 에 이미 적용돼 번호를 고치지 않고 칼럼을 따로 얹는다.
+pub const V105_SQL: &str = "ALTER TABLE habits ADD COLUMN target_per_month INTEGER NULL CHECK (target_per_month BETWEEN 1 AND 31);
+";
+
+// v106 (GRILL-2026-11-03-habit-cards F8): 습관 알림 시각 — habits.remind_at('HH:MM' 로컬, null=알림 없음). 기존 일정 알림 틱
+// (repo::schedule)이 그 시각에 "오늘 해야 하는데 아직 안 한" 습관만 같은 채널(OS 알림·펫 말풍선)로 보낸다.
+pub const V106_SQL: &str = "ALTER TABLE habits ADD COLUMN remind_at TEXT NULL;
+";
+
+// v107 (2026-11-03): 지식 봉투 세 표 note_knowledge·note_verifications·note_citations + 멱등 백필
+// (specs/db/schemas/knowledge.sql, PLAN-2026-11-02-knowledge-envelope K1). 노트 소유 사용자 데이터 — 번들에 실린다.
+pub const V107_SQL: &str = include_str!("../../../specs/db/schemas/knowledge.sql");
+
+// v108 (2026-11-03): 노트북 맥락 표 notebook_context + 노트북 키 chat_memory 이관·삭제(specs/db/schemas/notebook_context.sql,
+// PLAN-2026-11-02-brain-longevity L4). 노트북 소유 사용자 데이터 — 번들에 실린다.
+pub const V108_SQL: &str = include_str!("../../../specs/db/schemas/notebook_context.sql");
+
+// v109 (2026-11-03): 로컬 판정기 그림자 모드 일별 일치율 ai_judge_shadow_daily (specs/db/schemas/ai_judge_shadow.sql, 토큰 경제 E3).
+pub const V109_SQL: &str = include_str!("../../../specs/db/schemas/ai_judge_shadow.sql");
+
+// v110 (2026-11-03): 위키 주제 별명 표 automation_topic_aliases(specs/db/schemas/topic_aliases.sql, PLAN-2026-11-02-brain-longevity L7).
+pub const V110_SQL: &str = include_str!("../../../specs/db/schemas/topic_aliases.sql");
+
+// v111 (2026-11-04, GRILL-2026-11-03-habit-cards 라운드 2): 습관 종류 habits.kind — 'habit'(기본) | 'dday'(제목 + 목표일 ends_on, 체크 없음).
+pub const V111_SQL: &str = "ALTER TABLE habits ADD COLUMN kind TEXT NOT NULL DEFAULT 'habit' CHECK (kind IN ('habit','dday'));
+";
+
+// v112 (2026-11-04, GRILL-2026-11-03-habit-cards 라운드 3): 횟수형 — habits.count_target(1..99)·count_dir('min'|'max')·count_unit,
+// habit_checks.count(기존 행은 1 = 체크). 횟수형은 count>0 인 날만 행을 둔다(0 으로 맞추면 행 삭제).
+pub const V112_SQL: &str = "ALTER TABLE habits ADD COLUMN count_target INTEGER NULL CHECK (count_target BETWEEN 1 AND 99);
+ALTER TABLE habits ADD COLUMN count_dir TEXT NULL CHECK (count_dir IN ('min','max'));
+ALTER TABLE habits ADD COLUMN count_unit TEXT NULL;
+ALTER TABLE habit_checks ADD COLUMN count INTEGER NOT NULL DEFAULT 1;
+";
+
+// v113 (2026-11-05, 습관 폼 재구성): 기간 상한 목표 habits.count_period('week'|'month' — count_target N 이 하루가 아니라 그 기간의 상한,
+// count_dir='max' 와 함께만) · D-day 알림 "며칠 전" habits.remind_days_before(CSV "2,1,0", null = 당일만 = 기존 동작).
+pub const V113_SQL: &str = "ALTER TABLE habits ADD COLUMN count_period TEXT NULL CHECK (count_period IN ('week','month'));
+ALTER TABLE habits ADD COLUMN remind_days_before TEXT NULL;
+";
+
+// v114 (2026-11-05, 습관 폼 "시작 ~ 종료"): habits.starts_on 'YYYY-MM-DD' — 습관의 유효 시작일. NULL = 만든 날(기존 동작).
+// 유효 시작일 판정은 repo/habits.rs start_local 한 곳(체크 가드·week·history 가 전부 거친다).
+pub const V114_SQL: &str = "ALTER TABLE habits ADD COLUMN starts_on TEXT NULL;
+";
+
+// v115 (2026-11-08, 습관 동기화 준비 — docs/SYNC.md §10): habits·habit_checks 에 행 단위 updated_at (G1 규칙).
+// 지우는 쓰기(습관 삭제·체크 해제)는 repo/habits.rs 가 record_tombstone 으로 남긴다. 기존 행은 만든/체크한 시각으로 채운다.
+pub const V115_SQL: &str = "ALTER TABLE habits ADD COLUMN updated_at TEXT NULL;
+ALTER TABLE habit_checks ADD COLUMN updated_at TEXT NULL;
+UPDATE habits SET updated_at = created_at;
+UPDATE habit_checks SET updated_at = done_at;
+";
+
+// v116 (GRILL-2026-11-10-kanban-upgrade Q5): notes.status_at — 상태가 마지막으로 바뀐 시각(칸반 열 노출 정책의 기준, W3).
+// 앱 코드가 아니라 트리거가 쓴다 — status 쓰기 경로가 5곳 넘게 흩어져 있어(plan_apply·journal undo·note_query·notes·
+// taxonomy·가져오기) 한 곳도 빠뜨리지 않으려면 DB 가 잡는 게 유일하다.
+//  · UPDATE: 값이 실제로 바뀌고 **쓰는 쪽이 status_at 을 직접 주지 않았을 때만** 지금으로 찍는다 — 가져오기(hash_merge)는
+//    번들의 status_at 을 같이 써서 재도장되지 않는다. 시각 형식은 util::now_iso 와 같은 `…T…:…:….sssZ`(문자열 비교 가능).
+//  · INSERT: 상태를 든 채 만들어졌는데 status_at 이 비면 updated_at(없으면 지금) — 구 번들 가져오기도 이 규칙(아래 백필과 같다).
+// 기존 행은 updated_at 으로 채운다(정확한 전이 시각은 모르니 가장 가까운 근사).
+pub const V116_SQL: &str = "ALTER TABLE notes ADD COLUMN status_at TEXT NULL;
+UPDATE notes SET status_at = updated_at WHERE status IS NOT NULL;
+CREATE TRIGGER trg_notes_status_at_upd AFTER UPDATE OF status ON notes
+  WHEN OLD.status IS NOT NEW.status AND NEW.status_at IS OLD.status_at
+BEGIN
+  UPDATE notes SET status_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+END;
+CREATE TRIGGER trg_notes_status_at_ins AFTER INSERT ON notes
+  WHEN NEW.status IS NOT NULL AND NEW.status_at IS NULL
+BEGIN
+  UPDATE notes SET status_at = COALESCE(NEW.updated_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) WHERE id = NEW.id;
+END;
+";
+
+// v117 (PLAN-2026-11-10-brain-roles 0-A4): 출처 열 — notes.{date,region,status}_set_by · note_tags.set_by. 본문·의미는 specs/db/schemas/provenance.sql.
+// 백필 없음: 열 DEFAULT 'human' 이 기존 행 전부를 사람 값으로 채운다(보수적 — 정돈이 모르는 값을 덮지 않는다).
+pub const V117_SQL: &str = include_str!("../../../specs/db/schemas/provenance.sql");
+
+// v118 (PLAN-2026-11-10-brain-roles W1): 자동화 표 일가 재구성 — automation_kinds(유형 표, automations.kind 의 FK) + builtin_key ·
+// 조건 글 · 트리거 종류 · 범위/결과/설정 JSON · 등급 조이기 · 시험 운행 · 순위. 표 SSOT = specs/db/schemas/automation_v2.sql
+// (automation.sql·automation_seeds.sql 은 얼림). 데이터 보존 안 함(GRILL Q14) — 자식부터 DROP 해 foreign_keys=ON 의 CASCADE 함정을
+// 피하고, 기본 역할은 부팅 때 코드가 다시 심는다(repo::automation::def::reseed_builtins, 역할 폴더가 있는 노트북만 · 꺼진 채).
+pub const V118_SQL: &str = include_str!("../../../specs/db/schemas/automation_v2.sql");
+
+// v119 (PLAN-2026-11-10-brain-roles W5): 질문 답변(알려주기) 역할 — 유형 'answer' 미리 심기(SQL) + AI 프리셋의 `schedule` 을 역할 행으로 옮기고 프리셋에서 지우기(`migrate_v119`, SQL 뒤에 돈다).
+// 소속 노트북 결정·옮기는 값·옮기지 않는 값은 specs/db/schemas/automation_answer.sql 머리 주석(SSOT).
+pub const V119_SQL: &str = include_str!("../../../specs/db/schemas/automation_answer.sql");
+
+// v120 (PLAN-2026-11-10-brain-roles W6): 수집 소스 → 들여오기 역할(`fetch_*`). collect_sources 를 automations(+state) 로 옮기고(id 그대로), collect_seen 을
+// 부모 = automations 로 다시 만들고, collect_sources 를 DROP 한다(0-A1). 옮기는 값·안 옮기는 값은 specs/db/schemas/automation_fetch.sql 머리 주석(SSOT).
+pub const V120_SQL: &str = include_str!("../../../specs/db/schemas/automation_fetch.sql");
+
+/// V119 — 예약된 프리셋(`ai_action_presets[].schedule`)을 `answer` 역할로 옮긴다. 소속: `schedule.workspace_id`(실재하면) → 설정 `active_workspace_id`(실재하면) → 만든 순서 첫 노트북 →
+/// 없으면 건너뜀(예약만 사라진다). 모양이 틀린 예약(rrule·시각·시작일)도 역할은 못 만들고 `schedule` 만 지운다. 켜짐 = enabled, `last_run_at` → 로컬 슬롯 워터마크(놓친 슬롯 1회 따라잡기).
+/// 프리셋 JSON 은 `schedule` 만 빼고 그대로 다시 쓴다.
+fn migrate_v119(conn: &Connection) -> AppResult<()> {
+    use serde_json::json;
+    let raw: Option<String> = conn.query_row("SELECT value FROM settings WHERE key='ai_action_presets'", [], |r| r.get(0)).optional().map_err(db)?;
+    let Some(mut list) = raw.and_then(|r| serde_json::from_str::<Value>(&r).ok()) else { return Ok(()) };
+    let Some(arr) = list.as_array_mut() else { return Ok(()) };
+    let exists = |id: &str| conn.query_row("SELECT 1 FROM workspaces WHERE id=?1", [id], |_| Ok(())).optional().map(|r| r.is_some()).map_err(db);
+    let active: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key='active_workspace_id'", [], |r| r.get::<_, String>(0))
+        .optional()
+        .map_err(db)?
+        .and_then(|v| serde_json::from_str::<String>(&v).ok());
+    let first: Option<String> = conn.query_row("SELECT id FROM workspaces ORDER BY created_at LIMIT 1", [], |r| r.get(0)).optional().map_err(db)?;
+    let now = now_iso();
+    let mut removed = false;
+    for p in arr.iter_mut() {
+        let Some(obj) = p.as_object_mut() else { continue };
+        let Some(sched) = obj.remove("schedule") else { continue };
+        removed = true;
+        let s = |k: &str| sched.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let (rrule, time, start) = (s("rrule"), s("time"), s("start"));
+        let preset_id = obj.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let valid = crate::repo::schedule::rrule::parse(&rrule).is_ok() && crate::repo::schedule::parse_hhmm_min(&time).is_some() && chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d").is_ok();
+        if preset_id.is_empty() || !valid {
+            continue;
+        }
+        let mut ws = None;
+        for cand in [Some(s("workspace_id")).filter(|w| !w.is_empty()), active.clone(), first.clone()].into_iter().flatten() {
+            if exists(&cand)? {
+                ws = Some(cand);
+                break;
+            }
+        }
+        let Some(ws) = ws else { continue };
+        let name = obj.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).unwrap_or("AI").to_string();
+        let id = crate::util::new_id();
+        let rank: i64 = conn.query_row("SELECT COALESCE(MAX(rank) + 1, 0) FROM automations WHERE workspace_id=?1 AND builtin_key IS NULL", [&ws], |r| r.get(0)).map_err(db)?;
+        conn.execute(
+            "INSERT INTO automations(id, workspace_id, kind, builtin_key, name, trigger_kind, trigger_json, scope_json, result_json, config_json, rank, created_at, updated_at)
+             VALUES (?1, ?2, 'answer', NULL, ?3, 'repeat', ?4, '{}', ?5, ?6, ?7, ?8, ?8)",
+            params![
+                id,
+                ws,
+                name,
+                json!({ "rrule": rrule, "time": time, "start": start }).to_string(),
+                json!({ "where": "new_note", "notify": "chat" }).to_string(),
+                json!({ "preset_id": preset_id, "allow_web": sched.get("allow_web").and_then(Value::as_bool).unwrap_or(false) }).to_string(),
+                rank,
+                now
+            ],
+        )
+        .map_err(db)?;
+        let watermark = chrono::DateTime::parse_from_rfc3339(&s("last_run_at")).ok().map(|t| t.with_timezone(&chrono::Local).naive_local().format("%Y-%m-%dT%H:%M:%S").to_string());
+        let enabled = sched.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        conn.execute("INSERT INTO automation_state(automation_id, enabled, schedule_watermark) VALUES (?1, ?2, ?3)", params![id, enabled as i64, watermark]).map_err(db)?;
+    }
+    if removed {
+        conn.execute("UPDATE settings SET value=?1 WHERE key='ai_action_presets'", [list.to_string()]).map_err(db)?;
+    }
+    Ok(())
+}
+
 pub fn migrations() -> Vec<(i64, &'static str)> {
     vec![
         (1, V1_SQL),
@@ -2659,6 +2853,28 @@ pub fn migrations() -> Vec<(i64, &'static str)> {
         (96, V96_SQL),
         (97, V97_SQL),
         (98, V98_SQL),
+        (99, V99_SQL),
+        (100, V100_SQL),
+        (101, V101_SQL),
+        (102, V102_SQL),
+        (103, V103_SQL),
+        (104, V104_SQL),
+        (105, V105_SQL),
+        (106, V106_SQL),
+        (107, V107_SQL),
+        (108, V108_SQL),
+        (109, V109_SQL),
+        (110, V110_SQL),
+        (111, V111_SQL),
+        (112, V112_SQL),
+        (113, V113_SQL),
+        (114, V114_SQL),
+        (115, V115_SQL),
+        (116, V116_SQL),
+        (117, V117_SQL),
+        (118, V118_SQL),
+        (119, V119_SQL),
+        (120, V120_SQL),
     ]
 }
 
@@ -2709,6 +2925,9 @@ pub fn apply(conn: &mut Connection, migrations: &[(i64, &str)]) -> AppResult<()>
         // bigram_rebuild_all 이 먼저 비우므로 결과는 같다. 예전엔 94·95 둘 다 돌아 V93 이하 DB 의 첫 부팅이 두 배로 걸렸다.
         if *version == 95 {
             migrate_v94(&tx)?;
+        }
+        if *version == 119 {
+            migrate_v119(&tx)?;
         }
         tx.execute(
             "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
@@ -2855,6 +3074,296 @@ mod tests {
         let mut fresh = Connection::open_in_memory().unwrap();
         apply(&mut fresh, &migrations()).unwrap();
         assert_eq!(read(&fresh), None);
+    }
+
+    /// V117: 출처 열 — 새 DB 에서 foreign_keys=ON 으로 돌고, 기존 행은 human(원천 폴더 노트·1900 날짜만 default)으로 채워지며, CHECK 가 허용값 밖을 막는다.
+    #[test]
+    fn test_v117_provenance_columns_fresh_db_with_foreign_keys_on_and_backfill_human() {
+        let mut fresh = Connection::open_in_memory().unwrap();
+        fresh.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut fresh, &migrations()).unwrap();
+        let cols = |t: &str| -> Vec<String> { fresh.prepare(&format!("SELECT name FROM pragma_table_info('{t}')")).unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap() };
+        let notes = cols("notes");
+        for c in ["date_set_by", "region_set_by", "status_set_by"] {
+            assert!(notes.iter().any(|n| n == c), "notes.{c}");
+        }
+        assert!(cols("note_tags").iter().any(|n| n == "set_by"));
+        assert_eq!(fresh.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+
+        // 옛 DB(116) 에 노트가 있던 경우 — 백필은 human.
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut old, &migrations()[..116]).unwrap();
+        seed(&mut old).unwrap();
+        let folder: String = old.query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap();
+        old.execute("UPDATE folders SET auto_role=NULL WHERE id=?1", [&folder]).unwrap();
+        let ws: String = old.query_row("SELECT workspace_id FROM folders WHERE id=?1", [&folder], |r| r.get(0)).unwrap();
+        old.execute("INSERT INTO folders(id, workspace_id, name, created_at, auto_role) VALUES ('inbox', ?1, '받은편지함', 't', 'source')", [&ws]).unwrap();
+        old.execute("INSERT INTO notes(id, folder_id, title, year, created_at, updated_at) VALUES ('a', ?1, 'A', 2020, 't', 't')", [&folder]).unwrap();
+        old.execute("INSERT INTO notes(id, folder_id, title, year, created_at, updated_at) VALUES ('p', ?1, 'P', 1900, 't', 't')", [&folder]).unwrap();
+        old.execute("INSERT INTO notes(id, folder_id, title, year, created_at, updated_at) VALUES ('i', 'inbox', 'I', 2020, 't', 't')", []).unwrap();
+        apply(&mut old, &[(117, V117_SQL)]).unwrap();
+        let by: (String, String, String) = old.query_row("SELECT date_set_by, region_set_by, status_set_by FROM notes WHERE id='a'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(by, ("human".into(), "human".into(), "human".into()));
+        // 원천(받은편지함) 노트의 날짜와 1900 자리표시는 default — 첫 정돈이 덮어쓰기 제안을 쏟아내지 않게.
+        let date_by = |id: &str| -> String { old.query_row("SELECT date_set_by FROM notes WHERE id=?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!((date_by("p"), date_by("i")), ("default".into(), "default".into()));
+        assert!(old.execute("UPDATE notes SET date_set_by='robot' WHERE id='a'", []).is_err(), "CHECK");
+    }
+
+    /// V118: 자동화 표 일가 재구성 — 새 DB 와 행이 꽉 찬 V117 DB 둘 다 foreign_keys=ON 에서 끝까지 돌고(자식부터 DROP),
+    /// foreign_key_check = 0, 옛 행은 남지 않으며(Q14), 부팅 재시드가 역할 폴더 있는 노트북에만 기본 역할 둘을 꺼진 채 심는다.
+    #[test]
+    fn test_v118_rebuilds_the_automation_family_under_foreign_keys_and_reseeds_builtins() {
+        let fk_violations = |c: &Connection| c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0)).unwrap();
+        let mut fresh = Connection::open_in_memory().unwrap();
+        fresh.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut fresh, &migrations()).unwrap();
+        assert_eq!(fk_violations(&fresh), 0);
+        let kinds: i64 = fresh.query_row("SELECT COUNT(*) FROM automation_kinds", [], |r| r.get(0)).unwrap();
+        assert_eq!(kinds, 9, "마이그레이션이 지금 유형(tidy·report·answer + 들여오기 fetch_* 여섯)을 미리 넣는다");
+
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut old, &migrations()[..117]).unwrap();
+        old.execute_batch(
+            "INSERT INTO workspaces(id, name, created_at) VALUES ('w','n','t'), ('plain','p','t');
+             INSERT INTO folders(id, workspace_id, name, created_at, auto_role) VALUES ('src','w','받은편지함','t','source');
+             INSERT INTO automations(id, workspace_id, kind, name, def_hash, created_at, updated_at) VALUES ('a','w','tidy','정돈','h','t','t');
+             INSERT INTO automation_state(automation_id, enabled) VALUES ('a', 1);
+             INSERT INTO automation_runs(id, automation_id, trigger, started_at) VALUES ('r','a','manual','t');
+             INSERT INTO automation_ledger(automation_id, note_id, def_hash, at) VALUES ('a','n1','h','t');
+             INSERT INTO automation_section_roles(section_id, automation_id, role) VALUES ('s','a','log');
+             INSERT INTO automation_seeds(automation_id, note_id, hint_key, hint_label, at) VALUES ('a','n1','k','l','t');
+             INSERT INTO automation_journal(run_id, seq, kind, note_id, at) VALUES ('r', 0, 'move_note', 'n1', 't');
+             INSERT INTO automation_events(id, at, automation_id, kind) VALUES ('e','t','a','run');",
+        )
+        .unwrap();
+        apply(&mut old, &[(118, V118_SQL)]).unwrap();
+        assert_eq!(fk_violations(&old), 0);
+        let journal_left: i64 = old.query_row("SELECT COUNT(*) FROM automation_journal WHERE run_id='r' AND note_id='n1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(journal_left, 1, "저널은 지우지 않는다 — 챗 계획 되돌리기가 쓴다(리뷰 수정)");
+        for t in ["automations", "automation_state", "automation_runs", "automation_ledger", "automation_section_roles", "automation_seeds", "automation_events"] {
+            let n: i64 = old.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "{t}: 데이터는 옮기지 않는다(Q14)");
+        }
+        assert!(old.execute("INSERT INTO automations(id, workspace_id, kind, name, created_at, updated_at) VALUES ('x','w','nope','x','t','t')", []).is_err(), "kind FK");
+        assert!(old.execute("INSERT INTO automation_runs(id, automation_id, trigger, started_at) VALUES ('r2','x','cron','t')", []).is_err());
+        let journal_cols: Vec<String> = old.prepare("SELECT name FROM pragma_table_info('automation_journal')").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(journal_cols, ["run_id", "seq", "kind", "note_id", "section_id", "before_json", "after_hash", "at"], "저널 열은 V99 그대로");
+
+        assert_eq!(crate::repo::automation::def::reseed_builtins(&old, "2026-11-10T00:00:00Z").unwrap(), 1, "역할 폴더 있는 노트북만");
+        let rows: Vec<(String, String, i64)> = old
+            .prepare("SELECT a.workspace_id, a.builtin_key, s.enabled FROM automations a JOIN automation_state s ON s.automation_id=a.id ORDER BY a.builtin_key")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![("w".into(), "report".into(), 0), ("w".into(), "tidy".into(), 0)], "기본 역할 둘, 꺼진 채");
+        old.execute("INSERT INTO automation_runs(id, automation_id, trigger, started_at) SELECT 'r3', id, 'after', 't' FROM automations WHERE builtin_key='tidy'", []).unwrap();
+        assert_eq!(crate::repo::automation::def::reseed_builtins(&old, "2026-11-11T00:00:00Z").unwrap(), 1);
+        assert_eq!(old.query_row("SELECT COUNT(*) FROM automations", [], |r| r.get::<_, i64>(0)).unwrap(), 2, "재시드는 멱등");
+        assert_eq!(fk_violations(&old), 0);
+    }
+
+    /// V119: 예약된 프리셋 → 질문 답변 역할. FK=ON 에서 끝까지 돌고, 소속 노트북(명시 → 활성 → 첫 노트북)·켜짐·워터마크·참조(프롬프트 복사 없음)가 맞고,
+    /// 프리셋 JSON 에서 `schedule` 만 사라지며, 틀린 예약은 역할 없이 `schedule` 만 지워진다. 예약이 없는 DB 는 그대로다.
+    #[test]
+    fn test_v119_moves_scheduled_presets_into_answer_roles_under_foreign_keys() {
+        let fk_violations = |c: &Connection| c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0)).unwrap();
+        let mut empty = Connection::open_in_memory().unwrap();
+        empty.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut empty, &migrations()).unwrap();
+        assert_eq!(fk_violations(&empty), 0);
+        assert_eq!(empty.query_row("SELECT COUNT(*) FROM automations WHERE kind='answer'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut old, &migrations()[..118]).unwrap();
+        old.execute_batch(
+            "INSERT INTO workspaces(id, name, created_at) VALUES ('w1','one','2026-01-01'), ('w2','two','2026-02-01');",
+        )
+        .unwrap();
+        let sched = |extra: serde_json::Value| {
+            let mut s = serde_json::json!({ "rrule": "FREQ=DAILY", "time": "08:30", "start": "2026-11-01", "enabled": true });
+            s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            s
+        };
+        let preset = |id: &str, schedule: Option<serde_json::Value>| {
+            let mut p = serde_json::json!({ "id": id, "name": format!("이름 {id}"), "prompt": format!("지침 {id}"), "kind": "text", "isBuiltin": false, "hidden": false });
+            if let Some(s) = schedule {
+                p["schedule"] = s;
+            }
+            p
+        };
+        let list = serde_json::json!([
+            preset("a", Some(sched(serde_json::json!({ "workspace_id": "w1", "allow_web": true, "last_run_at": "2026-11-02T00:00:00.000Z", "last_status": "ok", "last_note_id": "n" })))),
+            preset("b", Some(sched(serde_json::json!({ "enabled": false })))),
+            preset("c", Some(sched(serde_json::json!({ "rrule": "every day" })))),
+            preset("d", Some(sched(serde_json::json!({ "workspace_id": "gone" })))),
+            preset("plain", None),
+        ]);
+        old.execute("INSERT INTO settings(key, value) VALUES ('ai_action_presets', ?1), ('active_workspace_id', '\"w2\"')", [list.to_string()]).unwrap();
+        apply(&mut old, &migrations()).unwrap();
+        assert_eq!(fk_violations(&old), 0);
+
+        type Row = (String, String, String, i64, Option<String>, String);
+        let rows: Vec<Row> = old
+            .prepare(
+                "SELECT a.workspace_id, json_extract(a.config_json,'$.preset_id'), a.name, s.enabled, s.schedule_watermark, a.trigger_json
+                 FROM automations a JOIN automation_state s ON s.automation_id=a.id WHERE a.kind='answer' ORDER BY json_extract(a.config_json,'$.preset_id')",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let by = |id: &str| rows.iter().find(|r| r.1 == id).unwrap_or_else(|| panic!("no role for {id}: {rows:?}"));
+        assert_eq!(rows.len(), 3, "틀린 예약(c)은 역할이 없다: {rows:?}");
+        assert_eq!((by("a").0.as_str(), by("a").3), ("w1", 1), "명시한 노트북 · 켜짐");
+        assert!(by("a").4.as_deref().is_some_and(|w| w.starts_with("2026-11-0")), "last_run_at → 로컬 슬롯 워터마크: {:?}", by("a").4);
+        assert_eq!((by("b").0.as_str(), by("b").3, by("b").4.clone()), ("w2", 0, None), "노트북 없음 → 활성 노트북, 꺼짐, 소급 없음");
+        assert_eq!(by("d").0, "w2", "없는 노트북 → 활성 노트북");
+        assert_eq!(by("a").2, "이름 a");
+        assert!(by("a").5.contains("08:30") && by("a").5.contains("FREQ=DAILY"));
+        let cfg: String = old.query_row("SELECT config_json FROM automations WHERE json_extract(config_json,'$.preset_id')='a'", [], |r| r.get(0)).unwrap();
+        assert!(cfg.contains("\"allow_web\":true") && !cfg.contains("지침"), "프롬프트는 복사하지 않는다: {cfg}");
+        let stored: serde_json::Value = serde_json::from_str(&old.query_row("SELECT value FROM settings WHERE key='ai_action_presets'", [], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+        assert!(stored.as_array().unwrap().iter().all(|p| p.get("schedule").is_none()), "프리셋에 schedule 이 남지 않는다: {stored}");
+        assert_eq!(stored.as_array().unwrap().len(), 5);
+        assert_eq!(stored[0]["prompt"], "지침 a", "프리셋 글은 그대로");
+
+        // 활성 노트북 설정이 없으면 만든 순서 첫 노트북.
+        let mut no_active = Connection::open_in_memory().unwrap();
+        no_active.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut no_active, &migrations()[..118]).unwrap();
+        no_active.execute_batch("INSERT INTO workspaces(id, name, created_at) VALUES ('z','z','2026-03-01'), ('first','f','2026-01-01');").unwrap();
+        no_active.execute("INSERT INTO settings(key, value) VALUES ('ai_action_presets', ?1)", [serde_json::json!([preset("x", Some(sched(serde_json::json!({}))))]).to_string()]).unwrap();
+        apply(&mut no_active, &migrations()).unwrap();
+        let ws: String = no_active.query_row("SELECT workspace_id FROM automations WHERE kind='answer'", [], |r| r.get(0)).unwrap();
+        assert_eq!(ws, "first");
+        assert_eq!(fk_violations(&no_active), 0);
+    }
+
+    /// V120: 수집 소스 → 들여오기 역할. 행이 찬 V119 DB 에서 FK=ON 으로 끝까지 돌고, id·유형·트리거(주기/창 열 때)·목적지·옵션·모델·켜짐·seen 이 옮겨지고,
+    /// 모르는 kind·고아 seen 은 버려지고, collect_sources 는 사라지며, 노트북 삭제가 역할과 seen 까지 지운다. 'suggest' 대기 제안은 지운다.
+    #[test]
+    fn test_v120_moves_collect_sources_into_fetch_roles_under_foreign_keys() {
+        let fk_violations = |c: &Connection| c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0)).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut conn, &migrations()[..119]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces(id, name, created_at) VALUES ('w','n','t');
+             INSERT INTO folders(id, workspace_id, name, created_at) VALUES ('f1','w','수집','t');
+             INSERT INTO collect_sources(id, workspace_id, kind, name, config, enabled, last_run_at, last_status, last_error, created_at, updated_at,
+                 dry_run, target_folder_id, post_process, post_process_model, interval_minutes, show_in_briefing) VALUES
+               ('rss1','w','rss','Feed','{\"url\":\"https://e.com/f.xml\",\"interval_minutes\":45}',1,'2026-11-01T00:00:00.000Z','error','boom','c','u',0,'f1','suggest',NULL,NULL,1),
+               ('ai1','w','claude_prompts','AI','{\"backfill_days\":14}',0,NULL,NULL,NULL,'c','u',1,NULL,'summary',' llama ',0,0),
+               ('bad','w','mail','Mail','{}',1,NULL,NULL,NULL,'c','u',0,NULL,'none',NULL,30,1),
+               ('txt','w','rss','Txt','{\"url\":\"https://e.com/t.xml\",\"interval_minutes\":\"30\"}',1,NULL,NULL,NULL,'c','u',0,NULL,'none',NULL,NULL,1);
+             INSERT INTO collect_seen(source_id, guid) VALUES ('rss1','g1'),('rss1','g2'),('bad','g1');
+             INSERT INTO suggestions(id, workspace_id, kind, note_id, related_note_id, payload, status, created_at, updated_at) VALUES ('s1','w','collect_post_process','n','','{}','pending','t','t');",
+        )
+        .unwrap();
+        apply(&mut conn, &[(120, V120_SQL)]).unwrap();
+        assert_eq!(fk_violations(&conn), 0);
+        let gone: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='collect_sources'", [], |r| r.get(0)).unwrap();
+        assert_eq!(gone, 0, "옛 표는 같은 웨이브에서 지운다(0-A1)");
+        let row = |id: &str| -> (String, String, String, String, String, Option<String>, i64, Option<String>) {
+            conn.query_row(
+                "SELECT a.kind, a.trigger_kind, a.trigger_json, a.result_json, a.config_json, a.model, s.enabled, s.last_run_at FROM automations a JOIN automation_state s ON s.automation_id=a.id WHERE a.id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            )
+            .unwrap()
+        };
+        let j = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let (kind, tk, trig, result, config, model, enabled, last) = row("rss1");
+        assert_eq!((kind.as_str(), tk.as_str(), enabled, last.as_deref()), ("fetch_rss", "repeat", 1, Some("2026-11-01T00:00:00.000Z")));
+        assert_eq!(j(&trig), serde_json::json!({ "every_min": 45 }), "주기는 config 폴백에서");
+        assert_eq!(j(&result)["into"]["folders"], serde_json::json!(["f1"]));
+        assert_eq!(j(&config), serde_json::json!({ "source": { "url": "https://e.com/f.xml" }, "summary": false, "dry_run": false, "briefing": true }), "suggest → 없음, 주기 키는 뺌");
+        assert_eq!(model, None);
+        let (kind, _, trig, result, config, model, enabled, _) = row("ai1");
+        assert_eq!((kind.as_str(), enabled, model.as_deref()), ("fetch_claude_prompts", 0, Some("llama")));
+        assert_eq!(j(&trig), serde_json::json!({ "on_open": true }));
+        assert!(j(&result).get("into").is_none(), "목적지 없음 = 받은편지함");
+        assert_eq!(j(&config), serde_json::json!({ "source": { "backfill_days": 14 }, "summary": true, "dry_run": true, "briefing": false }));
+        let ids: Vec<String> = conn.prepare("SELECT id FROM automations ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(ids, ["ai1", "rss1", "txt"], "모르는 kind 는 옮기지 않는다");
+        let (trig, ty): (String, String) =
+            conn.query_row("SELECT trigger_json, json_type(trigger_json, '$.every_min') FROM automations WHERE id='txt'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((j(&trig), ty.as_str()), (serde_json::json!({ "every_min": 30 }), "integer"), "글자 주기(\"30\")도 정수로");
+        let seen: Vec<String> = conn.prepare("SELECT automation_id || ':' || guid FROM collect_seen ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(seen, ["rss1:g1", "rss1:g2"]);
+        let pending: i64 = conn.query_row("SELECT COUNT(*) FROM suggestions WHERE kind='collect_post_process'", [], |r| r.get(0)).unwrap();
+        assert_eq!(pending, 0);
+        conn.execute("DELETE FROM workspaces WHERE id='w'", []).unwrap();
+        let left: i64 = conn.query_row("SELECT (SELECT COUNT(*) FROM automations) + (SELECT COUNT(*) FROM collect_seen)", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "노트북 삭제가 들여오기 역할과 seen 까지 지운다");
+    }
+
+    /// 리뷰 수정 — V118 이전에 남은 저널 줄(챗 계획 되돌리기가 쓰는 것)이 V118~V120 을 FK=ON 으로 끝까지 지나도 남고, V120 이 붙인 surface 는 NULL(수집 아님)이다.
+    #[test]
+    fn test_journal_rows_from_before_v118_survive_through_v120() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply(&mut conn, &migrations()[..117]).unwrap();
+        conn.execute("INSERT INTO automation_journal(run_id, seq, kind, note_id, before_json, after_hash, at) VALUES ('chat-plan-1', 1, 'set_meta', 'n1', '{}', 'h', 't')", []).unwrap();
+        apply(&mut conn, &migrations()).unwrap();
+        let fk: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 0);
+        let (kind, surface): (String, Option<String>) =
+            conn.query_row("SELECT kind, surface FROM automation_journal WHERE run_id='chat-plan-1' AND seq=1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((kind.as_str(), surface), ("set_meta", None));
+    }
+
+    /// V116: notes.status_at — 백필은 updated_at, 이후는 트리거가 상태 전이 때만 찍고, status_at 을 직접 준 쓰기(가져오기)는
+    /// 재도장하지 않으며, 상태를 든 INSERT 는 updated_at 으로 채운다(구 번들 가져오기).
+    #[test]
+    fn test_v116_status_at_trigger_stamps_only_real_transitions() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply(&mut conn, &migrations()[..115]).unwrap();
+        seed(&mut conn).unwrap();
+        let folder: String = conn.query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap();
+        let old = "2020-01-01T00:00:00.000Z";
+        conn.execute(
+            "INSERT INTO notes(id, folder_id, title, year, status, created_at, updated_at) VALUES ('a', ?1, 'A', 2020, 'done', ?2, ?2), ('b', ?1, 'B', 2020, NULL, ?2, ?2)",
+            params![folder, old],
+        )
+        .unwrap();
+        apply(&mut conn, &[(116, V116_SQL)]).unwrap();
+        let at = |c: &Connection, id: &str| -> Option<String> {
+            c.query_row("SELECT status_at FROM notes WHERE id=?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(at(&conn, "a").as_deref(), Some(old), "백필 = updated_at");
+        assert_eq!(at(&conn, "b"), None, "상태 없는 노트는 비워 둔다");
+
+        conn.execute("UPDATE notes SET status='done', title='A2' WHERE id='a'", []).unwrap();
+        assert_eq!(at(&conn, "a").as_deref(), Some(old), "같은 상태를 다시 써도 재도장하지 않는다");
+
+        conn.execute("UPDATE notes SET status='in_progress' WHERE id='a'", []).unwrap();
+        let stamped = at(&conn, "a").unwrap();
+        assert!(stamped.as_str() > old && stamped.ends_with('Z') && stamped.contains('T'), "now_iso 형식으로 지금: {stamped}");
+
+        let carried = "2021-05-05T05:05:05.000Z";
+        conn.execute("UPDATE notes SET status='done', status_at=?1 WHERE id='a'", [carried]).unwrap();
+        assert_eq!(at(&conn, "a").as_deref(), Some(carried), "status_at 을 직접 준 쓰기(가져오기)는 그 값이 이긴다");
+
+        conn.execute(
+            "INSERT INTO notes(id, folder_id, title, year, status, created_at, updated_at) VALUES ('c', ?1, 'C', 2020, 'done', ?2, ?2)",
+            params![folder, old],
+        )
+        .unwrap();
+        assert_eq!(at(&conn, "c").as_deref(), Some(old), "상태를 든 INSERT 는 updated_at 으로 채운다(구 번들)");
+        conn.execute(
+            "INSERT INTO notes(id, folder_id, title, year, status, status_at, created_at, updated_at) VALUES ('d', ?1, 'D', 2020, 'done', ?3, ?2, ?2)",
+            params![folder, old, carried],
+        )
+        .unwrap();
+        assert_eq!(at(&conn, "d").as_deref(), Some(carried), "번들 값을 든 INSERT 는 그대로");
     }
 
     /// V98: 이름순 갤러리 인덱스 — 기존 DB 에 한 번 만들어지고(IF NOT EXISTS 라 다시 돌려도 무해), 신규 DB 는 전체 적용으로 갖는다.
@@ -5086,7 +5595,8 @@ mod tests {
     #[test]
     fn test_v40_collect_tables_and_seen_composite_pk() {
         let mut conn = Connection::open_in_memory().unwrap();
-        run(&mut conn).unwrap();
+        // V120 이 collect_sources 를 들여오기 역할로 옮기고 지운다 — 그 앞까지만.
+        apply(&mut conn, &migrations().into_iter().filter(|(v, _)| *v < 120).collect::<Vec<_>>()).unwrap();
         assert!(current_version(&conn).unwrap() >= 40);
         // V96 부터 workspace_id 가 FK — 부모 노트북이 먼저 있어야 한다.
         conn.execute("INSERT INTO workspaces(id, name, created_at) VALUES ('ws1', 'ws', '2026-08-08')", []).unwrap();
@@ -5151,7 +5661,7 @@ mod tests {
         };
         let (src_cols, seen_cols, ok_row) = (cols(&conn, "collect_sources"), cols(&conn, "collect_seen"), row(&conn));
 
-        apply(&mut conn, &migrations()).unwrap();
+        apply(&mut conn, &migrations().into_iter().filter(|(v, _)| *v < 120).collect::<Vec<_>>()).unwrap();
         assert!(current_version(&conn).unwrap() >= 96);
 
         assert_eq!(cols(&conn, "collect_sources"), src_cols, "every column (and its default) survives");
@@ -6044,7 +6554,8 @@ mod tests {
     #[test]
     fn test_v60_collect_and_ai_usage() {
         let mut conn = Connection::open_in_memory().unwrap();
-        run(&mut conn).unwrap();
+        apply(&mut conn, &migrations().into_iter().filter(|(v, _)| *v < 120).collect::<Vec<_>>()).unwrap();
+        seed(&mut conn).unwrap();
         assert!(current_version(&conn).unwrap() >= 60);
 
         let ws_id: String = conn
@@ -6456,6 +6967,8 @@ mod tests {
         .unwrap();
         // 2글자 색인(V94_SQL)도 같은 이유 — notes::create → fts::fts_upsert 가 notes_bigram 을 쓴다.
         conn.execute_batch(V94_SQL).unwrap();
+        // 지식 봉투 표(V107)도 같은 이유 — sections::create_* 가 knowledge::note_written 으로 note_knowledge 를 쓴다(백필은 빼고 표만).
+        conn.execute_batch(&V107_SQL[..V107_SQL.find("-- 백필").unwrap()]).unwrap();
 
         let folder_id: String = conn
             .query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0))
@@ -6917,10 +7430,24 @@ mod tests {
             // 2026-10-27 PLAN-2026-10-27-fonts Q2/Q3 — 노트 본문 글꼴·코드체. 새 키라 옮길 전역 값이 없다.
             "font_editor",
             "font_mono",
+            // 2026-10-28 세컨드 브레인 M1 — 위키 폴더·목차 노트 포인터. 새 키라 옮길 전역 값이 없다.
+            "wiki_folder_id",
+            "wiki_index_note_id",
+            // 2026-10-29 하위 폴더 — 세컨드 브레인 묶음 폴더 포인터. 새 키라 옮길 전역 값이 없다.
+            "brain_folder_id",
+            // 2026-11-03 OKF 디스크 미러(지식 봉투 K5) — 새 키라 옮길 전역 값이 없다.
+            "okf_mirror_path",
+            "okf_mirror_include_excluded",
+            // 2026-11-10 칸반 열 편집 — 상태 이름·색 덮어쓰기. 새 키라 옮길 전역 값이 없다.
+            "status_style",
         ];
         let frozen: Vec<&str> = V86_KEYS.split(',').map(|k| k.trim_matches('\'')).collect();
         let now: Vec<&str> = crate::repo::settings_schema::NOTEBOOK_KEYS.to_vec();
-        for k in &frozen {
+        // 은퇴하면서 마이그레이션이 workspace_settings 행을 직접 옮기고 지운 키 — 고아가 남지 않는다.
+        const RETIRED_WITH_MIGRATION: &[&str] = &[
+            "chat_memory", // V108 — notebook_context 의 "나와 내 일"로 옮기고 행 삭제(장기 유지 L4)
+        ];
+        for k in frozen.iter().filter(|k| !RETIRED_WITH_MIGRATION.contains(k)) {
             assert!(
                 now.contains(k),
                 "V86 이 옮긴 키 {k} 가 NOTEBOOK_KEYS 에서 빠졌다 — 그 값은 workspace_settings 에 고아로 남는다"
@@ -7706,5 +8233,41 @@ mod tests {
         let mut fresh = Connection::open_in_memory().unwrap();
         run(&mut fresh).unwrap();
         assert!(fresh.prepare("SELECT transcript, transcript_inserted FROM attachments").is_ok());
+    }
+
+    /// V102(하위 폴더): 기존 폴더는 전부 parent_id NULL(최상위)로 남고, 행·값은 그대로이며, 이후 트리거가 불변식을 지킨다.
+    /// 신규 설치도 같은 모양이다.
+    #[test]
+    fn test_v102_adds_parent_id_and_keeps_existing_folders_top_level() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let through_101: Vec<(i64, &str)> = migrations().into_iter().filter(|(v, _)| *v <= 101).collect();
+        apply(&mut conn, &through_101).unwrap();
+        seed(&mut conn).unwrap();
+        let ws: String = conn.query_row("SELECT id FROM workspaces LIMIT 1", [], |r| r.get(0)).unwrap();
+        conn.execute(
+            "INSERT INTO folders(id, workspace_id, name, position, is_open, created_at) VALUES ('old1', ?1, '옛 폴더', 7, 1, '2026-10-01T00:00:00Z')",
+            [&ws],
+        )
+        .unwrap();
+        assert!(conn.prepare("SELECT parent_id FROM folders").is_err(), "V102 전에는 칸이 없다");
+
+        apply(&mut conn, &[(102, V102_SQL)]).unwrap();
+
+        let (name, pos, parent): (String, i64, Option<String>) = conn
+            .query_row("SELECT name, position, parent_id FROM folders WHERE id='old1'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!((name.as_str(), pos, parent), ("옛 폴더", 7, None), "기존 행 보존 + 최상위");
+        let top: i64 = conn.query_row("SELECT COUNT(*) FROM folders WHERE parent_id IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(top, 0, "마이그레이션이 부모 관계를 만들지 않는다");
+        let triggers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_folders_nesting_%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(triggers, 2);
+
+        let mut fresh = Connection::open_in_memory().unwrap();
+        run(&mut fresh).unwrap();
+        assert!(fresh.prepare("SELECT parent_id FROM folders").is_ok());
+        assert!(current_version(&fresh).unwrap() >= 102);
     }
 }

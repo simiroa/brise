@@ -13,9 +13,9 @@ import {
   usePresetsStore,
   BUILTIN_PRESETS,
   TODO_PRESET_BODY_MD,
-  DAILY_PRESET_BODY_MD,
-  TRAVEL_PRESET_BODY_MD,
-  RETRO_PRESET_BODY_MD,
+  dailyPresetBodyMd,
+  travelPresetBodyMd,
+  retroPresetBodyMd,
 } from "./presets";
 
 describe("presets store — custom preset save/rename/delete (empty-state preset system)", () => {
@@ -41,13 +41,13 @@ describe("presets store — custom preset save/rename/delete (empty-state preset
 
   it("W8-f: diagram has no bodyMd (seeds a section via applyDiagramPreset, not section-0 text); the three new prose built-ins carry finished skeletons", () => {
     expect(BUILTIN_PRESETS.find((p) => p.id === "diagram")?.bodyMd).toBeUndefined();
-    expect(BUILTIN_PRESETS.find((p) => p.id === "daily")?.bodyMd).toBe(DAILY_PRESET_BODY_MD);
-    expect(BUILTIN_PRESETS.find((p) => p.id === "travel")?.bodyMd).toBe(TRAVEL_PRESET_BODY_MD);
-    expect(BUILTIN_PRESETS.find((p) => p.id === "retro")?.bodyMd).toBe(RETRO_PRESET_BODY_MD);
+    expect(BUILTIN_PRESETS.find((p) => p.id === "daily")?.bodyMd).toBe(dailyPresetBodyMd());
+    expect(BUILTIN_PRESETS.find((p) => p.id === "travel")?.bodyMd).toBe(travelPresetBodyMd());
+    expect(BUILTIN_PRESETS.find((p) => p.id === "retro")?.bodyMd).toBe(retroPresetBodyMd());
     // Travel's 준비물 section is a real checklist, same passthrough-HTML shape TODO_PRESET_BODY_MD uses.
-    expect(TRAVEL_PRESET_BODY_MD).toContain('data-type="taskItem"');
+    expect(travelPresetBodyMd()).toContain('data-type="taskItem"');
     // Every new preset has actual guiding headings, not an empty string like "blank".
-    for (const body of [DAILY_PRESET_BODY_MD, TRAVEL_PRESET_BODY_MD, RETRO_PRESET_BODY_MD]) {
+    for (const body of [dailyPresetBodyMd(), travelPresetBodyMd(), retroPresetBodyMd()]) {
       expect(body).toContain("## ");
     }
   });
@@ -212,5 +212,24 @@ describe("presets store — custom preset save/rename/delete (empty-state preset
     s.setTargetState("has_content");
     s.setTargetState("has_content");
     expect(usePresetsStore.getState().targetState).toBe("has_content");
+  });
+});
+
+// B3 — 본문이 한국어 상수였다: 영어·프랑스어 UI 도 "## 오늘 있었던 일" 을 받았다.
+describe("locale-following preset bodies", () => {
+  it.each(["en", "fr"])("%s UI gets no Korean in the prose presets or the sheet starters", async (lang) => {
+    const { ensureLocale } = await import("../i18n/locales");
+    const { useSettingsStore } = await import("./settings");
+    const { createBudgetSheetJson, createScheduleSheetJson, createTrackerSheetJson } = await import("../components/sheet/sheetStarter");
+    await ensureLocale(lang);
+    const prev = useSettingsStore.getState().uiLang;
+    useSettingsStore.setState({ uiLang: lang });
+    try {
+      const bodies = [dailyPresetBodyMd(), travelPresetBodyMd(), retroPresetBodyMd(), createBudgetSheetJson(), createScheduleSheetJson(), createTrackerSheetJson()];
+      for (const b of bodies) expect(b).not.toMatch(/[가-힣]/);
+      expect(travelPresetBodyMd()).toContain('data-type="taskItem"');
+    } finally {
+      useSettingsStore.setState({ uiLang: prev });
+    }
   });
 });

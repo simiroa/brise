@@ -171,7 +171,7 @@ describe("MobileCalendarView", () => {
     callMock.mockImplementation(() => new Promise((resolve) => { resolveSchedule = resolve; }));
     render(<MobileCalendarView onOpenNote={() => {}} />);
     expect(screen.getByTestId("mobile-calendar-loading")).toBeTruthy();
-    expect(screen.getByText(t("mobile.calendar_loading"))).toBeTruthy();
+    expect(screen.getByText(t("common.loading"))).toBeTruthy();
     resolveSchedule({ items: [], year: 2026, month: 6 });
     await waitFor(() => expect(screen.queryByTestId("mobile-calendar-loading")).toBeNull());
   });

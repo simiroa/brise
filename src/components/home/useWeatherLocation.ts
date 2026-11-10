@@ -1,8 +1,8 @@
 /**
- * Shared location-resolution hook for the home weather feature — the header's WeatherSlot and
+ * Shared location-resolution hook for the home weather feature — the brief hero and
  * the calendar's forecast icons both need the same priority chain (Map-settings default >
  * note-cluster heuristic, see lib/weather.ts::resolveWeatherLocation). Extracted out of
- * WeatherSlot's original useMemo so the two call sites can't drift apart.
+ * the old header slot's useMemo so the two call sites can't drift apart.
  *
  * 2026-08-05: dropped the separate manual "weather city" input (settings.weatherLocation) —
  * one location input now (Settings→Map / onboarding), weather just follows it.

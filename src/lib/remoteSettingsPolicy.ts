@@ -27,6 +27,9 @@ const BLOCKED_EXACT: ReadonlySet<string> = new Set([
   "ai_api_key",
   // 비활성 프로바이더 키 보관함(lib/aiProviderSwitch.ts) — 전환 한 번이면 ai_api_key/ai_endpoint 로 올라온다.
   "ai_provider_creds",
+  // 웹 검색(W7) — 키는 비밀, 제공자를 돌리면 검색어가 가는 곳이 바뀐다(remote_policy.rs 와 한 쌍).
+  "web_search_provider",
+  "web_search_creds",
   "ai_enabled",
   // 이 기기 loopback ingest 리스너의 lifecycle — 제어 커맨드가 전부 http:false 인 것과 한 쌍.
   // (capture_screenshot_enabled 는 여기 없다 — 순수 UI 게이트라 서버 lifecycle 이 아니다.)
@@ -37,8 +40,27 @@ const BLOCKED_EXACT: ReadonlySet<string> = new Set([
   "capture_screenshot_dir",
   // 내보내기 기본 폴더 — 저장 대화상자가 시작하는 이 기기의 경로(capture_screenshot_dir 와 같은 급).
   "export_default_dir",
+  // 세컨드 브레인 — 이 기기에서 백그라운드 AI 를 돌리는 스위치·상한(remote_policy.rs 와 한 쌍).
+  "brain_enabled",
+  "brain_daily_call_cap",
+  "brain_light_model",
+  "ai_judge_modes",
+  "ai_judge_baseline",
   // 이 기기에서 실행되는 프로그램 경로(LibreOffice) — 슬라이드 미리보기가 그대로 spawn 한다.
   "soffice_path",
+  // 매 턴 시스템 프롬프트에 들어가는 글 — 토큰이 새면 영구 프롬프트 인젝션(재발급해도 남는다).
+  "ai_internal_instructions",
+  "pet_persona_prompt",
+  "chat_memory",
+  "ai_chat_memory",
+  // AI 쓰기·읽기·확인 게이트 — 원격이 풀면 위 인젝션이 실제 쓰기로 이어진다.
+  "chat_write_enabled",
+  "chat_read_files",
+  "ai_policy_level",
+  "ai_confirm_before_apply",
+  "assist_preset_autorun",
+  // 이 기기의 방문 기록 수집 스위치.
+  "capture_ledger_enabled",
 ]);
 
 /**

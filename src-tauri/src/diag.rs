@@ -87,7 +87,28 @@ pub fn init(data_dir: PathBuf) {
     // 첫 실행에는 data_dir 이 아직 없다(db::bootstrap 이 만든다) — init 이 부트스트랩 앞으로 옮겨진
     // 뒤라, 여기서 만들지 않으면 부팅 초기 기록이 파일에 못 남는다(append 가 조용히 실패).
     let _ = std::fs::create_dir_all(&data_dir);
+    notices().lock().extend(drain_pending_notices(&data_dir));
     let _ = LOG_DIR.set(data_dir);
+}
+
+/// 프로세스가 곧 끝나 메모리 대기열로는 사용자에게 닿지 않는 알림을 담는 파일(data_dir 바로 아래).
+const PENDING_NOTICES_FILE: &str = "pending-notices.jsonl";
+
+fn write_pending_notice(dir: &Path, notice: &Notice) -> std::io::Result<()> {
+    use std::io::Write;
+    let line = serde_json::to_string(notice).map_err(std::io::Error::other)?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(PENDING_NOTICES_FILE))?;
+    writeln!(file, "{line}")
+}
+
+/// 지난 실행이 남긴 알림을 읽고 파일을 지운다. 깨진 줄은 건너뛴다(쓰는 도중 죽은 경우).
+fn drain_pending_notices(dir: &Path) -> Vec<Notice> {
+    let path = dir.join(PENDING_NOTICES_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let _ = std::fs::remove_file(&path); // silent-ok: 못 지우면 다음 부팅에 같은 알림이 한 번 더 뜰 뿐이다
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// diag_status 출력의 log_dir — 설정 안 됐으면 빈 문자열(에러 아님).
@@ -378,6 +399,21 @@ pub fn notify_user(feature: &str, code: &str, params: &[(&str, String)]) {
     push_notice(feature, code, params);
 }
 
+/// 곧 종료하는 경로의 사용자 알림 — 다음 부팅의 대기열로 넘긴다(`notify_user` 의 메모리 대기열은 프로세스와 함께
+/// 사라진다). 진단 기록은 호출자가 이미 남긴 것으로 보고 여기서는 쓰지 않는다. init() 전이면 아무것도 안 한다.
+pub fn notify_next_boot(feature: &str, code: &str) {
+    let Some(dir) = LOG_DIR.get() else { return };
+    let notice = Notice {
+        feature: feature.to_string(),
+        code: code.to_string(),
+        params: HashMap::new(),
+        ts: crate::util::now_iso(),
+    };
+    if let Err(e) = write_pending_notice(dir, &notice) {
+        record_from("rust", Level::Warn, feature, "next_boot_notice_failed", &format!("{code}: {e}"));
+    }
+}
+
 /// PINNED code="worker_stopped", params={worker}(모듈 헤더 참고) — 다른 웨이브가 이 정확한
 /// 문자열에 의존한다. reason은 진단 로그 메시지에만 싣는다(알림 params에는 안 넣는다 — 계약은
 /// worker 하나뿐이라 단순하게 유지, 필요해지면 params에 추가해도 하위호환은 깨지지 않는다).
@@ -628,6 +664,29 @@ pub(crate) mod tests {
     // 다른 모듈의 테스트도 take_notices() 를 부르면 이 락을 잡아야 한다(db::tests 가 그렇다) —
     // 따로 만든 락끼리는 서로를 막지 못한다.
     pub(crate) static NOTICE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn pending_notices_survive_to_the_next_boot_once_and_skip_broken_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let notice = Notice {
+            feature: "tray".to_string(),
+            code: "unsaved_edits_lost".to_string(),
+            params: HashMap::new(),
+            ts: "2026-11-06T00:00:00Z".to_string(),
+        };
+        write_pending_notice(dir.path(), &notice).unwrap();
+        write_pending_notice(dir.path(), &notice).unwrap();
+        // 쓰는 도중 죽은 마지막 줄.
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(dir.path().join(PENDING_NOTICES_FILE)).unwrap();
+        write!(file, "{{\"feature\":\"tr").unwrap();
+        drop(file);
+
+        let drained = drain_pending_notices(dir.path());
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0].code, "unsaved_edits_lost");
+        assert!(drain_pending_notices(dir.path()).is_empty(), "한 번 보여 준 알림은 다음 부팅에 다시 뜨지 않는다");
+    }
 
     #[test]
     fn notify_user_records_a_warn_entry_and_queues_a_notice() {

@@ -49,3 +49,14 @@ if (rangeProto && typeof rangeProto.getClientRects !== "function") {
   rangeProto.getClientRects = () => [] as unknown as DOMRectList;
   rangeProto.getBoundingClientRect = zero;
 }
+
+// --- jsdom DOMMatrixReadOnly ---
+// xyflow 의 updateNodeInternals(노드 핸들 재측정)가 뷰포트 transform 에서 줌을 읽으려 `new window.DOMMatrixReadOnly(...)` 를
+// 부른다. jsdom 엔 없어서 rAF 안에서 던져 테스트 로그를 어지럽힌다 — 항등 행렬(줌 1)로 대신한다(2026-11-05, 관계도 W12).
+if (typeof (globalThis as { DOMMatrixReadOnly?: unknown }).DOMMatrixReadOnly === "undefined") {
+  class StubMatrix {
+    m11 = 1; m12 = 0; m21 = 0; m22 = 1; m41 = 0; m42 = 0;
+  }
+  (globalThis as { DOMMatrixReadOnly?: unknown }).DOMMatrixReadOnly = StubMatrix;
+  if (typeof window !== "undefined") (window as unknown as { DOMMatrixReadOnly?: unknown }).DOMMatrixReadOnly = StubMatrix;
+}

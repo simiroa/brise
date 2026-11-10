@@ -46,7 +46,7 @@ function renderCard(title: string) {
       columnStatus={null}
       expanded={false}
       onToggleExpand={() => {}}
-      onFocus={() => {}}
+      onSelect={() => {}}
       onOpen={() => {}}
       onToggleTodo={() => {}}
       onContextMenu={() => {}}
@@ -80,5 +80,46 @@ describe("BoardCard — 제목 표시는 displayTitle 판정을 거친다", () =
   it("실제 제목은 그대로 그린다", () => {
     const { getByTestId } = renderCard("장보기 목록");
     expect(getByTestId("board-card").textContent).toContain("장보기 목록");
+  });
+});
+
+describe("BoardCard — 한 번 클릭·Space 로 펼친다(2026-11-10)", () => {
+  function setup() {
+    const h = { toggle: vi.fn(), open: vi.fn(), select: vi.fn() };
+    const r = render(
+      <BoardCard
+        note={note("t")}
+        columnStatus={null}
+        expanded={false}
+        onToggleExpand={h.toggle}
+        onSelect={h.select}
+        onOpen={h.open}
+        onToggleTodo={() => {}}
+        onContextMenu={() => {}}
+        onDragStartCollapse={() => {}}
+      />,
+    );
+    return { ...h, card: r.getByTestId("board-card") };
+  }
+
+  it("plain click selects and toggles; Ctrl/Shift click only selects", () => {
+    const { card, toggle, select } = setup();
+    fireEvent.click(card);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(toggle).toHaveBeenCalledWith("n1");
+    fireEvent.click(card, { ctrlKey: true });
+    fireEvent.click(card, { shiftKey: true });
+    expect(select).toHaveBeenCalledTimes(3);
+    expect(toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("Space toggles, Enter opens", () => {
+    const { card, toggle, open } = setup();
+    fireEvent.keyDown(card, { key: " " });
+    expect(toggle).toHaveBeenCalledWith("n1");
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(open).toHaveBeenCalledWith("n1");
+    expect(toggle).toHaveBeenCalledTimes(1);
   });
 });

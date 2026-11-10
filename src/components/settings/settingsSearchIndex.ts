@@ -31,7 +31,7 @@ const KW_SYNC = "settings.search_kw_sync";
 const KW_NOTIFY = "settings.search_kw_notify";
 const KW_AI = "settings.search_kw_ai";
 
-export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+const ENTRIES = [
   // ── 페이지 자체(앵커 없음 — 페이지만 연다) ──
   // 알림 카드(NotificationsCard)는 일반 페이지로 옮겨 왔다(42c622d7) — "알림" 동의어는 일반에 붙는다. "달력 및 일정"
   // (notifications) 페이지엔 알림 설정이 없다(주 시작·공휴일·기념일·반복 일정 표뿐).
@@ -49,10 +49,11 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { page: "ai_features", labelKey: "settings.page_ai_features" },
   { page: "ai_features", anchor: "ai_presets", labelKey: "settings.page_ai_presets" },
   { page: "ai_chat", labelKey: "settings.page_ai_chat" },
+  { page: "brain", labelKey: "brain.page_title" },
+  { page: "brain", anchor: "brain_enabled", labelKey: "brain.toggle" },
   { page: "data", labelKey: "settings.data_management", keywordKeys: [KW_BACKUP] },
   { page: "license", labelKey: "settings.page_license" },
   { page: "pet", labelKey: "settings.pet" },
-  { page: "briefing", labelKey: "settings.page_briefing" },
 
   // ── 일반 ──
   { page: "general", anchor: "update_check_auto", labelKey: "settings.update_check_auto", requires: "desktop" },
@@ -119,10 +120,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
 
   // ── 대시보드 ──
   { page: "dashboard", anchor: "dashboard_tabs", labelKey: "settings.dashboard_top_tabs" },
+  { page: "dashboard", anchor: "dashboard_start_mode", labelKey: "settings.dashboard_start_mode" },
   { page: "dashboard", anchor: "status_add_locked", labelKey: "settings.status_add_locked", groupKey: "home.tab_board" },
   { page: "dashboard", anchor: "timeline_default_range", labelKey: "settings.timeline_default_range", groupKey: "home.tab_timeline" },
   { page: "dashboard", anchor: "board_done_autohide", labelKey: "settings.board_done_autohide", groupKey: "home.tab_board" },
-  { page: "dashboard", anchor: "board_card_thumb", labelKey: "settings.board_card_thumb", groupKey: "home.tab_board" },
   { page: "dashboard", anchor: "board_card_date", labelKey: "settings.board_card_date", groupKey: "home.tab_board" },
   { page: "dashboard", anchor: "graph_hide_isolated", labelKey: "settings.graph_hide_isolated", groupKey: "home.tab_graph" },
   { page: "dashboard", anchor: "graph_node_cap", labelKey: "settings.graph_node_cap", groupKey: "home.tab_graph" },
@@ -166,8 +167,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   // ── AI 채팅 — 페르소나·기록 지우기는 AI 연결 상태(Ollama 포함)에 따라 갈려 앵커 없음 ──
   { page: "ai_chat", labelKey: "settings.pet_persona", groupKey: "settings.chat_group_assistant" },
   { page: "ai_chat", labelKey: "settings.pet_chat_clear", groupKey: "settings.chat_group_assistant" },
-  { page: "ai_chat", anchor: "user_name", labelKey: "settings.user_name", groupKey: "settings.chat_group_profile" },
-  { page: "ai_chat", anchor: "ai_chat_sidebar_visible", labelKey: "settings.ai_chat_sidebar_visible", groupKey: "settings.chat_group_profile" },
+  { page: "ai_chat", anchor: "user_name", labelKey: "settings.user_name", groupKey: "settings.chat_group_assistant" },
+  { page: "ai_chat", anchor: "ai_chat_sidebar_visible", labelKey: "settings.ai_chat_sidebar_visible", groupKey: "settings.chat_group_assistant" },
   { page: "ai_chat", anchor: "chat_permissions", labelKey: "settings.chat_permissions" },
   { page: "ai_chat", anchor: "ai_chat_memory", labelKey: "aiCapabilities.ai_chat_memory_name", groupKey: "settings.chat_memory_title" },
 
@@ -195,18 +196,28 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { page: "pet", labelKey: "settings.pet_dblclick_action", groupKey: "settings.pet_group_behavior" },
   { page: "pet", labelKey: "settings.pet_position_section" },
 
-  // ── 브리핑 ──
-  { page: "briefing", anchor: "briefing_enable", labelKey: "settings.briefing_enable" },
-  { page: "briefing", anchor: "schedule", labelKey: "settings.briefing_schedule_section" },
-  { page: "briefing", anchor: "briefing_when", labelKey: "settings.briefing_when", groupKey: "settings.briefing_schedule_section" },
+  // ── 대시보드 › 브리프·목표·습관 서브탭(W5) — 브라우저(태블릿) 모드엔 서브탭이 없다 ──
+  { page: "dashboard", anchor: "briefing_enable", labelKey: "settings.briefing_enable", requires: "desktop" },
+  { page: "dashboard", anchor: "schedule", labelKey: "settings.briefing_schedule_section", requires: "desktop" },
+  { page: "dashboard", anchor: "briefing_when", labelKey: "settings.briefing_when", groupKey: "settings.briefing_schedule_section", requires: "desktop" },
   // 시각 행은 "표시 시점" 값에 따라 나온다 → 앵커 없음.
-  { page: "briefing", labelKey: "settings.briefing_time", groupKey: "settings.briefing_schedule_section" },
-  { page: "briefing", anchor: "briefing_evening", labelKey: "settings.briefing_evening", groupKey: "settings.briefing_schedule_section" },
-  { page: "briefing", labelKey: "settings.briefing_evening_time", groupKey: "settings.briefing_schedule_section" },
-  { page: "briefing", anchor: "briefing_notify", labelKey: "settings.briefing_notify", groupKey: "settings.briefing_schedule_section", keywordKeys: [KW_NOTIFY] },
-  { page: "briefing", anchor: "phrase_packs", labelKey: "settings.phrase_packs" },
-  { page: "briefing", anchor: "phrase_pack_active", labelKey: "settings.phrase_pack_active", groupKey: "settings.phrase_packs" },
-  { page: "briefing", anchor: "habits", labelKey: "settings.briefing_habits_section" },
-  { page: "briefing", anchor: "habits_add", labelKey: "settings.briefing_habit_add", groupKey: "settings.briefing_habits_section" },
+  { page: "dashboard", labelKey: "settings.briefing_time", groupKey: "settings.briefing_schedule_section", requires: "desktop" },
+  { page: "dashboard", anchor: "briefing_evening", labelKey: "settings.briefing_evening", groupKey: "settings.briefing_schedule_section", requires: "desktop" },
+  { page: "dashboard", labelKey: "settings.briefing_evening_time", groupKey: "settings.briefing_schedule_section", requires: "desktop" },
+  { page: "dashboard", anchor: "briefing_notify", labelKey: "settings.briefing_notify", groupKey: "settings.briefing_schedule_section", keywordKeys: [KW_NOTIFY], requires: "desktop" },
+  { page: "dashboard", anchor: "phrase_packs", labelKey: "settings.phrase_packs", requires: "desktop" },
+  { page: "dashboard", anchor: "phrase_pack_active", labelKey: "settings.phrase_pack_active", groupKey: "settings.phrase_packs", requires: "desktop" },
+  { page: "dashboard", anchor: "briefing_cards", labelKey: "settings.briefing_cards_section", requires: "desktop" },
+  { page: "dashboard", anchor: "briefing_show_upcoming", labelKey: "settings.briefing_show_upcoming", groupKey: "settings.briefing_cards_section", requires: "desktop" },
+  { page: "dashboard", anchor: "briefing_show_collect_review", labelKey: "settings.briefing_show_collect_review", groupKey: "settings.briefing_cards_section", requires: "desktop" },
+  { page: "dashboard", anchor: "habits", labelKey: "settings.briefing_habits_section", requires: "desktop" },
+  { page: "dashboard", anchor: "habits_add", labelKey: "settings.briefing_habit_add", groupKey: "settings.briefing_habits_section", requires: "desktop" },
   // 반복 일정 표(routines)는 4d7e87e5 로 브리핑 페이지에서 빠졌다 — 지금은 "달력 및 일정"(notifications) 페이지에 산다.
-];
+] as const satisfies readonly SettingsSearchEntry[];
+
+/** 색인이 아는 페이지 id · 앵커 이름 — `openSettings`(lib/openSettings.ts) 가 이 타입으로 목적지를 좁힌다. */
+type IndexEntry = (typeof ENTRIES)[number];
+export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = ENTRIES;
+export type SettingsPageId = IndexEntry["page"];
+export type SettingsAnchorName = Extract<IndexEntry, { anchor: string }>["anchor"];
+

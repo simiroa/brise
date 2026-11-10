@@ -64,3 +64,52 @@ describe("setNoteStatus", () => {
     expect(useNotesStore.getState().noteIndex.get("n1")?.status).toBe("in_progress");
   });
 });
+
+describe("setNoteStatus — shared mover (GRILL-2026-11-10 Q3)", () => {
+  beforeEach(async () => {
+    callMock.mockReset();
+    const note = makeNote({ id: "n1", status: "in_progress" });
+    useNotesStore.setState({ noteIndex: new Map([["n1", note]]), notesByFolder: { f1: [note] }, activeNote: null });
+    const { undoLast } = await import("./undo");
+    undoLast(); // drop any undo slot a previous test left behind
+  });
+
+  it("success offers an undo that moves the note back, through the same path", async () => {
+    callMock.mockImplementation((cmd: string, args: { id: string; status: string | null }) =>
+      cmd === "note_set_status" ? Promise.resolve(makeNote({ id: args.id, status: args.status })) : Promise.resolve({}),
+    );
+    expect(await setNoteStatus("n1", "done")).toBe(true);
+    const { undoLast } = await import("./undo");
+    expect(undoLast()).toBe(true);
+    await vi.waitFor(() =>
+      expect(callMock).toHaveBeenLastCalledWith("note_set_status", { id: "n1", status: "in_progress" }),
+    );
+    // The undo move itself must not stack another undo.
+    expect(undoLast()).toBe(false);
+  });
+
+  it("undo does not clobber a status changed elsewhere after the move", async () => {
+    callMock.mockImplementation((cmd: string, args: { id: string; status: string | null }) =>
+      cmd === "note_set_status" ? Promise.resolve(makeNote({ id: args.id, status: args.status })) : Promise.resolve({}),
+    );
+    await setNoteStatus("n1", "done");
+    useNotesStore.getState().patchNoteSummary("n1", { status: "exported" }); // e.g. editor / agent
+    const statusCalls = () => callMock.mock.calls.filter((c) => c[0] === "note_set_status").length;
+    const before = statusCalls();
+    const { undoLast } = await import("./undo");
+    undoLast();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(statusCalls()).toBe(before);
+    expect(useNotesStore.getState().noteIndex.get("n1")?.status).toBe("exported");
+  });
+
+  it("failure returns false and offers no undo; a same-status call is a no-op", async () => {
+    callMock.mockImplementation(() => Promise.reject(new Error("boom")));
+    expect(await setNoteStatus("n1", "done")).toBe(false);
+    const { undoLast } = await import("./undo");
+    expect(undoLast()).toBe(false);
+    callMock.mockReset();
+    expect(await setNoteStatus("n1", "in_progress")).toBe(true);
+    expect(callMock).not.toHaveBeenCalled();
+  });
+});

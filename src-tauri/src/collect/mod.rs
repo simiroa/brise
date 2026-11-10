@@ -8,8 +8,13 @@
 // kind가 등록돼 있으면(향후 새 kind가 커맨드 레이어에만 먼저 붙는 경우) 조용히 스킵한다 —
 // "not yet supported" 에러로 last_status를 더럽히지 않는다(브리프 지시).
 //
-// 러너는 fetch·ingest만 한다 — AI 호출 없음. 겹침 제안이 생긴다면 그래프 탭 로드 시
-// related_sql 이 생산하며, 임베딩 워커는 없다.
+// 러너는 fetch·ingest만 한다 — AI 호출은 `summary` 옵션(가져오는 순간의 요약, summary.rs)뿐이다.
+//
+// W6(PLAN-2026-11-10-brain-roles): 수집 소스 = 들여오기 역할(automations `fetch_*`). 스레드는 이 수집 tick 하나 그대로 둔다 —
+// 자동화 워커(automation::start)의 정돈 `block_on` 이 수집을 막지 않게(둘이 한 스레드면 45초짜리 분류 호출 동안 수집이 선다).
+// 공유하는 것: 실행 기록(automation_runs — 실행마다 한 행, repo::collect::begin_run/finish_run) · 되돌리기 저널(automation_journal —
+// 노트 생성은 create_note, 하루치 노트 덧붙이기는 섹션 단위 append_to_section, 요약 블록은 update_section) · 기기 하루 모델 호출 상한(요약).
+// 일시정지는 수집 고유의 `collect_paused_until`(브레인 일시정지 `brain_enabled` 와 무관, 0-B4).
 mod browser_history;
 #[cfg(test)]
 mod smoke_local;
@@ -32,7 +37,9 @@ pub mod web;
 pub mod ytdlp;
 
 use crate::error::{db as dberr, AppResult};
-use crate::repo::{activity, collect as repo_collect, pet, suggestions};
+use crate::repo::ai::plan_apply::AiPlanActionPayload;
+use crate::repo::automation::journal;
+use crate::repo::{activity, collect as repo_collect, pet};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -366,13 +373,13 @@ fn run_one(conn: &mut Connection, source: &repo_collect::CollectSource, rt: &tok
     let Some(result) = collect_source(source, rt, data_dir.to_path_buf()) else {
         return; // 미구현 kind — status 건드리지 않고 조용히 스킵
     };
-    match finish_run_now_collecting_notes(conn, source, Some(result)) {
+    match finish_run_now_collecting_notes(conn, source, Some(result), "schedule") {
         // note_ids is only ever non-empty for post_process="summary" sources (ingest_items filters
         // it) — no need to re-check post_process here.
-        Ok((_, note_ids)) => {
+        Ok((_, note_ids, run_id)) => {
             let ctx = CollectCtx { rt, data_dir: data_dir.to_path_buf(), since: source.last_run_at.clone() };
             for note_id in note_ids {
-                summary::maybe_summarize(|| crate::db::open(&crate::db::db_path(data_dir)), &ctx, source, &note_id);
+                summary::maybe_summarize(|| crate::db::open(&crate::db::db_path(data_dir)), &ctx, source, &note_id, run_id.as_deref());
             }
         }
         Err(e) => crate::diag::warn("collect", "record_result_failed", format!("source {}: {e}", source.id)),
@@ -385,17 +392,34 @@ fn run_one(conn: &mut Connection, source: &repo_collect::CollectSource, rt: &tok
 /// `ingest_item_with_note_id`를 직접 부르므로, 이 bool 래퍼는 이제 테스트 전용이다.
 #[cfg(test)]
 fn ingest_item(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem) -> AppResult<bool> {
-    ingest_item_with_note_id(conn, source, item).map(|note_id| note_id.is_some())
+    let run_id = repo_collect::begin_run(conn, &source.id, "manual")?;
+    ingest_item_with_note_id(conn, source, item, &run_id).map(|note_id| note_id.is_some())
+}
+
+/// 들여온 노트 하나를 이 실행의 되돌리기 저널에 남긴다(0-B1) — 되돌리면 그 노트만 휴지통으로(그 뒤 사람이 고쳤으면 건너뜀).
+/// 노트는 이미 들어갔으므로 기록 실패는 수집을 되돌리지 않고 진단만 남긴다(함정 11).
+fn journal_created(conn: &mut Connection, run_id: &str, note_id: &str) {
+    let now = crate::util::now_iso();
+    let res = conn.transaction().map_err(dberr).and_then(|tx| {
+        journal::record(&tx, run_id, "create_note", note_id, &AiPlanActionPayload::default(), serde_json::json!({}), &now)?;
+        tx.commit().map_err(dberr)
+    });
+    if let Err(e) = res {
+        crate::diag::warn("collect", "journal_failed", format!("run {run_id} note {note_id}: {e}"));
+    }
 }
 
 /// `ingest_item`과 같은 일을 하되, 실제로 노트를 썼으면 그 note id도 돌려준다 — summary
 /// 후처리(run_one)가 "이번 실행에서 어느 노트에 요약을 걸어야 하는가"를 알려면 guid/bool만으로는
 /// 부족하다. ingest_item은 기존 호출부(테스트 포함)를 위해 bool 시그니처를 그대로 유지한다.
-fn ingest_item_with_note_id(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem) -> AppResult<Option<String>> {
+fn ingest_item_with_note_id(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem, run_id: &str) -> AppResult<Option<String>> {
+    // 수집 관문 한 지점의 청소 — 모든 어댑터가 지나므로 여기서 한 번만 보이지 않는 문자를 걷어 낸다(W8).
+    let cleaned = sanitize_item(item);
+    let item = &cleaned;
     let note_id = if item.parts.is_empty() {
-        ingest_item_whole(conn, source, item)?
+        ingest_item_whole(conn, source, item, run_id)?
     } else {
-        ingest_item_parts(conn, source, item)?
+        ingest_item_parts(conn, source, item, run_id)?
     };
     // 모든 어댑터가 지나는 한 지점 — 출처 속성은 여기서만 찍는다(브리핑 "새 항목", migration v90).
     // 실패해도 노트는 이미 들어갔고 seen 도 기록됐다 → 수집을 되돌리지 말고 진단만 남긴다.
@@ -403,15 +427,39 @@ fn ingest_item_with_note_id(conn: &mut Connection, source: &repo_collect::Collec
         if let Err(e) = crate::repo::briefing::stamp_collected(conn, id, &source.id) {
             crate::diag::warn("collect", "stamp_origin_failed", format!("source {} note {}: {e}", source.id, id));
         }
+        // 원본 URL = 출처(지식 봉투 K1). 실패해도 수집은 이미 끝났다 — 진단만.
+        if let Some(url) = item.source_url.as_deref().filter(|u| u.starts_with("http")) {
+            let title = Some(item.title.as_str()).filter(|t| !t.trim().is_empty());
+            if let Err(e) = crate::repo::knowledge::cite_url(conn, id, url, title, item.published_at.as_deref()) {
+                crate::diag::warn("collect", "cite_url_failed", format!("source {} note {}: {e}", source.id, id));
+            }
+        }
     }
     Ok(note_id)
+}
+
+/// 제목·본문·줄에서 보이지 않는 문자를 걷어 낸 사본. guid·URL 은 식별자라 그대로 둔다.
+fn sanitize_item(item: &CollectedItem) -> CollectedItem {
+    use crate::util::strip_invisible;
+    CollectedItem {
+        guid: item.guid.clone(),
+        title: strip_invisible(&item.title),
+        body_md: strip_invisible(&item.body_md),
+        source_url: item.source_url.clone(),
+        published_at: item.published_at.clone(),
+        parts: item
+            .parts
+            .iter()
+            .map(|p| CollectedPart { guid: p.guid.clone(), line: strip_invisible(&p.line), dedupe_needle: p.dedupe_needle.as_deref().map(strip_invisible) })
+            .collect(),
+    }
 }
 
 /// 이미 본 guid는 건너뛴다(멱등, collect_seen). 아니면 인박스(또는 지정 폴더)에 노트로 append 하고 collect_seen에
 /// 기록한다 — 노트 생성은 펫의 "메모해줘"와 같은 경로(repo::pet::create_inbox_note)를 재사용한다.
 /// 반환값은 실제로 쓴 노트의 id(collect_source_run_now의 added 카운트·summary 후처리 대상 판정용) —
 /// 이미 seen이라 스킵한 경우 None.
-fn ingest_item_whole(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem) -> AppResult<Option<String>> {
+fn ingest_item_whole(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem, run_id: &str) -> AppResult<Option<String>> {
     let mut body: String = item.body_md.chars().take(ITEM_BODY_MAX_CHARS).collect();
     if body.trim().is_empty() {
         body = item.title.clone(); // create_inbox_note는 빈 본문을 거부한다 — 제목으로 대체
@@ -428,16 +476,7 @@ fn ingest_item_whole(conn: &mut Connection, source: &repo_collect::CollectSource
     }
     match pet::create_inbox_note(conn, &source.workspace_id, source.target_folder_id.as_deref(), title, &body) {
         Ok((note_id, _)) => {
-            // AI 후처리 제안 ('suggest'): suggestions 테이블에 pending 제안 적재 (§3.4)
-            if source.post_process == "suggest" {
-                if let Err(e) = insert_collect_post_process_suggestion(conn, source, &note_id) {
-                    crate::diag::warn(
-                        "collect",
-                        "post_process_suggestion_failed",
-                        format!("source {} note {}: {e}", source.id, note_id),
-                    );
-                }
-            }
+            journal_created(conn, run_id, &note_id);
             Ok(Some(note_id))
         }
         Err(e) => {
@@ -481,7 +520,7 @@ fn resolve_target_folder_id(conn: &mut Connection, workspace_id: &str, folder_id
 /// 자세는 sync_server::ingest.rs::append_visit과 같다: 같은 target 폴더에 item.title 노트가
 /// 있으면 그 첫 섹션에 직접 UPDATE + fts_upsert(activity_log 없음 — 워크스페이스당 2000행
 /// 상한을 하루치 줄 append가 밀어내지 않도록), 없으면 pet::create_inbox_note로 새로 만든다.
-fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem) -> AppResult<Option<String>> {
+fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem, run_id: &str) -> AppResult<Option<String>> {
     let folder_id = resolve_target_folder_id(conn, &source.workspace_id, source.target_folder_id.as_deref())?;
     // 동기화 후 같은 제목의 노트가 두 개 이상 있으면(각 기기가 따로 만든 경우) 여기서 하나로
     // 합친다 — append_visit도 같은 헬퍼를 써서 두 쓰기 경로가 항상 같은 생존자(가장 오래된
@@ -561,9 +600,14 @@ fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource
             let old_body: String = tx
                 .query_row("SELECT body_md FROM sections WHERE id=?1", [&section_id], |r| r.get(0))
                 .map_err(dberr)?;
+            // 섹션 단위 저널(0-B1) — 되돌리면 이 실행이 붙인 줄만 빠진다(덧붙이기 전 본문으로). 노트 생성으로 남기면 앞선 줄까지 지운다.
+            // 같은 트랜잭션이라 쓰기와 기록이 함께 남거나 함께 사라진다. 뒤 실행이 또 붙였으면 해시가 달라 건너뛴다(최근 실행부터 되돌린다).
+            let payload = AiPlanActionPayload { section_id: Some(section_id.clone()), ..Default::default() };
+            let pre = journal::snapshot(&tx, "append_to_section", &payload)?;
             let next_body = format!("{}\n{appended}", old_body.trim_end());
             crate::repo::sections::write_body_tx(&tx, &note_id, &section_id, &next_body, &now)?;
             crate::repo::fts::fts_upsert(&tx, &note_id)?;
+            journal::record(&tx, run_id, "append_to_section", &note_id, &payload, pre, &now)?;
             tx.commit().map_err(dberr)?;
             note_id
         }
@@ -571,37 +615,11 @@ fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource
             let title = if item.title.trim().is_empty() { None } else { Some(item.title.as_str()) };
             let (note_id, _) =
                 pet::create_inbox_note(conn, &source.workspace_id, source.target_folder_id.as_deref(), title, &appended)?;
+            journal_created(conn, run_id, &note_id);
             note_id
         }
     };
-
-    // Same "once per note write" AI post-process suggestion as the whole-item path.
-    if source.post_process == "suggest" {
-        if let Err(e) = insert_collect_post_process_suggestion(conn, source, &note_id) {
-            crate::diag::warn(
-                "collect",
-                "post_process_suggestion_failed",
-                format!("source {} note {}: {e}", source.id, note_id),
-            );
-        }
-    }
     Ok(Some(note_id))
-}
-
-/// 수집 후처리 제안 삽입 — 실제 INSERT는 repo::suggestions가 소유(테이블 쓰기를 한 곳에 모으는
-/// 정책). 여기선 collect 소스에서 payload를 조립해 넘기기만 한다.
-fn insert_collect_post_process_suggestion(
-    conn: &mut Connection,
-    source: &repo_collect::CollectSource,
-    note_id: &str,
-) -> AppResult<()> {
-    let payload = serde_json::json!({
-        "source_id": source.id,
-        "source_name": source.name,
-        "post_process_model": source.post_process_model,
-    })
-    .to_string();
-    suggestions::insert_collect_post_process(conn, &source.workspace_id, note_id, &payload)
 }
 
 /// `collect_source_run_now` 결과 — 커맨드 계층(commands::collect)이 그대로 프론트에 직렬화해
@@ -645,12 +663,13 @@ fn ingest_items(
     conn: &mut Connection,
     source: &repo_collect::CollectSource,
     items: &[CollectedItem],
+    run_id: &str,
 ) -> (i64, Vec<(String, String)>, Vec<String>) {
     let mut added = 0;
     let mut failures = Vec::new();
     let mut note_ids = Vec::new();
     for item in items {
-        match ingest_item_with_note_id(conn, source, item) {
+        match ingest_item_with_note_id(conn, source, item, run_id) {
             Ok(Some(note_id)) => {
                 added += 1;
                 if source.post_process == "summary" && !note_ids.contains(&note_id) {
@@ -672,7 +691,7 @@ pub fn finish_run_now(
     source: &repo_collect::CollectSource,
     result: Option<AppResult<Vec<CollectedItem>>>,
 ) -> AppResult<RunNowOutcome> {
-    finish_run_now_collecting_notes(conn, source, result).map(|(outcome, _note_ids)| outcome)
+    finish_run_now_collecting_notes(conn, source, result, "manual").map(|(outcome, _note_ids, _run_id)| outcome)
 }
 
 /// `finish_run_now`와 완전히 같은 일을 하고, 추가로 이번 실행에서 쓴 노트 id들을 함께 돌려준다 —
@@ -680,11 +699,14 @@ pub fn finish_run_now(
 /// 거는 데 쓴다(§2.4). `finish_run_now`는 시그니처를 그대로 유지한다 — commands::collect가
 /// 직접 그 3-인자 시그니처를 부르므로, note id를 노출하려면 이 내부 함수를 새로 두는 쪽이
 /// 기존 커맨드 계층을 건드리지 않는다.
+/// `trigger` 는 실행 기록에 남는 것 — 'schedule'(러너) | 'manual'(지금 실행). 세 번째 값은 이번 실행 기록 id(요약이 모델 호출 수를 더하고
+/// 요약 블록을 같은 저널에 남긴다) — 실행을 열지 않은 경우(드라이런 거부·어댑터 없음)는 None.
 pub fn finish_run_now_collecting_notes(
     conn: &mut Connection,
     source: &repo_collect::CollectSource,
     result: Option<AppResult<Vec<CollectedItem>>>,
-) -> AppResult<(RunNowOutcome, Vec<String>)> {
+    trigger: &str,
+) -> AppResult<(RunNowOutcome, Vec<String>, Option<String>)> {
     // A source may be deleted while an out-of-lock adapter fetch is in flight. Do not ingest into
     // a deleted source's workspace or write a status row that no longer has an owner.
     if repo_collect::get(conn, &source.id)?.is_none() {
@@ -705,6 +727,7 @@ pub fn finish_run_now_collecting_notes(
                 )),
             },
             Vec::new(),
+            None,
         ));
     }
     let Some(result) = result else {
@@ -715,11 +738,13 @@ pub fn finish_run_now_collecting_notes(
                 error: Some(format!("no collector adapter for kind '{}'", source.kind)),
             },
             Vec::new(),
+            None,
         ));
     };
+    let run_id = repo_collect::begin_run(conn, &source.id, trigger)?;
     match result {
         Ok(items) => {
-            let (added, failures, note_ids) = ingest_items(conn, source, &items);
+            let (added, failures, note_ids) = ingest_items(conn, source, &items, &run_id);
             // One activity row per run (never per line) when this run actually added something —
             // every ingest path (background run_one, "지금 실행") converges on finish_run_now, so
             // logging here once covers both without duplicating the check per caller.
@@ -741,18 +766,18 @@ pub fn finish_run_now_collecting_notes(
                 } else {
                     "ok"
                 };
-                repo_collect::record_result(conn, &source.id, status, None)?;
-                Ok((RunNowOutcome { ok: true, added, error: None }, note_ids))
+                repo_collect::finish_run(conn, &source.id, &run_id, status, None, items.len() as i64, added)?;
+                Ok((RunNowOutcome { ok: true, added, error: None }, note_ids, Some(run_id)))
             } else {
                 let msg = ingest_error_message(&source.id, &failures);
-                repo_collect::record_result(conn, &source.id, "error", Some(&msg))?;
-                Ok((RunNowOutcome { ok: false, added, error: Some(msg) }, note_ids))
+                repo_collect::finish_run(conn, &source.id, &run_id, "error", Some(&msg), items.len() as i64, added)?;
+                Ok((RunNowOutcome { ok: false, added, error: Some(msg) }, note_ids, Some(run_id)))
             }
         }
         Err(e) => {
             let msg = e.to_string();
-            repo_collect::record_result(conn, &source.id, "error", Some(&msg))?;
-            Ok((RunNowOutcome { ok: false, added: 0, error: Some(msg) }, Vec::new()))
+            repo_collect::finish_run(conn, &source.id, &run_id, "error", Some(&msg), 0, 0)?;
+            Ok((RunNowOutcome { ok: false, added: 0, error: Some(msg) }, Vec::new(), Some(run_id)))
         }
     }
 }
@@ -890,6 +915,9 @@ c", 100), "a ⏎ b ⏎ c");
         conn
     }
 
+    /// 저장 관문(def::validate_fetch)을 통과하는 RSS 설정 — 이 테스트들은 어댑터를 부르지 않고 결과를 직접 넘긴다.
+    const FEED: &str = r#"{"url":"https://example.com/feed.xml"}"#;
+
     fn item(guid: &str, title: &str, body: &str) -> CollectedItem {
         CollectedItem {
             guid: guid.to_string(),
@@ -917,10 +945,32 @@ c", 100), "a ⏎ b ⏎ c");
         }
     }
 
+    /// W8 — 수집 관문 한 지점: 오염 표식(R4)을 찍고, 제목·본문·줄의 보이지 않는 문자를 걷어 낸다. 두 경로(전체·줄 단위) 모두.
+    #[test]
+    fn the_collect_gate_marks_taint_and_strips_invisible_characters_on_both_paths() {
+        let mut conn = test_conn();
+        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
+        let dirty = |s: &str| s.replace('|', "\u{200B}").replace('^', "\u{202E}");
+        ingest_item(&mut conn, &source, &item("g1", &dirty("제|목^"), &dirty("본|문 CAN|ARY^"))).unwrap();
+        let (title, taint, body): (String, Option<String>, String) = conn
+            .query_row("SELECT n.title, n.taint, s.body_md FROM notes n JOIN sections s ON s.note_id=n.id WHERE n.title LIKE '제%'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!((title.as_str(), taint.as_deref()), ("제목", Some("collected")));
+        assert!(body.contains("본문 CANARY") && !body.contains('\u{200B}') && !body.contains('\u{202E}'), "{body:?}");
+
+        let parted = item_with_parts("g2", "하루치", vec![part("p1", &dirty("줄|하나"), None)]);
+        ingest_item(&mut conn, &source, &parted).unwrap();
+        let (taint2, body2): (Option<String>, String) = conn
+            .query_row("SELECT n.taint, s.body_md FROM notes n JOIN sections s ON s.note_id=n.id WHERE n.title='하루치'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(taint2.as_deref(), Some("collected"));
+        assert!(body2.contains("줄하나"), "{body2:?}");
+    }
+
     #[test]
     fn ingest_item_creates_an_inbox_note_and_marks_the_guid_seen() {
         let mut conn = test_conn();
-        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", "{}").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
         ingest_item(&mut conn, &source, &item("g1", "Title A", "Body A")).unwrap();
 
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM notes WHERE title = 'Title A'", [], |r| r.get(0)).unwrap();
@@ -946,7 +996,7 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn ingest_item_skips_a_guid_already_seen_for_that_source() {
         let mut conn = test_conn();
-        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", "{}").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
         ingest_item(&mut conn, &source, &item("g1", "Title A", "Body A")).unwrap();
         // Same guid, different content (simulates a re-fetch of an unchanged feed) — must be a no-op.
         ingest_item(&mut conn, &source, &item("g1", "Title A (edited)", "Body A v2")).unwrap();
@@ -958,7 +1008,7 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn ingest_item_releases_its_claim_when_note_creation_fails() {
         let mut conn = test_conn();
-        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", "{}").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
 
         // An entirely empty item is rejected by create_inbox_note. A failed ingest must not
         // leave a collect_seen claim behind, otherwise a later retry would be lost forever.
@@ -982,7 +1032,7 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn finish_run_now_reports_partial_ingest_failures_and_successful_count() {
         let mut conn = test_conn();
-        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", "{}").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
         let empty = CollectedItem {
             guid: "bad".to_string(),
             title: String::new(),
@@ -1006,9 +1056,9 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn run_one_skips_a_source_whose_kind_has_no_adapter_yet_without_touching_status() {
         let mut conn = test_conn();
-        // claude_prompts now has a real adapter (P3 2단계) — use a still-unimplemented kind here
-        // to keep exercising the "collect_for_kind returns None" branch.
-        let source = repo_collect::create(&conn, "ws1", "some_future_kind", "Future", "{}").unwrap();
+        // 모르는 kind 는 유형 FK·저장 관문이 막아 행으로 존재할 수 없다(W6) — 메모리의 사본으로 "collect_for_kind 가 None" 갈래만 본다.
+        let mut source = repo_collect::create(&conn, "ws1", "rss", "Future", FEED).unwrap();
+        source.kind = "some_future_kind".to_string();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         run_one(&mut conn, &source, &rt, &std::env::temp_dir());
 
@@ -1098,8 +1148,9 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn run_one_records_an_error_status_when_the_adapter_fails_without_stopping_the_loop() {
         let mut conn = test_conn();
-        // rss with no url in config -> the adapter returns Err(Validation).
-        let source = repo_collect::create(&conn, "ws1", "rss", "Bad Feed", "{}").unwrap();
+        // rss with no url in config -> the adapter returns Err(Validation). 저장 관문이 그런 행을 막으므로 메모리의 사본만 깨뜨린다.
+        let mut source = repo_collect::create(&conn, "ws1", "rss", "Bad Feed", FEED).unwrap();
+        source.config = "{}".to_string();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         run_one(&mut conn, &source, &rt, &std::env::temp_dir());
 
@@ -1135,7 +1186,7 @@ c", 100), "a ⏎ b ⏎ c");
         assert!(outcome.ok);
         assert_eq!(outcome.items.len(), 1);
         assert_eq!(outcome.items[0].seen, false);
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE source_id = ?1", [&source.id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE automation_id = ?1", [&source.id], |r| r.get::<_, i64>(0)).unwrap(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1143,7 +1194,7 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn finish_dry_run_errors_for_a_source_deleted_mid_fetch() {
         let mut conn = test_conn();
-        let source = repo_collect::create(&conn, "ws1", "rss", "Deleted Mid Fetch", "{}").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "rss", "Deleted Mid Fetch", FEED).unwrap();
         repo_collect::delete(&mut conn, &source.id).unwrap();
 
         let err = finish_dry_run(&conn, &source, Some(Ok(Vec::new()))).unwrap_err();
@@ -1188,7 +1239,7 @@ c", 100), "a ⏎ b ⏎ c");
         assert!(outcome.items[0].preview.contains("dry run test"));
 
         // 검증: collect_seen 행 0건, notes 행 0건, last_run_at 은 None 그대로
-        let seen_count: i64 = conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE source_id = ?1", [&source.id], |r| r.get(0)).unwrap();
+        let seen_count: i64 = conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE automation_id = ?1", [&source.id], |r| r.get(0)).unwrap();
         assert_eq!(seen_count, 0, "dry_run must not claim seen");
         let note_count: i64 = conn.query_row("SELECT COUNT(*) FROM notes WHERE title LIKE '%dry run%'", [], |r| r.get(0)).unwrap();
         assert_eq!(note_count, 0, "dry_run must not create notes");
@@ -1205,7 +1256,7 @@ c", 100), "a ⏎ b ⏎ c");
         let actual_run = run_now(&mut conn, &source.id, &rt, std::env::temp_dir()).unwrap();
         assert!(actual_run.ok);
         assert_eq!(actual_run.added, 1);
-        let seen_after: i64 = conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE source_id = ?1", [&source.id], |r| r.get(0)).unwrap();
+        let seen_after: i64 = conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE automation_id = ?1", [&source.id], |r| r.get(0)).unwrap();
         assert_eq!(seen_after, 1);
 
         // 3. 다시 드라이런 실행 시 seen=true 반환 확인
@@ -1217,42 +1268,73 @@ c", 100), "a ⏎ b ⏎ c");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 목적지 폴더를 지키고, 'suggest'(정리 제안 카드)는 더 없다(W6 — 정돈이 맡는다) — 수집이 제안 행을 만들지 않는다.
     #[test]
-    fn ingest_item_respects_target_folder_and_creates_post_process_suggestion() {
+    fn ingest_item_respects_target_folder_and_creates_no_suggestion() {
         let mut conn = test_conn();
-        let folder = crate::repo::folders::create(&mut conn, "Feed Folder", Some("ws1".to_string()), None, None, None).unwrap();
-
+        let folder = crate::repo::folders::create(&mut conn, "Feed Folder", Some("ws1".to_string()), None, None, None, None).unwrap();
         let source = repo_collect::create_with_options(
             &conn,
             repo_collect::CreateCollectSourceParams {
                 workspace_id: "ws1",
                 kind: "rss",
-                name: "AI Suggest Feed",
-                config: "{}",
+                name: "Feed",
+                config: FEED,
                 dry_run: false,
                 target_folder_id: Some(&folder.id),
-                post_process: "suggest",
+                post_process: "none",
                 post_process_model: Some("gpt-4o"),
                 interval_minutes: None,
                 show_in_briefing: true,
             },
-        ).unwrap();
-
-        ingest_item(&mut conn, &source, &item("guid-suggest-1", "AI Note", "Content")).unwrap();
-
-        // 1. 지정 폴더에 생성되었는지 확인
+        )
+        .unwrap();
+        ingest_item(&mut conn, &source, &item("guid-1", "AI Note", "Content")).unwrap();
         let note_folder: String = conn.query_row("SELECT folder_id FROM notes WHERE title = 'AI Note'", [], |r| r.get(0)).unwrap();
         assert_eq!(note_folder, folder.id);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM suggestions", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
 
-        // 2. suggestions 테이블에 pending 제안이 생성되었는지 확인
-        let (sugg_kind, sugg_status, payload): (String, String, String) = conn.query_row(
-            "SELECT kind, status, payload FROM suggestions WHERE workspace_id = 'ws1' AND kind = 'collect_post_process'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        ).unwrap();
-        assert_eq!(sugg_kind, "collect_post_process");
-        assert_eq!(sugg_status, "pending");
-        assert!(payload.contains("gpt-4o"));
+    /// 0-B1 — 들여오기 실행은 실행 기록 한 행 + 되돌리기 저널: 새 노트는 create_note, 하루치 노트 덧붙이기는 섹션 단위(append_to_section).
+    /// 되돌리면 그 실행이 들인 노트만 지워지고, 덧붙인 줄만 빠진다(앞선 줄은 남는다). 최근 실행부터.
+    #[test]
+    fn a_fetch_run_is_journaled_and_undo_removes_only_what_that_run_wrote() {
+        let mut conn = test_conn();
+        let feed = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
+        let (out, _, run) = finish_run_now_collecting_notes(&mut conn, &feed, Some(Ok(vec![item("a", "A", "x"), item("b", "B", "y")])), "schedule").unwrap();
+        assert_eq!(out.added, 2);
+        let run = run.unwrap();
+        let (trigger, status, applied): (String, String, i64) =
+            conn.query_row("SELECT trigger, status, applied_count FROM automation_runs WHERE id=?1", [&run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!((trigger.as_str(), status.as_str(), applied), ("schedule", "ok", 2));
+        let report = crate::repo::automation::journal::undo(&mut conn, &run, None, &now_iso()).unwrap();
+        assert_eq!(report.undone, 2);
+        let alive: i64 = conn.query_row("SELECT COUNT(*) FROM notes WHERE title IN ('A','B') AND deleted_at IS NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(alive, 0, "되돌리면 들인 노트가 빠진다");
+        assert!(repo_collect::is_seen(&conn, &feed.id, "a").unwrap(), "seen 은 남는다 — 되돌린 항목을 다시 들이지 않는다");
+        // 노트별 "AI가 바꿈" 띠(실행을 고르지 않은 조회)는 수집 줄을 보이지 않는다 — 실행 기록 펼침(실행을 고른 조회)에는 보인다.
+        let (_, _, run_c) = finish_run_now_collecting_notes(&mut conn, &feed, Some(Ok(vec![item("c", "C", "z")])), "schedule").unwrap();
+        let note_c: String = conn.query_row("SELECT id FROM notes WHERE title='C'", [], |r| r.get(0)).unwrap();
+        assert!(crate::repo::automation::journal::changes(&conn, None, Some(&note_c), None).unwrap().is_empty(), "들인 노트는 AI 가 고친 게 아니다");
+        assert_eq!(crate::repo::automation::journal::changes(&conn, run_c.as_deref(), None, None).unwrap().len(), 1);
+        // 소스를 지우면 실행 행은 CASCADE 로 사라지지만 저널 줄은 남는다 — 그래도 "AI가 바꿈" 으로 보이지 않는다(줄의 surface 로 가른다).
+        repo_collect::delete(&mut conn, &feed.id).unwrap();
+        assert!(crate::repo::automation::journal::changes(&conn, None, Some(&note_c), None).unwrap().is_empty(), "지운 소스의 노트도 AI 변경이 아니다");
+
+        let day = repo_collect::create(&conn, "ws1", "claude_prompts", "Prompts", "{}").unwrap();
+        let first = item_with_parts("d", "하루치", vec![part("p1", "- 09:00 첫 줄", None)]);
+        let (_, _, run1) = finish_run_now_collecting_notes(&mut conn, &day, Some(Ok(vec![first])), "schedule").unwrap();
+        let second = item_with_parts("d", "하루치", vec![part("p2", "- 10:00 둘째 줄", None)]);
+        let (_, _, run2) = finish_run_now_collecting_notes(&mut conn, &day, Some(Ok(vec![second])), "schedule").unwrap();
+        let body = |c: &Connection| -> String { c.query_row("SELECT s.body_md FROM sections s JOIN notes n ON n.id=s.note_id WHERE n.title='하루치'", [], |r| r.get(0)).unwrap() };
+        assert!(body(&conn).contains("첫 줄") && body(&conn).contains("둘째 줄"));
+        let kind: String = conn.query_row("SELECT kind FROM automation_journal WHERE run_id=?1", [run2.as_ref().unwrap()], |r| r.get(0)).unwrap();
+        assert_eq!(kind, "append_to_section", "덧붙이기는 섹션 단위로 남는다");
+        let older = crate::repo::automation::journal::undo(&mut conn, run1.as_ref().unwrap(), None, &now_iso()).unwrap();
+        assert_eq!((older.undone, older.conflicts), (0, 1), "뒤 실행이 또 붙였으면 앞 실행은 건너뛴다(최근 실행부터)");
+        crate::repo::automation::journal::undo(&mut conn, run2.as_ref().unwrap(), None, &now_iso()).unwrap();
+        let after = body(&conn);
+        assert!(after.contains("첫 줄") && !after.contains("둘째 줄"), "이 실행이 붙인 줄만 빠진다: {after}");
     }
 
     #[test]
@@ -1475,7 +1557,7 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn parts_with_a_dedupe_needle_already_in_the_body_are_claimed_but_not_appended() {
         let mut conn = test_conn();
-        let source = repo_collect::create(&conn, "ws1", "rss", "Visits", "{}").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "rss", "Visits", FEED).unwrap();
 
         let first = item_with_parts(
             "visits:2026-09-04",
@@ -1570,7 +1652,7 @@ c", 100), "a ⏎ b ⏎ c");
 
         // Zero-write invariant still holds for the parts path.
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE source_id = ?1", [&source.id], |r| r.get::<_, i64>(0)).unwrap(), 1, "only the pre-seeded claim, dry_run must not add its own");
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM collect_seen WHERE automation_id = ?1", [&source.id], |r| r.get::<_, i64>(0)).unwrap(), 1, "only the pre-seeded claim, dry_run must not add its own");
 
         // Once every part is seen, the item reports seen=true and an empty preview.
         repo_collect::claim_seen(&conn, &source.id, "p2").unwrap();
@@ -1685,7 +1767,7 @@ c", 100), "a ⏎ b ⏎ c");
     #[test]
     fn finish_run_now_records_one_activity_row_when_items_were_added() {
         let mut conn = test_conn();
-        let source = repo_collect::create(&conn, "ws1", "rss", "My Feed", "{}").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "rss", "My Feed", FEED).unwrap();
         let result = Some(Ok(vec![item("g1", "A", "Body A"), item("g2", "B", "Body B")]));
 
         let outcome = finish_run_now(&mut conn, &source, result).unwrap();

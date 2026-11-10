@@ -11,6 +11,7 @@
   "empty_state": "La corbeille est vide",
   "notes_heading": "Notes",
   "sections_heading": "Sections",
-  "section_from": "« {{name}} » — depuis {{note}}",
-  "section_restore_blocked": "Restauration impossible : sa note est dans la corbeille"
+  "section_restore_blocked": "Restauration impossible : sa note est dans la corbeille",
+  "delete_confirm_title": "Supprimer définitivement « {{title}} » ?",
+  "delete_confirm_body": "Cette action est irréversible."
 }

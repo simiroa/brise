@@ -33,7 +33,7 @@ const FORMER_CHIP_TEMPLATES = [
 const ORDER: Record<string, string[]> = {
   selection: ["proofread", "sel_concise", "sel_tone", "translate", "summarize", "keywords", "list", "table"],
   note: ["start_text", "metadata", "tags", "summarize", "translate", "agent_split", "diagram", "restructure", "polish", "proofread", "keywords", "table", "list", "todo", "auto_footnote", "ask"],
-  diagram: ["diagram_expand_branch", "diagram_to_tasks", "diagram_to_article", "diagram_align", "diagram_simplify", "diagram_add_node", "diagram_translate", "diagram_progress"],
+  diagram: ["diagram_expand_branch", "diagram_to_tasks", "diagram_to_article", "diagram_align", "diagram_simplify", "diagram_add_node", "diagram_translate", "diagram_tidy"],
   sheet: ["start_sheet", "sheet_sum", "sheet_formula", "sheet_format", "sheet_outliers", "sheet_headers", "sheet_pivot", "sheet_table", "sheet_translate", "sheet_translate_headers"],
   section: ["summarize", "translate", "diagram", "polish", "proofread", "list", "section_restructure", "auto_footnote"],
 };

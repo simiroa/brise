@@ -55,7 +55,7 @@ body{font-size:var(--text-lg)}
   /* 단일 표면 원칙: 캔버스·패널·카드·모달이 모두 같은 한 톤이다. 구조는 배경 톤 차이가 아니라
      보이는 헤어라인(--divider/--line)이 만들고, 강조는 선택 상태(accent)만 담당한다.
      (예전에는 surface/surface2/panel 이 서로 다른 반투명 값이라 톤이 3~4개로 갈려 산만했다.) */
-  --app-canvas:#171b1a;
+  --app-canvas:#191919;
   --bg-dim:0%;
   --surface-base:color-mix(in srgb,var(--app-canvas) calc(100% - var(--bg-dim)),black);
   /* `.app` 시트의 기준면을 **한 번 더 이름 붙인 것**. 값은 --surface-base 와 같다.
@@ -120,13 +120,18 @@ body{font-size:var(--text-lg)}
      (HSL 131.7° / 26.1%)에서 **밝기만 뒤집은** L 27% = #33573a (아래 라이트 블록).
      옛 라이트 구분선 #5d7a68 은 당시 라이트 accent(#7da98c)와도, 다크의 "accent 그대로"
      규칙과도 어긋난 제3의 값이었다 — 두 테마가 서로 다른 규칙이었던 것이고, --theme 은 그
-     둘을 **하나의 규칙**으로 되돌린다: 같은 hue 의 테마색 + **양 테마 공통** 알파 두 단. */
-  --theme:#9cc5a4;
+     둘을 **하나의 규칙**으로 되돌린다: 같은 hue 의 테마색 + **양 테마 공통** 알파 두 단.
+     ⚠️ 2026-11-09: 위 근거는 **옛 기본(#9cc5a4) 시절의 역사**다. 기본 강조색이 #aabbcb 가 되면서
+     정적 값은 lib/appearance.ts::themeColorFor(#aabbcb) 의 **계산 결과**다(다크 #abb7c2 /
+     라이트 #3a444d) — JS 전 첫 페인트가 JS 후와 같으려면 둘이 같아야 한다
+     (appearanceSeedDrift.test.ts · appearanceColor.test.ts 가 지킨다). */
+  --theme:#abb7c2;
   /* 구분선 = 테마색 + 알파 두 단(26% / 13%). 알파는 두 테마가 **같은 숫자**를 쓴다 — 달라지는
      것은 --theme 의 밝기뿐이고, 그 밝기를 알파가 아니라 색 쪽에서 흡수하게 만든 것이 위
      "하나의 규칙"의 실체다(옛날엔 다크 .26/.13, 라이트 .34/.16 로 알파까지 갈려 있었다).
      알파를 그대로 옮기지 않고 캔버스 위 합성색의 WCAG 대비비 / ΔL* 로 다시 골랐다
      (오늘 오전 중성화 때와 같은 방법·같은 형식):
+       (아래 다크 수치는 2026-10-28 이전 캔버스 #171b1a 기준 실측 — 지금 #191919 는 ΔL* 가 근소하게 다르다)
        다크 #171b1a 위 — divider 26% → rgb(58,71,62)  CR 1.782 / ΔL* +19.49
                                          (오늘 중성 .21: CR 1.764 / +19.20)
                           line   13% → rgb(40,49,44)  CR 1.298 / ΔL* +10.08
@@ -141,7 +146,7 @@ body{font-size:var(--text-lg)}
   --divider:color-mix(in srgb,var(--theme) 26%,transparent);
   --line:color-mix(in srgb,var(--theme) 13%,transparent);
 
-  --accent:#9cc5a4;--fs:1;
+  --accent:#aabbcb;--fs:1;
   /* QA8 2C: dashboard brush + sidebar timeline search-hit ticks share one accent-family mark.
      Resolves through --accent so light/dark theme re-tints stay in sync without a second hex. */
   --search-hit:var(--accent);
@@ -190,6 +195,13 @@ body{font-size:var(--text-lg)}
      6.36), 그래서 ⓘ 뱃지가 오히려 **덜** 보이게 됐다. 다크는 반대로 0.82 → 3.08 로 좋아진다. */
   --surface-raised: rgba(125, 125, 125, 0.06);
   --surface-raised-strong: rgba(125, 125, 125, 0.08);
+  /* 카드 면 — 대시보드 계열(대시보드 탭·브리프 창)의 .card-raised 가 쓰는 **단 하나의 면 단계**(오너 2026-11-08,
+     PLAN-2026-11-08-brief-window-design-feedback P1). --surface-raised 보다 한 단 진한 반투명 중성 회색 —
+     불투명이면 아크릴에서 비치지 않는다. 기준면에서 파생되지 않으므로(.content-canvas 에 짝을 둘 필요 없음 —
+     tokensColorContract 는 --surface-base 를 거치는 토큰만 대조한다) 본문 안팎 어디서나 같은 값이다.
+     다크는 **검정**을 얹어 바탕보다 어둡게 — 중성 회색(125)은 어두운 바탕 위에서 오히려 밝아져 글자 대비가 준다
+     (오너 2026-11-09: "다크일 때 어두워져야 함"). 라이트 값은 아래 [data-theme='light'] 블록. */
+  --surface-card: rgba(0, 0, 0, 0.24);
   --text-muted: var(--muted);
   --text-tertiary: var(--faint);
   --dim-disabled: .45;
@@ -205,17 +217,6 @@ body{font-size:var(--text-lg)}
      죽어 있었다. 실제 유효값은 80 / 9000). 세 토큰의 SSOT 는 아래 한 줄이다. */
   --z-sidebar: 25;
   --z-popover: 40;
-
-  /* 관계도 캔버스 **안**의 지역 스택 — 앱 전역 레이어(--z-overlay 등)와 다른 축이다.
-     `.diagram-canvas` 가 자기 스태킹 컨텍스트를 만들고 React Flow 도 그 안에서 자기 관례대로
-     쌓으므로, 여기 값은 그 컨테이너 안에서만 의미가 있다(그래서 한 자리 수). <body> 로 포털되는
-     것(.diagram-bubble-menu 등)만 전역 토큰을 쓴다.
-     값은 이름을 붙이기 전과 **같다** — 생값이 열두 군데 흩어져 있던 것을 사다리 하나로 모은 것뿐. */
-  --z-canvas-input: 1;   /* 노드 안 제자리 입력칸 */
-  --z-canvas-badge: 2;   /* 노드 헤더·배지·그룹 칩·드래그 레이어 */
-  --z-canvas-float: 3;   /* 캔버스 위에 뜬 줄 — legend, Reach 배너, 인라인 생성칸 */
-  --z-canvas-chrome: 5;  /* React Flow 자체 크롬 — 줌 컨트롤·미니맵 */
-  --z-canvas-top: 10;    /* 최상단 — 선택 버블, Finder, 드래그 중인 핸들 */
 
   /* 값은 이름을 붙이기 전과 같다 — 래칫(check:type-scale ⓔ)이 생값 4·20 을 막아 이름만 붙였다. */
   --z-sheet-frozen: 4;   /* 시트 그리드 **안** 지역 스택 — 첫 행 고정 레이어. 머리글·sticky(1~3) 위 */
@@ -240,11 +241,12 @@ body{font-size:var(--text-lg)}
        --content-tint-color  : #000(어둡게) 또는 #fff(밝게)
        --content-tint-amount : 세기(퍼센트). 항상 양수 — 부호는 위 색이 표현한다.
      둘 다 lib/appearance.ts::applyCssVars 가 setProperty 한다. 설정 키 `content_tint` 는
-     **오프셋**(-30~40, 기본 0 = 지금 그대로)이고, 실효값 = 테마 기준값(다크 16 / 라이트 7) +
-     오프셋이다 — 실효값이 음수로 내려가면 색이 #fff 로 뒤집힌다(settings_schema.rs).
-     아래 CSS 값은 **JS 가 아직 안 돈 첫 페인트용 기본값**이라 오프셋 0 일 때와 같아야 한다. */
+     **오프셋**(-30~40, 0 = 기준값 그대로, 2026-11-09 부터 기본 14)이고, 실효값 = 테마 기준값
+     (다크 16 / 라이트 7) + 오프셋이다 — 실효값이 음수로 내려가면 색이 #fff 로 뒤집힌다(settings_schema.rs).
+     아래 CSS 값은 **JS 가 아직 안 돈 첫 페인트용 기본값**이라 **기본 오프셋(14)** 일 때와 같아야
+     한다 — 다크 16+14 = 30%. 기준값 16 은 lib/appearance.ts::CONTENT_TINT_BASE 와 아래 칩 틴트에 산다. */
   --content-tint-color: #000;
-  --content-tint-amount: 16%;
+  --content-tint-amount: 30%;
   --content-tint: color-mix(in srgb, var(--content-tint-color) var(--content-tint-amount), transparent);
   --notebook-chip-tint: color-mix(in srgb, #000 16%, transparent);
 
@@ -256,6 +258,11 @@ body{font-size:var(--text-lg)}
   --space-2xs:2px;
   --space-1:4px;--space-2:6px;--space-3:8px;--space-4:10px;
   --space-5:12px;--space-6:14px;--space-7:18px;--space-8:22px;
+  /* 카드 사다리(검수 2026-11-09 A1·A2) — 바깥 카드 = --radius-md + --card-pad 한 벌(브리프·설정 카드·통계 타일 공통),
+     카드 안의 카드 = 한 단 작은 --radius-inner(=--radius-sm 6px) + --card-pad-inner. 새 카드는 생값 대신 이 셋. */
+  --card-pad:var(--space-5) var(--space-6);
+  --card-pad-inner:var(--space-3) var(--space-4);
+  --radius-inner:var(--radius-sm);
   /* 사이드바 좌/우 인셋 — 워크스페이스 스위처/검색창/연대 필터가 각자 다른 padding(12/16/14px)을
      써서 좌우 테두리가 어긋났다. 이 토큰 하나로 사이드바 컬럼의 모든 "가로 전폭" 블록
      (스위처, 검색/필터, 트리 헤더·리스트, 새 노트 푸터)을 정렬한다. */
@@ -322,6 +329,8 @@ body{font-size:var(--text-lg)}
   --dur-fast:.12s;
   --dur-med:.16s;
   --dur-slow:.22s;
+  --dur-reveal:.4s; /* 로딩→내용 공개 등 느리게 드러나는 것 */
+  --ease-out-smooth:cubic-bezier(.22,1,.36,1); /* 열림·등장 — 끝에서 부드럽게 멎는다 */
 
   /* 포커스 모드 본문 센터링(W24 위생) — 900px 측정폭, 좌우 최소 24px. App.tsx(본문 split)와
      TitleBar.tsx(제목 행)가 같은 매직 식을 복제하던 것을 한 곳으로. %는 사용처 요소 폭 기준
@@ -333,7 +342,7 @@ body{font-size:var(--text-lg)}
      2026-08-15(오너 피드백 — 헤더 높이를 타이틀바 수준으로): 38px→30px. 인사말 줄 제거로
      생긴 여유를 헤더 높이 축소로 돌리기로 하면서 함께 줄였다 — 노트 제목(TitleBar.tsx 입력의
      fontSize:27) 바로 위 단계라 "1순위" 위계는 유지하면서도 더는 헤더 전체 높이를 지배하지
-     않는다(HomeHeader.tsx 상단 주석 참고 — 2026-10-19 R14 로 문구가 빠진 뒤엔 날씨 박스가 그 역할). */
+     않는다(HomeHeader 는 브리프 탭 개편 D14 에서 걷혔다). */
   --text-clock:calc(30px*var(--fs));
 
   --danger:#ef5350;--danger-soft:#e0a83c;--ok:#3ecf8e;--info:#4fa3e0;
@@ -365,6 +374,8 @@ body{font-size:var(--text-lg)}
      최고 10.31:1(#5d8a6e 스와치) — 전부 4.5:1 이상. */
   --btn-primary-bg:color-mix(in srgb,var(--accent) 35%,black);
   --btn-primary-fg:var(--text);
+  /* 어두운 채움이 모달 바닥과 붙어 "취소"와 구분이 안 됐다(그릴 2026-10-29 Q1) — 톤은 두고 테두리만 액센트. */
+  --btn-primary-border:var(--accent);
 
   /* acrylic 시트 불투명도 기본값(0~1.0, settings.ts 가 인라인 override) — `.app` 위 단일 틴트 레이어의
      알파. acrylic 프리셋에서만 쓰인다. */
@@ -387,7 +398,11 @@ body{font-size:var(--text-lg)}
   --row-strip:calc(48px + var(--space-2) + var(--space-5) + 2px);
   /* 행 높이 사다리 상위 2단(W24, docs/DESIGN.md) — 창 크롬 / 문서 탭. 세 번째 단(구역 헤더)은
      아래 --row-tabs. 리터럴(48/40)로 흩어져 있던 것을 토큰으로. */
-  --row-chrome:48px;
+  /* 창 크롬 줄 = 아이콘 줄 48px + 그 아래 본문 박스(.content-canvas)와의 간격(--space-3). 간격을 줄 **안에** 두는 이유(2026-10-29):
+     예전엔 줄이 48px 이고 박스가 8px 위 여백을 따로 가져, 아이콘이 줄 안 중앙이라 창 위까지 9px / 박스 윤곽선까지 17px 로
+     어긋났다(글자 크기와 무관 — 차이는 늘 이 여백). 이제 줄이 박스 윤곽선까지 이어져 flex 중앙 정렬만으로 위·아래가
+     자동으로 같다. 박스의 위 여백은 0 이다(아래 .content-canvas). 집중 모드는 박스에 여백이 없었으므로 App.tsx 가 줄을 48 로 되돌린다. */
+  --row-chrome:calc(48px + var(--space-3));
   --row-doctabs:40px;
   /* --row-toolbar: 섹션 툴바 행(리치텍스트/시트/관계도)의 단일 높이 소스.
      40px 는 새 값이 아니다 — DESIGN.md 가 `.toolbar-btn`(30×28) 을 "40px 툴바 행 전용" 예외로
@@ -399,11 +414,10 @@ body{font-size:var(--text-lg)}
      유도: 고정부 38px(타이틀바 padding 12+8 + 제목 marginTop 6 + --row-title-3 고정부 12)
          + 스케일부 49px*fs(제목 줄높이 35 + --row-title-3 스케일부 14).
      TitleBar 는 내용이 정확히 이 값이 되도록 제목 line-height 를 35px*fs 로 고정하고,
-     HomeHeader 는 border-box 로 이 값 + border 1px 를 강제한다 — 내용이 아니라 토큰이 높이를
+     (옛 HomeHeader 는 border-box 로 이 값 + border 1px 를 강제했다) — 내용이 아니라 토큰이 높이를
      결정한다. */
   /* 2026-09-30: 제목 27→22px(줄높이 35→30) + 하단 padding 8→4 → 고정부 34px, 스케일부 44px*fs. */
-  /* 2026-10-19(GRILL-2026-10-19 R14 "비우고 낮춘다"): 대시보드 헤더는 이 토큰을 **일부러** 떠났다 — 문구가
-     빠져 자기 내용(날씨 박스·날짜+시계) 높이로 낮아졌다(HomeHeader.tsx 상단 주석). 이제 노트 타이틀바
+  /* 2026-10-19(GRILL-2026-10-19 R14 "비우고 낮춘다"): 대시보드 헤더(HomeHeader, 지금은 없음)는 이 토큰을 **일부러** 떠났었다. 이제 노트 타이틀바
      (App.tsx 래퍼) 전용이고, 홈↔노트 전환 때 밑선 y 가 같다는 위 W24 보장은 더는 없다. */
   --row-header:calc(34px + 44px*var(--fs));
   /* --row-search: 사이드바 검색 입력 상자와 필터 토글 버튼이 공유하는 높이 소스.
@@ -432,6 +446,7 @@ body{font-size:var(--text-lg)}
      같은 알파를 쓰면 라이트만 과하게 진해진다(2026-09-12 실측). */
   --surface-raised: rgba(0, 0, 0, 0.05);
   --surface-raised-strong: rgba(0, 0, 0, 0.07);
+  --surface-card: rgba(0, 0, 0, 0.10);
   /* bg-dim(배경 어둡게 슬라이더)은 이제 라이트에서도 동작한다(owner 결정, 2026-07-24 — 예전엔
      "검정 섞으면 한지가 진흙색" 이유로 라이트를 제외했으나, 이제 양쪽 테마가 같은 공식을 쓴다).
      --surface-base 를 여기서 따로 재정의하지 않으면 :root 의 기본 공식
@@ -442,7 +457,9 @@ body{font-size:var(--text-lg)}
      사용자의 명시적 선택이다. */
 
   --text:#3b3833;--ink:#3b3833;--muted:rgba(59,56,51,.78);--faint:rgba(59,56,51,.45);
-  /* 테마색 라이트판(§2/E1 — 근거는 :root 의 --theme 주석). 다크 #9cc5a4 와 **같은 hue·채도**
+  /* 테마색 라이트판(§2/E1 — 근거는 :root 의 --theme 주석). 2026-11-09 부터 값은
+     themeColorFor(#aabbcb, light) 의 계산 결과 #3a444d 다. 아래는 옛 기본(#9cc5a4) 시절의 근거 —
+     다크 #9cc5a4 와 **같은 hue·채도**
      (HSL 131.7° / 26.1%)에서 밝기만 69.2% → 27.0% 로 뒤집은 값이다. 27% 라는 숫자 자체는
      디자인 취향이 아니라 계산 결과다 — 양 테마 공통 알파 26% 가 한지 캔버스(#f4efe3) 위에서
      오늘의 라이트 구분선과 같은 무게(CR 1.502 / ΔL* −14.95)를 내는 밝기를 이분탐색으로 찾았다.
@@ -450,14 +467,15 @@ body{font-size:var(--text-lg)}
      --divider/--line 공식 자체는 :root 와 **글자 그대로 같다** — 여기서 재정의하지 않는다.
      (배경 채도·아크릴 틴트도 이 색을 향한다. 라이트에서 어두운 색을 향해 섞으므로 상한을
      낮게 — E3 는 C1 소관.) */
-  --theme:#33573a;
-  /* 라이트 기준값 7% — :root 의 다크 16% 짝(위 --content-tint 주석 참고). 두 토큰 모두
-     여기서 같이 내려야 한다. --content-tint-color/-amount 는 JS 가 덮어쓰므로 여기서는 첫
-     페인트용 세기만 라이트 값으로 내린다(색은 :root 의 #000 을 그대로 상속). */
-  --content-tint-amount: 7%;
+  --theme:#3a444d;
+  /* 라이트 기준값 7% — :root 의 다크 16% 짝(위 --content-tint 주석 참고). 칩은 기준값 그대로,
+     본문 첫 페인트 세기는 기준값 + 기본 오프셋 14 = 21%. --content-tint-color/-amount 는 JS 가
+     덮어쓰므로 여기서는 첫 페인트용 세기만 라이트 값으로 내린다(색은 :root 의 #000 을 그대로 상속). */
+  --content-tint-amount: 21%;
   --notebook-chip-tint: color-mix(in srgb, #000 7%, transparent);
 
-  --accent:#7da98c;
+  /* = renderAccent(DEFAULT_ACCENT #aabbcb, "light") — 라이트 L 로 다시 그린 기본 강조색. */
+  --accent:#8e9faf;
 
   /* W7-a: 다크와 같은 2겹(접촉+앰비언트) 스택 — 라이트는 원래도 20% 로 다크(55%)보다 옅었으니
      그 톤은 유지하고 접촉 레이어만 추가해 바닥에 붙은 느낌을 준다. */
@@ -488,10 +506,11 @@ body{font-size:var(--text-lg)}
      dark-ink icon (matches --muted's rgb) for contrast instead of the dark theme's white. */
   --img-ph-a:#d9cdb3;--img-ph-b:#b3a184;
 
-  /* 라이트에서는 accent 자체가 이미 진하고(#7da98c) on-accent 가 그 위에서 대비를 확보하므로
+  /* 라이트에서는 accent 자체가 이미 진하고(기본 #8e9faf) on-accent 가 그 위에서 대비를 확보하므로
      오늘 그대로 유지 — 버튼 전용 토큰도 accent/on-accent 를 그대로 가리키게 되돌린다. */
   --btn-primary-bg:var(--accent);
   --btn-primary-fg:var(--on-accent);
+  --btn-primary-border:color-mix(in srgb,var(--btn-primary-bg) 80%,white);
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -623,8 +642,15 @@ body{font-size:var(--text-lg)}
 
 @keyframes pop{from{opacity:0;transform:scale(.96) translateY(4px)}to{opacity:1;transform:none}}
 @keyframes fade{from{opacity:0}to{opacity:1}}
-.ai-toast{animation:pop var(--dur-slow) ease-out forwards}
-@media (prefers-reduced-motion: reduce){.ai-toast{animation:none}}
+.ai-toast{animation:pop var(--dur-slow) ease-out forwards;word-break:keep-all;overflow-wrap:anywhere} /* 고정 폭 + 아이콘 칸 — 한국어는 어절로 끊는다 */
+/* 나가기 — Toast.tsx 가 TOAST_LEAVE_MS 뒤에 실제로 뺀다(둘을 같이 바꿀 것). */
+.ai-toast.leaving{animation:toast-out var(--dur-fast) ease-in forwards}
+@keyframes toast-out{to{opacity:0;transform:translateX(12px)}}
+/* 진행 토스트의 무한 막대 — 진행률을 모르는 배치라 확정 막대 대신 흐르는 띠. */
+.toast-progress{height:2px;border-radius:2px;overflow:hidden;background:var(--line)}
+.toast-progress::after{content:"";display:block;width:35%;height:100%;background:var(--info);animation:toast-progress 1.4s ease-in-out infinite}
+@keyframes toast-progress{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+@media (prefers-reduced-motion: reduce){.ai-toast,.ai-toast.leaving,.toast-progress::after{animation:none}}
 /* W24: var(--dur-slow)로 감속(오너 — 확대 오버레이는 좀 더 천천히), .attach-add-menu 등장과 같은 리듬.
    .overlay 의 overlayIn 등장 애니메이션은 반드시 꺼야 한다 — hovprev 는 마운트 시 숨김
    상태(opacity:0)인데, 키프레임 opacity 가 인라인/클래스보다 우선이라 타일이 마운트될 때마다
@@ -706,6 +732,24 @@ body{font-size:var(--text-lg)}
 .modal-body{padding:var(--space-6) var(--space-8) var(--space-8);overflow:auto;flex:1 1 auto;
   background:var(--content-tint)}
 .modal-foot{padding:var(--space-6) var(--space-8);border-top:1px solid var(--line);flex:none}
+/* 짧은 확인·선택(ModalShell compact) — 헤더 띠·구분선·본문 틴트를 걷어 한 장으로 읽히게. */
+.modal-compact .modal-head{border-bottom:none;padding-bottom:0}
+.modal-compact .modal-body{background:none;padding-top:var(--space-4)}
+/* 중첩 모달 — 뒤에 깔린 카드는 살짝 물러나고(맨 위가 아닌 스크림은 ModalShell 이 inert 로 표시한다),
+   위에 얹힌 스크림은 한 단 진하게. 두 카드가 같은 면이라 그림자 하나로만 앞뒤가 갈리던 문제. */
+.modal-scrim > .overlay{transition:transform var(--dur-med) ease-out}
+.modal-scrim[inert] > .overlay{transform:scale(.97)}
+.modal-scrim ~ .modal-scrim, :root[data-surface] .modal-scrim ~ .modal-scrim{background:color-mix(in srgb, black 35%, transparent)}
+@media (prefers-reduced-motion: reduce){.modal-scrim > .overlay{transition:none}}
+/* 휴지통 "완전히 삭제" — 행마다 빨간 테두리 버튼이 상시로 서 있으면 목록에서 파괴 행동이 가장 먼저 읽힌다.
+   글자만 빨갛게, 호버·키보드 포커스한 행에서만 보인다(실제 삭제는 확인을 한 번 더 거친다). 호버가 없는
+   터치 기기는 항상 보인다. */
+.trash-purge{color:var(--danger);border-color:transparent}
+.trash-purge:hover:not(:disabled){border-color:var(--danger)}
+@media (hover: hover){
+  .menu-row .trash-purge{opacity:0;transition:opacity var(--dur-fast)}
+  .menu-row:hover .trash-purge,.menu-row:focus-within .trash-purge{opacity:1}
+}
 
 /* ──────────────────────────────────────────────────────────────────────────
    컴포넌트 레이어 — 반복 패턴의 단일 정의처.
@@ -721,6 +765,8 @@ body{font-size:var(--text-lg)}
   border-radius:var(--radius-md);
   min-width:0;
 }
+/* 대시보드 계열 카드(대시보드 탭·브리프 창·칸반 카드) 전용 면. 설정 창 .card 는 단일 면 유지 — 붙이지 않는다. */
+.card-raised{background:var(--surface-card)}
 /* 콘텐츠 위에 뜨는 표면(모달/메뉴/드롭다운/토스트/팝오버) — 프리셋과 무관하게 **항상 불투명**하다.
    acrylic 전용 .overlay 규칙·CSS 블러는 없다(2026-08-14 제거 — 위 SINGLE-SHEET 계약 3항과 `.app`
    규칙 아래 주석). 예전 body 쌍둥이도 삭제됐다(계약 3항). */
@@ -834,7 +880,7 @@ body{font-size:var(--text-lg)}
   overflow:hidden;
   /* W24: 상단 6px→8px — 남아 있는 두 여백(상·좌)은 같은 값을 유지한다(오너: 좌우·상하 여백
      균형). 우/하 프레임 플러시는 그대로. */
-  margin:var(--space-3) 0 0 var(--space-3);
+  margin:0 0 0 var(--space-3); /* 위 간격은 창 크롬 줄(--row-chrome)이 가진다 */
   background:var(--content-tint);
 }
 /* 포커스 모드: 레이아웃(1px border) 은 유지하고 색만 지운다 — border 자체를 없애면 폭이 1px
@@ -888,7 +934,7 @@ body{font-size:var(--text-lg)}
   transition:border-color var(--dur-med) ease,color var(--dur-med) ease;
 }
 .ghost-add:hover,.ghost-add:focus-visible{border-color:var(--accent);color:var(--accent)}
-.ghost-add:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ghost-add:focus-visible{outline:2px solid var(--accent-ink);outline-offset:2px}
 /* 포털 오버레이 등장 애니메이션(W22-⑫②) — 상태 기반 마운트라 등장만 있으면 충분(퇴장 애니메이션을
    위한 지연 언마운트는 만들지 않는다). 원래 첨부 고스트+ 메뉴(.attach-add-menu) 전용이었던 걸 모든
    `.overlay` 포털로 넓힌다 — Select/FormatMenus/SheetToolbar/ContextMenu/titlebar/* 등 createPortal
@@ -943,7 +989,7 @@ body{font-size:var(--text-lg)}
 }
 .icon-btn:hover{background:var(--hover);color:var(--text)}
 .icon-btn:active:not(.icon-btn--static){transform:scale(0.94)}
-.icon-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.icon-btn:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
 .icon-btn[data-active='true']{background:var(--sel);color:var(--accent)}
 .icon-btn--sm{width:var(--ctrl-h-sm);min-height:var(--ctrl-h-sm)}
 /* .field / .field-select 옆에 나란히 서는 아이콘 버튼 — 기본 --ctrl-h(30) 은 그 둘의
@@ -1124,13 +1170,29 @@ body{font-size:var(--text-lg)}
   color: var(--faint);
 }
 
+/* ── 칩 사다리 (오너 2026-11-08 P2, PLAN-2026-11-08-brief-window-design-feedback) ─────────────────────
+   칩 한 벌: 높이 24px(--ctrl-h-sm) · 가로 안쪽 --space-4(10px) · 아이콘↔글자 --space-1 · 글자 --text-xs · 모서리 --radius-sm.
+   세로 0 + 6~8px 가로로 글자가 테두리에 붙던 칩들을 이 한 벌로 맞춘다. 대시보드 계열(대시보드 탭·브리프 창) 칩은
+   `.card-raised` 를 함께 달아 --surface-card 바탕, 설정 창 칩은 바탕 없는 선 칩 그대로. 촘촘한 표지는 .badge(아래). */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--ctrl-h-sm);
+  box-sizing: border-box;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
 .chip-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   min-height: var(--ctrl-h-sm);
   box-sizing: border-box;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-4);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1148,10 +1210,17 @@ body{font-size:var(--text-lg)}
 .chip-btn:active {
   transform: scale(0.97);
 }
+/* 종일 칩 = 폴더 색 띠 + 옅은 바탕(TimeChip 과 같은 문법, PLAN-2026-11-09 T2). 색은 style --folder-c(useFolderColor). 관련 날짜는 띠가 점선. */
+.chip-btn--folder {
+  border-left: 3px solid var(--folder-c, var(--muted));
+  background: color-mix(in srgb, var(--folder-c, var(--muted)) 28%, transparent);
+}
+.chip-btn--folder:hover { background: color-mix(in srgb, var(--folder-c, var(--muted)) 38%, transparent); }
+.chip-btn--folder[data-related] { border-left-style: dashed; }
 .chip-btn[data-active='true'] {
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
   background: var(--sel);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* ── 배지 — 글자 든 작은 알약 한 벌 (GRILL-2026-10-19 R8) ──────────────────────────────────────
@@ -1167,31 +1236,31 @@ body{font-size:var(--text-lg)}
    전역 --accent-text 를 고치지 않은 것은 브리핑(briefing.css)이 20여 곳에서 읽기 때문 — 그 화면까지 바꾸는 건
    이 결정 밖이다. */
 :root{--badge-fill:12%;--badge-edge:35%;--badge-accent-ink:100%}
+/* 강조색을 **글자·선**으로 쓸 때 — 배지와 같은 비율. 라이트의 옅은 강조색(≈2:1)이 토스트 행동 버튼·선택 칩·
+   포커스 링에서 비활성처럼 흐려 보였다(2026-10-30 시각 재점검). 채움(버튼 바탕)은 여전히 --accent. */
+:root{--accent-ink:color-mix(in srgb,var(--accent) var(--badge-accent-ink),var(--text))}
 :root[data-theme='light']{--badge-accent-ink:40%}
 /* 벨 알림 개수 배지 — 테마·강조색과 무관하게 고정 밝은 빨강(오너 2026-10-27). 라이트에서도 같은 값이라
    라이트 블록에 재정의하지 않는다. 글자는 --on-solid(흰색). */
 :root{--badge-alert:#ff3b30}
-.badge,
-.diagram-flow-group-chip,
-.diagram-legend-item,
-.diagram-bubble-mark{
+.badge{
   --badge-tint:color-mix(in srgb,var(--badge-c,var(--muted)) var(--badge-fill),transparent);
   --badge-line:color-mix(in srgb,var(--badge-c,var(--muted)) var(--badge-edge),transparent);
 }
-.badge[data-tone='accent'],.diagram-flow-group-chip[data-tone='accent']{--badge-c:var(--accent)}
+.badge[data-tone='accent']{--badge-c:var(--accent)}
 .badge[data-tone='danger']{--badge-c:var(--danger)}
-.badge[data-tone='warn'],.diagram-flow-group-chip[data-tone='warn']{--badge-c:var(--warn)}
+.badge[data-tone='warn']{--badge-c:var(--warn)}
 .badge[data-tone='info']{--badge-c:var(--info)}
-.badge[data-tone='success'],.diagram-flow-group-chip[data-tone='done']{--badge-c:var(--ok)}
+.badge[data-tone='success']{--badge-c:var(--ok)}
 .badge{
-  /* type-scale-exempt: 배지 세로 1px — settings/Badge·Pill 이 쓰던 "1px 6px" 그대로(사다리 최소 4px 면 글줄보다 커진다) */
-  padding:1px var(--space-2);
+  /* 칩 사다리(P2): 촘촘한 표지는 세로 2px · 가로 --space-3(8px). type-scale-exempt: 세로 2px 는 스케일 밖 생값이다. */
+  padding:2px var(--space-3);
   /* 라운드는 기준인 설정 Badge 의 --radius-sm 그대로 — 16px 남짓한 높이에선 알약(--radius-pill)과 거의 같게 그려진다. */
   border:1px solid var(--badge-line);border-radius:var(--radius-sm);
   background:var(--badge-tint);color:var(--badge-c,var(--muted));
   font-size:var(--text-label);font-weight:600;white-space:nowrap;
 }
-.badge[data-tone='accent']{color:color-mix(in srgb,var(--accent) var(--badge-accent-ink),var(--text))}
+.badge[data-tone='accent']{color:var(--accent-ink)}
 
 .btn {
   display: inline-flex;
@@ -1238,7 +1307,7 @@ body{font-size:var(--text-lg)}
 .btn-primary {
   color: var(--btn-primary-fg);
   background: var(--btn-primary-bg);
-  border: 1px solid color-mix(in srgb, var(--btn-primary-bg) 80%, white);
+  border: 1px solid var(--btn-primary-border);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 .btn-primary:hover:not(:disabled) {
@@ -1313,8 +1382,8 @@ body{font-size:var(--text-lg)}
   width:14px;height:14px;border-radius:50%;border:2px solid var(--surface-base);
   background:var(--accent);box-shadow:0 0 0 1px var(--divider);
 }
-.timeline-zoom-slider:focus-visible::-webkit-slider-thumb{outline:2px solid var(--accent);outline-offset:2px}
-.timeline-zoom-slider:focus-visible::-moz-range-thumb{outline:2px solid var(--accent);outline-offset:2px}
+.timeline-zoom-slider:focus-visible::-webkit-slider-thumb{outline:2px solid var(--accent-ink);outline-offset:2px}
+.timeline-zoom-slider:focus-visible::-moz-range-thumb{outline:2px solid var(--accent-ink);outline-offset:2px}
 
 /* 목록/메뉴 행 — 선택지 다이얼로그, 컨텍스트 메뉴, 트리 행의 공통 상호작용 */
 .menu-row{
@@ -1534,6 +1603,11 @@ body{font-size:var(--text-lg)}
 .askai-ctxstrip__label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .askai-ctxstrip__item:hover{color:var(--text);border-color:var(--accent)}
 .askai-ctxstrip__item[data-active='false']{opacity:.5;text-decoration:line-through}
+/* 들어갈 수 없는 칩(모델이 못 읽음·권한 꺼짐) — 중성색 점선 + 경고 아이콘. 색으로 말하지 않는다. */
+.askai-ctxstrip__item[data-warn='true']{border-style:dashed;color:var(--muted)}
+.askai-ctxstrip__item[data-warn='true'] svg{color:var(--muted)}
+.askai-ctxstrip__item:focus-visible{outline:none;border-color:var(--accent);color:var(--text)}
+.askai-ctxstrip__item[data-readonly='true']{cursor:default}
 .askai-ctxstrip__item[data-active='false'] svg,.askai-ctxstrip__item[data-active='false'] b{color:var(--faint)}
 .askai-ctxstrip__remove{
   display:inline-flex;align-items:center;
@@ -1929,7 +2003,7 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%235a5550' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 .field-select:focus{border-color:var(--accent)}
-.field-select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.field-select:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
 
 /* 대문자 트래킹 소형 라벨 (섹션 제목, 스트립 캡션) */
 .label-caps{
@@ -1959,7 +2033,8 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
   .icon-btn,.menu-row,.field,.icon-swatch{transition:none}
 }
 .app .tag-accent{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent);border-radius:var(--radius-sm)}
-.app :focus-visible{outline-color:var(--accent)}
+/* 모달·토스트는 body 포털이라 .app 밖 — 같은 액센트 링이 닿게 함께 건다(그릴 2026-10-29 Q7). */
+.app :focus-visible,.modal-scrim :focus-visible,[data-keep-live] :focus-visible{outline-color:var(--accent-ink)}
 .app ::selection{background:color-mix(in srgb,var(--accent) 30%,transparent)}
 
 /* 타일/칩: 테두리를 클래스가 소유해야 :hover 가 인라인 스타일과 싸우지 않는다
@@ -1975,11 +2050,11 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
 /* 프리셋/AI 액션 스트립의 칩 (PresetList) — 아이콘 + 짧은 라벨. 긴 커스텀 프리셋 이름은
    max-width 에서 잘리고 전체 이름은 title 툴팁이 맡는다. */
 .preset-chip{
-  display:inline-flex;align-items:center;gap:var(--space-2);
+  display:inline-flex;align-items:center;gap:var(--space-1);
   min-height:var(--ctrl-h-sm);
   box-sizing:border-box;
   max-width:180px;
-  padding:0 var(--space-3);
+  padding:0 var(--space-4);
   font:inherit;font-size:var(--text-xs);
   color:var(--text);
   background:transparent;
@@ -2006,7 +2081,7 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
 .toolbar-btn:active{
   transform:scale(0.92);
 }
-.toolbar-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.toolbar-btn:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
 .toolbar-btn[data-active='true'],
 .toolbar-btn[data-active='true']:hover{
   background:transparent;
@@ -2074,7 +2149,7 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
   gap: var(--space-1);
   padding: var(--space-1) var(--space-4);
   border-radius: var(--radius-pill);
-  background: var(--surface-base);
+  background: var(--surface-card);
   border: 1px solid var(--divider);
   color: var(--text);
   font-family: var(--font-heading);
@@ -2251,7 +2326,7 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
 .brise-code-block-copy:hover{background:var(--hover)}
 .brise-code-block-copy:active{transform:scale(0.94)}
 .brise-code-block-copy[data-copied='true']{border-color:var(--accent);color:var(--accent)}
-.brise-code-block-copy:focus-visible{background:var(--hover);outline:2px solid var(--accent);outline-offset:1px}
+.brise-code-block-copy:focus-visible{background:var(--hover);outline:2px solid var(--accent-ink);outline-offset:1px}
 .ProseMirror a, .mdbody a{color:var(--accent);text-underline-offset:3px}
 /* Wiki-links (note:// href) — visually distinct from a regular link: no underline, since
    clicking them navigates inside the app rather than opening a URL. */
@@ -2533,7 +2608,7 @@ textarea.field{font-family:var(--font-editor) !important}
    로 배경을 되살린다 — cal-time-now-label 사용처, 이 파일 바로 아래.
    옛 처방(오너 실기 2026-09-11, 지금은 --solid 로 옮겨간 것): ⓐ "폰트가 흰색인데 뒤가 밝은색
    이라 안 보인다" — 현재 시각 라벨이 accent 로 칠한 알약 위에 흰 글자(--on-solid)였다.
-   accent(#9cc5a4 / 라이트 #7da98c)는 밝은 세이지라 흰 글자와의 대비가 2:1 남짓이고, 바로 아래
+   accent(옛 기본 #9cc5a4 / 라이트 #7da98c)는 밝은 세이지라 흰 글자와의 대비가 2:1 남짓이고, 바로 아래
    .cal-now-line 의 발광이 같은 색으로 번져 글자가 아예 묻혔다. ⓑ "`--<시간>--` 처럼 라인과
    자연스럽게 이어지는 느낌" — 라벨이 자기 배경으로 뒤의 가로선을 끊는다. */
 .cal-tick-label {
@@ -2553,750 +2628,6 @@ textarea.field{font-family:var(--font-editor) !important}
   background-repeat: var(--bg-repeat);
   background-size: var(--bg-size);
 }
-
-/* Home header weather vignette (components/home/WeatherVignette.tsx) — used to have its own
-   wx-pulse/wx-drift/wx-drift-fog/wx-bolt CSS-animated classes on the (then-lucide) icon, plus a
-   separate wx-fall/wx-snowfall falling-streak/dot layer beside it to fake precipitation. Removed:
-   the Meteocons SVG icons (assets/weather/icons.tsx) that replaced the lucide ones carry that
-   same motion baked into their own SMIL <animate>/<animateTransform> (sun rays turning, clouds
-   drifting, rain/snow actually falling) — including under the header's larger vignette size and
-   the calendar day-cell's smaller one — so this CSS layer became a second, redundant motion
-   source and was deleted along with the component code that referenced it. Reduced motion is now
-   handled inside those icon components (static SVG variant), not by a media-query fallback here. */
-
-/* Header clock / weather-temp tick (HomeHeader.tsx, WeatherSlot.tsx) — short fade+slide on
-   remount (minute change or temp update). transform/opacity only. */
-@keyframes home-clock-tick {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.home-clock-tick {
-  animation: home-clock-tick 280ms ease-out both;
-}
-
-/* 하늘 그라데이션 박스 (src/lib/skyGradient.ts) — 배경은 분 단위 시계 틱에서만 바뀌므로 전이를
-   길게 준다. 색상 전이도 같이 거는 이유: 팔레트 휘도가 임계를 넘는 순간 on-gradient 톤(밝은 글씨
-   ↔ 어두운 글씨)이 한 번 뒤집히는데, 그 전환이 튀지 않게 하려는 것.
-   W7-c: W6-c 의 `.sky-header`(헤더 밴드 전체를 칠하던 클래스)에서 개명 — 이제 그라데이션은
-   날씨칩만 감싸는 라운드박스이고(WeatherSlot.tsx), 헤더 나머지는 일반 테마색이다. */
-.sky-box {
-  /* type-scale-exempt: gradual sky color blend */
-  transition: background 2s linear, color 2s linear;
-  /* W24: 마운트 페이드 — 날씨 fetch 가 끝나야 박스가 나타나는데(WeatherSlot 조기 반환) 그
-     등장이 대시보드 로드 직후 "툭 튀는" 인상을 줬다(오너). 레이아웃은 안 움직인다(헤더 그리드
-     양옆 1fr) — 등장만 부드럽게. */
-  animation: fade var(--dur-slow) ease;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .home-clock-tick {
-    animation: none;
-  }
-  .sky-box { transition: none; animation: none; }
-}
-
-/* .diagram-stage = 그림이 들어가는 스크롤 상자(DiagramSection). 그 상자는 섹션에 남은 높이를
-   전부 먹고(flex:1 + min-height:0), 안의 내용은 auto 마진으로 가운데에 놓인다. justify-content:
-   center 가 아니라 마진인 이유: 플렉스 auto 마진은 "남은 공간이 양수일 때만" 먹는다 — 그림이
-   상자보다 커지는 순간 0으로 접혀서, 가운데 정렬 때문에 위쪽이 스크롤로 닿지 않게 되는 고전적인
-   버그가 생기지 않는다. 그림/빈 상태/미지원 종류가 전부 같은 상자의 자식이라 섹션을 옮겨다녀도
-   패널 높이가 변하지 않는다. textarea(소스 편집)만 예외 — 글은 위에서 시작해야 한다. */
-/* flex:none 은 "높이를 채운다"는 위 설명과 모순처럼 보이지만 지우면 안 된다 — 채우는 건 상자
-   (.diagram-stage)이고, 자식은 여전히 자기 내용만큼만 커야 한다. 플렉스 자식의 기본값은
-   `0 1 auto`(=줄어듦)이고 .diagram-canvas 는 명시적 min-height:120px 이 있어 자동 최소 크기
-   보호도 못 받는다 → 상자보다 큰 그림이 상자 높이로 눌리고, 소스 편집 textarea 는 세로 resize
-   핸들이 먹통이 된다. */
-.diagram-stage > *{flex:none}
-.diagram-stage > :not(textarea){margin-block:auto}
-
-
-/* 그림 위 직접 조작(DiagramCanvas.tsx) — 드래그로 연결/이동, 호버 핸들, 인라인 이름칸, 우클릭
-   메뉴. 위치는 여전히 mermaid 것이다: 여기 있는 건 전부 그림 "위"에 얹는 우리 크롬이고, 노드
-   좌표를 흉내내는 것은 하나도 없다. 캔버스가 좌표계의 기준이라 position:relative 는 필수. */
-/* cursor:grab — 빈 공간 드래그는 이제 팬(캔버스 이동)이다. 노드에서 시작한 드래그만 연결을 쓴다
-   (DiagramCanvas 상단 "pan vs connect" 주석). 움직이지 않은 클릭은 여전히 소스 편집으로 들어간다. */
-.diagram-canvas{position:relative;cursor:grab;min-height:120px;outline:none}
-.diagram-canvas[data-panning]{cursor:grabbing}
-.diagram-canvas:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-sm)}
-
-/* ── 다이어그램 동사 팝오버 / 팝업 메뉴 (2026-08-25 W6 정리) ─────────────────────────
-   VerbButtons / VerbMenu 가 사용하는 팝업 스타일. */
-.diagram-bubble-danger{color:var(--danger)}
-.diagram-bubble-menu{position:fixed;z-index:var(--z-dropdown);min-width:132px;max-height:240px;overflow-y:auto;padding:var(--space-1);box-shadow:var(--shadow-lg)}
-.diagram-bubble-menu .menu-row{
-  min-height:0;
-  padding:var(--space-2) var(--space-4);
-  font-size:var(--text-sm);
-  /* type-scale-exempt: 다이어그램 팝오버 목록 항목 간 2px 안전 간격 */
-  margin-top:1px;
-  /* type-scale-exempt: 다이어그램 팝오버 목록 항목 간 2px 안전 간격 */
-  margin-bottom:1px;
-}
-/* 도형/선 종류 픽커(우클릭 메뉴)는 W7-b 로 NodePicker 와 같은 인앱 리스트박스(`Select` 컴포넌트)
-   로 이전했다 — 예전엔 여기 남은 두 개가 "네이티브 select 중 OS 팝업이 흰 배경으로 튀는" 마지막
-   워크어라운드 대상이었지만, 이제 열린 목록은 `.overlay` 포털이라 그 문제 자체가 없다. */
-
-/* 빈 관계도(DiagramSection의 세 번째 상태) — 오류 문구가 아니라 초대장이다. 배경 없음(단일 시트
-   계약), 가운데 정렬, 조용한 먹, 그리고 "+ 관계도"와 똑같은 템플릿 갤러리. */
-.diagram-empty{display:flex;flex-direction:column;align-items:center;gap:var(--space-2);text-align:center;padding:var(--space-4) 0;color:var(--muted)}
-.diagram-empty>div{width:100%;max-width:460px;text-align:left}
-
-/* ── React Flow 캔버스 (FlowCanvas.tsx) ────────────────────────────────────────────────────────
-   구조화된 flowchart 는 mermaid SVG 대신 React Flow 로 그린다(박스를 끌어 옮길 수 있고, 그 좌표가
-   `%% brise:pos` 주석으로 소스에 남는다). 저장 형식은 여전히 mermaid 텍스트다.
-   색은 전부 CSS 변수 경유 — 라이브러리 기본 CSS 의 --xy-* 는 여기서만 덮는다. mermaid 경로처럼
-   테마 hex 를 소스에 굽지 않으므로 라이트/다크 전환에 리렌더도 재저장도 필요 없다. */
-.diagram-stage > .diagram-flow{flex:1;min-height:340px;margin-block:0;align-self:stretch;width:100%}
-.diagram-flow{position:relative;display:flex;flex-direction:column;min-width:0}
-.diagram-flow .react-flow{flex:1;min-height:0}
-.diagram-flow-error{color:var(--danger);font-size:var(--text-sm);margin-bottom:var(--space-3);white-space:pre-wrap}
-/* 인라인 생성 칸 — create / createGroup 전용 (아직 대상 요소가 없어 좌표 기반으로 띄운다).
-   이름·간선·메타·그룹 이름 수정은 각 요소 내부에서 제자리(in-place)로 렌더된다. */
-.diagram-flow-inline{
-  position:absolute;z-index:var(--z-canvas-float);
-  /* type-scale-exempt: 인라인 생성칸 기하 — 캔버스 좌표 위에 띄우는 고정 치수 */
-  width:150px;padding:3px 6px;font-size:var(--text-sm);
-  background:var(--surface);box-shadow:var(--shadow-lg);
-}
-.diagram-flow .react-flow,
-.diagram-flow .react-flow__background{
-  background-color:transparent;
-}
-.diagram-flow .react-flow{
-  --xy-background-color:transparent;
-  --xy-background-pattern-color:var(--line);
-  --xy-edge-stroke:color-mix(in srgb, var(--text) 32%, transparent);
-  --xy-edge-stroke-selected:var(--accent);
-  --xy-edge-stroke-width:1.5;
-  --xy-connectionline-stroke:var(--accent);
-  --xy-edge-label-background-color:color-mix(in srgb, var(--surface) 86%, transparent);
-  --xy-edge-label-color:var(--muted);
-  --xy-handle-background-color:var(--accent);
-  --xy-handle-border-color:var(--surface);
-  --xy-controls-button-background-color:var(--surface);
-  --xy-controls-button-background-color-hover:var(--hover);
-  --xy-controls-button-color:var(--text);
-  --xy-controls-button-color-hover:var(--text);
-  --xy-controls-button-border-color:var(--divider);
-  --xy-controls-box-shadow:var(--shadow-lg);
-  --xy-minimap-background-color:var(--surface);
-  --xy-minimap-mask-background-color:color-mix(in srgb,var(--app-canvas) 62%,transparent);
-  --xy-minimap-node-background-color:var(--divider);
-  font-family:var(--font-body);
-}
-/* 엣지 라벨 — SVG 텍스트가 아니라 EdgeLabelRenderer 가 밖으로 빼주는 진짜 DOM 상자다(BriseFlowEdge).
-   도트 배경 위에서 읽히도록 칩(배경+테두리+라운드)을 깐다. 색은 전부 변수 경유. */
-.diagram-flow-edge-label, .diagram-flow-edge-label-input{pointer-events:auto}
-.diagram-flow-edge-label{
-  position:absolute;
-  padding:1px 5px;border:1px solid color-mix(in srgb, var(--text) 20%, transparent);border-radius:var(--radius-sm);
-  background:color-mix(in srgb, var(--surface) 86%, transparent);
-  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
-  color:var(--muted);
-  font-size:var(--text-xs);font-family:var(--font-body);line-height:var(--lh-ui);
-  max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
-.diagram-flow-edge-label-input{
-  border-color:var(--accent);color:var(--text);outline:none;
-  text-align:center;box-sizing:border-box;box-shadow:0 0 0 1px var(--accent);
-}
-.diagram-flow-edge-label[data-empty="true"]:not(:focus-within){min-width:16px;min-height:16px;opacity:0}
-button[data-testid="diagram-add-edge-toggle"][data-active="true"],
-button[data-testid="diagram-lock-toggle"][data-active="true"]{
-  background:var(--sel);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);
-}
-/* 핸들은 연결을 시작하는 손잡이일 뿐 — 선은 이제 노드 테두리에서 뜬다. 평소엔 숨기고 hover 때만. */
-.diagram-flow .react-flow__handle{
-  width:8px;height:8px;
-  background:var(--accent);border:1.5px solid var(--surface);
-  border-radius:50%;
-  opacity:0;transition:opacity var(--dur-fast),transform var(--dur-fast);
-}
-.diagram-flow .react-flow__handle::before{
-  content:'';
-  position:absolute;
-  top:-14px;left:-14px;right:-14px;bottom:-14px;
-  border-radius:50%;
-}
-.diagram-flow .react-flow__node:hover .react-flow__handle,
-.diagram-flow .react-flow__handle:hover,
-.diagram-flow .react-flow__handle.connectingfrom,
-.diagram-flow .react-flow__handle.connectingto{opacity:.85}
-.diagram-flow .react-flow__handle:hover,
-.diagram-flow .react-flow__handle.connectingto{
-  opacity:1;
-  transform-origin:center center;
-  box-shadow:0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
-  z-index:var(--z-canvas-top);
-}
-/* 방향별 정확한 기본 transform 유지하면서 확대 (우측/하단 안으로 이동하는 버그 방지) */
-.diagram-flow .react-flow__handle-top:hover,
-.diagram-flow .react-flow__handle-top.connectingto,
-.diagram-flow .react-flow__handle-left:hover,
-.diagram-flow .react-flow__handle-left.connectingto{
-  transform:translate(-50%, -50%) scale(1.35) !important;
-}
-.diagram-flow .react-flow__handle-bottom:hover,
-.diagram-flow .react-flow__handle-bottom.connectingto{
-  transform:translate(-50%, 50%) scale(1.35) !important;
-}
-.diagram-flow .react-flow__handle-right:hover,
-.diagram-flow .react-flow__handle-right.connectingto{
-  transform:translate(50%, -50%) scale(1.35) !important;
-}
-.diagram-flow-defs{position:absolute;width:0;height:0;overflow:hidden}
-#brise-flow-arrow polyline{fill:none;stroke:color-mix(in srgb, var(--text) 32%, transparent);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-#brise-flow-arrow-accent polyline{fill:none;stroke:var(--accent);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-#brise-flow-arrow-warn polyline{fill:none;stroke:var(--danger-soft);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-#brise-flow-arrow-done polyline{fill:none;stroke:var(--ok);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-#brise-flow-arrow-muted polyline{fill:none;stroke:var(--muted);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-
-.diagram-flow-edge[data-tone="accent"] path.react-flow__edge-path{stroke:var(--accent)}
-.diagram-flow-edge[data-tone="warn"] path.react-flow__edge-path{stroke:var(--danger-soft)}
-.diagram-flow-edge[data-tone="done"] path.react-flow__edge-path{stroke:var(--ok)}
-.diagram-flow-edge[data-tone="muted"] path.react-flow__edge-path{stroke:var(--muted)}
-/* 노드 — 크기는 flowLayout.ts 의 nodeSize() 가 라벨 길이로 정하고(NODE_W 최소, NODE_MAX_W 최대,
-   넘치면 2줄), React Flow 가 그 값을 래퍼에 인라인으로 박는다. 여기서 100% 로 받는다 — 픽셀을
-   두 곳에 적으면 dagre 가 잡은 간격과 실제 상자가 어긋난다.
-   도형 5종은 테두리 반경/클립으로 구분한다. mermaid 의 마름모를 그대로 흉내내면 라벨이 밖으로
-   삐져나오므로, 좌우가 뾰족한 육각형으로 대체한다 — "판단" 신호는 유지하고 글자는 지킨다. */
-.diagram-flow-node{
-  position:relative;overflow:visible;
-  box-sizing:border-box;width:100%;height:100%;min-width:144px;min-height:36px;
-  /* type-scale-exempt: 캔버스 노드 내부 기하 — 줌 배율과 함께 그려지는 치수라 --space 사다리(최소 4px)로 올리면 노드 레이아웃이 달라진다 */
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
-  padding:var(--space-1) var(--space-3);
-  --node-border:color-mix(in srgb, var(--text) 22%, transparent);
-  border:1px solid var(--node-border);
-  border-radius:var(--radius-md);
-  background:color-mix(in srgb, var(--surface) 82%, transparent);
-  backdrop-filter:blur(12px);
-  -webkit-backdrop-filter:blur(12px);
-  color:var(--text);font-size:var(--text-xs);text-align:center;
-  box-shadow:var(--shadow-sm);
-  transition:transform var(--dur-fast),box-shadow var(--dur-fast),border-color var(--dur-fast),background-color var(--dur-fast);
-}
-.diagram-flow-node:hover{
-  transform:translateY(-1px);
-  box-shadow:var(--shadow-md);
-  --node-border:color-mix(in srgb,var(--accent) 45%,var(--divider));
-  border-color:var(--node-border);
-}
-.diagram-flow-node[data-has-header]{
-  min-height:44px;
-}
-
-/* 상단 헤더 영역 */
-.diagram-flow-node-header{
-  position:absolute;top:3px;left:6px;right:6px;
-  display:flex;align-items:center;justify-content:space-between;gap:6px;
-  pointer-events:none;z-index:var(--z-canvas-badge);
-}
-.diagram-flow-node-header-left, .diagram-flow-node-header-right{
-  display:flex;align-items:center;gap:4px;pointer-events:auto;
-}
-
-/* Acrylic: same inline max() mix as .overlay */
-/* .diagram-canvas-float(legend · Reach 배너 · Finder)는 2026-09-09 까지 이 목록에 없어서
-   acrylic 에서 시트 투명도를 낮춰도 이 셋만 평평한 90% 로 남아 있었다. */
-:root[data-surface='acrylic'] .diagram-flow-node,
-:root[data-surface='acrylic'] .diagram-flow-inline,
-:root[data-surface='acrylic'] .diagram-flow-edge-label,
-:root[data-surface='acrylic'] .diagram-canvas-float,
-:root[data-surface='acrylic'] .diagram-flow .react-flow__controls-button,
-:root[data-surface='acrylic'] .diagram-flow .react-flow__minimap{
-  background:color-mix(in srgb, var(--surface-base) calc(max(var(--sheet-alpha), 0.92) * 100%), transparent);
-}
-.diagram-flow-node[data-shape="round"]{border-radius:var(--radius-md)}
-.diagram-flow-node[data-shape="stadium"]{border-radius:var(--radius-pill)}
-.diagram-flow-node[data-shape="circle"]{border-radius:50%}
-/* 육각형(diamond): 채움은 clip-path, 테두리는 FlowNode 가 뒤에 까는 SVG polygon(.diagram-flow-node-shape).
-   예전의 filter:drop-shadow ×4 는 CSS 순서상 clip-path 보다 먼저 적용돼 통째로 잘려 나갔고(테두리 0px),
-   backdrop-filter 는 clip 을 무시한 사각형 halo 를 남겼다(2026-09-20 실측). polygon 은 클립 경계 위에
-   놓이므로 stroke 의 바깥 절반이 잘린다 — 보이는 두께 = stroke-width / 2. */
-.diagram-flow-node[data-shape="diamond"]{
-  border-radius:0;
-  border:0 !important; /* 테두리는 polygon — border 를 남기면 padding box 가 1px 안으로 들어가 polygon 과 어긋난다 */
-  outline:none !important;
-  box-shadow:none !important;
-  backdrop-filter:none;-webkit-backdrop-filter:none;
-  clip-path:polygon(14px 0,calc(100% - 14px) 0,100% 50%,calc(100% - 14px) 100%,14px 100%,0 50%);
-}
-.diagram-flow-node-shape{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
-.diagram-flow-node-shape polygon{fill:none;stroke:var(--node-border);stroke-width:2;transition:stroke var(--dur-fast),stroke-width var(--dur-fast)}
-.diagram-flow-node[data-shape="diamond"]:hover .diagram-flow-node-shape polygon{stroke-width:3}
-.diagram-flow-node[data-shape="diamond"][data-flag="true"] .diagram-flow-node-shape polygon{stroke:var(--accent);stroke-width:3}
-.diagram-flow-node[data-shape="diamond"][data-selected] .diagram-flow-node-shape polygon{stroke:var(--accent);stroke-width:4}
-.diagram-flow-node[data-shape="diamond"][data-tone="muted"] .diagram-flow-node-shape polygon,
-.diagram-flow-node[data-shape="diamond"][data-state="2"] .diagram-flow-node-shape polygon,
-.diagram-flow-node[data-shape="diamond"][data-state="5"] .diagram-flow-node-shape polygon{stroke-dasharray:5 3}
-/* 긴 이름 라벨 & 인라인 인풋 */
-.diagram-flow-node-label, .diagram-flow-node-label-input{
-  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;
-  overflow:hidden;overflow-wrap:anywhere;line-height:var(--lh-tight);
-  font-weight:600;letter-spacing:-0.01em;
-}
-.diagram-flow-node-label-input{
-  border:0;background:transparent;outline:none;width:100%;
-  font:inherit;color:inherit;text-align:inherit;padding:0;
-}
-/* 중앙 바디 텍스트 위계 */
-.diagram-flow-node-text{
-  display:flex;flex-direction:column;align-items:center;justify-content:center;
-  width:100%;min-width:0;z-index:var(--z-canvas-input);padding:0 var(--space-2);
-}
-.diagram-flow-node[data-has-header] .diagram-flow-node-text{
-  padding-top:10px;
-}
-.diagram-flow-node[data-desc] .diagram-flow-node-text{align-items:flex-start;text-align:left}
-.diagram-flow-node[data-desc]{justify-content:center}
-/* type-scale-exempt: 캔버스 노드 내부 기하 — 줌 배율과 함께 그려지는 치수라 --space 사다리(최소 4px)로 올리면 노드 레이아웃이 달라진다 */
-/* type-scale-exempt: 노드 안 이모지/문자 아이콘 — 줌 배율과 함께 그려지는 캔버스 기하라
-   --text 사다리(본문 13px)에 올리면 노드 레이아웃이 달라진다. 이웃 규칙들과 같은 이유. */
-.diagram-flow-node-icon{flex:none;font-size:14px;line-height:var(--lh-tight)}
-.diagram-flow-node-desc{
-  font-size:var(--text-xs);color:var(--muted);font-weight:400;line-height:var(--lh-tight);
-  /* type-scale-exempt: 캔버스 노드 내부 기하 — 줌 배율과 함께 그려지는 치수라 --space 사다리(최소 4px)로 올리면 노드 레이아웃이 달라진다 */
-  max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;
-}
-/* 구획(rows): 라벨 아래 구획선, 한 줄 = 한 구획. 줄 높이 16px = flowLayout NODE_LINE_H (nodeSize 가 이 값으로 높이를 더한다). */
-.diagram-flow-node-rows{
-  /* type-scale-exempt: 캔버스 노드 내부 기하 — 이웃 desc 규칙과 같은 2px 간격, 줌 배율과 함께 그려진다 */
-  width:100%;margin-top:2px;border-top:1px solid var(--node-border);
-  /* type-scale-exempt: 캔버스 노드 내부 기하 — 16px = NODE_LINE_H, 상자 높이 계산과 같아야 한다 */
-  font-size:var(--text-xs);color:var(--muted);font-weight:400;line-height:16px;text-align:left;
-}
-.diagram-flow-node-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* quadrant 축 십자 + axes 라벨 — 뷰포트 좌표계(ViewportPortal), 포인터 통과. 선·라벨은 그룹 상자 사이 틈에만
-   놓이므로(quadrantAxes) 노드와 겹치지 않아 스태킹 순서가 필요 없다. */
-.diagram-flow-axes{
-  position:absolute;left:0;top:0;overflow:visible;pointer-events:none;
-  stroke:color-mix(in srgb, var(--text) 22%, transparent);stroke-width:1;
-  font-size:var(--text-xs);fill:var(--muted);
-}
-.diagram-flow-axes text{stroke:none}
-.diagram-flow-node-link{flex:none;color:var(--accent)}
-.diagram-flow-node-link[data-broken]{color:var(--muted);opacity:.65}
-.diagram-flow-node[data-selected]{
-  --node-border:var(--accent);
-  border-color:var(--accent);
-  outline:2px solid var(--accent);outline-offset:1px;
-  box-shadow:var(--shadow-md);
-  transform:translateY(-1px);
-}
-/* 톤(tone): 선명한 테두리 및 18% 소프트 틴트 강화 */
-.diagram-flow-node[data-tone="accent"]{
-  --node-border:var(--accent);
-  border-color:var(--accent);
-  background:color-mix(in srgb,var(--accent) 18%,var(--surface));
-}
-.diagram-flow-node[data-tone="warn"]{
-  --node-border:var(--danger-soft);
-  border-color:var(--danger-soft);
-  background:color-mix(in srgb,var(--danger-soft) 18%,var(--surface));
-}
-.diagram-flow-node[data-tone="done"]{
-  --node-border:var(--ok);
-  border-color:var(--ok);
-  background:color-mix(in srgb,var(--ok) 18%,var(--surface));
-}
-.diagram-flow-node[data-tone="muted"]{
-  --node-border:color-mix(in srgb,var(--muted) 60%,var(--divider));
-  border-color:color-mix(in srgb,var(--muted) 60%,var(--divider));
-  color:var(--muted);
-  border-style:dashed;
-  background:color-mix(in srgb,var(--muted) 12%,var(--surface));
-}
-/* 상태 슬롯 6종: 선명한 테두리 및 18% 소프트 틴트 강화 */
-.diagram-flow-node[data-state="0"]{
-  --node-border:color-mix(in srgb,var(--danger-soft) 85%,transparent);
-  border-color:var(--node-border);
-  background:color-mix(in srgb,var(--danger-soft) 18%,var(--surface));
-}
-.diagram-flow-node[data-state="1"]{
-  --node-border:color-mix(in srgb,var(--ok) 85%,transparent);
-  border-color:var(--node-border);
-  background:color-mix(in srgb,var(--ok) 18%,var(--surface));
-}
-.diagram-flow-node[data-state="2"]{
-  --node-border:color-mix(in srgb,var(--muted) 75%,transparent);
-  border-color:var(--node-border);
-  color:var(--muted);
-  border-style:dashed;
-  background:color-mix(in srgb,var(--muted) 14%,var(--surface));
-}
-.diagram-flow-node[data-state="3"]{
-  --node-border:color-mix(in srgb,var(--info) 85%,transparent);
-  border-color:var(--node-border);
-  background:color-mix(in srgb,var(--info) 18%,var(--surface));
-}
-.diagram-flow-node[data-state="4"]{
-  --node-border:color-mix(in srgb,var(--danger) 85%,transparent);
-  border-color:var(--node-border);
-  background:color-mix(in srgb,var(--danger) 18%,var(--surface));
-}
-.diagram-flow-node[data-state="5"]{
-  --node-border:color-mix(in srgb,var(--ok) 75%,transparent);
-  border-color:var(--node-border);
-  border-style:dashed;
-  background:color-mix(in srgb,var(--ok) 16%,var(--surface));
-}
-/* 플래그(flag): 은은한 배경/보더 및 아웃라인 */
-.diagram-flow-node[data-flag="true"]{
-  outline:1.5px solid var(--accent);outline-offset:2px;
-  border-color:var(--accent);
-  background:color-mix(in srgb,var(--accent) 8%,var(--surface));
-  box-shadow:var(--shadow-sm);
-}
-/* 배지(tag): 색·테두리·패딩은 `.badge[data-tone=accent]`(FlowNode.tsx, R8). 여기는 캔버스 안 크기·자리만 —
-   노드 안 글자라 한 단 작게(--text-2xs) 그린다. */
-.diagram-flow-node-tag{
-  display:inline-flex;align-items:center;
-  font-size:var(--text-2xs);line-height:var(--lh-tight);
-  z-index:var(--z-canvas-badge);pointer-events:none;
-}
-.diagram-flow-node:not([data-has-header]) .diagram-flow-node-tag{
-  position:absolute;top:-9px;right:-6px;
-}
-/* 관계도 범례 + 집계 하단 오버레이 바 (스포트라이트 & 통계 HUD) */
-/* 캔버스 위에 떠 있는 크롬(legend · Reach 배너 · Finder)의 **공통 표면**. 셋은 같은 캔버스
-   같은 자리에 뜨는 같은 성격인데 배경 88%/92%/--surface-raised, blur 10/8/12px, 그림자
-   sm/sm/md 로 각자 달랐다 — 나란히 뜨면 서로 다른 재질로 보였다. 재질은 여기 한 곳이 소유하고,
-   아래 규칙들은 자리·모양(radius)·상태 표시(테두리 색)만 덧댄다. */
-/* width:max-content 가 빠지면 안 된다 — absolute + left:50% 상자의 shrink-to-fit 폭은 "컨테이닝 블록 폭 − left",
-   즉 캔버스 **절반**이 상한이라 알약이 716px 캔버스에서도 두 줄로 접혀 타원이 되고 높이가 두 배가 됐다(그래서 맨 위
-   상자를 덮었다, 2026-10-18 화면 보드 12-note-diagram). 내용 폭을 그대로 쓰고 상한은 max-width(캔버스 − 양옆 여백)가
-   맡는다. 폭을 따로 정한 Finder 는 자기 규칙이 이긴다. 맞춤 보기가 비우는 위쪽 띠는 FlowCanvas.tsx LEGEND_FIT_TOP_PX. */
-.diagram-canvas-float{
-  position:absolute;top:var(--space-4);left:50%;transform:translateX(-50%);
-  width:max-content;max-width:calc(100% - 2*var(--space-4));
-  background:var(--app-sheet-base);border:1px solid var(--divider);box-shadow:var(--shadow-lg); /* = .overlay 레시피 */
-  color:var(--text);
-  z-index:var(--z-canvas-float);pointer-events:auto;
-}
-
-/* legend 는 상단 중앙 — 좌하단에 있을 때는 캔버스를 훑는 눈길이 닿지 않는 구석이었다(오너 지적).
-   자리를 Finder/Reach 배너와 공유하므로 아래 형제 규칙이 그 둘을 한 칸 내린다. */
-.diagram-flow-legend{
-  flex-wrap:wrap;justify-content:center;
-  display:inline-flex;align-items:center;gap:var(--space-2);
-  /* type-scale-exempt: 캔버스 위 알약 줄의 기하 — --space 사다리로 올리면 줄 높이가 달라져
-     아래 Reach/Finder 오프셋(34px)까지 같이 틀어진다 */
-  padding:4px 12px;
-  border-radius:var(--radius-pill);font-size:var(--text-xs);
-  user-select:none;
-}
-.diagram-legend-item{
-  display:inline-flex;align-items:center;gap:var(--space-1);
-  background:transparent;border:none;font:inherit;color:inherit;
-  padding:var(--space-1) var(--space-3);border-radius:var(--radius-pill);cursor:pointer;
-  transition:background var(--dur-fast),color var(--dur-fast),box-shadow var(--dur-fast);
-}
-.diagram-legend-item:hover{background:color-mix(in srgb,var(--sel) 60%,transparent)}
-/* 켜진 항목은 노드 버블의 켜진 색 칩과 한 규칙이다 — 아래 `.diagram-bubble-mark[data-selected]` 옆. */
-/* 상태 색 스와치 — 예전엔 본문에 박아 넣은 `■` 글자였다. UI 폰트에 따라 크기·정렬이 흔들리고
-   스크린리더가 읽어버린다. currentColor 를 칠하는 사각형이라 색은 그대로 인라인 color 로 온다. */
-.diagram-legend-marker{
-  /* type-scale-exempt: 색 스와치 치수 — 텍스트가 아니라 --text-xs 옆에 맞춘 도형이다 */
-  width:8px;height:8px;
-  flex:none;border-radius:2px;background:currentColor;
-}
-.diagram-legend-summary{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--muted)}
-.diagram-legend-sep{color:var(--muted);opacity:.5;margin:0 var(--space-1)}
-.diagram-legend-clear{
-  display:inline-flex;align-items:center;gap:var(--space-1);
-  background:transparent;border:none;font:inherit;color:var(--muted);
-  padding:var(--space-1) var(--space-2);border-radius:var(--radius-pill);cursor:pointer;
-  font-size:var(--text-xs);transition:color var(--dur-fast),background var(--dur-fast);
-}
-.diagram-legend-clear:hover{color:var(--text);background:var(--hover)}
-/* Reach 배너·Finder 도 상단 중앙에 뜬다. 형제 선택자로 "legend 가 있으면 한 칸 아래" —
-   JS 로 서로의 존재를 알 필요가 없다(FlowCanvas 의 렌더 순서: legend → reach → finder).
-   34px = 알약 한 줄 높이 가정. FlowCanvas.tsx LEGEND_FIT_TOP_PX(맞춤 보기의 위쪽 띠)가 같은 가정을 쓴다 — 같이 바꾼다. */
-.diagram-flow-legend ~ .diagram-reach-banner,
-.diagram-flow-legend ~ .diagram-finder{top:calc(var(--space-4) + 34px)}
-
-/* 우측 하단 미니멀 플로팅 줌 컨트롤 및 미니맵 도킹 */
-.diagram-flow .react-flow__controls {
-  display: flex;
-  flex-direction: row;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--divider);
-  box-shadow: var(--shadow-md);
-  overflow: hidden;
-  background: var(--surface);
-  bottom: var(--space-4);
-  right: var(--space-4);
-  z-index: var(--z-canvas-chrome);
-}
-.diagram-flow .react-flow__controls-button {
-  width: 28px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--surface);
-  border: none;
-  border-right: 1px solid var(--divider);
-  color: var(--text);
-  padding: 0;
-  transition: background var(--dur-fast), color var(--dur-fast);
-}
-.diagram-flow .react-flow__controls-button:last-child {
-  border-right: none;
-}
-.diagram-flow .react-flow__controls-button:hover {
-  background: var(--hover);
-  color: var(--accent);
-}
-.diagram-flow .react-flow__controls-button svg {
-  fill: currentColor;
-  max-width: 13px;
-  max-height: 13px;
-}
-.diagram-flow .react-flow__minimap {
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
-  right: var(--space-4);
-  bottom: calc(var(--space-4) + 36px);
-  margin: 0;
-  z-index: var(--z-canvas-chrome);
-}
-/* W2 리더 4종 — 흐림(Dimming) 단일 상태 */
-.diagram-flow-node[data-dimmed="true"]{opacity:.12;transition:opacity var(--dur-fast)}
-.diagram-flow-edge[data-dimmed="true"] path,
-.diagram-flow .react-flow__edge[data-dimmed="true"] path,
-.diagram-flow-edge-label[data-dimmed="true"]{opacity:.12;transition:opacity var(--dur-fast)}
-/* W2 Finder 인라인 검색창 */
-.diagram-finder{
-  z-index:var(--z-canvas-top);
-  /* type-scale-exempt: 검색 패널 고정 폭 — 결과 줄이 잘리지 않는 최소치라 --space 축과 무관 */
-  width:340px;max-width:calc(100% - 2*var(--space-7));
-  border-radius:var(--radius-md);
-  /* 알약 줄이 아니라 목록을 담은 패널이라 한 단 더 띄운다. 재질(배경·blur·테두리)은 공통. */
-  box-shadow:var(--shadow-md);
-  overflow:hidden;display:flex;flex-direction:column;
-}
-.diagram-finder-input-row{
-  display:flex;align-items:center;gap:var(--space-2);
-  padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--divider);
-}
-.diagram-finder-search-icon{color:var(--muted);flex:none}
-.diagram-finder-input{
-  flex:1;border:none;outline:none;background:transparent;
-  font-size:var(--text-sm);color:var(--text);font-family:var(--font-body);min-width:0;
-}
-.diagram-finder-close{flex:none;color:var(--muted)}
-.diagram-finder-results{max-height:220px;overflow-y:auto;padding:var(--space-1)}
-.diagram-finder-item{
-  padding:var(--space-2) var(--space-3);border-radius:var(--radius-sm);
-  cursor:pointer;display:flex;flex-direction:column;gap:var(--space-2xs);
-}
-.diagram-finder-item:hover, .diagram-finder-item[data-selected="true"]{background:var(--sel)}
-.diagram-finder-item-label{font-size:var(--text-sm);font-weight:600;color:var(--text)}
-.diagram-finder-item-desc{font-size:var(--text-xs);color:var(--muted)}
-/* 색·테두리는 `.badge[data-tone=accent]`(DiagramFinder.tsx, R8) — 노드 배지와 같은 크기로. */
-.diagram-finder-item-tag{align-self:flex-start;font-size:var(--text-2xs)}
-.diagram-finder-no-results{padding:var(--space-3);text-align:center;font-size:var(--text-xs);color:var(--muted)}
-/* W2 Reach 탐색 플로팅 바 */
-.diagram-reach-banner{
-  display:flex;align-items:center;gap:var(--space-3);
-  padding:var(--space-1) var(--space-3);border-radius:var(--radius-pill);
-  /* 테두리만 공통 표면에서 벗어난다 — 활성 리더 모드라는 상태 표시다. */
-  border-color:var(--accent);
-  font-size:var(--text-xs);
-}
-.diagram-reach-title{color:var(--text)}
-.diagram-reach-actions{display:flex;align-items:center;gap:var(--space-1)}
-.diagram-reach-actions button[data-active="true"]{background:var(--sel);color:var(--accent);font-weight:600}
-.diagram-reach-close{color:var(--muted)}
-/* subgraph 그룹 세련된 컨테이너 프레임 — 반투명 서피스 + 상단 좌측 글래스모피즘 헤더 칩 (Archify Phase/Boundary Frame) */
-.diagram-flow-group{
-  box-sizing:border-box;width:100%;height:100%;
-  border:1.5px dashed color-mix(in srgb,var(--divider) 80%,transparent);border-radius:var(--radius-lg);
-  background:color-mix(in srgb,var(--surface-base) 40%,transparent);
-  backdrop-filter:blur(8px);
-  transition:border-color var(--dur-fast),background-color var(--dur-fast),box-shadow var(--dur-fast);
-}
-.diagram-flow-group:hover{
-  border-color:color-mix(in srgb,var(--accent) 45%,var(--divider));
-}
-.diagram-flow-group[data-selected]{
-  border-color:var(--accent);border-style:solid;
-  background:color-mix(in srgb,var(--accent) 6%,transparent);
-  box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent);
-}
-
-/* 톤별 프레임 배경 틴트 및 보더 */
-.diagram-flow-group[data-tone="accent"]{
-  border-color:color-mix(in srgb,var(--accent) 55%,var(--divider));
-  background:color-mix(in srgb,var(--accent) 7%,transparent);
-}
-.diagram-flow-group[data-tone="warn"]{
-  border-color:color-mix(in srgb,var(--danger-soft) 55%,var(--divider));
-  background:color-mix(in srgb,var(--danger-soft) 7%,transparent);
-}
-.diagram-flow-group[data-tone="done"]{
-  border-color:color-mix(in srgb,var(--ok) 55%,var(--divider));
-  background:color-mix(in srgb,var(--ok) 7%,transparent);
-}
-.diagram-flow-group[data-tone="muted"]{
-  border-color:color-mix(in srgb,var(--muted) 40%,var(--divider));
-  background:color-mix(in srgb,var(--muted) 5%,transparent);
-}
-
-.diagram-flow-group-chip{
-  position:absolute;left:12px;top:-13px;
-  /* type-scale-exempt: 캔버스 노드 내부 기하 — 줌 배율과 함께 그려지는 치수라 --space 사다리(최소 4px)로 올리면 노드 레이아웃이 달라진다 */
-  display:inline-flex;align-items:center;gap:6px;padding:3px 10px;
-  /* 칠·테두리는 배지 틴트(R8) — 톤은 data-tone(accent/warn/done, 그 밖·muted 는 --muted)이 --badge-c 로 정한다
-     (`.badge` 블록). 틴트가 반투명이라 칩이 걸터앉은 프레임 점선이 비친다 — blur 가 그 선을 뭉갠다. */
-  border-radius:var(--radius-pill);background:var(--badge-tint);
-  backdrop-filter:blur(12px);border:1px solid var(--badge-line);
-  box-shadow:var(--shadow-sm);z-index:var(--z-canvas-badge);
-  cursor:pointer;
-  transition:border-color var(--dur-fast),background var(--dur-fast),box-shadow var(--dur-fast);
-}
-.diagram-flow-group-chip:hover{
-  border-color:var(--accent);
-  box-shadow:var(--shadow-md);
-}
-
-.diagram-flow-group-step-badge{
-  display:inline-flex;align-items:center;justify-content:center;
-  min-width:18px;height:16px;padding:0 4px;
-  border-radius:var(--radius-pill);
-  background:var(--sel);color:var(--accent);
-  font-size:var(--text-label);font-weight:600;letter-spacing:0.5px;
-  font-family:var(--font-mono);line-height:1;
-}
-.diagram-flow-group-count{
-  display:inline-flex;align-items:center;justify-content:center;
-  /* type-scale-exempt: 캔버스 노드 내부 기하 — 줌 배율과 함께 그려지는 치수라 --space 사다리(최소 4px)로 올리면 노드 레이아웃이 달라진다 */
-  padding:0 5px;height:15px;border-radius:var(--radius-pill);
-  background:color-mix(in srgb,var(--muted) 18%,transparent);
-  color:var(--muted);font-size:var(--text-label);font-weight:600;font-family:var(--font-mono);line-height:1;
-}
-.diagram-flow-group-icon{color:var(--muted);flex:none}
-.diagram-flow-group[data-selected] .diagram-flow-group-icon{color:var(--accent)}
-.diagram-flow-group[data-selected] .diagram-flow-group-title{color:var(--accent)}
-.diagram-flow-group-title, .diagram-flow-group-title-input{
-  font-size:var(--text-xs);font-weight:600;color:var(--text);font-family:var(--font-body);
-  max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2;
-}
-.diagram-flow-group-title-input{border:0;background:transparent;outline:none;width:100%;font:inherit;color:inherit;padding:0}
-
-/* Diagram Floating Bubble (Floating Context Pill) */
-.diagram-floating-bubble{
-  position:absolute;
-  display:inline-flex;align-items:center;gap:var(--space-1);padding:var(--space-1) var(--space-2);
-  /* max-content: absolute + left 상자의 shrink-to-fit 폭은 "캔버스 − left" 가 상한이라, 노드가 오른쪽에 있을수록
-     색 칩 줄이 일찍 접혔다(범례 알약과 같은 함정). 접힘은 아래 .diagram-bubble-marks 의 max-width 로만 정한다. */
-  width:max-content;
-  background:var(--app-sheet-base);border:1px solid var(--divider); /* = .overlay 레시피 */
-  border-radius:var(--radius-pill);
-  box-shadow:var(--shadow-lg);
-  z-index:var(--z-canvas-top);
-  pointer-events:auto;
-  transform:translate(-50%,-100%);
-  user-select:none;
-  animation:overlayIn var(--dur-med) ease; /* 다른 툴 버블(.overlay)과 같은 등장 리듬 — scale 속성이라 transform 과 독립 */
-}
-.diagram-floating-bubble-btn{
-  display:inline-flex;align-items:center;justify-content:center;
-  width:26px;height:26px;padding:0;
-  border-radius:var(--radius-pill);border:none;background:transparent;
-  color:var(--text);cursor:pointer;
-  transition:background var(--dur-fast),color var(--dur-fast);
-}
-.diagram-floating-bubble-btn:hover{
-  background:var(--sel);color:var(--accent);
-}
-.diagram-floating-bubble-btn[data-active="true"]{
-  background:var(--sel);color:var(--accent);font-weight:600;
-}
-.diagram-floating-bubble-btn.danger:hover{
-  background:color-mix(in srgb,var(--danger) 16%,transparent);color:var(--danger);
-}
-.diagram-floating-bubble-btn.diagram-floating-bubble-ai-btn{
-  width:auto;
-  padding:0 var(--space-2);
-  gap:var(--space-1);
-  font-size:var(--text-xs);
-  font-weight:600;
-  color:var(--accent);
-}
-.diagram-floating-bubble-btn.diagram-floating-bubble-ai-btn:hover{
-  background:var(--sel);
-}
-.diagram-floating-bubble-divider{
-  width:1px;height:14px;background:color-mix(in srgb, var(--text) 18%, transparent);margin:0 var(--space-1);flex:none;opacity:.7;
-}
-.diagram-floating-bubble-menu-anchor{position:relative;display:inline-flex}
-.diagram-floating-bubble-dropdown{
-  position:absolute;left:50%;transform:translateX(-50%);
-  background:var(--app-sheet-base);border:1px solid var(--divider); /* = .overlay 레시피 */
-  border-radius:var(--radius-md);box-shadow:var(--shadow-lg);
-  padding:var(--space-1);display:flex;flex-direction:column;gap:var(--space-1);
-  min-width:96px;z-index:var(--z-canvas-top);white-space:nowrap;
-}
-/* 툴바가 노드 상단에 위치할 때(기본): 위쪽으로 전개되어 노드 가림(occlusion) 완전 방지 */
-.diagram-floating-bubble:not([data-flipped="true"]) .diagram-floating-bubble-dropdown,
-.diagram-floating-bubble-dropdown[data-placement="top"]{
-  bottom:calc(100% + 8px);top:auto;
-}
-/* 툴바가 노드 하단에 위치할 때(플립): 아래쪽으로 전개되어 노드 가림 완전 방지 */
-.diagram-floating-bubble[data-flipped="true"] .diagram-floating-bubble-dropdown,
-.diagram-floating-bubble-dropdown[data-placement="bottom"]{
-  top:calc(100% + 8px);bottom:auto;
-}
-.diagram-floating-bubble-dropdown-item{
-  display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);
-  border:none;background:transparent;border-radius:var(--radius-xs);
-  font-size:var(--text-xs);color:var(--text);cursor:pointer;text-align:left;width:100%;
-  transition:background-color var(--dur-fast),color var(--dur-fast);
-}
-.diagram-floating-bubble-dropdown-item:hover,
-.diagram-floating-bubble-dropdown-item[data-selected="true"]{
-  background:var(--sel);color:var(--accent);font-weight:600;
-}
-/* 노드 버블의 색 칩 한 줄(GRILL-2026-10-19 R6) — 기본 · 강조 · 상태 이름. 점은 범례 표식(.diagram-legend-marker)
-   그대로, 켜진 칩은 범례의 켜진 항목(.diagram-legend-item[data-active])과 같은 모양이라 둘이 한 벌로 읽힌다.
-   상태가 많으면(최대 8칩) 칩 줄만 여러 줄로 접힌다. */
-.diagram-bubble-marks{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);max-width:340px}
-.diagram-bubble-mark{
-  display:inline-flex;align-items:center;gap:var(--space-1);
-  height:26px;padding:0 var(--space-2);
-  border:none;border-radius:var(--radius-pill);background:transparent;
-  font:inherit;font-size:var(--text-xs);color:var(--text);white-space:nowrap;cursor:pointer;
-  transition:background var(--dur-fast),box-shadow var(--dur-fast);
-}
-.diagram-bubble-mark:hover{background:color-mix(in srgb,var(--sel) 60%,transparent)}
-/* 켜진 범례 항목 = 켜진 색 칩: 배지 틴트(R8)를 그 칩의 색(인라인 --badge-c — 상태 슬롯 색, 강조는 accent,
-   기본은 없음 → --muted)으로 칠한다. 테두리는 안쪽 그림자 — 꺼진 칩엔 테두리가 없어 켜고 끌 때 폭이 흔들리면
-   안 된다. 글자는 톤 색이 아니라 --text 그대로 둔다: 꺼진 칩이 --text 라 '흐리게'(--muted) 같은 톤 글자로
-   바꾸면 켠 칩이 오히려 흐려 보인다. hover 규칙보다 뒤에 있어야 켜진 칩 위 hover 가 틴트를 덮지 않는다. */
-.diagram-legend-item[data-active="true"],
-.diagram-bubble-mark[data-selected="true"]{
-  background:var(--badge-tint);font-weight:600;
-  box-shadow:inset 0 0 0 1px var(--badge-line);
-}
-/* 기본 = 색 없음: 칠 대신 점선 테두리 */
-.diagram-bubble-mark-dot[data-empty="true"]{background:transparent;border:1px dashed var(--muted)}
-
-/* 다중 선택 바 (DiagramToolbar 가운데 컨텍스트 군 및 모바일) */
-.diagram-multi-count{padding:0 var(--space-2);font-size:var(--text-xs);color:var(--muted);white-space:nowrap}
-.diagram-multi-group.icon-btn{
-  width:auto;min-width:0;height:26px;padding:0 var(--space-3);
-  display:inline-flex;align-items:center;gap:var(--space-2);
-  font-size:var(--text-sm);white-space:nowrap;
-  color:var(--accent);background:var(--sel);
-}
-.diagram-multi-group.icon-btn:hover{color:var(--accent);background:color-mix(in srgb,var(--accent) 22%,transparent)}
-
-/* 구조 편집이 없는 종류(sequenceDiagram 등) — 그림은 위에 그대로 그려진다. 조용한 각주 한 줄. */
-.diagram-unstructured{display:flex;align-items:center;justify-content:center;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-3) var(--space-4);border-top:1px solid var(--divider);flex:none;font-size:var(--text-sm);color:var(--muted);text-align:center}
 
 /* ── ICON-ANIMATION ──────────────────────────────────────────────────────────────────────────
    AI 아이콘 상시 애니메이션 (W7-b, docs/PLAN-2026-08-04-w7.md "AI 아이콘"; 2026-09-02 발광으로
@@ -3919,7 +3250,7 @@ section:first-child > .activity-day{padding-top:var(--space-1)}
 .activity-row:hover{background:var(--hover)}
 .activity-row__main{display:flex;align-items:center;gap:var(--space-3);flex:1;min-width:0;align-self:stretch;outline:none}
 .activity-row__main[data-clickable]{cursor:pointer}
-.activity-row__main:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:var(--radius-sm)}
+.activity-row__main:focus-visible{outline:2px solid var(--accent-ink);outline-offset:-2px;border-radius:var(--radius-sm)}
 .activity-row__kind{display:inline-flex;flex:none;color:var(--muted)}
 .activity-row__kind-label{flex:none;white-space:nowrap;font-size:var(--text-sm);color:var(--muted);min-width:2.2em}
 .activity-row__title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--text-md);color:var(--text)}
@@ -3928,3 +3259,5 @@ section:first-child > .activity-day{padding-top:var(--space-1)}
 .activity-row__time{flex:none;min-width:3.2rem;text-align:right;font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .activity-row[data-kind="delete"] .activity-row__kind,
 .activity-row[data-kind="delete"] .activity-row__kind-label{color:var(--danger)}
+/* 출처 인용 칩(지식 봉투 K4, citationNode.ts) — 글자 하나(†), 누르면 출처로. */
+.brise-cite{color:var(--accent);font-size:var(--text-xs);vertical-align:super;cursor:pointer;padding:0 var(--space-2xs)}

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSettingsStore } from "../../stores/settings";
+import { useOnboardingSession } from "../../stores/onboardingSession";
 import { OnboardingRegionStep } from "./OnboardingRegionStep";
 
 const callMock = vi.fn();
@@ -30,40 +31,39 @@ describe("OnboardingRegionStep", () => {
     fetchWeatherMock.mockReset().mockResolvedValue(null);
     geocodeState = { results: [], searching: false, unavailable: false };
     useSettingsStore.setState({ uiLang: "ko" });
+    useOnboardingSession.getState().restart();
   });
 
-  it("picking a result calls onSelectionChange with the label/lat/lng", async () => {
+  it("picking a result stores the draft selection with the label/lat/lng", async () => {
     callMock.mockResolvedValue({ time_zone: "Asia/Seoul" });
     geocodeState = { results: [SEOUL], searching: false, unavailable: false };
-    const onSelectionChange = vi.fn();
-    render(<OnboardingRegionStep onSelectionChange={onSelectionChange} />);
+    render(<OnboardingRegionStep />);
 
     await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
     await userEvent.click(screen.getByTestId("onboarding-region-result"));
 
-    expect(onSelectionChange).toHaveBeenCalledWith(SEOUL);
+    expect(useOnboardingSession.getState().regionDraft).toEqual(SEOUL);
     expect((screen.getByTestId("onboarding-region-search-input") as HTMLInputElement).value).toBe(SEOUL.label);
   });
 
   it("editing the input after a pick clears the selection", async () => {
     callMock.mockResolvedValue({ time_zone: "Asia/Seoul" });
     geocodeState = { results: [SEOUL], searching: false, unavailable: false };
-    const onSelectionChange = vi.fn();
-    render(<OnboardingRegionStep onSelectionChange={onSelectionChange} />);
+    render(<OnboardingRegionStep />);
 
     await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
     await userEvent.click(screen.getByTestId("onboarding-region-result"));
-    expect(onSelectionChange).toHaveBeenLastCalledWith(SEOUL);
+    expect(useOnboardingSession.getState().regionDraft).toEqual(SEOUL);
 
     await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "x");
-    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+    expect(useOnboardingSession.getState().regionDraft).toBeNull();
     expect(screen.queryByTestId("onboarding-region-preview")).toBeNull();
   });
 
   it("shows the neutral unavailable message and never falls back to device time when time_zone is null", async () => {
     callMock.mockResolvedValue({ time_zone: null });
     geocodeState = { results: [SEOUL], searching: false, unavailable: false };
-    render(<OnboardingRegionStep onSelectionChange={vi.fn()} />);
+    render(<OnboardingRegionStep />);
 
     await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
     await userEvent.click(screen.getByTestId("onboarding-region-result"));
@@ -77,7 +77,7 @@ describe("OnboardingRegionStep", () => {
     callMock.mockResolvedValue({ time_zone: "Asia/Seoul" });
     fetchWeatherMock.mockResolvedValue(null);
     geocodeState = { results: [SEOUL], searching: false, unavailable: false };
-    render(<OnboardingRegionStep onSelectionChange={vi.fn()} />);
+    render(<OnboardingRegionStep />);
 
     await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
     await userEvent.click(screen.getByTestId("onboarding-region-result"));
@@ -92,7 +92,7 @@ describe("OnboardingRegionStep", () => {
     callMock.mockResolvedValue({ time_zone: "Asia/Seoul" });
     fetchWeatherMock.mockResolvedValue({ tempC: 21, weatherCode: 0, labelKey: "weather.clear", fetchedAt: Date.now() });
     geocodeState = { results: [SEOUL], searching: false, unavailable: false };
-    render(<OnboardingRegionStep onSelectionChange={vi.fn()} />);
+    render(<OnboardingRegionStep />);
 
     await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
     await userEvent.click(screen.getByTestId("onboarding-region-result"));
@@ -104,24 +104,39 @@ describe("OnboardingRegionStep", () => {
   });
 
   describe("Korean holiday chip", () => {
-    it("shows and toggles setHolidayRegion for a Korean region", async () => {
+    it("toggling the chip only changes the draft — settings are written at confirm, not on click", async () => {
       callMock.mockResolvedValue({ time_zone: "Asia/Seoul" });
       geocodeState = { results: [SEOUL], searching: false, unavailable: false };
       useSettingsStore.setState({ uiLang: "ko", holidayRegion: "none" });
-      render(<OnboardingRegionStep onSelectionChange={vi.fn()} />);
+      render(<OnboardingRegionStep />);
 
       await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
       await userEvent.click(screen.getByTestId("onboarding-region-result"));
 
       const toggle = await waitFor(() => screen.getByTestId("onboarding-region-holiday-toggle"));
       await userEvent.click(toggle);
-      await waitFor(() => expect(useSettingsStore.getState().holidayRegion).toBe("kr"));
+      await waitFor(() => expect(useOnboardingSession.getState().holidayDraft).toBe("kr"));
+      expect(useSettingsStore.getState().holidayRegion).toBe("none");
+    });
+
+    it("a holiday draft does not survive picking a different (non-Korean) place", async () => {
+      callMock.mockResolvedValue({ time_zone: "Asia/Seoul" });
+      geocodeState = { results: [SEOUL], searching: false, unavailable: false };
+      render(<OnboardingRegionStep />);
+      await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
+      await userEvent.click(screen.getByTestId("onboarding-region-result"));
+      await userEvent.click(await waitFor(() => screen.getByTestId("onboarding-region-holiday-toggle")));
+      expect(useOnboardingSession.getState().holidayDraft).toBe("kr");
+
+      // 입력을 고치면 선택이 풀린다 — 칩이 사라진 채 초안만 남아 저장되면 안 된다.
+      await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "x");
+      expect(useOnboardingSession.getState().holidayDraft).toBeNull();
     });
 
     it("stays hidden for a non-Korean region", async () => {
       callMock.mockResolvedValue({ time_zone: "Asia/Tokyo" });
       geocodeState = { results: [TOKYO], searching: false, unavailable: false };
-      render(<OnboardingRegionStep onSelectionChange={vi.fn()} />);
+      render(<OnboardingRegionStep />);
 
       await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "도쿄");
       await userEvent.click(screen.getByTestId("onboarding-region-result"));
@@ -140,7 +155,7 @@ describe("OnboardingRegionStep", () => {
         })
     );
     geocodeState = { results: [SEOUL], searching: false, unavailable: false };
-    render(<OnboardingRegionStep onSelectionChange={vi.fn()} />);
+    render(<OnboardingRegionStep />);
 
     await userEvent.type(screen.getByTestId("onboarding-region-search-input"), "서울");
     await userEvent.click(screen.getByTestId("onboarding-region-result"));
@@ -164,36 +179,34 @@ describe("OnboardingRegionStep", () => {
     const tzSpy = vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
     afterEach(() => tzSpy.mockReset());
 
-    it("picks the first geocode result for the device's IANA city and calls onSelectionChange", async () => {
+    it("picks the first geocode result for the device's IANA city and stores the draft selection", async () => {
       tzSpy.mockReturnValue({ timeZone: "Asia/Seoul" } as Intl.ResolvedDateTimeFormatOptions);
       // First call is the auto-locate geocode_search, second is the tz lookup for the preview.
       callMock.mockResolvedValueOnce({ results: [SEOUL] }).mockResolvedValue({ time_zone: "Asia/Seoul" });
-      const onSelectionChange = vi.fn();
-      render(<OnboardingRegionStep onSelectionChange={onSelectionChange} />);
+        render(<OnboardingRegionStep />);
 
       await userEvent.click(screen.getByTestId("onboarding-region-auto-btn"));
 
-      await waitFor(() => expect(onSelectionChange).toHaveBeenCalledWith(SEOUL));
+      await waitFor(() => expect(useOnboardingSession.getState().regionDraft).toEqual(SEOUL));
       expect(callMock).toHaveBeenCalledWith("geocode_search", { query: "Seoul", lang: "ko" });
       expect(screen.getByTestId("onboarding-region-caption")).toBeTruthy();
     });
 
     it("shows the failure message and skips the geocode call for a cityless zone (UTC)", async () => {
       tzSpy.mockReturnValue({ timeZone: "UTC" } as Intl.ResolvedDateTimeFormatOptions);
-      const onSelectionChange = vi.fn();
-      render(<OnboardingRegionStep onSelectionChange={onSelectionChange} />);
+        render(<OnboardingRegionStep />);
 
       await userEvent.click(screen.getByTestId("onboarding-region-auto-btn"));
 
       await waitFor(() => expect(screen.getByTestId("onboarding-region-auto-failed")).toBeTruthy());
       expect(callMock).not.toHaveBeenCalled();
-      expect(onSelectionChange).not.toHaveBeenCalled();
+      expect(useOnboardingSession.getState().regionDraft).toBeNull();
     });
 
     it("shows the failure message when geocode_search returns no results", async () => {
       tzSpy.mockReturnValue({ timeZone: "Asia/Seoul" } as Intl.ResolvedDateTimeFormatOptions);
       callMock.mockResolvedValueOnce({ results: [] });
-      render(<OnboardingRegionStep onSelectionChange={vi.fn()} />);
+      render(<OnboardingRegionStep />);
 
       await userEvent.click(screen.getByTestId("onboarding-region-auto-btn"));
 

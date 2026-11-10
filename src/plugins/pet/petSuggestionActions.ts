@@ -22,8 +22,6 @@ export function suggestionAcceptEvent(s: PendingSuggestion): { name: PetEventNam
       };
     case "theme":
       return { name: PET_EVENT.acceptThemeSuggestion, payload: { id: s.id, note_ids: s.noteIds } };
-    case "collect":
-      return { name: PET_EVENT.acceptCollectSuggestion, payload: { id: s.id, note_id: s.noteId, model: s.postProcessModel } };
   }
 }
 

@@ -107,6 +107,7 @@ pub fn request_quit(app: &AppHandle) {
                 "quit_flush_timeout",
                 "main window did not confirm close within the quit timeout; exiting without its pending edits",
             );
+            crate::diag::notify_next_boot("tray", "unsaved_edits_lost");
         }
         exit_after_flush(&app).await;
     });

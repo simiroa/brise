@@ -141,6 +141,7 @@ async fn summarize_with_transport<T: TextTransport>(
     source: &CollectSource,
     note_id: &str,
     transport: &T,
+    run_id: Option<&str>,
 ) -> AppResult<()> {
     // a. 짧은 커넥션 — 크레덴셜 + 노트 본문만 읽고 바로 닫는다(락 규율).
     let (provider_str, endpoint, api_key, model, ai_enabled, context) = {
@@ -165,6 +166,13 @@ async fn summarize_with_transport<T: TextTransport>(
             }
         }
         let Some(context) = extract_prompt_context(&body) else { return Ok(()) }; // 줄 0개
+        // 기기 하루 모델 호출 상한(`brain_daily_call_cap`)을 브레인 역할과 공유한다(W6 — 비용 상한 하나, GRILL Q3). 닿으면 건너뛰고 진단에 남긴다.
+        let cap = crate::repo::settings::get_all(&conn)?.get("brain_daily_call_cap").and_then(|v| v.as_i64()).unwrap_or(200);
+        let used = crate::repo::automation::runs::calls_today(&conn, &crate::util::today_local_iso())?;
+        if used >= cap {
+            crate::diag::warn("collect", "summary_daily_cap", format!("source {}: {used}/{cap} model calls today — summary skipped", source.id));
+            return Ok(());
+        }
         (creds.provider, creds.endpoint, creds.api_key, creds.model, creds.ai_enabled, context)
     }; // conn 드롭 — 이후 AI 호출 동안 어떤 conn도 들고 있지 않는다.
 
@@ -184,19 +192,32 @@ async fn summarize_with_transport<T: TextTransport>(
         .ok()
         .and_then(|v| v.get("prompt").and_then(|p| p.as_str()).map(str::to_string));
     let sys_prompt = summary_system_prompt(custom_prompt.as_deref());
+    let provider_name = crate::automation::run::provider_label(&provider);
     let json = transport
         .send_json(provider, ep, api_key, model_opt, sys_prompt, context, summary_schema())
         .await?;
+    // 호출 한 번 = 기기 상한 하나(ai_usage 'automation') + 이 실행 기록의 모델 호출 수.
+    {
+        let conn = conn_factory()?;
+        if let Err(e) = crate::repo::ai::record_usage(&conn, &source.workspace_id, "automation", &provider_name) {
+            crate::diag::warn("collect", "summary_usage_failed", format!("source {}: {e}", source.id));
+        }
+        if let Some(run) = run_id {
+            conn.execute("UPDATE automation_runs SET ai_calls = ai_calls + 1 WHERE id = ?1", [run]).map_err(dberr)?;
+        }
+    }
     let generated = build_summary_lines(&json);
 
     // c. 새 커넥션으로 다시 읽어(그 사이 편집됐을 수 있는 최신 본문 기준) upsert.
-    upsert_summary_block(conn_factory, note_id, &generated)
+    upsert_summary_block(conn_factory, note_id, &generated, run_id)
 }
 
+/// 요약 블록 쓰기 — 실행 기록이 있으면 같은 실행의 되돌리기 저널에 섹션 단위(`update_section`)로 남긴다(0-B1, 같은 트랜잭션).
 fn upsert_summary_block(
     conn_factory: &impl Fn() -> AppResult<Connection>,
     note_id: &str,
     summary_lines: &str,
+    run_id: Option<&str>,
 ) -> AppResult<()> {
     let mut conn = conn_factory()?;
     let existing: Option<(String, String)> = conn
@@ -215,8 +236,17 @@ fn upsert_summary_block(
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) // 첫 문장이 읽기(write_body_tx 판정) — 승격 실패 방지
         .map_err(dberr)?;
+    let payload = crate::repo::ai::plan_apply::AiPlanActionPayload { section_id: Some(section_id.clone()), ..Default::default() };
+    let pre = match run_id {
+        Some(_) => Some(crate::repo::automation::journal::snapshot(&tx, "update_section", &payload)?),
+        None => None,
+    };
     crate::repo::sections::write_body_tx(&tx, note_id, &section_id, &next_body, &now)?;
     crate::repo::fts::fts_upsert(&tx, note_id)?;
+    if let (Some(run), Some(pre)) = (run_id, pre) {
+        crate::repo::automation::journal::record(&tx, run, "update_section", note_id, &payload, pre, &now)?;
+        crate::repo::collect::mark_journal(&tx, run)?;
+    }
     tx.commit().map_err(dberr)?;
     Ok(())
 }
@@ -229,9 +259,13 @@ pub(crate) fn maybe_summarize(
     ctx: &CollectCtx,
     source: &CollectSource,
     note_id: &str,
+    run_id: Option<&str>,
 ) {
     let transport = RealTextTransport::background();
-    if let Err(e) = ctx.rt.block_on(summarize_with_transport(&conn_factory, source, note_id, &transport)) {
+    // 효율 탭 기능 이름 — 스레드를 갈아탄 뒤라 block_on 안에서 건다(task-local 은 스레드를 못 넘는다).
+    let call_ctx = crate::repo::ai::call_log::CallCtx { op: Some("collect:summary".into()), caller: None, note_id: Some(note_id.to_string()), request_id: None };
+    let fut = crate::repo::ai::call_log::with_call_ctx(call_ctx, summarize_with_transport(&conn_factory, source, note_id, &transport, run_id));
+    if let Err(e) = ctx.rt.block_on(fut) {
         crate::diag::warn("collect", "summary_post_process_failed", format!("source {}: {e}", source.id));
     }
 }
@@ -398,7 +432,7 @@ mod tests {
         let source = test_source("summary", None);
         let transport = RecordingText::new("A", "B", "C");
 
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
 
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "원격 provider + ai_enabled=false면 게이트가 닫혀 있어야 한다");
         assert_eq!(section_body(dir.path(), &note_id), "- 첫 프롬프트\n- 두번째 프롬프트");
@@ -418,7 +452,7 @@ mod tests {
         let source = test_source("summary", None);
         let transport = RecordingText::new("A", "B", "C");
 
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
 
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
         assert_eq!(section_body(dir.path(), &note_id), "그냥 평문, 프롬프트 줄 아님");
@@ -437,7 +471,7 @@ mod tests {
         let source = test_source("summary", None);
         let transport = RecordingText::new("A", "B", "C");
 
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
 
         assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
         let body = section_body(dir.path(), &note_id);
@@ -460,7 +494,7 @@ mod tests {
             "```json\n{\"goal\":\"A\",\"recurring\":\"B\",\"unresolved\":\"C\"}\n```".to_string(),
         );
 
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
 
         let body = section_body(dir.path(), &note_id);
         assert_summary_block_prefix(&body, "A", "B", "C");
@@ -481,7 +515,7 @@ mod tests {
         let source = test_source("summary", None);
 
         let first = RecordingText::new("A", "B", "C");
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &first).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &first, None).await.unwrap();
         assert_eq!(first.calls.load(Ordering::SeqCst), 1);
 
         // 실제 30분 대기 없이 디바운스 윈도를 지난 것처럼 마커를 늙힌다.
@@ -489,7 +523,7 @@ mod tests {
         set_section_body(dir.path(), &note_id, &aged);
 
         let second = RecordingText::new("X", "Y", "Z");
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &second).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &second, None).await.unwrap();
 
         assert_eq!(second.calls.load(Ordering::SeqCst), 1, "디바운스 윈도 밖이면 다시 불러야 한다");
         let body = section_body(dir.path(), &note_id);
@@ -514,12 +548,12 @@ mod tests {
         let source = test_source("summary", None);
 
         let first = RecordingText::new("A", "B", "C");
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &first).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &first, None).await.unwrap();
         assert_eq!(first.calls.load(Ordering::SeqCst), 1);
         let body_after_first = section_body(dir.path(), &note_id);
 
         let second = RecordingText::new("X", "Y", "Z");
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &second).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &second, None).await.unwrap();
 
         assert_eq!(second.calls.load(Ordering::SeqCst), 0, "재실행이 30분 안이면 transport를 부르면 안 된다");
         assert_eq!(section_body(dir.path(), &note_id), body_after_first, "본문이 바뀌면 안 된다");
@@ -539,7 +573,7 @@ mod tests {
         let source = test_source("summary", Some("override-model"));
         let transport = RecordingText::new("A", "B", "C");
 
-        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport).await.unwrap();
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
 
         assert_eq!(transport.last_model.lock().unwrap().as_deref(), Some("override-model"));
     }

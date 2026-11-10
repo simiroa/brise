@@ -244,6 +244,63 @@ describe("D2② section tokens", () => {
     expect(useNotesStore.getState().saveConflict).toEqual({ noteId: "n1", sectionId: "s1" });
   });
 
+  it("leaving a conflicted note keeps my body as a copy section instead of dropping it", async () => {
+    await openNote();
+    serverToken = "t-remote";
+    await useNotesStore.getState().updateSectionBody("s1", "mine latest");
+    const discarded: string[] = [];
+    const off = registerBodyCacheDiscardHook((id) => discarded.push(id));
+    await useNotesStore.getState().selectNote("n2");
+    off();
+    const creates = callMock.mock.calls.filter((c) => c[0] === "section_create_with_body");
+    expect(creates).toEqual([
+      ["section_create_with_body", { note_id: "n1", name: expect.any(String), body_md: "mine latest", kind: "text" }],
+    ]);
+    expect(discarded).toEqual(["s1"]);
+    expect(useNotesStore.getState().saveConflict).toBeNull();
+  });
+
+  it("a failed copy on leave stays on the note with the conflict open", async () => {
+    await openNote();
+    serverToken = "t-remote";
+    await useNotesStore.getState().updateSectionBody("s1", "mine");
+    const base = callMock.getMockImplementation()!;
+    callMock.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "section_create_with_body") throw { code: "DB", message: "x" };
+      return base(cmd, args);
+    });
+    const getsBefore = callMock.mock.calls.filter((c) => c[0] === "note_get").length;
+    await useNotesStore.getState().selectNote("n2");
+    const st = useNotesStore.getState();
+    expect(callMock.mock.calls.filter((c) => c[0] === "note_get").length).toBe(getsBefore);
+    expect(st.saveConflict).toEqual({ noteId: "n1", sectionId: "s1" });
+    expect(st.loadingNoteId).toBeNull();
+    expect(st.activeNote?.note.id).toBe("n1");
+  });
+
+  it("leaving when the note is gone lets go, records it, and does not block", async () => {
+    await openNote();
+    serverToken = "t-remote";
+    await useNotesStore.getState().updateSectionBody("s1", "mine");
+    const base = callMock.getMockImplementation()!;
+    callMock.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "section_create_with_body") throw { code: "NOT_FOUND", message: "gone" };
+      return base(cmd, args);
+    });
+    expect(await useNotesStore.getState().preserveConflictOnClose()).toBe(true);
+    expect(reportFallbackMock).toHaveBeenCalledWith("section-save", "conflict_dropped_on_switch");
+    expect(useNotesStore.getState().saveConflict).toBeNull();
+  });
+
+  it("two quick leaves make only one copy", async () => {
+    await openNote();
+    serverToken = "t-remote";
+    await useNotesStore.getState().updateSectionBody("s1", "mine");
+    const st = useNotesStore.getState();
+    await Promise.all([st.preserveConflictOnClose(), st.preserveConflictOnClose()]);
+    expect(callMock.mock.calls.filter((c) => c[0] === "section_create_with_body")).toHaveLength(1);
+  });
+
   it("overwrite: refetches the current token and resends the local body with it", async () => {
     await openNote();
     serverToken = "t-remote";
@@ -268,7 +325,7 @@ describe("D2② section tokens", () => {
     expect(ups[ups.length - 1]).toMatchObject({ id: "s2", expected_updated_at: "tok-s2" }); // 새 토큰(tok-s2-remote)으로 통과하지 않는다
   });
 
-  it("switching to another note drops the conflict (and records it)", async () => {
+  it("switching to another note finishes after saving the copy, without recording a drop", async () => {
     await openNote();
     serverToken = "t-remote";
     await useNotesStore.getState().updateSectionBody("s1", "mine");
@@ -277,7 +334,8 @@ describe("D2② section tokens", () => {
     );
     await useNotesStore.getState().selectNote("n2");
     expect(useNotesStore.getState().saveConflict).toBeNull();
-    expect(reportFallbackMock).toHaveBeenCalledWith("section-save", "conflict_dropped_on_switch");
+    expect(useNotesStore.getState().activeNote?.note.id).toBe("n2");
+    expect(reportFallbackMock).not.toHaveBeenCalledWith("section-save", "conflict_dropped_on_switch");
   });
 
   it("reloadActive discards the editor cache of sections that moved on the server, but not gated or unchanged ones", async () => {

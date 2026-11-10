@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, waitFor, fireEvent } from "@testing-library/react";
 import type { CalendarItem } from "../../../lib/commands.gen";
-import { DayDetailBody } from "./DayDetailPanel";
+import { LegacyAxisBody as DayDetailBody } from "./LegacyAxisHost";
 
 const callMock = vi.fn();
 

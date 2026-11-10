@@ -20,3 +20,19 @@ export function classifyChatFailure(message: string): ChatFailureKind {
 export function chatFailureDetail(message: string): string {
   return message.replace(/\s+/g, " ").trim().slice(0, 120);
 }
+
+/**
+ * 실패 카드에 보일 원문 에러 — API 키·토큰처럼 보이는 문자열을 가린다(서버 마스킹과 별개로 화면 쪽 한 겹 더).
+ * 줄바꿈·들여쓰기는 남기고(JSON 본문이 읽히게) 길이만 자른다.
+ */
+export function redactSecrets(message: string, max = 1500): string {
+  const hide = "••••";
+  return message
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${hide}`)
+    .replace(/(["']?(?:api[_-]?key|token|secret|authorization|password|key)["']?\s*[:=]\s*["']?)[^\s"',}&]{6,}/gi, `$1${hide}`)
+    .replace(/([?&](?:key|api_key|token|access_token)=)[^&\s"']+/gi, `$1${hide}`)
+    .replace(/\b(?:sk|pk|rk|AIza|ghp|gho|xox[abp])[-_A-Za-z0-9]{12,}/g, hide)
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, hide)
+    .trim()
+    .slice(0, max);
+}

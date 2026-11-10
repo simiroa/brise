@@ -1,18 +1,18 @@
 import { useEffect, useState } from "react";
 import {
   usePresetsStore,
-  DAILY_PRESET_BODY_MD,
-  TRAVEL_PRESET_BODY_MD,
-  RETRO_PRESET_BODY_MD,
+  dailyPresetBodyMd,
+  travelPresetBodyMd,
+  retroPresetBodyMd,
   type CustomPreset,
 } from "../stores/presets";
 import { t } from "../i18n/t";
 import { MobileCaptureMoreSheet } from "./MobileCaptureMoreSheet";
 
-const PROSE_BUILTINS: { id: "daily" | "travel" | "retro"; nameKey: string; bodyMd: string }[] = [
-  { id: "daily", nameKey: "presets.daily_name", bodyMd: DAILY_PRESET_BODY_MD },
-  { id: "travel", nameKey: "presets.travel_name", bodyMd: TRAVEL_PRESET_BODY_MD },
-  { id: "retro", nameKey: "presets.retro_name", bodyMd: RETRO_PRESET_BODY_MD },
+const PROSE_BUILTINS: { id: "daily" | "travel" | "retro"; nameKey: string; bodyMd: () => string }[] = [
+  { id: "daily", nameKey: "presets.daily_name", bodyMd: dailyPresetBodyMd },
+  { id: "travel", nameKey: "presets.travel_name", bodyMd: travelPresetBodyMd },
+  { id: "retro", nameKey: "presets.retro_name", bodyMd: retroPresetBodyMd },
 ];
 
 export interface MobileCapturePresetsProps {
@@ -70,7 +70,7 @@ export function MobileCapturePresets({
           key={p.id}
           type="button"
           className="mobile-filter-pill"
-          onClick={() => onApply({ title: null, bodyMd: p.bodyMd })}
+          onClick={() => onApply({ title: null, bodyMd: p.bodyMd() })}
         >
           {t(p.nameKey)}
         </button>

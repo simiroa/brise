@@ -1,7 +1,7 @@
 {
   "name": "brise",
   "private": true,
-  "version": "0.5.4",
+  "version": "0.6.0",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -16,6 +16,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "smoke": "node scripts/smoke.mjs",
+    "qa:visual": "node scripts/visual-qa.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "test": "vitest run",
@@ -32,14 +33,16 @@
     "check:contract": "node scripts/check-command-contract.mjs",
     "check:silent": "node scripts/check-silent-catch.mjs",
     "check:sync-commands": "node scripts/check-sync-commands.mjs",
+    "check:automation": "node scripts/check-automation-scenarios.mjs",
     "check:served": "node scripts/check-served.mjs",
     "check:bundle": "node scripts/bench/check-bundle.mjs",
     "bench": "node scripts/bench/run.mjs --suite rust",
     "bench:app": "node scripts/bench/run.mjs --suite app",
-    "check": "npm run check:i18n && npm run check:settings && npm run check:surface && npm run check:css-vars && npm run check:colors && npm run check:clones && npm run check:window-caps && npm run check:features && npm run check:type-scale && npm run check:contract && npm run check:silent && npm run check:sync-commands",
+    "check": "npm run check:i18n && npm run check:settings && npm run check:surface && npm run check:css-vars && npm run check:colors && npm run check:clones && npm run check:window-caps && npm run check:features && npm run check:type-scale && npm run check:contract && npm run check:silent && npm run check:sync-commands && npm run check:automation",
     "gen": "node scripts/gen-commands.mjs",
     "gen:notices": "node scripts/gen-notices.mjs",
-    "eval:automation": "node scripts/automation-eval/run.mjs"
+    "eval:automation": "node scripts/automation-eval/run.mjs",
+    "eval:chat": "node scripts/eval-chat.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.1",
@@ -77,6 +80,7 @@
     "@tiptap/pm": "3.30.5",
     "@tiptap/react": "3.30.5",
     "@tiptap/starter-kit": "3.30.5",
+    "@tiptap/static-renderer": "3.30.5",
     "@tiptap/suggestion": "3.30.5",
     "@xyflow/react": "^12.11.2",
     "chrono-node": "^2.10.1",
@@ -86,6 +90,7 @@
     "lucide-react": "^1.25.0",
     "maplibre-gl": "^6.4.1",
     "motion": "^14.1.0",
+    "pele": "^1.12.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-window": "^2.3.0",

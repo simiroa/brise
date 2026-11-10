@@ -16,9 +16,9 @@ import {
 import * as settingsStoreModule from "../stores/settings";
 
 describe("정규 순서 상수", () => {
-  it("로스터는 지역·타임라인·달력·갤러리·챗, 대시보드 탭은 칸반·달력·타임라인·지도·관계도", () => {
+  it("로스터는 지역·타임라인·달력·갤러리·챗, 대시보드 탭은 브리프·달력·타임라인·지도·칸반·관계도", () => {
     expect(CANONICAL_ROSTER).toEqual(["region", "timeline", "calendar", "gallery", "chat"]);
-    expect(CANONICAL_DASHBOARD_TABS).toEqual(["board", "calendar", "timeline", "map", "graph"]);
+    expect(CANONICAL_DASHBOARD_TABS).toEqual(["brief", "calendar", "timeline", "map", "board", "graph"]);
   });
 });
 
@@ -132,7 +132,7 @@ describe("normalizeDashboardTabs", () => {
     expect(normalizeDashboardTabs("board")).toEqual(canonical);
   });
 
-  it("알 수 없는 id(구 공간 탭 등)·숫자 id 는 버리고 빠진 탭을 뒤에 활성으로 보강한다", () => {
+  it("알 수 없는 id(구 공간 탭 등)·숫자 id 는 버리고 빠진 탭을 활성으로 보강한다", () => {
     expect(
       normalizeDashboardTabs([
         { id: "space", enabled: true },
@@ -140,12 +140,57 @@ describe("normalizeDashboardTabs", () => {
         { id: "map", enabled: false },
       ]),
     ).toEqual([
-      { id: "map", enabled: false },
-      { id: "board", enabled: true },
+      { id: "brief", enabled: true },
       { id: "calendar", enabled: true },
       { id: "timeline", enabled: true },
+      { id: "map", enabled: false },
+      { id: "board", enabled: true },
       { id: "graph", enabled: true },
     ]);
+  });
+
+  it("마이그레이션: brief 가 없는 저장값도 고정 정규 순서로 정규화된다", () => {
+    const saved = [
+      { id: "timeline", enabled: true },
+      { id: "board", enabled: false },
+      { id: "calendar", enabled: true },
+      { id: "map", enabled: true },
+      { id: "graph", enabled: true },
+    ];
+    expect(normalizeDashboardTabs(saved)).toEqual([
+      { id: "brief", enabled: true },
+      { id: "calendar", enabled: true },
+      { id: "timeline", enabled: true },
+      { id: "map", enabled: true },
+      { id: "board", enabled: false },
+      { id: "graph", enabled: true },
+    ]);
+  });
+
+  it("brief 가 꺼져 있어도 고정 순서에서 꺼진 채로 유지된다", () => {
+    const saved = [
+      { id: "calendar", enabled: true },
+      { id: "brief", enabled: false },
+      { id: "timeline", enabled: true },
+      { id: "map", enabled: true },
+      { id: "graph", enabled: true },
+      { id: "board", enabled: true },
+    ];
+    const expected = [
+      { id: "brief", enabled: false },
+      { id: "calendar", enabled: true },
+      { id: "timeline", enabled: true },
+      { id: "map", enabled: true },
+      { id: "board", enabled: true },
+      { id: "graph", enabled: true },
+    ];
+    expect(normalizeDashboardTabs(saved)).toEqual(expected);
+    // 다시 정규화해도 같은 값(멱등)
+    expect(normalizeDashboardTabs(normalizeDashboardTabs(saved))).toEqual(expected);
+  });
+
+  it("저장된 적 없는 빈 배열은 정규 순서(브리프 첫째)를 그대로 쓴다", () => {
+    expect(normalizeDashboardTabs([]).map((e) => e.id)).toEqual(["brief", "calendar", "timeline", "map", "board", "graph"]);
   });
 
   it("같은 id 는 첫 항목만 남고, enabled 가 boolean 이 아니면 켜짐", () => {
@@ -156,11 +201,12 @@ describe("normalizeDashboardTabs", () => {
         { id: "board", enabled: false },
       ]),
     ).toEqual([
-      { id: "graph", enabled: true },
-      { id: "board", enabled: false },
+      { id: "brief", enabled: true },
       { id: "calendar", enabled: true },
       { id: "timeline", enabled: true },
       { id: "map", enabled: true },
+      { id: "board", enabled: false },
+      { id: "graph", enabled: true },
     ]);
   });
 
@@ -170,10 +216,11 @@ describe("normalizeDashboardTabs", () => {
         CANONICAL_DASHBOARD_TABS.map((id) => ({ id, enabled: false })),
       ),
     ).toEqual([
-      { id: "board", enabled: true },
+      { id: "brief", enabled: true },
       { id: "calendar", enabled: false },
       { id: "timeline", enabled: false },
       { id: "map", enabled: false },
+      { id: "board", enabled: false },
       { id: "graph", enabled: false },
     ]);
   });

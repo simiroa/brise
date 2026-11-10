@@ -4,6 +4,8 @@ import { useDismiss, useMenuPos } from "../../lib/ui";
 import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
 import {
   BUILT_IN_STATUSES,
+  builtInStatusLabel,
+  useStatusStyle,
   statusColorVar,
   customStatusName,
   statusOptions,
@@ -41,6 +43,7 @@ export function StatusControl({
   customStatuses: StatusEntry[];
   onChange: (status: string | null) => void;
 }) {
+  const style = useStatusStyle();
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const listboxId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -64,7 +67,7 @@ export function StatusControl({
 
   const builtIn = BUILT_IN_STATUSES.find((s) => s.key === status);
   const customName = status ? customStatusName(status, customStatuses) : undefined;
-  const label = builtIn ? t(builtIn.labelKey) : (customName ?? t("note.no_status"));
+  const label = builtIn ? builtInStatusLabel(builtIn.key, style) : (customName ?? t("note.no_status"));
   const tooltip = `${t("note.status_label")}: ${label}`;
   const chooseStatus = (next: string | null) => {
     onChange(next);
@@ -120,7 +123,7 @@ export function StatusControl({
         }}
       >
         {status ? (
-          <StatusDot color={statusColorVar(status)} />
+          <StatusDot color={statusColorVar(status, style)} />
         ) : (
           <span aria-hidden style={{ width: 8, height: 8, borderRadius: "50%", border: "1.5px solid var(--faint)", flex: "none" }} />
         )}
@@ -153,9 +156,9 @@ export function StatusControl({
             }}
           >
             <FluidHoverHighlight hover={hover} />
-            {statusOptions(customStatuses).map((opt) => {
+            {statusOptions(customStatuses, style).map((opt) => {
               const selected = status === opt.key;
-              const label = statusOptionLabel(opt, t);
+              const label = statusOptionLabel(opt, t, style);
               const isNone = opt.key === null;
               return (
                 <button

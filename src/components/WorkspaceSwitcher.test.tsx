@@ -139,3 +139,19 @@ describe("WorkspaceSwitcher duplicate button", () => {
     expect(duplicateMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("WorkspaceSwitcher Escape", () => {
+  it("열린 메뉴는 Esc 로 닫힌다(안 닫히면 다음 클릭이 엉뚱한 노트북으로 전환된다)", () => {
+    useWorkspacesStore.setState({
+      workspaces: [{ id: "w1", name: "My Notebook", note_count: 0, folder_count: 0, created_at: "2026-01-01T00:00:00Z", bg_image_path: null, icon: null }],
+      activeId: "w1",
+      loaded: true,
+      load: vi.fn(),
+    } as any);
+    render(<WorkspaceSwitcher />);
+    fireEvent.click(screen.getByRole("button", { name: /My Notebook/i }));
+    expect(screen.getByTestId("workspace-duplicate-w1")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("workspace-duplicate-w1")).toBeNull();
+  });
+});

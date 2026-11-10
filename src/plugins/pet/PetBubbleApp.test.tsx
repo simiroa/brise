@@ -81,28 +81,17 @@ function reset() {
   runChatPipelineMock.mockReset();
 }
 
-describe("PetBubbleApp — create_section auto-send never claims a confirmed insert (U3, AUDIT-2026-09-26)", () => {
+describe("PetBubbleApp — create_section never writes without a click", () => {
   beforeEach(() => {
     reset();
   });
 
-  it("marks the resulting bubble sectionAutoSent (not sectionInserted) and emits the section event exactly once", async () => {
-    runChatPipelineMock.mockImplementation(async (params: { onCreateSection?: (req: { title?: string; body: string }) => Promise<boolean> }) => {
-      // Reproduces chatPipeline.ts's own call shape: only invoked when the backend actually
-      // asked for a new section.
-      const inserted = await params.onCreateSection?.({ title: "요약", body: "본문 내용" });
-      return {
-        type: "success" as const,
-        stampedUser: { role: "user" as const, text: "이거 메모해줘", createdAt: "t0", persisted: true },
-        assistantItem: {
-          role: "assistant" as const,
-          text: "메모해 뒀어요",
-          sectionTitle: "요약",
-          sectionBody: "본문 내용",
-          sectionInserted: inserted,
-        },
-      };
-    });
+  it("does not emit the section event on its own; the chip is the only way", async () => {
+    runChatPipelineMock.mockImplementation(async () => ({
+      type: "success" as const,
+      stampedUser: { role: "user" as const, text: "이거 메모해줘", createdAt: "t0", persisted: true },
+      assistantItem: { role: "assistant" as const, text: "메모해 뒀어요", sectionTitle: "요약", sectionBody: "본문 내용" },
+    }));
 
     render(<PetBubbleApp />);
     await flush();
@@ -112,62 +101,91 @@ describe("PetBubbleApp — create_section auto-send never claims a confirmed ins
     fireEvent.keyDown(textarea, { key: "Enter" });
     await flush();
 
-    // U3: the create-section request WAS sent to the main window over the pet event bridge...
-    expect(emitMock).toHaveBeenCalledWith(
-      "pet-apply-chat-section",
-      expect.objectContaining({ title: "요약", body: "본문 내용" }),
-    );
-    expect(emitMock.mock.calls.filter((c) => c[0] === "pet-apply-chat-section")).toHaveLength(1);
+    expect(emitMock.mock.calls.filter((c) => c[0] === "pet-apply-chat-section")).toHaveLength(0);
+    expect(await screen.findByTestId("chat-insert-section")).toBeDefined();
+  });
+});
 
-    // ...but this window cannot know whether it actually landed — so the chip must read "sent",
-    // never a confirmed "inserted" state (that was the exact bug: onCreateSection always
-    // returning true regardless of outcome, per audit D3/U3).
-    const sentChip = await screen.findByTestId("chat-section-sent");
-    expect(sentChip).toBeDefined();
+describe("PetBubbleApp — section chip goes through the main window's gate", () => {
+  beforeEach(() => {
+    reset();
+  });
+
+  async function sendWithSection() {
+    runChatPipelineMock.mockImplementation(async () => ({
+      type: "success" as const,
+      stampedUser: { role: "user" as const, text: "메모", createdAt: "t0", persisted: true },
+      assistantItem: { role: "assistant" as const, text: "메모해 뒀어요", createdAt: "t1", sectionTitle: "요약", sectionBody: "본문 내용" },
+    }));
+    render(<PetBubbleApp />);
+    await flush();
+    const textarea = screen.getByPlaceholderText("무엇이든 물어보세요") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "메모" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await flush();
+    fireEvent.click(await screen.findByTestId("chat-insert-section"));
+    await flush();
+    const sent = emitMock.mock.calls.find((c) => c[0] === "pet-apply-chat-section");
+    return sent?.[1] as { request_id: string; created_at?: string };
+  }
+
+  it("marks done only after the main window answers ok; a double click sends once", async () => {
+    const req = await sendWithSection();
+    expect(req.request_id).toBeTruthy();
+    fireEvent.click(screen.getByTestId("chat-insert-section"));
+    await flush();
+    expect(emitMock.mock.calls.filter((c) => c[0] === "pet-apply-chat-section")).toHaveLength(1);
+    expect(screen.getByTestId("chat-insert-section")).toBeDefined(); // 아직 넣었다고 하지 않는다
+    act(() => listenHandlers["pet-apply-chat-section-result"]({ payload: { request_id: req.request_id, done: { noteId: "n1", sectionId: "s1" } } }));
+    await flush();
     expect(screen.queryByTestId("chat-insert-section")).toBeNull();
+  });
+
+  it("a failed insert leaves the chip as it was (rollback)", async () => {
+    const req = await sendWithSection();
+    act(() => listenHandlers["pet-apply-chat-section-result"]({ payload: { request_id: req.request_id, done: null } }));
+    await flush();
+    expect(screen.getByTestId("chat-insert-section")).toBeDefined();
   });
 });
 
 // C(AUDIT-2026-09-26): accepting the "collect" suggestion card in the pet bubble removed the card
 // BEFORE the emit() that hands the request to the main window — same defect as SidebarChat.tsx's
 // matching card. If that emit itself fails, the card must come back instead of vanishing silently.
-describe("PetBubbleApp — collect suggestion card accept failure restores the card (C, AUDIT-2026-09-26)", () => {
+describe("PetBubbleApp — 습관 알림의 [브리핑 열기]", () => {
   beforeEach(() => {
     reset();
   });
 
-  function fireCollectSuggestion() {
-    const suggestions = [
-      {
-        id: "sug-1",
-        kind: "collect_post_process",
-        note_id: "note-collected",
-        note_title: "수집된 노트",
-        related_note_id: "note-collected",
-        related_note_title: "",
-        payload: JSON.stringify({ source_name: "RSS 피드", post_process_model: null }),
-        score: 1,
-        created_at: "2026-09-26T00:00:00.000Z",
-      },
-    ];
-    act(() => {
-      listenHandlers["pet-suggestions-pending"]?.({ payload: { suggestions } });
-    });
-  }
-
-  it("restores the card when emit('pet-accept-collect-suggestion') fails", async () => {
-    emitMock.mockImplementation((event: string) =>
-      event === "pet-accept-collect-suggestion" ? Promise.reject(new Error("ipc down")) : Promise.resolve(undefined),
+  const showNotice = (action: string | null) =>
+    callMock.mockImplementation((cmd: string) =>
+      cmd === "pet_bubble_state" ? Promise.resolve({ mode: "notice", text: "물 마시기 아직 안 했어요", action }) : defaultCall(cmd),
     );
 
+  it("action 'briefing' 이면 버튼이 뜨고, 누르면 briefing_window_open 을 부른 뒤 말풍선을 닫는다", async () => {
+    showNotice("briefing");
     render(<PetBubbleApp />);
     await flush();
-
-    fireCollectSuggestion();
-    const card = await screen.findByTestId("pet-suggestion-card");
-    fireEvent.click(card.querySelector(".pet-suggestion__review") as HTMLButtonElement);
+    fireEvent.click(await screen.findByTestId("pet-notice-briefing"));
     await flush();
+    expect(callMock).toHaveBeenCalledWith("briefing_window_open", {});
+    expect(callMock).toHaveBeenCalledWith("pet_bubble_close", {});
+  });
 
-    expect(await screen.findByTestId("pet-suggestion-card")).toBeDefined();
+  it("action 이 없으면 버튼이 없다", async () => {
+    showNotice(null);
+    render(<PetBubbleApp />);
+    await flush();
+    expect(screen.getByText("물 마시기 아직 안 했어요")).toBeTruthy();
+    expect(screen.queryByTestId("pet-notice-briefing")).toBeNull();
+  });
+
+  it("이벤트로 온 payload 의 action 도 같다", async () => {
+    render(<PetBubbleApp />);
+    await flush();
+    act(() => {
+      listenHandlers["pet-bubble-payload"]?.({ payload: { mode: "notice", text: "알림", note_id: null, action: "briefing" } });
+    });
+    expect(await screen.findByTestId("pet-notice-briefing")).toBeTruthy();
   });
 });

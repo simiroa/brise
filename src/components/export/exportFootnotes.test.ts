@@ -14,7 +14,7 @@ vi.mock("../../lib/diag", async (orig) => ({
   reportFallback: (...a: unknown[]) => reportFallbackMock(...a),
 }));
 
-import { applyFootnotes, collectFootnoteIds, footnotePlainText, loadFootnoteBodies } from "./exportFootnotes";
+import { applyFootnotes, collectCitationKeys, collectFootnoteIds, footnotePlainText, loadCitationBodies, loadFootnoteBodies } from "./exportFootnotes";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 const text = (t: string, marks?: Mark[]) => ({ type: "text", text: t, ...(marks ? { marks } : {}) });
@@ -167,5 +167,54 @@ describe("loadFootnoteBodies", () => {
     expect(callSilentMock).toHaveBeenCalledWith("attachment_read_text", { id: "ok" });
     expect(reportFallbackMock).toHaveBeenCalledTimes(1);
     expect(reportFallbackMock.mock.calls[0].slice(0, 2)).toEqual(["export", "footnote_read_failed"]);
+  });
+});
+
+// 지식 봉투 K4 — 출처 인용 칩이 같은 목록에 합류한다(파일 마크다운·OKF 의 `[^key]` + 정의 줄과 같은 내용).
+const cite = (key: string) => ({ type: "citation", attrs: { key } });
+
+describe("citations in the export footnote list (K4)", () => {
+  it("collectCitationKeys lists keys in document order without duplicates", () => {
+    const d = doc(para(text("가"), cite("b"), text("나"), cite("a")), para(cite("b")));
+    expect(collectCitationKeys(d)).toEqual(["b", "a"]);
+    expect(collectCitationKeys(doc(para(text("x"))))).toEqual([]);
+  });
+
+  it("a citation chip becomes [n] and the list gets `제목 — 자원`, numbered together with real footnotes in document order", () => {
+    const d = doc(para(text("서울", [fn("a")]), cite("k1"), text(" 그리고 "), cite("k2"), text(" 또 "), cite("k1")));
+    const res = applyFootnotes([d], { a: "서울 본사", "cite:k1": "옛 메모 — note://n1", "cite:k2": "https://e.com/x" }, "각주");
+    const out = res!.docs[0] as ReturnType<typeof doc>;
+    expect(paraText(out.content[0] as never)).toBe("서울[1][2] 그리고 [3] 또 [2]");
+    const list = out.content.slice(1) as never[];
+    expect(list.map(paraText)).toEqual(["각주", "[1] 서울 본사", "[2] 옛 메모 — note://n1", "[3] https://e.com/x"]);
+  });
+
+  it("a citation whose key is not in the source list is simply removed (no dangling number); with nothing else the list is not added", () => {
+    const d = doc(para(text("앞"), cite("gone"), text("뒤")));
+    const res = applyFootnotes([d], {}, "각주");
+    expect(res).not.toBeNull();
+    const out = res!.docs[0] as ReturnType<typeof doc>;
+    expect(out.content).toHaveLength(1);
+    expect(paraText(out.content[0] as never)).toBe("앞뒤");
+    expect(res!.changed).toEqual([true]);
+  });
+
+  it("the user's own [^…] text is not touched (it is text, not a citation node)", () => {
+    const d = doc(para(text("사용자 [^메모] 글")));
+    expect(applyFootnotes([d], {}, "각주")).toBeNull();
+  });
+
+  it("loadCitationBodies reads the note's source list, keeps only the used keys, and records a failure without throwing", async () => {
+    callSilentMock.mockReset();
+    reportFallbackMock.mockClear();
+    callSilentMock.mockResolvedValueOnce({ citations: [{ key: "k1", resource: "note://n1", title: "옛 메모" }, { key: "k2", resource: "https://e.com/x", title: null }, { key: "unused", resource: "note://z", title: "z" }] });
+    expect(await loadCitationBodies("note-1", ["k1", "k2"])).toEqual({ "cite:k1": "옛 메모 — note://n1", "cite:k2": "https://e.com/x" });
+    expect(callSilentMock).toHaveBeenCalledWith("note_citations_list", { note_id: "note-1" });
+    callSilentMock.mockRejectedValueOnce(new Error("boom"));
+    expect(await loadCitationBodies("note-1", ["k1"])).toEqual({});
+    expect(reportFallbackMock).toHaveBeenCalledWith("export", "citation_read_failed", expect.any(String));
+    callSilentMock.mockClear();
+    expect(await loadCitationBodies("note-1", [])).toEqual({});
+    expect(callSilentMock).not.toHaveBeenCalled();
   });
 });

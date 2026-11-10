@@ -24,6 +24,7 @@ describe("inlineSchedule", () => {
 
     it("returns null for invalid date strings", () => {
       expect(normalizeIsoDate("invalid")).toBeNull();
+      expect(normalizeIsoDate("2026-02-30")).toBeNull(); // 없는 날
       expect(normalizeIsoDate("2026-13-40")).toBeNull();
       expect(normalizeIsoDate("99-01-01")).toBeNull();
     });

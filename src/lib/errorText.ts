@@ -76,13 +76,30 @@ export function getFriendlyErrorMessage(code: string, message: string): string {
     return t('errors.net_server_error');
   }
 
+  // 폴더 규칙 위반(Rust/DB 트리거가 붙이는 접두) — 영어 원문 대신 이유를 말한다. 부분 일치: rusqlite 가 트리거 문구를 감쌀 수 있다.
+  if (message.includes('folder_nesting:')) return t('errors.folder_nesting');
+  if (message.includes('brain_bundle_locked:')) return t('errors.brain_bundle_locked');
+  if (message.includes('folder_ai_role:')) return t('errors.folder_ai_role');
+  if (message.includes('folder_wiki_taken:')) return t('errors.folder_wiki_taken');
+  if (message.includes('collect_feed_invalid:')) return t('errors.collect_feed_invalid');
+  // 내용 잠긴 노트의 섹션 쓰기(repo::sections::ensure_unlocked) — 에디터 잠금 툴팁과 같은 문구.
+  if (message.includes('content_locked:')) return t('editor.content_locked_tooltip');
+
   // 2. Leave user-facing messages untouched (e.g. contains Hangul and didn't match technical patterns above)
   if (/[가-힣]/.test(message)) {
     return message;
   }
 
-  // 3. Broad word patterns — only for technical error codes (IO, DB) where message is not Korean user-facing text
   const upper = (code || '').toUpperCase();
+
+  // 3. Developer-shaped text from any code — IPC arg errors ("invalid args `id` for command `note_get`"),
+  // unknown commands, and "<thing> not found: <id>" with a raw id. These reached toasts verbatim
+  // (2026-10-29 visual QA). The original text is already in the diag log via logError().
+  if (/`|invalid args|^command \S+ not found|not found: \S|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i.test(message)) {
+    return upper === 'NOT_FOUND' ? t('errors.not_found_fallback') : t('errors.technical_fallback');
+  }
+
+  // 4. Broad word patterns — only for technical error codes (IO, DB) where message is not Korean user-facing text
   if (upper === 'IO' || upper === 'DB') {
     // Network: timeout / timed out
     if (/(?:timed?\s*out|timeout)/i.test(message)) {
@@ -103,8 +120,8 @@ export function getFriendlyErrorMessage(code: string, message: string): string {
 }
 
 export function formatFriendlyError(error: { code: string; message: string }): FriendlyError {
-  return {
-    title: getFriendlyErrorTitle(error.code),
-    message: getFriendlyErrorMessage(error.code, error.message),
-  };
+  const message = getFriendlyErrorMessage(error.code, error.message);
+  // 원문을 숨기고 대체 문구로 바꿨으면 코드별 제목("입력 확인" 등)도 근거를 잃는다 — 일반 제목으로.
+  const title = message === t('errors.technical_fallback') ? getFriendlyErrorTitle('') : getFriendlyErrorTitle(error.code);
+  return { title, message };
 }

@@ -23,8 +23,8 @@ import { useMonthForecast } from "../../home/calendar/useMonthForecast";
 import { weatherCodeToVisual, weatherLabelKey } from "../../../lib/weather";
 import { useTodayIso, useDayMarkMaps, dayTone, headerTone, toneColor, recordTint } from "../../../lib/calendarDay";
 import { DayDetailBody } from "../../home/calendar/DayDetailPanel";
-import { collapseOccurrencesForDay, formatHhmm, clampStoredEndMin } from "../../home/calendarLayout";
-import { createNoteForRange, patchDateRow } from "../../../lib/primaryDate";
+import { collapseOccurrencesForDay } from "../../home/calendarLayout";
+import { createNoteForRange } from "../../../lib/primaryDate";
 import { usePendingRangeNote } from "../../home/calendar/usePendingRangeNote";
 import { CreateRangePopover } from "../../home/calendar/CreateRangePopover";
 
@@ -232,25 +232,6 @@ export function CalendarExpanded() {
     void useNotesStore.getState().selectNote(id);
   }, []);
 
-  // 축의 빈 곳 드래그 → 그 자리에 노트. CalendarTab 의 onCreateTimedNote 와 같은 두 줄 —
-  // 생성 경로는 lib/primaryDate 의 createNoteForRange 하나다(두 번째 경로를 만들지 않는다).
-  const onCreateTimedNote = useCallback((d: string, startMin: number, endMin: number) => {
-    void (async () => {
-      try {
-        const id = await createNoteForRange(d, d);
-        if (!id) return;
-        await patchDateRow(id, null, {
-          start_time: formatHhmm(startMin),
-          // 축 바닥까지 끌면 endMin 이 1440 — clamp 규칙은 drop 과 공유한다(calendarLayout).
-          end_time: formatHhmm(clampStoredEndMin(endMin)),
-        });
-      } catch {
-        // invoke already surfaced the failure. 노트는 남아 있고(시각만 못 얹었다) 다음 bump 가
-        // 진실을 그린다.
-      }
-    })();
-  }, []);
-
   return (
     <div
       style={{
@@ -408,9 +389,8 @@ export function CalendarExpanded() {
               forecast={forecast}
               detailNotes={detailNotes}
               onOpen={onOpenNote}
-              onCreateTimedNote={onCreateTimedNote}
-              // PLAN-2026-10-10 W-E (D5) — 날짜·날씨·현재 시각 한 줄 + 시간축이 높이를 거의 다
-              // 갖는 압축 변형. 대시보드 우측 패널(DayDetailPanel)은 안 넘긴다.
+              // PLAN-2026-10-10 W-E (D5) — 날짜·날씨·현재 시각 한 줄 압축 변형(시간축은 W7 에서 빠졌다 — 시간축은 브리프에만 있다).
+              // 대시보드 우측 패널(DayDetailPanel)은 안 넘긴다.
               compact
             />
           </div>

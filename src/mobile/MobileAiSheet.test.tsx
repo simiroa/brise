@@ -256,4 +256,21 @@ describe("MobileAiSheet — 관계도 수정하기 (AI edit of the OPEN diagram,
     const [, ctx] = runAiActionMock.mock.calls[0] as [unknown, { diagram?: unknown }];
     expect(ctx.diagram).toBeUndefined();
   });
+
+  it("전체 정리(diagram_tidy)는 관계도가 열려 있을 때만 뜨고, 입력 없이 바로 그 섹션을 대상으로 실행한다", async () => {
+    const TIDY_PRESET = { id: "diagram_tidy", name: "Tidy up", prompt: "rules", kind: "diagram", isBuiltin: true, hidden: false };
+    presetsState = { ...presetsState, list: [...PRESETS, TIDY_PRESET] };
+    const { unmount } = render(<MobileAiSheet {...baseProps()} />);
+    expect(screen.queryByText("Tidy up")).toBeNull();
+    unmount();
+
+    runAiActionMock.mockResolvedValue(true);
+    const replaceSection = vi.fn().mockResolvedValue(undefined);
+    render(<MobileAiSheet {...diagramProps({ replaceSection })} />);
+    fireEvent.click(screen.getByText("Tidy up"));
+    await waitFor(() => expect(runAiActionMock).toHaveBeenCalled());
+    const [preset, ctx] = runAiActionMock.mock.calls[0] as [{ id: string }, { diagram?: Record<string, unknown> }];
+    expect(preset.id).toBe("diagram_tidy");
+    expect(ctx.diagram).toMatchObject({ sectionId: "s1", source: SOURCE, replaceSection });
+  });
 });

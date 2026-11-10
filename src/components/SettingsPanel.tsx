@@ -14,7 +14,7 @@ import { GeneralSection } from "./settings/GeneralSection";
 import { EditorSection } from "./settings/EditorSection";
 import { AppearanceSection } from "./settings/AppearanceSection";
 import { SettingsNav, type SettingsNavItem } from "./settings/SettingsNav";
-import { SettingsHeader, type SettingsScope } from "./settings/SettingsHeader";
+import { SettingsHeader } from "./settings/SettingsHeader";
 import { useUpdateStatus } from "./settings/updateStatus";
 import { FeatureBriefModal } from "./onboarding/FeatureBriefModal";
 import { useSettingsBusy } from "./settings/settingsBusy";
@@ -31,13 +31,14 @@ import {
   IconShield,
   IconWrench,
   IconChat,
+  IconBook,
   IconArchive,
   IconScale,
   IconSmile,
   IconEdit,
-  IconNewspaper,
 } from "./icons";
-import { DashboardTabsSection, ViewSection, NotificationsSection, AiChatSection, LicenseSection, CollectSection, AiPermissionsSection, AiCapabilityCatalog, AiProviderSection, AiPresetsSection, AiActionsCard, DataManagementSection, AttachmentsSection, SyncSection, PetSection, BriefingSection } from "../lazySurfaces";
+import { DashboardSection, ViewSection, NotificationsSection, AiChatSection, LicenseSection, CollectSection, AiPermissionsSection, AiCapabilityCatalog, AiProviderSection, AiPresetsSection, AiActionsCard, DataManagementSection, AttachmentsSection, SyncSection, PetSection, BrainSection } from "../lazySurfaces";
+import { FeatureIntroOverlay, useFeatureIntro } from "./common/FeatureIntro";
 
 // 라이선스 페이지는 고지 요약(noticesSummary.json)만 싣고 전문은 OS 브라우저로 연다 — 그 요약도
 // 페이지를 열기 전엔 필요 없으니 다른 페이지처럼 lazy 로 둔다.
@@ -67,6 +68,9 @@ interface SettingsPanelProps {
  *  앵커 없이 열면 맨 위에 떨어진다. 호출자가 앵커를 따로 주지 않았을 때만 이 기본 앵커를 쓴다. */
 const LEGACY_PAGES: Record<string, { page: string; anchor?: string }> = {
   ai_presets: { page: "ai_features", anchor: "ai_presets" },
+  // 2026-11-09(W5): 플러그인 그룹 "브리핑" 페이지는 대시보드 페이지의 서브탭 셋으로 합쳐졌다 — 앵커는 호출자가 준 그대로 쓰고
+  // 서브탭은 DashboardSection 이 앵커로 고른다.
+  briefing: { page: "dashboard" },
 };
 const resolveLegacyPage = (id: string): { page: string; anchor?: string } => LEGACY_PAGES[id] ?? { page: id };
 
@@ -206,19 +210,17 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   // **페이지 id 는 바꾸지 않는다** — 딥링크와 AiCapabilityCatalog 의 link 대상이다. 라벨만 바뀐다.
   // surfaces = 그 페이지가 그리는 지연 화면(src/lazySurfaces.ts) — 레일 항목의 의도·handleSelectPage 가 미리 받는다.
   // 일반·에디터·모양은 즉시 import 라 없다.
-  // scope = 이 페이지의 설정이 노트북별인가 앱 전체인가(PLAN-2026-10-24 D5) — 헤더 범위 칩이 읽는 **유일한 곳**.
-  // 노트북별 키를 하나라도 품은 섞인 페이지는 "notebook" 이다(칩은 페이지 단위 주장이라 "앱 전체"가 거짓이 된다).
   const allPages: Array<
     Omit<SettingsNavItem, "surfaces"> & {
-      scope: SettingsScope;
       render: () => ReactNode;
       surfaces?: ReadonlyArray<Pick<PreloadableComponent<ComponentType>, "preload" | "loaded">>;
+      /** 기능 첫 진입 안내 id(lib/featureIntros.ts) — 있으면 처음 열 때 본문 중앙에 뜨고 헤더에 `?`. */
+      intro?: string;
     }
   > = [
     // ── 일반 ────────────────────────────────────────────────────────────────
     {
       id: "general",
-      scope: "notebook",
       label: t("settings.page_general"),
       group: "general",
       icon: <IconSettings size={12} strokeWidth={2} />,
@@ -233,7 +235,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 이사 웨이브다. id 는 "editor" — 신설이라 딥링크 호환 제약이 없다.
     {
       id: "editor",
-      scope: "notebook",
       label: t("settings.page_editor"),
       group: "general",
       icon: <IconEdit size={12} strokeWidth={2} />,
@@ -243,7 +244,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 첨부파일 (PLAN-2026-10-27 신설) — 붙여넣기·드롭 정책(에디터에서) + 첨부 저장 방식(데이터 관리에서).
     {
       id: "attachments",
-      scope: "notebook",
       label: t("settings.page_attachments"),
       group: "general",
       icon: <IconPaperclip size={12} strokeWidth={2} />,
@@ -256,7 +256,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 반복 일정 표의 브라우저 분기는 섹션 안에서 한다.
     {
       id: "notifications",
-      scope: "notebook",
       label: t("settings.page_notifications"),
       group: "general",
       icon: <IconBell size={12} strokeWidth={2} />,
@@ -266,7 +265,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
     {
       id: "appearance",
-      scope: "notebook",
       label: t("settings.appearance"),
       group: "general",
       icon: <IconPalette size={12} strokeWidth={2} />,
@@ -277,7 +275,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 2차 R1). UI 언어는 일반에 남는다.
     {
       id: "view",
-      scope: "notebook",
       label: t("settings.page_view"),
       group: "general",
       icon: <IconMapPin size={12} strokeWidth={2} />,
@@ -289,15 +286,13 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 태그 관리는 제거, 사이드바 구성은 "지역"으로 이사 간 상태 그대로다.
     {
       id: "dashboard",
-      scope: "notebook",
       label: t("settings.page_dashboard"),
       group: "general",
       icon: <IconLayoutGrid size={12} strokeWidth={2} />,
-      // 탭 순서·활성 칩 줄, 켜진 탭별 하위 설정 카드, 미리보기는 DashboardTabsSection 이 소유한다.
-      // 문구 팩 카드(PhrasePacksSection)는 문구와 함께 브리핑 페이지로 이사했다(GRILL-2026-10-19 R4 ·
-      // PLAN-2026-10-19-briefing-rewrite §8) — BriefingSection 이 마운트한다.
-      surfaces: [DashboardTabsSection],
-      render: () => <DashboardTabsSection />,
+      // 서브탭 셋(탭 / 브리프 / 목표·습관) + 미리보기는 DashboardSection 이 소유한다.
+      // 옛 플러그인 그룹 "브리핑" 페이지는 여기로 합쳐졌다(PLAN-2026-11-08-brief-window-design-feedback W5).
+      surfaces: [DashboardSection],
+      render: () => <DashboardSection />,
     },
 
     // ── 기능 ────────────────────────────────────────────────────────────────
@@ -306,23 +301,23 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 0으로 돌아가 사라진다.
     {
       id: "collect",
-      scope: "app",
       label: t("settings.page_collect"),
       group: "feature",
       badge: collectDetectPending,
       icon: <IconFileImport size={12} strokeWidth={2} />,
       surfaces: [CollectSection],
+      intro: "collect_intro",
       render: () => <CollectSection />,
     },
 
     // 연결 — 동기화 서버·모바일 연결. 수집 제외 도메인은 수집 페이지(CollectSection)가 싣는다.
     {
       id: "connect",
-      scope: "app",
       label: t("settings.page_connect"),
       group: "feature",
       icon: <IconLink size={12} strokeWidth={2} />,
       surfaces: [SyncSection],
+      intro: "sync_intro",
       render: () => <SyncSection />,
     },
 
@@ -332,7 +327,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 그룹 헤더가 이미 "AI" 라고 말하고 있다.)
     {
       id: "ai",
-      scope: "notebook",
       label: t("settings.page_ai"),
       group: "ai",
       icon: <IconSparkles size={12} strokeWidth={2} />,
@@ -345,7 +339,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 자기 페이지로 뗐다. 행 내용은 AiPermissionsSection 소유.
     {
       id: "ai_permissions",
-      scope: "notebook",
       label: t("settings.page_ai_permissions"),
       group: "ai",
       icon: <IconShield size={12} strokeWidth={2} />,
@@ -358,7 +351,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 맨 아래에 AI 프리셋(커스텀 프롬프트) 편집면이 온다 — AI 프리셋은 별도 페이지가 아니다.
     {
       id: "ai_features",
-      scope: "notebook",
       label: t("settings.page_ai_features"),
       group: "ai",
       icon: <IconWrench size={12} strokeWidth={2} />,
@@ -376,18 +368,25 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 채팅 (PLAN-2026-09-01 §1 신설 — 사용자 이름 · 기억 · 자동 추출 스위치)
     {
       id: "ai_chat",
-      scope: "notebook",
       label: t("settings.page_ai_chat"),
       group: "ai",
       icon: <IconChat size={12} strokeWidth={2} />,
       surfaces: [AiChatSection],
       render: () => <AiChatSection onNavigate={handleSelectPage} />,
     },
+    // 세컨드 브레인(PLAN-2026-10-28 WB1) — 켜기는 기기별, 상태·역할 폴더·기록은 노트북별이라 섞인 페이지 = "notebook".
+    {
+      id: "brain",
+      label: t("brain.page_title"),
+      group: "ai",
+      icon: <IconBook size={12} strokeWidth={2} />,
+      surfaces: [BrainSection],
+      render: () => <BrainSection onNavigate={handleSelectPage} />,
+    },
 
     // ── 시스템 ──────────────────────────────────────────────────────────────
     {
       id: "data",
-      scope: "notebook",
       label: t("settings.data_management"),
       group: "system",
       icon: <IconArchive size={12} strokeWidth={2} />,
@@ -399,7 +398,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
     {
       id: "license",
-      scope: "app",
       label: t("settings.page_license"),
       group: "system",
       icon: <IconScale size={12} strokeWidth={2} />,
@@ -412,23 +410,11 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     // 딥링크 호환. 섹션 컴포넌트는 설정 창 소유라 components/settings/ 에 남는다.
     {
       id: "pet",
-      scope: "app",
       label: t("settings.pet"),
       group: "plugins",
       icon: <IconSmile size={12} strokeWidth={2} />,
       surfaces: [PetSection],
-      render: () => <PetSection />,
-    },
-
-    // 브리핑(PLAN-2026-09-30-briefing W4) — 펫 바로 아래. 브라우저 모드 목록엔 넣지 않는다(창·습관 커맨드가 데스크톱 전용).
-    {
-      id: "briefing",
-      scope: "notebook",
-      label: t("settings.page_briefing"),
-      group: "plugins",
-      icon: <IconNewspaper size={12} strokeWidth={2} />,
-      surfaces: [BriefingSection],
-      render: () => <BriefingSection />,
+      render: () => <PetSection onNavigate={handleSelectPage} />,
     },
   ];
 
@@ -437,6 +423,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   const pages = browser ? allPages.filter((p) => BROWSER_SETTINGS_PAGES.includes(p.id)) : allPages;
 
   const activePage = pages.find((p) => p.id === page) ?? pages[0];
+  const intro = useFeatureIntro(activePage?.intro);
   // 검색이 도는 페이지 — 위 pages(브라우저 모드 필터 적용)의 id·라벨.
   const searchPages = pages.map((p) => ({ id: p.id, label: p.label }));
 
@@ -458,20 +445,22 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
       {/* 맨 위 한 줄이 레일·본문 위를 가로지른다(PLAN-2026-10-24 D1) — 창 타이틀 스트립이 없는 이 창(D10 ①)의
           드래그 손잡이·닫기 X 가 여기 산다. 스크롤 컨테이너 밖이라 본문을 내려도 따라 올라가지 않는다. */}
       <SettingsHeader
-        scope={activePage?.scope ?? "notebook"}
         busy={!!busy}
         onClose={onClose}
         pages={searchPages}
         aiEnabled={aiEnabled}
         browser={browser}
         onPick={handleSelectPage}
+        onHelp={activePage?.intro ? intro.show : undefined}
       />
       <SettingsNav items={pages} activeId={activePage?.id ?? "appearance"} onSelect={handleSelectPage} />
       {/* 레일 오른쪽 칸은 메인 창의 본문 칸과 같은 관계다(GRILL-2026-10-19 R1-D): 헤더 아래에서 틴트·프레임을
           다 가진 .content-canvas(상·좌 외곽선, 좌상단 라운드, 8px 인셋 — tokens.css 클래스 그대로).
           PLAN-2026-09-15 D10 ③ "프레임을 지워 2단 분리" 는 이 결정으로 대체됐다 — 경계는 레일의
           칠·선이 아니라 본문 캔버스의 외곽선이 만든다(메인 사이드바와 같다). 되돌리지 말 것. */}
-      <div style={{ gridColumn: 2, gridRow: 2, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <div style={{ gridColumn: 2, gridRow: 2, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}>
+        {/* 기능 첫 진입 안내 — 스크롤 칸 밖(이 칸)을 덮어 본문 중앙에 선다. */}
+        {intro.open && activePage?.intro ? <FeatureIntroOverlay id={activePage.intro} onClose={intro.close} /> : null}
         {/* 본문은 메인 창 본문과 같은 틴트·표면 파생(.content-canvas, tokens.css)을 쓴다 — 오너 2차 QA
             "설정 본문 틴트는 본문과 동기화". overflow 만 인라인으로 덮는다(클래스는 hidden — 여기는
             스크롤 컨테이너다). 스크롤바 자리는 늘 비워 둔다 — 길고 짧은 페이지를 오갈 때 본문 폭이

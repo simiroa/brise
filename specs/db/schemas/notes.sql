@@ -158,8 +158,12 @@ CREATE TABLE note_tags (
 -- covering 형태(tag OR 필터/집계가 note_id 를 인덱스에서 바로 읽음).
 
 -- Briefing W7 (migration v90, db/migrations.rs V90_SQL): 수집 출처 속성.
---   ALTER TABLE notes ADD COLUMN origin_source_id TEXT NULL;  -- collect_sources.id, FK 없음(소스 삭제 뒤에도 남음)
+--   ALTER TABLE notes ADD COLUMN origin_source_id TEXT NULL;  -- 수집 소스 id = automations.id(들여오기 역할 fetch_*, V120 — 옛 collect_sources.id 그대로), FK 없음(소스 삭제 뒤에도 남음)
 --   ALTER TABLE notes ADD COLUMN collected_at TEXT NULL;      -- 수집이 이 노트를 쓴(새로 만든/줄을 붙인) 시각
 --   CREATE INDEX idx_notes_collected_alive ON notes(collected_at) WHERE collected_at IS NOT NULL AND deleted_at IS NULL;
 -- 채우는 곳은 collect::ingest_item_with_note_id 한 곳(repo::notes::stamp_collected). 브리핑 briefing_recent_collected 가 읽는다.
 -- 동기화는 이 두 컬럼을 나르지 않는다(기기 로컬 속성).
+-- 수집 오염 표식 (migration v99): ALTER TABLE notes ADD COLUMN taint TEXT NULL CHECK IN (collected, derived) — W8 이 채운다.
+-- 상태 전이 시각 (migration v116, GRILL-2026-11-10 Q5): ALTER TABLE notes ADD COLUMN status_at TEXT NULL — 앱 코드가 아니라
+--   트리거 trg_notes_status_at_upd(status 가 바뀌고 쓰는 쪽이 status_at 을 안 줬을 때 지금)·trg_notes_status_at_ins(상태를 든 채
+--   만들어졌는데 비었으면 updated_at)가 채운다. 번들(NoteRow)에 실려 가져오기는 값을 그대로 쓴다(재도장 없음).

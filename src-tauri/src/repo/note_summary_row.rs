@@ -16,19 +16,25 @@ use rusqlite::Row;
 
 /// SELECT 컬럼 목록(접두 없음). 순서가 곧 [`map_summary_base`] 의 인덱스 0..23 이다 —
 /// 컬럼을 더하거나 옮길 때는 반드시 두 곳을 함께 고친다.
-pub const SUMMARY_COLS: &str = "id, folder_id, title, year, is_favorite, exported_at, region, \
+const PLAIN_COLS: &str = "id, folder_id, title, year, is_favorite, exported_at, region, \
      status, icon, lat, lng, created_at, updated_at, month, day, end_year, end_month, end_day, \
      remind, start_time, end_time, remind_offset_min, rrule, content_locked";
 
 /// `alias` 를 붙인 컬럼 목록 (`summary_cols("n")` → `n.id, n.folder_id, …`) —
 /// JOIN 을 끼고 읽는 호출부(note_query, folders::list)용.
 pub fn summary_cols(alias: &str) -> String {
-    SUMMARY_COLS
-        .split(", ")
-        .map(|c| format!("{alias}.{c}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let cols = PLAIN_COLS.split(", ").map(|c| format!("{alias}.{}", c.trim())).collect::<Vec<_>>().join(", ");
+    format!("{cols}, {}", past_expr(alias))
 }
+
+/// 인덱스 24 — 지난 노트인가(지식 봉투 수명 지난 · 만료 시점 지남, L8). `knowledge::is_past` 와 같은 판정을 SQL 로.
+/// 트리가 흐리게 그린다. `a` = 노트 표 이름/별칭.
+fn past_expr(a: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM note_knowledge k WHERE k.note_id={a}.id AND (k.lifecycle='past' OR k.stale_after<=strftime('%Y-%m-%dT%H:%M:%SZ','now')))")
+}
+
+/// SELECT 컬럼 목록(`FROM notes` 를 별칭 없이 읽는 호출부용) — 테이블 칸 23 + 지난 여부.
+pub static SUMMARY_COLS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{PLAIN_COLS}, {}", past_expr("notes")));
 
 /// 행 → NoteSummary 기본 매핑. 네 호출부가 공통으로 시작하는 값만 채운다.
 /// `has_image`/`tag_names`/`region_names`/`snippet` 은 파생 필드라 비워 두고, 필요한 호출부가
@@ -59,6 +65,7 @@ pub fn map_summary_base(r: &Row<'_>) -> rusqlite::Result<NoteSummary> {
         remind_offset_min: r.get(21)?,
         rrule: r.get(22)?,
         content_locked: r.get::<_, i64>(23)? != 0,
+        past: r.get::<_, i64>(24)? != 0,
         has_image: false,
         tag_names: Vec::new(),
         region_names: Vec::new(),
@@ -183,10 +190,13 @@ mod tests {
             "end_month", "end_day", "remind", "start_time", "end_time", "remind_offset_min",
             "rrule", "content_locked",
         ];
-        assert_eq!(SUMMARY_COLS.split(", ").collect::<Vec<_>>(), EXPECTED);
-        assert_eq!(
-            summary_cols("n").split(", ").collect::<Vec<_>>(),
-            EXPECTED.iter().map(|c| format!("n.{c}")).collect::<Vec<_>>(),
-        );
+        // 테이블 칸 24 개 다음이 인덱스 24 = 지난 여부 식(L8) — 식 안에는 ", " 가 없다(쉼표 뒤 공백 없음).
+        let plain: Vec<&str> = SUMMARY_COLS.split(", ").collect();
+        assert_eq!(plain[..24], EXPECTED);
+        assert_eq!(plain[24], past_expr("notes"));
+        let aliased: Vec<String> = summary_cols("n").split(", ").map(str::to_string).collect();
+        assert_eq!(aliased[..24], EXPECTED.iter().map(|c| format!("n.{c}")).collect::<Vec<_>>()[..]);
+        assert_eq!(aliased[24], past_expr("n"));
+        assert_eq!(plain.len(), 25);
     }
 }

@@ -16,12 +16,13 @@ const EXCERPT_CHARS: usize = 120;
 /// 수집으로 들어온 살아있는 노트의 뼈대(`FROM notes n` 뒤에 붙는 JOIN + 공통 WHERE, `?1` = workspace_id) — 브리핑 카드(`recent_collected`)와 설정의
 /// 수집 이력 표(`collect_history`)가 같은 뼈대를 쓴다. 브리핑은 여기에 `show_in_briefing` 조건을 더하고, 이력은 더하지 않는다
 /// (브리핑에서 끈 소스의 노트도 "이 소스가 만든 노트" 이력엔 남아야 한다). 소스가 삭제됐으면 `cs` 가 NULL 이다.
+/// 소스 = 들여오기 역할 행(automations `fetch_*`, W6 — `origin_source_id` 는 그 id 다, V120 이 id 를 그대로 옮겼다).
 const COLLECTED_NOTES_BASE: &str = "JOIN folders f ON f.id = n.folder_id
-             LEFT JOIN collect_sources cs ON cs.id = n.origin_source_id
+             LEFT JOIN automations cs ON cs.id = n.origin_source_id AND cs.kind LIKE 'fetch\\_%' ESCAPE '\\'
              WHERE f.workspace_id = ?1 AND n.deleted_at IS NULL AND n.collected_at IS NOT NULL";
 
 /// 브리핑에서 꺼진 소스의 노트를 뺀다 — 단 소스가 삭제된(조인 NULL) 노트는 더 끌 수 없으니 계속 보인다(E3).
-const BRIEFING_SHOWN: &str = "(cs.id IS NULL OR cs.show_in_briefing = 1)";
+const BRIEFING_SHOWN: &str = "(cs.id IS NULL OR COALESCE(json_extract(cs.config_json, '$.briefing'), 1) = 1)";
 
 /// 수집이 이 노트를 썼다(새로 만들었거나 기존 하루 노트에 줄을 붙였다)고 표시한다. 소스가 사라져도 남는다(FK 없음).
 pub fn stamp_collected(conn: &Connection, note_id: &str, source_id: &str) -> AppResult<()> {
@@ -30,6 +31,10 @@ pub fn stamp_collected(conn: &Connection, note_id: &str, source_id: &str) -> App
         params![source_id, crate::util::now_iso(), note_id],
     )
     .map_err(dberr)?;
+    // 수집 관문의 노트는 믿을 수 없는 바깥 글이다 — 오염 표식(R4). 모든 어댑터가 이 한 지점을 지난다.
+    crate::repo::notes::mark_tainted(conn, note_id, "collected")?;
+    // 지식 봉투(K1) — 수집이 만든 노트의 생성자는 프로세스.
+    crate::repo::knowledge::note_written(conn, note_id, crate::repo::knowledge::Writer::Process(crate::repo::knowledge::COLLECT), &crate::util::now_iso())?;
     Ok(())
 }
 
@@ -55,7 +60,7 @@ pub fn recent_collected(
     // 별칭은 notes 컬럼명과 겹치지 않게(src_name/src_kind) — HANDOFF §2.3.
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT n.id, n.title, n.origin_source_id, cs.name AS src_name, cs.kind AS src_kind, n.collected_at,
+            "SELECT n.id, n.title, n.origin_source_id, cs.name AS src_name, substr(cs.kind, 7) AS src_kind, n.collected_at,
                     (SELECT substr(s.body_md, 1, 400) FROM sections s WHERE s.note_id = n.id ORDER BY s.position LIMIT 1) AS excerpt_raw
              FROM notes n {COLLECTED_NOTES_BASE}
                AND {BRIEFING_SHOWN}
@@ -132,6 +137,78 @@ pub fn collect_history(conn: &Connection, workspace_id: &str, limit: i64) -> App
     Ok(rows)
 }
 
+/// 챗 읽기 도구 `collected_recent` / 커맨드 `collected_recent` 의 한 행(W6). URL 은 수집이 본문 끝에 붙이는 `[출처](url)` 에서 읽는다.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CollectedRecentNote {
+    pub note_id: String,
+    pub title: String,
+    pub source_name: Option<String>,
+    pub url: Option<String>,
+    pub collected_at: String,
+    pub snippet: String,
+}
+
+/// `"today"` | `"YYYY-MM-DD"`(둘 다 로컬 자정) → collected_at(UTC, now_iso 형식)과 문자열 비교되는 하한.
+fn since_floor(since: &str) -> AppResult<String> {
+    use chrono::TimeZone;
+    let day = if since == "today" {
+        chrono::Local::now().date_naive()
+    } else {
+        chrono::NaiveDate::parse_from_str(since, "%Y-%m-%d")
+            .map_err(|_| AppError::Validation(format!("collected_recent: bad since '{since}'")))?
+    };
+    let local = chrono::Local
+        .from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"))
+        .earliest()
+        .ok_or_else(|| AppError::Validation("collected_recent: ambiguous local midnight".to_string()))?;
+    Ok(local.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+/// 최근 수집 노트 — 활성 노트북·살아있는 노트·**AI 제외 폴더(상속 포함) 제외**. 브리핑 노출 여부와 무관(소스가 꺼져 있어도 근거가 될 수 있다).
+/// `source` = 소스 이름 부분 일치. `limit` 1..=30.
+pub fn collected_recent(
+    conn: &Connection,
+    workspace_id: &str,
+    since: Option<&str>,
+    source: Option<&str>,
+    limit: i64,
+) -> AppResult<Vec<CollectedRecentNote>> {
+    let floor = since.map(str::trim).filter(|s| !s.is_empty()).map(since_floor).transpose()?;
+    let source = source.map(str::trim).filter(|s| !s.is_empty());
+    let sql = format!(
+        "SELECT n.id, n.title, cs.name, n.collected_at,
+                (SELECT substr(s.body_md, 1, 3000) FROM sections s WHERE s.note_id = n.id ORDER BY s.position LIMIT 1)
+         FROM notes n {COLLECTED_NOTES_BASE}
+           AND f.ai_excluded = 0 AND {}
+           AND (?2 IS NULL OR n.collected_at >= ?2)
+           AND (?3 IS NULL OR instr(lower(IFNULL(cs.name, '')), lower(?3)) > 0)
+         ORDER BY n.collected_at DESC LIMIT ?4",
+        crate::repo::folders::not_excluded_by_parent!("f.", "ai_excluded")
+    );
+    let mut stmt = conn.prepare(&sql).map_err(dberr)?;
+    let rows = stmt
+        .query_map(params![workspace_id, floor, source, limit.clamp(1, 30)], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?))
+        })
+        .map_err(dberr)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?;
+    Ok(rows
+        .into_iter()
+        .map(|(note_id, title, source_name, collected_at, body)| {
+            let body = body.unwrap_or_default();
+            // ponytail: 첫 섹션의 마지막 `[출처](url)` 만 — 하루 노트에 여러 항목이 붙은 경우 가장 최근 항목의 URL.
+            let url = body.rfind("[출처](").and_then(|i| {
+                let rest = &body[i + "[출처](".len()..];
+                rest.find(')').map(|j| rest[..j].to_string())
+            });
+            let main = body.split("\n---\n[출처](").next().unwrap_or("");
+            let snippet: String = main.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+            CollectedRecentNote { note_id, title, source_name, url, collected_at, snippet }
+        })
+        .collect())
+}
+
 // ── 최근 작업 노트 (briefing_recent_notes) ───────────────────────────────────────────────────
 
 /// 브리핑 "최근 작업 노트" 한 줄 — 노트별 마지막 생성/편집 활동 시각.
@@ -156,6 +233,7 @@ pub fn recent_notes(conn: &Connection, workspace_id: &str, limit: i64) -> AppRes
          JOIN notes n ON n.id = a.note_id
          JOIN folders f ON f.id = n.folder_id
          WHERE a.workspace_id = ?1 AND f.workspace_id = ?1
+           AND {human}
            AND a.kind IN ('{create}', '{edit}') AND a.note_id IS NOT NULL
            AND n.deleted_at IS NULL AND n.archived_at IS NULL
            AND NOT {empty}
@@ -165,6 +243,7 @@ pub fn recent_notes(conn: &Connection, workspace_id: &str, limit: i64) -> AppRes
         create = activity::KIND_CREATE,
         edit = activity::KIND_EDIT,
         empty = activity::EMPTY_NOTE_SQL,
+        human = activity::HUMAN_ONLY_SQL,
     );
     let mut stmt = conn.prepare(&sql).map_err(dberr)?;
     let rows = stmt
@@ -197,6 +276,15 @@ pub struct BlockCreated {
 /// ③ `create_today_default_with_hook` — note_create 와 같은 첫 섹션 이름·날짜 해석. hook(같은 트랜잭션)에서 대표 행
 ///    start/end_time + project_primary. 연·월·일을 명시로 넘기므로 노트북의 new_note_date_precision 은 끼어들지 않는다
 ///    (시각은 일 정밀도가 필요하다, I1). 활동 기록 create 1행은 그 함수가 커밋 뒤에 남긴다.
+/// 모달이 더 받는 것 — 모두 생략 가능(생략 = 받은편지함·빈 본문·알림 없음).
+#[derive(Debug, Default, Clone)]
+pub struct BlockOpts<'a> {
+    pub folder_id: Option<&'a str>,
+    pub memo: Option<&'a str>,
+    /// Some(n) = 시작 n분 전 알림(remind=1). 범위 검증은 일정 행과 같은 0..=40320.
+    pub remind_offset_min: Option<i64>,
+}
+
 pub fn block_create(
     conn: &mut Connection,
     workspace_id: &str,
@@ -204,6 +292,7 @@ pub fn block_create(
     start_time: &str,
     end_time: &str,
     title: &str,
+    opts: BlockOpts<'_>,
 ) -> AppResult<BlockCreated> {
     let title = title.trim();
     if title.is_empty() {
@@ -221,7 +310,27 @@ pub fn block_create(
         return Err(AppError::Validation("briefing_block_create: end_time must be after start_time".into()));
     }
 
-    let folder_id = folders::ensure_inbox_folder_id(conn, workspace_id)?;
+    if let Some(n) = opts.remind_offset_min {
+        if !(0..=40320).contains(&n) {
+            return Err(AppError::Validation(format!("briefing_block_create: remind_offset_min out of range (0..40320): {n}")));
+        }
+    }
+    // 폴더를 골랐으면 그 노트북 것이어야 한다 — 검증은 받은편지함 쓰기보다 앞(실패면 쓰기 0).
+    if let Some(f) = opts.folder_id {
+        let ok: bool = conn
+            .query_row("SELECT 1 FROM folders WHERE id=?1 AND workspace_id=?2", params![f, workspace_id], |_| Ok(true))
+            .optional()
+            .map_err(dberr)?
+            .unwrap_or(false);
+        if !ok {
+            return Err(AppError::Validation(format!("briefing_block_create: folder not in this notebook: {f}")));
+        }
+    }
+    let folder_id = match opts.folder_id {
+        Some(f) => f.to_string(),
+        None => folders::ensure_inbox_folder_id(conn, workspace_id)?,
+    };
+    let remind_offset = opts.remind_offset_min;
 
     let mut date_id: Option<String> = None;
     let detail = notes::create_today_default_with_hook(
@@ -231,13 +340,14 @@ pub fn block_create(
         Some(ymd.y),
         Some(i64::from(ymd.m)),
         Some(i64::from(ymd.d)),
+        opts.memo.map(str::trim).unwrap_or_default().to_string(),
         |tx, note_id| {
             let id: String = tx
                 .query_row("SELECT id FROM note_dates WHERE note_id=?1 AND position=0", [note_id], |r| r.get(0))
                 .map_err(dberr)?;
             tx.execute(
-                "UPDATE note_dates SET start_time=?1, end_time=?2 WHERE id=?3",
-                params![start_time, end_time, id],
+                "UPDATE note_dates SET start_time=?1, end_time=?2, remind=?3, remind_offset_min=?4 WHERE id=?5",
+                params![start_time, end_time, remind_offset.is_some(), remind_offset, id],
             )
             .map_err(dberr)?;
             notes::dates::project_primary(tx, note_id)?;
@@ -267,12 +377,19 @@ const QUOTE_POOL: i64 = 2000;
 /// ?1 = workspace_id, ?2 = QUOTE_POOL. 노트북 스코프는 조인이 아니라 semi-join, 인덱스는 `INDEXED BY` 로 못 박는다 —
 /// dashboard/calendar.rs SPAN_SQL 주석과 같은 이유(통계 없는 플래너가 다른 인덱스 전량 스캔 + 정렬을 고른다, 아래
 /// quote_pool_rides_the_updated_index 가 지킨다). 부분 인덱스라 `deleted_at IS NULL` 은 뺄 수 없다.
-const QUOTE_POOL_SQL: &str = "SELECT id, title FROM (
+const QUOTE_POOL_SQL: &str = concat!(
+    "SELECT id, title FROM (
      SELECT n.id, n.title FROM notes n INDEXED BY idx_notes_updated_alive
      WHERE n.deleted_at IS NULL AND n.archived_at IS NULL
-       AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?1 AND search_excluded = 0)
+       AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?1 AND search_excluded = 0 AND ",
+    crate::repo::folders::not_excluded_by_parent!("", "search_excluded"),
+    ")
+       -- 코드·외부 에이전트가 쓴 노트(지식 봉투 generated_by = process:* · agent:*, 예: 세컨드 브레인 보고서)는 사용자의 글이 아니다.
+       AND NOT EXISTS (SELECT 1 FROM note_knowledge k WHERE k.note_id = n.id
+                       AND (k.generated_by LIKE 'process:%' OR k.generated_by LIKE 'agent:%'))
      ORDER BY n.updated_at DESC LIMIT ?2
- ) ORDER BY random()";
+ ) ORDER BY random()"
+);
 /// 이보다 짧으면 인용으로 읽히지 않는다(옛 PhraseRow `text.length > 5` 와 같은 문턱, 글자 수 기준).
 const QUOTE_MIN_CHARS: usize = 6;
 /// 인용 상한 — question_search::lead_snippet 과 같은 200자 + "…"(그 함수는 비공개이고 마크다운을 걷지 않는다).
@@ -295,10 +412,11 @@ pub fn note_quote(conn: &Connection, workspace_id: &str, exclude_note_id: Option
         pool.into_iter().partition(|(id, _)| Some(id.as_str()) == exclude_note_id);
     ordered.extend(excluded);
 
-    // 첫 text 섹션만 — diagram·sheet 본문은 JSON 이라 인용이 아니다.
+    // 사람이 쓴 첫 text 섹션만 — diagram·sheet 본문은 JSON 이라 인용이 아니고, ai_origin 이 있는 섹션(AI 요약·세컨드
+    // 브레인 보고서·위키 주제)은 사용자의 글이 아니다. 옛 보고서 본문 첫 줄("자료 n · 기록 n …")이 인용으로 뜨던 원인(2026-11-09).
     let mut body_stmt = conn
         .prepare(
-            "SELECT body_md FROM sections WHERE note_id = ?1 AND (kind = 'text' OR kind IS NULL)
+            "SELECT body_md FROM sections WHERE note_id = ?1 AND (kind = 'text' OR kind IS NULL) AND ai_origin IS NULL
              ORDER BY position LIMIT 1",
         )
         .map_err(dberr)?;
@@ -507,20 +625,17 @@ mod tests {
         assert_eq!(recent_collected(&conn, "other-ws", None, 10, now()).unwrap().items.len(), 0);
     }
 
+    /// 들여오기 역할 행 하나(W6). `show` = config_json.briefing — None 이면 칸 자체를 생략(기본 켜짐 경로).
     fn source(conn: &Connection, ws: &str, id: &str, show: Option<i64>) {
-        match show {
-            Some(s) => conn.execute(
-                "INSERT INTO collect_sources(id, workspace_id, kind, name, config, created_at, updated_at, show_in_briefing)
-                 VALUES (?1, ?2, 'rss', ?1, '{}', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', ?3)",
-                params![id, ws, s],
-            ),
-            // show_in_briefing 생략 = 컬럼 기본값(1) 경로.
-            None => conn.execute(
-                "INSERT INTO collect_sources(id, workspace_id, kind, name, config, created_at, updated_at)
-                 VALUES (?1, ?2, 'rss', ?1, '{}', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
-                params![id, ws],
-            ),
-        }
+        let config = match show {
+            Some(s) => format!(r#"{{"source":{{}},"briefing":{}}}"#, s != 0),
+            None => r#"{"source":{}}"#.to_string(),
+        };
+        conn.execute(
+            "INSERT INTO automations(id, workspace_id, kind, name, trigger_kind, config_json, created_at, updated_at)
+             VALUES (?1, ?2, 'fetch_rss', ?1, 'repeat', ?3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            params![id, ws, config],
+        )
         .unwrap();
     }
 
@@ -599,10 +714,8 @@ mod tests {
         note(&conn, &f, "orphan", Some("2026-10-01T11:00:00.000Z"));
         let r = recent_collected(&conn, &ws, None, 10, now()).unwrap();
         assert_eq!((r.new_count, r.items.len()), (1, 1));
-        // 기본값(컬럼 생략)으로 만든 소스는 켜짐.
+        // 기본값(칸 생략)으로 만든 소스는 켜짐.
         source(&conn, &ws, "src3", None);
-        let shown: i64 = conn.query_row("SELECT show_in_briefing FROM collect_sources WHERE id='src3'", [], |r| r.get(0)).unwrap();
-        assert_eq!(shown, 1);
         conn.execute("UPDATE notes SET origin_source_id='src3' WHERE id='orphan'", []).unwrap();
         assert_eq!(recent_collected(&conn, &ws, None, 10, now()).unwrap().items.len(), 1);
     }
@@ -734,9 +847,33 @@ mod tests {
     }
 
     #[test]
+    fn block_create_opts_folder_memo_remind_and_validation() {
+        let (mut conn, ws) = fresh();
+        let folder = folders::ensure_inbox_folder_id(&mut conn, &ws).unwrap();
+        let other: String = folders::create(&conn, "프로젝트", Some(ws.clone()), None, None, None, None).unwrap().id;
+        let c = block_create(
+            &mut conn, &ws, "2026-10-19", "09:00", "10:00", "회의",
+            BlockOpts { folder_id: Some(&other), memo: Some("  안건 정리 "), remind_offset_min: Some(10) },
+        )
+        .unwrap();
+        let (f, body): (String, String) = conn
+            .query_row("SELECT n.folder_id, s.body_md FROM notes n JOIN sections s ON s.note_id=n.id WHERE n.id=?1", [&c.note_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((f.as_str(), body.as_str()), (other.as_str(), "안건 정리"));
+        let (rm, off): (bool, Option<i64>) = conn
+            .query_row("SELECT remind, remind_offset_min FROM note_dates WHERE id=?1", [&c.date_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert!(rm && off == Some(10));
+        // 남의 노트북 폴더·범위 밖 알림은 쓰기 0.
+        assert!(block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:00", "x", BlockOpts { folder_id: Some("nope"), ..Default::default() }).is_err());
+        assert!(block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:00", "x", BlockOpts { remind_offset_min: Some(-1), ..Default::default() }).is_err());
+        let _ = folder;
+    }
+
+    #[test]
     fn block_create_writes_titled_note_with_primary_time_and_one_create_activity() {
         let (mut conn, ws) = fresh();
-        let c = block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:30", "  주간 계획  ").unwrap();
+        let c = block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:30", "  주간 계획  ", BlockOpts::default()).unwrap();
 
         // notes.* 투영(project_primary) — 달력·벨·알림이 읽는 쪽.
         #[allow(clippy::type_complexity)]
@@ -771,8 +908,8 @@ mod tests {
     fn block_create_never_makes_a_second_inbox() {
         let (mut conn, ws) = fresh();
         assert_eq!(inboxes_in(&conn, &ws), 0);
-        let a = block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:00", "하나").unwrap();
-        let b = block_create(&mut conn, &ws, "2026-10-20", "14:00", "15:00", "둘").unwrap();
+        let a = block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:00", "하나", BlockOpts::default()).unwrap();
+        let b = block_create(&mut conn, &ws, "2026-10-20", "14:00", "15:00", "둘", BlockOpts::default()).unwrap();
         let folder_of = |id: &str| -> String {
             conn.query_row("SELECT folder_id FROM notes WHERE id = ?1", [id], |r| r.get(0)).unwrap()
         };
@@ -802,7 +939,7 @@ mod tests {
             ("2026-10-19", "09:00", "10:00", "   "),
             ("2026-10-19", "09:00", "10:00", ""),
         ] {
-            let r = block_create(&mut conn, &ws, day, s, e, title);
+            let r = block_create(&mut conn, &ws, day, s, e, title, BlockOpts::default());
             assert!(matches!(r, Err(AppError::Validation(_))), "{day} {s}-{e} {title:?} → {r:?}");
         }
         assert_eq!(notes_in(&conn, &ws), notes_before);
@@ -817,7 +954,7 @@ mod tests {
         let folder = folders::ensure_inbox_folder_id(&mut conn, &ws).unwrap();
         let before = notes_in(&conn, &ws);
         let activity_before = count(&conn, "SELECT COUNT(*) FROM activity_log WHERE workspace_id = ?1", &ws);
-        let r = notes::create_today_default_with_hook(&mut conn, &folder, Some("반쪽".into()), Some(2026), Some(10), Some(19), |tx, id| {
+        let r = notes::create_today_default_with_hook(&mut conn, &folder, Some("반쪽".into()), Some(2026), Some(10), Some(19), String::new(), |tx, id| {
             tx.execute("UPDATE note_dates SET start_time = '09:00' WHERE note_id = ?1 AND position = 0", [id]).map_err(dberr)?;
             Err(AppError::Validation("boom".into()))
         });
@@ -839,14 +976,14 @@ mod tests {
     #[test]
     fn block_create_first_section_name_follows_ui_lang() {
         let (mut conn, ws) = fresh();
-        let ko = block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:00", "기본").unwrap();
+        let ko = block_create(&mut conn, &ws, "2026-10-19", "09:00", "10:00", "기본", BlockOpts::default()).unwrap();
         assert_eq!(first_section_name(&conn, &ko.note_id), "개요");
         // 실제 저장 경로(settings::set → 활성 노트북의 workspace_settings)로 바꾼다 — 목이 아니라 왕복.
         for (lang, expected) in [("en", "Overview"), ("fr", "Aperçu"), ("ko", "개요")] {
             let mut entries = std::collections::BTreeMap::new();
             entries.insert("ui_lang".to_string(), serde_json::Value::String(lang.into()));
             crate::repo::settings::set(&mut conn, &entries).unwrap();
-            let c = block_create(&mut conn, &ws, "2026-10-19", "11:00", "12:00", lang).unwrap();
+            let c = block_create(&mut conn, &ws, "2026-10-19", "11:00", "12:00", lang, BlockOpts::default()).unwrap();
             assert_eq!(first_section_name(&conn, &c.note_id), expected, "ui_lang={lang}");
         }
     }
@@ -881,9 +1018,19 @@ mod tests {
         conn.execute("UPDATE notes SET archived_at = '2026-10-01T00:00:00.000Z' WHERE id = ?1", [&archived]).unwrap();
         let diagram = put_note(&mut conn, &f, "도식", "{\"nodes\":[{\"label\":\"읽을 수 있는 긴 라벨\"}]}");
         conn.execute("UPDATE sections SET kind = 'diagram' WHERE note_id = ?1", [&diagram]).unwrap();
-        let noisy = folders::create(&mut conn, "수집", Some(ws.clone()), None, None, None).unwrap();
+        let noisy = folders::create(&mut conn, "수집", Some(ws.clone()), None, None, None, None).unwrap();
         conn.execute("UPDATE folders SET search_excluded = 1 WHERE id = ?1", [&noisy.id]).unwrap();
         put_note(&mut conn, &noisy.id, "소음", "검색 제외 폴더의 읽을 수 있는 문장");
+        // 기계가 쓴 섹션(세컨드 브레인 보고서 등)은 사용자의 글이 아니다.
+        let report = put_note(&mut conn, &f, "2026-11-08 정돈 보고", "자료 1 · 기록 0 · 주제 0 갱신 · 대기 0");
+        conn.execute("UPDATE sections SET ai_origin = 'automation:r1' WHERE note_id = ?1", [&report]).unwrap();
+        // 섹션 표시가 없어도(사람이 고친 옛 보고서 등) 노트 생성자가 프로세스면 사용자의 글이 아니다.
+        let report2 = put_note(&mut conn, &f, "2026-11-07 정돈 보고", "자료 1 · 기록 0 · 주제 0 갱신 · 대기 0");
+        conn.execute(
+            "INSERT OR REPLACE INTO note_knowledge(note_id, generated_by, generated_at, updated_at) VALUES (?1, 'process:report', 't', 't')",
+            [&report2],
+        )
+        .unwrap();
 
         assert_eq!(note_quote(&conn, &ws, None).unwrap(), None);
     }

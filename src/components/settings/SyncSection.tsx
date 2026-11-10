@@ -8,7 +8,6 @@ import { useFeatureBriefTrigger } from "../../lib/useFeatureBrief";
 import { Badge } from "./Badge";
 import { DisabledGroup } from "./DisabledGroup";
 import { SettingsRow } from "./SettingsRow";
-import { PageLead } from "./PageLead";
 import { Toggle } from "./Toggle";
 import { isBrowser } from "../../lib/env";
 import { ModalShell } from "../ModalShell";
@@ -197,55 +196,59 @@ export function SyncSection() {
     !!status &&
     status.enabled &&
     (!status.running || isLoopback(status.bound_addr) || status.bind_stale);
-  // 프레임(.card)을 벗겼다(2026-10-27) — 마스터 스위치는 박스가 아니라 페이지 맨 위 한 줄이다.
-  const hero = (
-    <PageLead testId="settings-sync-master-card">
-      <SettingsRow
-        anchor="sync_enable"
-        label={
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)" }}>
-            {t("settings.sync_enable")}
-            <Badge>{t("settings.sync_beta_badge")}</Badge>
-            {warning && (
-              <span data-testid="settings-sync-warning-badge">
-                <Badge tone="danger">{t("settings.sync_warning_badge")}</Badge>
-              </span>
-            )}
-          </span>
-        }
-        control={
-          browser ? null : (
-            <Toggle
-              checked={!!status?.enabled}
-              busy={busy}
-              disabled={!status}
-              onChange={() => void toggle()}
-              aria-label={t("settings.sync_enable")}
-              data-testid="settings-sync-toggle"
-            />
-          )
-        }
-      />
-    </PageLead>
+  // 마스터 스위치·베타/경고 배지는 "외부 연결" 카드 제목 줄(리드 카드 철회, 2026-11-09). 상태 한 줄은 카드 첫 줄.
+  const leadStatus = browser
+    ? undefined
+    : status?.enabled
+      ? t(status.running ? "settings.sync_lead_running" : "settings.sync_lead_stopped")
+      : status
+        ? t("settings.sync_lead_off")
+        : undefined;
+  const card = (children: ReactNode) => (
+    <SettingsCard
+      title={t("settings.sync_title")}
+      icon={<IconLink size={14} strokeWidth={2} />}
+      anchor="sync_enable"
+      testId="settings-sync-master-card"
+      badge={
+        <>
+          <Badge>{t("settings.sync_beta_badge")}</Badge>
+          {warning && (
+            <span data-testid="settings-sync-warning-badge">
+              <Badge tone="danger">{t("settings.sync_warning_badge")}</Badge>
+            </span>
+          )}
+        </>
+      }
+      actions={
+        browser ? undefined : (
+          <Toggle
+            checked={!!status?.enabled}
+            busy={busy}
+            disabled={!status}
+            onChange={() => void toggle()}
+            aria-label={t("settings.sync_enable")}
+            data-testid="settings-sync-toggle"
+          />
+        )
+      }
+    >
+      {leadStatus && (
+        <div data-testid="settings-sync-status" style={{ fontSize: "var(--text-sm)", color: "var(--muted)", marginBottom: "var(--space-3)" }}>
+          {leadStatus}
+        </div>
+      )}
+      {children}
+    </SettingsCard>
   );
 
   if (browser) {
-    return (
-      <>
-        {hero}
-        <SettingsCard title={t("settings.sync_title")} icon={<IconLink size={14} strokeWidth={2} />}>
-          <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("common.desktop_only")}</div>
-        </SettingsCard>
-      </>
-    );
+    return card(<div style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("common.desktop_only")}</div>);
   }
 
   if (!status) {
-    if (!loadFailed) return hero; // 읽는 중
-    return (
-      <>
-        {hero}
-        <SettingsCard title={t("settings.sync_title")} icon={<IconLink size={14} strokeWidth={2} />}>
+    if (!loadFailed) return card(null); // 읽는 중
+    return card(
           <Banner
             tone="danger"
             role="alert"
@@ -261,26 +264,18 @@ export function SyncSection() {
           >
             {t("settings.sync_status_failed")}
           </Banner>
-        </SettingsCard>
-      </>
     );
   }
 
   return (
     <>
-    {hero}
-    {/* 꺼짐이어도 아래 구성을 흐리게 잠가 보여 준다(2026-10-27) — 빈 카드 머리만 남아 상태가 읽히지 않던 것을 막는다. */}
+    {card(
+    /* 꺼짐이어도 아래 구성을 흐리게 잠가 보여 준다(2026-10-27). 잠금은 카드 안(스위치 아래)만 — 스위치 자신이 inert 가 되면 못 켠다. */
     <DisabledGroup disabled={!status.enabled} reason={t("settings.sync_off_reason")} testId="settings-sync-locked">
-    <SettingsCard title={t("settings.sync_title")} icon={<IconLink size={14} strokeWidth={2} />}>
-
+    <>
       {status.enabled && (
         <>
-          <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)", padding: "var(--space-2) 0" }}>
-            {status.running
-              ? t("settings.sync_running")
-              : t("settings.sync_pending")}
-          </div>
-
+          {/* 실행 여부는 리드 카드 상태 줄이 말한다 — 여기서 같은 말을 되풀이하지 않는다(2026-11-09). */}
           {/* 경고는 흐린 본문이 아니라 경고 띠로 — 접속이 안 되는 이유를 말하는 줄이다. */}
           {(!status.running || isLoopback(status.bound_addr) || status.bind_stale) && (
             <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", margin: "var(--space-2) 0" }}>
@@ -417,8 +412,9 @@ export function SyncSection() {
           <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)", marginTop: "var(--space-2)", lineHeight: 1.6 }}>
             {t("settings.sync_steps_hint")}
           </div>
-    </SettingsCard>
+    </>
     </DisabledGroup>
+    )}
     {status.enabled && <AgentConnectCard />}
 
       {/* 토큰을 바꾸면 지금 붙어 있는 모든 기기(폰·브라우저 탭)가 끊긴다 — 한 번 묻는다. */}
@@ -426,7 +422,7 @@ export function SyncSection() {
         <PromptDialog
           mode="confirm"
           danger
-          title={t("settings.sync_regenerate_token")}
+          title={t("settings.sync_regenerate_confirm_title")}
           description={t("settings.sync_regenerate_confirm")}
           confirmLabel={t("settings.sync_regenerate_token")}
           onCancel={() => setConfirmRegenerate(false)}

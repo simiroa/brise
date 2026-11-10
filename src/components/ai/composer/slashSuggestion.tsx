@@ -12,7 +12,7 @@ import { Extension, type Editor, type Range } from "@tiptap/core";
 import { ReactRenderer } from "@tiptap/react";
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
-import { flipMenuPos } from "../../../lib/ui";
+import { flipMenuPos, listenOutside } from "../../../lib/ui";
 import { t } from "../../../i18n/t";
 
 export interface CtxItem {
@@ -93,16 +93,12 @@ const CtxMenuList = forwardRef<ListRef, { items: CtxItem[]; command: (item: CtxI
 );
 CtxMenuList.displayName = "CtxMenuList";
 
-function render() {
+function render(pluginKey: PluginKey) {
   let component: ReactRenderer<ListRef> | null = null;
   let popup: HTMLDivElement | null = null;
   let editor: Editor | null = null;
 
-  const onPointerDown = (e: PointerEvent) => {
-    const el = e.target as Node | null;
-    if (!popup || !editor || popup.contains(el) || editor.view.dom.contains(el)) return;
-    editor.view.dispatch(editor.state.tr.setMeta(SLASH_PLUGIN_KEY, { exit: true }));
-  };
+  let stopOutside: (() => void) | null = null;
 
   const reposition = (clientRect: SuggestionProps<CtxItem>["clientRect"]) => {
     const rect = clientRect?.();
@@ -121,7 +117,11 @@ function render() {
       popup.className = "overlay askai-slash-menu";
       popup.appendChild(component.element);
       document.body.appendChild(popup);
-      document.addEventListener("pointerdown", onPointerDown, true);
+      stopOutside = listenOutside(
+        (el) => !popup || !editor || popup.contains(el) || editor.view.dom.contains(el),
+        () => editor?.view.dispatch(editor.state.tr.setMeta(pluginKey, { exit: true })),
+        { pointer: true, capture: true },
+      );
       reposition(props.clientRect);
     },
     onUpdate: (props: SuggestionProps<CtxItem>) => {
@@ -130,7 +130,8 @@ function render() {
     },
     onKeyDown: (props: SuggestionKeyDownProps) => component?.ref?.onKeyDown(props) ?? false,
     onExit: () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
+      stopOutside?.();
+      stopOutside = null;
       popup?.remove();
       component?.destroy();
       popup = null;
@@ -145,28 +146,33 @@ export interface SlashOptions {
   getItems: () => CtxItem[];
 }
 
-export const SlashCtx = Extension.create<SlashOptions>({
-  name: "askAiSlash",
-  // 제출 키맵(Enter)보다 먼저 키를 받아야 메뉴가 열린 상태의 Enter 가 항목 선택이 된다.
-  priority: 1000,
+export const AT_PLUGIN_KEY = new PluginKey("askAiAt");
 
-  addOptions() {
-    return { getItems: () => [] };
-  },
+/** 같은 메뉴(CtxMenuList)·같은 컨텍스트 항목 모양을 `char` 만 달리 여는 팩토리 — `/`(이 노트·노트북·바깥) 와 `@`(노트·최근 첨부). */
+function makeCtxSuggest(name: string, char: string, pluginKey: PluginKey) {
+  return Extension.create<SlashOptions>({
+    name,
+    priority: 1000,
+    addOptions() {
+      return { getItems: () => [] };
+    },
+    addProseMirrorPlugins() {
+      return [
+        Suggestion<CtxItem>({
+          editor: this.editor,
+          char,
+          pluginKey,
+          items: ({ query }) => filterCtxItems(this.options.getItems(), query),
+          command: ({ editor, range, props }: { editor: Editor; range: Range; props: CtxItem }) => {
+            editor.chain().focus().deleteRange(range).run();
+            props.action();
+          },
+          render: () => render(pluginKey),
+        }),
+      ];
+    },
+  });
+}
 
-  addProseMirrorPlugins() {
-    return [
-      Suggestion<CtxItem>({
-        editor: this.editor,
-        char: "/",
-        pluginKey: SLASH_PLUGIN_KEY,
-        items: ({ query }) => filterCtxItems(this.options.getItems(), query),
-        command: ({ editor, range, props }: { editor: Editor; range: Range; props: CtxItem }) => {
-          editor.chain().focus().deleteRange(range).run();
-          props.action();
-        },
-        render,
-      }),
-    ];
-  },
-});
+export const SlashCtx = makeCtxSuggest("askAiSlash", "/", SLASH_PLUGIN_KEY);
+export const AtCtx = makeCtxSuggest("askAiAt", "@", AT_PLUGIN_KEY);

@@ -1,6 +1,6 @@
 import { t } from "../../i18n/t";
-import { call } from "../../lib/invoke";
 import type { AiDataDest } from "./askAiTypes";
+import { openSettings } from "../../lib/openSettings";
 
 /**
  * AI 모달 첫 실행 시 오른쪽 요청문 상자 자리에 띄우는 환영·활용·데이터 안내 카드 (PLAN-2026-09-27 §3.6).
@@ -19,13 +19,7 @@ export function AskAiWelcomeCard({
     ? t("ai.welcome_data_external", { provider: dest?.name || t("ai.welcome_provider_unknown") })
     : t("ai.welcome_data_local");
 
-  const openSettings = async () => {
-    try {
-      await call("settings_window_open", { page: "ai" });
-    } catch {
-      // call() 이 실패 시 토스트를 띄움
-    }
-  };
+  const openAiSettings = () => openSettings({ page: "ai" });
 
   return (
     <div className="askai-welcome-card" data-testid="askai-welcome-card">
@@ -45,7 +39,7 @@ export function AskAiWelcomeCard({
           <button
             type="button"
             className="btn btn--sm askai-welcome-card__settings-btn"
-            onClick={() => void openSettings()}
+            onClick={() => void openAiSettings()}
             data-testid="askai-welcome-settings"
           >
             {t("aiResult.first_brief_open_settings")}

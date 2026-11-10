@@ -156,15 +156,6 @@ const BUILTIN_META: Record<string, BuiltinCatalogMeta> = {
     // buildDiagramEditPrompt(rules, source, instruction) — 현재 관계도 섹션 소스 전문을 프롬프트에 싣는다.
     external: true,
   },
-  diagram_progress: {
-    tier: "organize",
-    target: "diagram",
-    nameKey: "aiCapabilities.diagram_progress_name",
-    readsKey: "aiCapabilities.diagram_progress_reads",
-    detailKey: "aiCapabilities.diagram_progress_detail",
-    // buildDiagramProgressPrompt(rules, source, noteBody) — 현재 관계도 섹션 소스와 노트 본문을 프롬프트에 싣는다.
-    external: true,
-  },
   diagram_expand_branch: {
     tier: "organize",
     target: "diagram",
@@ -172,6 +163,15 @@ const BUILTIN_META: Record<string, BuiltinCatalogMeta> = {
     readsKey: "aiCapabilities.diagram_expand_branch_reads",
     detailKey: "aiCapabilities.diagram_expand_branch_detail",
     // buildDiagramExpandBranchPrompt(rules, source, targetNodeId, targetNodeLabel) — 현재 관계도 섹션 소스와 선택 노드 정보를 프롬프트에 싣는다.
+    external: true,
+  },
+  diagram_tidy: {
+    tier: "organize",
+    target: "diagram",
+    nameKey: "aiCapabilities.diagram_tidy_name",
+    readsKey: "aiCapabilities.diagram_tidy_reads",
+    detailKey: "aiCapabilities.diagram_tidy_detail",
+    // buildDiagramEditPrompt(rules, source, 고정 지시문) — 현재 관계도 텍스트 전문을 프롬프트에 싣는다.
     external: true,
   },
   sheet: {

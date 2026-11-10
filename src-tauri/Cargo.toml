@@ -1,6 +1,6 @@
 [package]
 name = "brise"
-version = "0.5.4"
+version = "0.6.0"
 description = "Brise — History Content Notes"
 license = "Apache-2.0"
 authors = ["Brise"]
@@ -62,6 +62,8 @@ parking_lot = "0.12"
 # the webview's X-Frame-Options/CSP framing rules. scraper (html5ever-backed) parses the fetched
 # HTML purely to pull out visible text — no script execution, no subresource loading, ever.
 scraper = { version = "0.27", default-features = false }
+# 리더 품질: readability.js 포트(MIT). 본문·제목·바이라인·발행일. 실패/비기사면 기존 추출기 폴백.
+dom_smoothie = "=0.19.0"
 # 이미지 첨부의 EXIF GPS → 노트 경유지 자동 등록(repo::attachments::exif_region). lib 이름은 `exif`.
 kamadak-exif = "0.6"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

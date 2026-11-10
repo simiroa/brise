@@ -268,9 +268,9 @@ fn is_pinned(
     start: (Option<i64>, Option<i64>, Option<i64>),
     end: (Option<i64>, Option<i64>, Option<i64>),
     today_ord: i64,
-    column_status: Option<&str>,
+    column_done_like: bool,
 ) -> bool {
-    if !remind || column_status == Some("done") {
+    if !remind || column_done_like {
         return false;
     }
     match pin_anchor_ord(start, end) {
@@ -296,6 +296,7 @@ fn is_pinned(
 pub fn due_reminders(conn: &Connection, workspace_id: &str) -> AppResult<Vec<DueReminder>> {
     let (ty, tm, td) = today_ymd_local();
     let today_ord = NaiveYmd { y: ty, m: tm as u32, d: td as u32 }.to_ord();
+    let done = taxonomy::done_like_status_keys(conn, workspace_id)?;
     let mut stmt = conn
         .prepare(
             // W7-f: shares the board's "hide archived" posture (same judgment as the kanban pin
@@ -353,7 +354,7 @@ pub fn due_reminders(conn: &Connection, workspace_id: &str) -> AppResult<Vec<Due
         .filter_map(|(date_id, position, note_id, title, y, m, d, ey, em, ed, status)| {
             let start = (Some(y), m, d);
             let end = (ey, em, ed);
-            if !is_pinned(true, start, end, today_ord, status.as_deref()) {
+            if !is_pinned(true, start, end, today_ord, status.as_deref().is_some_and(|s| done.contains(s))) {
                 return None;
             }
             let anchor_ord = pin_anchor_ord(start, end)?;
@@ -404,18 +405,18 @@ fn board_priority_cmp(
     start_a: (Option<i64>, Option<i64>, Option<i64>),
     end_a: (Option<i64>, Option<i64>, Option<i64>),
     updated_a: &str,
-    status_a: Option<&str>,
+    done_a: bool,
     unchecked_a: i64,
     remind_b: bool,
     start_b: (Option<i64>, Option<i64>, Option<i64>),
     end_b: (Option<i64>, Option<i64>, Option<i64>),
     updated_b: &str,
-    status_b: Option<&str>,
+    done_b: bool,
     unchecked_b: i64,
     today_ord: i64,
 ) -> Ordering {
-    let pin_a = is_pinned(remind_a, start_a, end_a, today_ord, status_a);
-    let pin_b = is_pinned(remind_b, start_b, end_b, today_ord, status_b);
+    let pin_a = is_pinned(remind_a, start_a, end_a, today_ord, done_a);
+    let pin_b = is_pinned(remind_b, start_b, end_b, today_ord, done_b);
     match (pin_a, pin_b) {
         (true, false) => return Ordering::Less,
         (false, true) => return Ordering::Greater,
@@ -440,27 +441,27 @@ fn board_priority_cmp(
         .then_with(|| updated_b.cmp(updated_a))
 }
 
-/// `column_status` = the column this note is being sorted within (`col.status`, not the note's
-/// own raw `status` field — an orphaned custom status still lands in the null column, and the
-/// pin's "done column is exempt" rule must key off where the card actually renders).
+/// `column_done_like` = 이 카드가 정렬되는 **열**의 종류가 완료류인가(`col.status` 기준, 노트 자신의 raw `status`
+/// 가 아니다 — 고아 커스텀 상태는 null 열에 그려지고, 핀의 '완료류 열은 면제' 규칙은 카드가 실제로 그려지는 자리를 따라야 한다).
+/// 판정은 [`taxonomy::done_like_status_keys`](GRILL-2026-11-10 Q4 열 종류).
 pub fn board_note_cmp(
     a: &BoardNote,
     b: &BoardNote,
     today_ord: i64,
-    column_status: Option<&str>,
+    column_done_like: bool,
 ) -> Ordering {
     board_priority_cmp(
         a.remind,
         (Some(a.year), a.month, a.day),
         (a.end_year, a.end_month, a.end_day),
         &a.updated_at,
-        column_status,
+        column_done_like,
         a.unchecked_count,
         b.remind,
         (Some(b.year), b.month, b.day),
         (b.end_year, b.end_month, b.end_day),
         &b.updated_at,
-        column_status,
+        column_done_like,
         b.unchecked_count,
         today_ord,
     )
@@ -521,7 +522,7 @@ fn pin_sql() -> String {
         "SELECT {BOARD_COLS} FROM notes n INDEXED BY idx_notes_remind_anchor
  WHERE {BOARD_SCOPE}
    AND n.remind = 1
-   AND COALESCE(n.status, '') <> 'done'
+   AND COALESCE(n.status, '') NOT IN (SELECT value FROM json_each(?3))
  ORDER BY n.pin_anchor_sort_key ASC, n.updated_at DESC
  LIMIT ?2"
     )
@@ -589,19 +590,18 @@ fn map_board_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BoardRow> {
 fn board_rows(
     conn: &Connection,
     sql: &str,
-    workspace_id: &str,
-    limit: i64,
+    params: impl rusqlite::Params,
 ) -> AppResult<Vec<BoardRow>> {
     let mut stmt = conn.prepare(sql).map_err(dberr)?;
     let rows = stmt
-        .query_map(rusqlite::params![workspace_id, limit], map_board_row)
+        .query_map(params, map_board_row)
         .map_err(dberr)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(dberr)?;
     Ok(rows)
 }
 
-fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<BoardResult> {
+pub fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<BoardResult> {
     ensure_workspace(conn, workspace_id)?;
     let (ty, tm, td) = today_ymd_local();
     let today_ord = NaiveYmd {
@@ -610,6 +610,9 @@ fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<
         d: td as u32,
     }
     .to_ord();
+    // 완료류 열(GRILL-2026-11-10 Q4) — 핀 면제. pin_sql 의 ?3 에도 같은 목록을 묶는다.
+    let done = taxonomy::done_like_status_keys(conn, workspace_id)?;
+    let is_done = |s: Option<&str>| s.is_some_and(|s| done.contains(s));
 
     // Column skeleton: null → built-ins → customs by position.
     let customs = taxonomy::list_statuses(conn, Some(workspace_id.to_string()))?;
@@ -646,8 +649,8 @@ fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<
     // ②/③ 은 서로 배타적(end_year 유/무)이고 합치면 매치 전량이므로, 각각 `cap + 1` 을 받아
     // 합이 cap 을 넘는지로 초과 여부를 판정한다. ① 은 ②의 부분집합이라 이 셈에 넣지 않는다.
     let over = cap as i64 + 1;
-    let dated = board_rows(conn, &dated_sql(), workspace_id, over)?;
-    let undated = board_rows(conn, &undated_sql(), workspace_id, over)?;
+    let dated = board_rows(conn, &dated_sql(), rusqlite::params![workspace_id, over])?;
+    let undated = board_rows(conn, &undated_sql(), rusqlite::params![workspace_id, over])?;
     let capped = dated.len() + undated.len() > cap;
     let total_matched: i64 = if capped {
         conn.query_row(BOARD_COUNT_SQL, [workspace_id], |r| r.get(0))
@@ -660,7 +663,11 @@ fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<
     // 실재하지 않는 종료일 거부)라 SQL 로 못 내린다. 정렬 맥락은 노트 자신의 raw `status` 다
     // (컬럼 확정 이전) — 삭제된 커스텀 상태를 단 노트는 이 랭킹에서만 옛 컬럼에 있는 것처럼
     // 취급된다. 무해하다(버킷팅 후에는 정상).
-    let pin_candidates = board_rows(conn, &pin_sql(), workspace_id, cap as i64)?;
+    let pin_candidates = board_rows(
+        conn,
+        &pin_sql(),
+        rusqlite::params![workspace_id, cap as i64, serde_json::to_string(&done).unwrap_or_else(|_| "[]".into())],
+    )?;
 
     // 세 결과를 id 로 dedup 해 합친 뒤(합집합은 진짜 상위 cap 을 포함한다 — pin_sql 주석 참조)
     // **기존 비교자 그대로** 정렬하고 자른다. 후보는 최대 3*cap 이라 이 정렬은 코퍼스가 아니라
@@ -676,7 +683,7 @@ fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<
                 (Some(r.year), r.month, r.day),
                 (r.end_year, r.end_month, r.end_day),
                 today_ord,
-                r.status.as_deref(),
+                is_done(r.status.as_deref()),
             )
         })
         .chain(dated)
@@ -692,13 +699,13 @@ fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<
             (Some(a.year), a.month, a.day),
             (a.end_year, a.end_month, a.end_day),
             &a.updated_at,
-            a.status.as_deref(),
+            is_done(a.status.as_deref()),
             0,
             b.remind,
             (Some(b.year), b.month, b.day),
             (b.end_year, b.end_month, b.end_day),
             &b.updated_at,
-            b.status.as_deref(),
+            is_done(b.status.as_deref()),
             0,
             today_ord,
         )
@@ -776,9 +783,9 @@ fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<
     }
 
     for col in &mut columns {
-        let column_status = col.status.as_deref();
+        let column_done = is_done(col.status.as_deref());
         col.notes
-            .sort_by(|a, b| board_note_cmp(a, b, today_ord, column_status));
+            .sort_by(|a, b| board_note_cmp(a, b, today_ord, column_done));
     }
 
     Ok(BoardResult {
@@ -1108,22 +1115,22 @@ plain line
         let today_ord = NaiveYmd { y: 2026, m: 7, d: 31 }.to_ord();
         let none = (None, None, None);
         // remind off — never pinned even if end is long past.
-        assert!(!is_pinned(false, none, (Some(2026), Some(7), Some(1)), today_ord, None));
+        assert!(!is_pinned(false, none, (Some(2026), Some(7), Some(1)), today_ord, false));
         // remind on, full precision, past — pinned.
-        assert!(is_pinned(true, none, (Some(2026), Some(7), Some(1)), today_ord, None));
+        assert!(is_pinned(true, none, (Some(2026), Some(7), Some(1)), today_ord, false));
         // remind on, full precision, but not yet past (today itself, or future) — not pinned.
-        assert!(!is_pinned(true, none, (Some(2026), Some(7), Some(31)), today_ord, None));
-        assert!(!is_pinned(true, none, (Some(2026), Some(8), Some(1)), today_ord, None));
+        assert!(!is_pinned(true, none, (Some(2026), Some(7), Some(31)), today_ord, false));
+        assert!(!is_pinned(true, none, (Some(2026), Some(8), Some(1)), today_ord, false));
         // remind on, year-only precision — never pinned regardless of how "old" the year is.
-        assert!(!is_pinned(true, none, (Some(2020), None, None), today_ord, None));
+        assert!(!is_pinned(true, none, (Some(2020), None, None), today_ord, false));
         // remind on, full precision, very old — no time-window cutoff (owner: "1598년 노트라도
         // 사용자가 켰다면 그대로"), still pinned.
-        assert!(is_pinned(true, none, (Some(1598), Some(1), Some(1)), today_ord, None));
+        assert!(is_pinned(true, none, (Some(1598), Some(1), Some(1)), today_ord, false));
         // The done column is exempt regardless of remind/date — a finished note never pins.
-        assert!(!is_pinned(true, none, (Some(2026), Some(7), Some(1)), today_ord, Some("done")));
+        assert!(!is_pinned(true, none, (Some(2026), Some(7), Some(1)), today_ord, true));
         // Calendar-invalid end date (Feb 30 — write validation only range-checks 1..31, never
         // catches this) must not panic; treated as "not pinned" rather than crashing the board.
-        assert!(!is_pinned(true, none, (Some(2024), Some(2), Some(30)), today_ord, None));
+        assert!(!is_pinned(true, none, (Some(2024), Some(2), Some(30)), today_ord, false));
     }
 
     /// PLAN-2026-09-08-dates-rebuild.md W2(§1.3): is_pinned 는 이제 시각 유무를 전혀 보지 않는다 —
@@ -1136,11 +1143,11 @@ plain line
         let past_start = (Some(2026), Some(7), Some(1));
         let future_end = (Some(2999), Some(1), Some(1));
         // 종료일이 미래면 시작일이 아무리 과거라도 핀이 아니다 — 시각 유무는 더 이상 안 본다.
-        assert!(!is_pinned(true, past_start, future_end, today_ord, None));
+        assert!(!is_pinned(true, past_start, future_end, today_ord, false));
         // 종료일이 없으면 시작일로 떨어져 과거면 핀이다.
-        assert!(is_pinned(true, past_start, (None, None, None), today_ord, None));
+        assert!(is_pinned(true, past_start, (None, None, None), today_ord, false));
         // 종료일 없음 + 시작일이 연 정밀도뿐 — 여전히 핀 아님(풀 정밀도 요구 유지).
-        assert!(!is_pinned(true, (Some(2020), None, None), (None, None, None), today_ord, None));
+        assert!(!is_pinned(true, (Some(2020), None, None), (None, None, None), today_ord, false));
     }
 
     /// Regression: a note with a calendar-invalid stored end date (write-time validation only
@@ -1322,6 +1329,36 @@ plain line
         assert!(target.is_empty(), "시각이 있어도 미처리 기준일은 종료일 — 종료일이 미래면 아직 미처리가 아니다");
     }
 
+    /// GRILL-2026-11-10 Q4 열 종류: 핀·미처리·알림 면제는 '완료' 키가 아니라 **완료류 종류**다 — 내장 기본은
+    /// 내보냄·완료, `status_style` 의 kind 가 덮는다(내보냄을 진행으로, 커스텀을 완료류로).
+    #[test]
+    fn done_like_kind_drives_the_pin_and_reminder_exemption() {
+        let mut conn = setup_db();
+        let (ws, folder) = ws_and_folder(&conn);
+        let custom = taxonomy::add_status(&mut conn, Some(ws.clone()), "보류").unwrap().id;
+        let mk = |conn: &mut Connection, title: &str, status: &str| {
+            let n = notes::create(conn, &folder, Some(title.into()), Some(2020)).unwrap();
+            let d = notes::date_add(conn, &n.note.id, 2020, Some(1), Some(1), None, None, None, None, None, false, None, None, None).unwrap();
+            notes::set_remind(conn, &d, true).unwrap();
+            conn.execute("UPDATE notes SET status=?2 WHERE id=?1", [&n.note.id, status]).unwrap();
+            n.note.id
+        };
+        let exported = mk(&mut conn, "내보낸 글", "exported");
+        let custom_note = mk(&mut conn, "보류 글", &custom);
+        let due_ids = |conn: &Connection| -> Vec<String> {
+            let mut v: Vec<String> = due_reminders(conn, &ws).unwrap().into_iter().map(|r| r.note_id).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(due_ids(&conn), vec![custom_note.clone()], "기본: 내보냄은 완료류라 면제, 커스텀은 진행이라 남는다");
+        assert_eq!(crate::repo::schedule::upcoming_note_ids_for_test(&conn, &ws), vec![custom_note.clone()], "알림 후보도 같은 규칙");
+
+        let style = format!(r#"{{"exported":{{"kind":"active"}},"{custom}":{{"kind":"done"}}}}"#);
+        conn.execute("INSERT INTO workspace_settings(workspace_id, key, value) VALUES (?1,'status_style',?2)", [&ws, &style]).unwrap();
+        assert_eq!(due_ids(&conn), vec![exported.clone()], "종류를 바꾸면 면제도 따라간다");
+        assert_eq!(crate::repo::schedule::upcoming_note_ids_for_test(&conn, &ws), vec![exported]);
+    }
+
     /// PLAN-2026-09-08-dates-rebuild.md W2(①): 후보 조회 통합의 부작용 — 관련 날짜도 이제
     /// `is_pinned` 의 status='done' 제외를 통과한다(옛 별도 쿼리는 이 제외를 몰랐다).
     #[test]
@@ -1355,7 +1392,7 @@ plain line
             // remind on, full day precision, ended long ago — still pins (no cutoff anymore).
             note_for_sort("g", true, (Some(2026), Some(1), Some(1)), "2026-07-15T00:00:00.000Z"),
         ];
-        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, None));
+        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, false));
         let ids: Vec<&str> = notes.iter().map(|n| n.id.as_str()).collect();
         // Pinned (remind + full-precision past end), end date ascending: g(01-01), b(07-01), d(07-20).
         // Then the rest by schedule (end asc, dateless last; ties by updated_at desc):
@@ -1370,7 +1407,7 @@ plain line
             note_for_sort("old", true, (Some(2026), Some(7), Some(1)), "2026-07-01T00:00:00.000Z"),
             note_for_sort("new", true, (Some(2026), Some(7), Some(20)), "2026-07-29T00:00:00.000Z"),
         ];
-        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, Some("done")));
+        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, true));
         let ids: Vec<&str> = notes.iter().map(|n| n.id.as_str()).collect();
         // Neither pins in the done column — falls back to plain schedule ascending.
         assert_eq!(ids, vec!["old", "new"]);
@@ -1401,7 +1438,7 @@ plain line
             // Pinned (remind + full-precision past end) — top regardless of checkbox/schedule.
             note_for_sort("pin", true, (Some(2026), Some(7), Some(1)), "2026-07-01T00:00:00.000Z"),
         ];
-        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, None));
+        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, false));
         let ids: Vec<&str> = notes.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids, vec!["pin", "open_cb", "sched", "recent"]);
     }
@@ -1435,7 +1472,7 @@ plain line
                 1,
             ),
         ];
-        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, None));
+        notes.sort_by(|a, b| board_note_cmp(a, b, today_ord, false));
         let ids: Vec<&str> = notes.iter().map(|n| n.id.as_str()).collect();
         // still_open (open checkbox) → sched_soon (earlier end) → all_done (later end, no open cb)
         assert_eq!(ids, vec!["still_open", "sched_soon", "all_done"]);
@@ -1613,13 +1650,13 @@ plain line
                 (Some(a.year), a.month, a.day),
                 (a.end_year, a.end_month, a.end_day),
                 &a.updated_at,
-                sa.as_deref(),
+                matches!(sa.as_deref(), Some("exported" | "done")),
                 0,
                 b.remind,
                 (Some(b.year), b.month, b.day),
                 (b.end_year, b.end_month, b.end_day),
                 &b.updated_at,
-                sb.as_deref(),
+                matches!(sb.as_deref(), Some("exported" | "done")),
                 0,
                 today_ord,
             )
@@ -1707,9 +1744,17 @@ plain line
     #[test]
     fn board_tier_queries_read_their_indexes_in_order() {
         let conn = setup_db();
+        // pin 은 ?3 에 완료류 키 JSON 을 더 받는다(열 종류) — 계획은 그 NOT IN 이 있어도 인덱스 순서를 지켜야 한다.
         let plan = |sql: &str| -> String {
             let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-            stmt.query_map(rusqlite::params!["ws", 1i64], |r| r.get::<_, String>(3))
+            let done = r#"["exported","done"]"#;
+            let detail = |r: &rusqlite::Row| r.get::<_, String>(3);
+            let rows = if stmt.parameter_count() == 3 {
+                stmt.query_map(rusqlite::params!["ws", 1i64, done], detail)
+            } else {
+                stmt.query_map(rusqlite::params!["ws", 1i64], detail)
+            };
+            rows
                 .unwrap()
                 .collect::<Result<Vec<String>, _>>()
                 .unwrap()

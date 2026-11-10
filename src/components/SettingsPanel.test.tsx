@@ -35,10 +35,10 @@ vi.mock("../lib/invoke", () => ({
 vi.mock("./settings/GeneralSection", () => ({ GeneralSection: () => <div>mock-general</div> }));
 vi.mock("./settings/EditorSection", () => ({ EditorSection: () => <div>mock-editor</div> }));
 vi.mock("./settings/AppearanceSection", () => ({ AppearanceSection: () => <div>mock-appearance</div> }));
-vi.mock("./settings/DashboardTabsSection", () => ({ DashboardTabsSection: () => <div>mock-dashboard-tabs</div> }));
 vi.mock("./settings/ViewSection", () => ({ ViewSection: () => <div>mock-view</div> }));
 vi.mock("./settings/NotificationsSection", () => ({ NotificationsSection: () => <div>mock-notifications</div> }));
 vi.mock("./settings/AiChatSection", () => ({ AiChatSection: () => <div>mock-ai-chat</div> }));
+vi.mock("./settings/BrainSection", () => ({ BrainSection: () => <div>mock-brain</div> }));
 vi.mock("./settings/LicenseSection", () => ({ LicenseSection: () => <div>mock-license</div> }));
 vi.mock("./settings/AiProviderSection", () => ({ AiProviderSection: () => <div>mock-ai-provider</div> }));
 vi.mock("./settings/AiPresetsSection", () => ({ AiPresetsSection: () => <div id="settings-anchor-ai_presets">mock-ai-presets</div> }));
@@ -52,8 +52,8 @@ vi.mock("./settings/ExcludedDomainsSection", () => ({ ExcludedDomainsSection: ()
 // 돌릴 때는 통과하고 전체 스위트에서는 실패했다 — 진짜 dynamic import 세 개가 얹히면서
 // findByText 의 기본 1초를 넘겼다(페이지 구성만 보는 테스트라 실물이 필요 없다).
 vi.mock("./settings/AttachmentStorageSection", () => ({ AttachmentStorageSection: () => <div>mock-attachment-storage</div> }));
-vi.mock("./settings/BriefingSection", () => ({
-  BriefingSection: () => <div id="settings-anchor-habits">mock-briefing</div>,
+vi.mock("./settings/DashboardSection", () => ({
+  DashboardSection: () => <div id="settings-anchor-habits">mock-dashboard</div>,
 }));
 const reportFallbackMock = vi.fn();
 vi.mock("../lib/diag", () => ({ reportFallback: (...a: unknown[]) => reportFallbackMock(...a) }));
@@ -205,8 +205,8 @@ describe("SettingsPanel — 플러그인 페이지 (W13, P0, P1)", () => {
     const rendered = Array.from(nav.children).map((el) => el.getAttribute("data-testid"));
     // 맨 끝은 버전·업데이트 상주 블록(PLAN-2026-09-01 W0) — 항목 목록은 그 앞까지다.
     expect(rendered[rendered.length - 1]).toBe("settings-nav-footer");
-    expect(rendered[rendered.length - 4]).toBe("settings-nav-group-plugins");
-    expect(rendered[rendered.length - 3]).toBe("settings-nav-pet");
+    expect(rendered[rendered.length - 3]).toBe("settings-nav-group-plugins");
+    expect(rendered[rendered.length - 2]).toBe("settings-nav-pet");
   });
 });
 
@@ -236,12 +236,12 @@ describe("SettingsPanel — 레일 5그룹 IA (PLAN-2026-09-12 §1)", () => {
       "settings-nav-ai_permissions",
       "settings-nav-ai_features",
       "settings-nav-ai_chat",
+      "settings-nav-brain",
       "settings-nav-group-system",
       "settings-nav-data",
       "settings-nav-license",
       "settings-nav-group-plugins",
       "settings-nav-pet",
-      "settings-nav-briefing",
       "settings-nav-footer",
     ]);
   });
@@ -325,9 +325,9 @@ describe("SettingsPanel — 알림 및 일정 페이지 · 본문 블록 간격 
   });
 });
 
-// PLAN-2026-10-24 D5 — 헤더 범위 칩은 allPages[].scope 한 곳에서 정한다.
-describe("SettingsPanel — 헤더 범위 칩 (PLAN-2026-10-24 D5)", () => {
-  it("노트북별 페이지는 노트북 이름, 앱 전체 페이지는 '앱 전체' 로 바뀐다", async () => {
+// 2026-11-09 — 앱 전체 범위 칩 삭제: 모든 페이지에서 헤더는 노트북 선택 그대로다.
+describe("SettingsPanel — 헤더 노트북 선택 (W8)", () => {
+  it("앱 전체 범위 페이지(수집·동기화·라이선스·펫)에서도 노트북 선택이 그대로 남는다", async () => {
     const userEvent = (await import("@testing-library/user-event")).default;
     const invoke = await import("../lib/invoke");
     vi.mocked(invoke.callSilent).mockImplementation((async (cmd: string) =>
@@ -338,16 +338,10 @@ describe("SettingsPanel — 헤더 범위 칩 (PLAN-2026-10-24 D5)", () => {
 
     expect((await screen.findByTestId("settings-scope-chip")).textContent).toBe("역사 노트");
 
-    for (const id of ["collect", "connect", "license", "pet"]) {
+    for (const id of ["collect", "connect", "license", "pet", "appearance", "ai", "data"]) {
       await userEvent.click(screen.getByTestId(`settings-nav-${id}`));
-      await waitFor(() => expect(screen.getByTestId("settings-scope-chip").getAttribute("data-scope")).toBe("app"));
-      expect(screen.getByTestId("settings-scope-chip").textContent).toBe(t("workspace.scope_app_label"));
-    }
-
-    for (const id of ["appearance", "ai", "data", "briefing"]) {
-      await userEvent.click(screen.getByTestId(`settings-nav-${id}`));
-      await waitFor(() => expect(screen.getByTestId("settings-scope-chip").getAttribute("data-scope")).toBe("notebook"));
-      expect(screen.getByTestId("settings-scope-chip").textContent).toBe("역사 노트");
+      await waitFor(() => expect(screen.getByTestId("settings-scope-chip").textContent).toBe("역사 노트"));
+      expect(screen.getByTestId("settings-scope-chip").getAttribute("data-scope")).toBe("notebook");
     }
     vi.mocked(invoke.callSilent).mockResolvedValue({ settings: {} } as never);
   });
@@ -391,12 +385,8 @@ describe("SettingsPanel — 대시보드 페이지 (PLAN-2026-09-01 W0)", () => 
     render(<SettingsPanel onClose={() => {}} />);
 
     await userEvent.click(screen.getByTestId("settings-nav-dashboard"));
-    // 미리보기는 DashboardTabsSection 안 SubGroup 이다(PLAN-2026-09-15 §4) — 여기선 목 하나로 보인다.
-    expect(await screen.findByText("mock-dashboard-tabs")).toBeTruthy();
-    // GRILL-2026-10-19 R4: 문구 팩 카드는 문구와 함께 설정 › 브리핑으로 이사했다(BriefingSection 이 마운트 —
-    // BriefingSettings.test.tsx 가 순서를 지킨다). 대시보드 페이지엔 다시 생기지 않는다.
-    expect(screen.queryByTestId("settings-phrase-packs")).toBeNull();
-    expect(screen.queryByText("mock-briefing")).toBeNull();
+    // 서브탭 셋·미리보기는 DashboardSection 이 소유한다(W5) — 여기선 목 하나로 보인다. 내용은 DashboardSection.test.tsx.
+    expect(await screen.findByText("mock-dashboard")).toBeTruthy();
     expect(screen.queryByText("mock-view")).toBeNull();
   });
 });
@@ -612,7 +602,8 @@ describe("SettingsPanel — 앵커 딥링크", () => {
     render(<SettingsPanel onClose={() => {}} />);
     const box = screen.getByTestId("settings-content");
     act(() => navListeners["settings-navigate"]({ payload: { page: "briefing", anchor: "habits" } }));
-    expect(await screen.findByText("mock-briefing")).toBeTruthy();
+    // 옛 "briefing" 페이지 id 는 대시보드로 풀린다(LEGACY_PAGES).
+    expect(await screen.findByText("mock-dashboard")).toBeTruthy();
     await vi.waitFor(() => expect(box.scrollTop).toBe(300 - 16));
     expect(scrollIntoView).not.toHaveBeenCalled();
     rect.mockRestore();
@@ -635,9 +626,9 @@ describe("SettingsPanel — 설정 검색 (PLAN-2026-10-24 W4)", () => {
     expect(screen.getByText("mock-general")).toBeTruthy();
 
     await userEvent.type(screen.getByTestId("settings-search-input"), t("settings.briefing_habits_section"));
-    await userEvent.click(await screen.findByTestId("settings-search-result-briefing-habits"));
+    await userEvent.click(await screen.findByTestId("settings-search-result-dashboard-habits"));
 
-    expect(await screen.findByText("mock-briefing")).toBeTruthy();
+    expect(await screen.findByText("mock-dashboard")).toBeTruthy();
     expect(screen.queryByText("mock-general")).toBeNull();
     await vi.waitFor(() =>
       expect(document.getElementById("settings-anchor-habits")!.classList.contains("settings-anchor-flash")).toBe(true),
@@ -647,16 +638,17 @@ describe("SettingsPanel — 설정 검색 (PLAN-2026-10-24 W4)", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
-  it("브라우저 모드에서 걸러진 페이지의 항목은 검색에 나오지 않는다", async () => {
+  it("브라우저 모드에서 서브탭 전용 항목(습관)은 앵커 없이 대시보드 페이지로만 닿는다", async () => {
     const userEvent = (await import("@testing-library/user-event")).default;
     useSettingsStore.setState({ uiLang: "ko" } as never);
-    // 위 필터 테스트와 같은 방식 — 실제 세션 토큰 계약대로 sessionStorage 만 채운다. briefing 은 원격 허용 목록에 없다.
+    // 위 필터 테스트와 같은 방식 — 실제 세션 토큰 계약대로 sessionStorage 만 채운다. 브리프·습관 항목은 requires:"desktop" 이라 브라우저 모드에서 빠진다.
     sessionStorage.setItem("brise_sync_token", "t");
     try {
       render(<SettingsPanel onClose={() => {}} />);
       await userEvent.type(screen.getByTestId("settings-search-input"), t("settings.briefing_habits_section"));
-      expect(screen.queryByTestId("settings-search-result-briefing-habits")).toBeNull();
-      expect(await screen.findByTestId("settings-search-empty")).toBeTruthy();
+      // requires:"desktop" 항목은 결과에는 남되 앵커를 잃는다(searchSettings) — 브라우저엔 서브탭이 없다.
+      expect(await screen.findByTestId("settings-search-result-dashboard-habits")).toBeTruthy();
+      expect(screen.queryByTestId("settings-search-empty")).toBeNull();
     } finally {
       sessionStorage.removeItem("brise_sync_token");
     }

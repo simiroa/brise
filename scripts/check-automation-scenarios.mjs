@@ -15,9 +15,10 @@ const SCENARIOS = join(ROOT, "specs", "automation", "scenarios.yaml");
 const CORPUS = join(ROOT, "src-tauri", "tests", "fixtures", "automation", "corpus.json");
 const SEARCH_DIRS = ["src-tauri/src", "src-tauri/tests", "src", "scripts", "cli"];
 
-const RULES = new Set([...Array.from({ length: 17 }, (_, i) => `R${i + 1}`), "S"]);
+const RULES = new Set([...Array.from({ length: 17 }, (_, i) => `R${i + 1}`), "S", "B"]);
 const WAVES = new Set(["WS", ...Array.from({ length: 13 }, (_, i) => `W${i}`)]);
-const STATUSES = new Set(["planned", "red", "green"]);
+// retired = 2026-10-28 번복(세컨드 브레인)으로 폐기된 규칙의 행 — 지우지 않고 남긴다(PLAN-2026-10-28-second-brain-M1 §0).
+const STATUSES = new Set(["planned", "red", "green", "retired"]);
 const NOTE_ID = /^[nh]\d{2}$/;
 
 function walk(dir, out = []) {
@@ -73,7 +74,7 @@ for (const [i, s] of scenarios.entries()) {
   seen.add(s.id);
   if (!RULES.has(s.rule)) errors.push(`${loc}: 모르는 rule '${s.rule}'`);
   if (!WAVES.has(s.wave)) errors.push(`${loc}: 모르는 wave '${s.wave}'`);
-  if (!STATUSES.has(s.status)) errors.push(`${loc}: status 는 planned|red|green`);
+  if (!STATUSES.has(s.status)) errors.push(`${loc}: status 는 planned|red|green|retired`);
   if (!s.given || !s.expect) errors.push(`${loc}: given/expect 둘 다 필요`);
   for (const ref of collectNoteRefs([s.given, s.expect])) {
     if (!noteIds.has(ref)) errors.push(`${loc}: 코퍼스에 없는 노트 '${ref}'`);
@@ -87,7 +88,7 @@ for (const [i, s] of scenarios.entries()) {
     if (!s.test) errors.push(`${loc}: status ${s.status} 인데 test 가 없다`);
     else if (!found) errors.push(`${loc}: test '${s.test}' 를 저장소에서 못 찾았다`);
   }
-  const w = byWave.get(s.wave) ?? { planned: 0, red: 0, green: 0, linked: 0 };
+  const w = byWave.get(s.wave) ?? { planned: 0, red: 0, green: 0, retired: 0, linked: 0 };
   w[s.status] = (w[s.status] ?? 0) + 1;
   if (found) w.linked += 1;
   byWave.set(s.wave, w);
@@ -95,11 +96,11 @@ for (const [i, s] of scenarios.entries()) {
 
 const order = ["WS", ...Array.from({ length: 13 }, (_, i) => `W${i}`)];
 console.log(`check-automation-scenarios  ${scenarios.length} scenarios`);
-console.log("  wave  planned  red  green  test 연결됨");
+console.log("  wave  planned  red  green  retired  test 연결됨");
 for (const wave of order) {
   const w = byWave.get(wave);
   if (!w) continue;
-  console.log(`  ${wave.padEnd(4)}  ${String(w.planned).padStart(7)}  ${String(w.red).padStart(3)}  ${String(w.green).padStart(5)}  ${String(w.linked).padStart(10)}`);
+  console.log(`  ${wave.padEnd(4)}  ${String(w.planned).padStart(7)}  ${String(w.red).padStart(3)}  ${String(w.green).padStart(5)}  ${String(w.retired).padStart(7)}  ${String(w.linked).padStart(10)}`);
 }
 if (errors.length) {
   console.error(`\ncheck-automation-scenarios: ${errors.length} error(s)`);

@@ -17,6 +17,8 @@ import { useNotesStore } from "../stores/notes";
 import type { CalendarMarkImport, NoteDetail, NoteQueryOutput, NoteSummary } from "./commands.gen";
 import { t } from "../i18n/t";
 import { replacePrimaryDate } from "./primaryDate";
+import { todayIso } from "./dateUtils";
+import { pad2 } from "./dateUtils";
 
 export interface IcsEventInput {
   id?: string;
@@ -51,11 +53,6 @@ export interface ParsedIcsEvent {
 }
 
 const textEncoder = new TextEncoder();
-
-/** 2-digit zero pad */
-export function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
 
 /** 4-digit zero pad */
 export function pad4(n: number): string {
@@ -608,7 +605,7 @@ export async function exportCalendarIcs(
   }
 
   const icsText = notesToIcs(itemsToExport);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = todayIso();
   const defaultFilename = `brise-calendar-${todayStr}.ics`;
 
   downloadTextFile(defaultFilename, icsText);

@@ -3,7 +3,7 @@ import { t } from "../../i18n/t";
 import { isBrowser } from "../../lib/env";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
-import { TimeField } from "./TimeField";
+import { TimeField } from "../TimeField";
 import { IconBell } from "../icons";
 import { SettingsCard } from "./SettingsCard";
 

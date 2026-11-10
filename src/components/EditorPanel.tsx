@@ -19,7 +19,7 @@ import { LinkNudge, type LinkNudgeCtx } from "./common/LinkNudge";
 import { fetchNoteSummary } from "../lib/noteSummaries";
 import { registerActiveSectionGetter, registerActiveEditor, registerSectionInserter, prepareAiInsertNoteId } from "../lib/aiSectionBridge";
 import { PREVIEW_EXTENSIONS } from "../lib/editorExtensions";
-import { mdSerializeEditor } from "../lib/mdSerialize";
+import { mdSerializeDoc, mdSerializeEditor } from "../lib/mdSerialize";
 import { reportFallback } from "../lib/diag";
 import { clearSaveFailed, hasSaveFailed, markSaveFailed } from "../lib/sectionSaveFailures";
 import { isSectionGated } from "../lib/sectionTokens";
@@ -30,7 +30,8 @@ import { usePresetsStore } from "../stores/presets";
 import { registerApplyPreset, registerSectionNavigator } from "../lib/presetBridge";
 import { t } from "../i18n/t";
 import type { Section } from "../lib/commands.gen";
-import { diagramBody } from "./diagram/diagramStarter";
+import { diagramBody } from "./diagram/starters";
+import { isSummonKey, summonDiagram, type SummonDeps } from "./diagram/summon";
 import { emptySheet, serializeSheet } from "../lib/sheet/types";
 import { isSheetBodyEmpty } from "../lib/sheet/isSheetBodyEmpty";
 import { useEditorPaste } from "./editor/useEditorPaste";
@@ -848,6 +849,26 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
   // into the middle of the JSX itself.
   const { appendSectionLocally, handleDeleteSection, handleReorderSection, handleMoveSection } =
     useSectionActions(sectionRef, switchSection, bodyCacheRef);
+
+  // 관계도 소환(Ctrl/⌘+Shift+M) — 노트 안에서 관계도 섹션을 크게 연다(없으면 만든다). 선택한 글이 있으면 노드로 들어간다.
+  // 섹션 동사는 매 렌더 새로 만들어지므로 ref 로 최신 것만 쓴다(훅 순서: 이 둘은 조기 반환 위에 있어야 한다).
+  const summonRef = useRef<Pick<SummonDeps, "appendSectionLocally" | "switchSection">>({ appendSectionLocally, switchSection });
+  summonRef.current = { appendSectionLocally, switchSection };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isSummonKey(e) || document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      let selectionMd = "";
+      if (editor && !editor.isDestroyed && sectionRef.current?.kind === "text" && !editor.state.selection.empty) {
+        const { from, to } = editor.state.selection;
+        selectionMd = mdSerializeDoc(editor, editor.state.doc.cut(from, to));
+      }
+      void summonDiagram({ selectionMd, ...summonRef.current });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [editor, sectionRef]);
 
   // !editor: the Tiptap instance is only ever null before its own async init settles (useEditor's
   // contract) — not a distinct UI state. !activeNote: a transient loading frame (the effect above is

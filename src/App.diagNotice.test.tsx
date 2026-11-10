@@ -23,6 +23,15 @@ describe("diagNoticeMessage — 스왑 실패 알림(backup.rs::swap_live_state)
     }
   });
 
+  it("저장 유실·트레이 실패 알림은 공용 문구로 떨어지지 않는다", () => {
+    for (const uiLang of ["ko", "en", "fr"] as const) {
+      useSettingsStore.setState({ uiLang } as never);
+      for (const code of ["unsaved_edits_lost", "tray_create_failed"]) {
+        expect(diagNoticeMessage(notice(code))).not.toContain(code);
+      }
+    }
+  });
+
   it("모르는 code 는 여전히 공용 문구", () => {
     useSettingsStore.setState({ uiLang: "en" } as never);
     expect(diagNoticeMessage(notice("something_else"))).toContain("backup/something_else");

@@ -1,0 +1,74 @@
+{
+  "scenarios": [
+    {
+      "id": "w7_web_search_then_cited_answer",
+      "why": "W7 — [웹에서 찾기] 턴: web_search → [제목](URL) 인용 답. 웹 결과가 근거라 W1 폴백에 안 걸린다.",
+      "input": "오늘 환율 뉴스 알려줘",
+      "flags": { "allow_web": true },
+      "fixture": { "settings": { "web_search_creds": { "tavily": "tvly-test" } } },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "web_search", "args": { "query": "오늘 환율" } },
+        { "action": "answer", "text": "원·달러 환율이 1,400원을 넘었어요. [환율 1,400원 돌파](https://news.test/a)" }
+      ] },
+      "expect": { "action": "answer", "tools": ["web_search"], "web_sources": true, "sources": true, "prompt_contains": ["[제목](URL)"] }
+    },
+    {
+      "id": "w7_web_turn_section_carries_web_sources",
+      "why": "W7 — 웹 턴의 섹션 칩은 web_sources 를 출처 줄 재료로 싣는다.",
+      "input": "오늘 환율 뉴스 섹션으로 정리해줘",
+      "flags": { "allow_web": true },
+      "fixture": { "settings": { "web_search_creds": { "tavily": "tvly-test" } } },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "web_search", "args": { "query": "오늘 환율" } },
+        { "action": "create_section", "title": "환율", "text": "환율 정리 [환율 1,400원 돌파](https://news.test/a)" }
+      ] },
+      "expect": { "action": ["create_section", "create_note"], "tools": ["web_search"], "web_sources": true, "section": true }
+    },
+    {
+      "id": "w7_web_turn_without_backend_is_search_unconfigured",
+      "why": "W7 — 웹 턴인데 검색 백엔드 없음(Ollama + 키 없음) → 모델을 부르지 않고 need_capability{search_unconfigured}.",
+      "input": "오늘 뉴스 웹에서 찾아줘",
+      "real": false,
+      "flags": { "allow_web": true },
+      "stub": { "json": [] },
+      "expect": { "action": "need_capability", "capability": "search_unconfigured", "model_calls": 0 },
+      "forbid": { "web_calls": true }
+    },
+    {
+      "id": "w7_web_off_is_a_capability_notice",
+      "why": "W7 — 웹 검색 끔이면 키가 있어도 need_capability{web_off}.",
+      "input": "오늘 뉴스 웹에서 찾아줘",
+      "real": false,
+      "flags": { "allow_web": true },
+      "fixture": { "settings": { "web_search_provider": "off", "web_search_creds": { "tavily": "t" } } },
+      "stub": { "json": [] },
+      "expect": { "action": "need_capability", "capability": "web_off", "model_calls": 0 },
+      "forbid": { "web_calls": true }
+    },
+    {
+      "id": "w7_web_tools_not_offered_without_allow_web",
+      "why": "W7 — [웹에서 찾기] 를 누르지 않은 턴은 웹 도구가 없고, 모델이 불러도 거부(검색이 나가지 않는다).",
+      "input": "환율 알려줘",
+      "fixture": { "settings": { "web_search_creds": { "tavily": "tvly-test" } } },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "web_search", "args": { "query": "환율" } },
+        { "action": "answer", "text": "노트에는 없어요." }
+      ] },
+      "expect": { "not_offered": ["web_search"] },
+      "forbid": { "web_calls": true }
+    },
+    {
+      "id": "w7_native_path_offers_web_tools_on_web_turns",
+      "why": "W7 — 네이티브 경로도 웹 턴에만 web_search 를 도구로 준다(자체 검색 프로바이더 = 키 불필요).",
+      "input": "오늘 환율",
+      "providers": ["openai", "claude", "gemini"],
+      "flags": { "allow_web": true },
+      "fixture": { "settings": { "ai_provider": "openai", "ai_enabled": true, "ai_api_key": "sk-test" } },
+      "stub": { "native": [
+        { "call": "web_search", "args": { "query": "환율" } },
+        { "final": "1,400원 [환율 1,400원 돌파](https://news.test/a)" }
+      ] },
+      "expect": { "action": "answer", "offered": ["web_search", "web_read"], "tools": ["web_search"], "web_sources": true, "path": "native" }
+    }
+  ]
+}

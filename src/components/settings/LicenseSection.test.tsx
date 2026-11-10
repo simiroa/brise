@@ -42,30 +42,37 @@ describe("LicenseSection", () => {
     mockOpenPath.mockResolvedValue(undefined);
   });
 
+  it("외부 열기 버튼은 라이선스 카드 제목 줄(actions)에만 있다", () => {
+    render(<LicenseSection />);
+    const card = screen.getByTestId("settings-license-card");
+    expect(screen.getAllByTestId("settings-open-licenses-btn")).toHaveLength(1);
+    expect(card.contains(screen.getByTestId("settings-open-licenses-btn"))).toBe(true);
+  });
+
   it("전문을 웹뷰에 물리지 않는다 — iframe 없이 요약만 그린다", () => {
     render(<LicenseSection />);
     expect(document.querySelector("iframe")).toBeNull();
     // 요약 수치는 noticesSummary.json 이 SSOT — 전문과 같은 실행에서 생성된다.
-    expect(screen.getByTestId("settings-license-tiles")).toBeTruthy();
-    expect(screen.getByTestId("metric-tile-npm").textContent).toMatch(/\d/);
+    expect(screen.getByTestId("settings-license-card").textContent).toMatch(/\d/);
     // 페이지를 여는 것만으로 리소스를 읽지 않는다(예전 iframe 은 마운트 즉시 2.8MB 를 로드했다).
     expect(mockResolveResource).not.toHaveBeenCalled();
   });
 
   // Q8(HANDOFF-2026-10-18 § Wave NOTICES): noTextTotal 이 0 이면 전문 없음 타일 숨김, >0 이면 표시
-  it("noTextTotal 이 0이면 전문 없음 타일을 숨기고 npm/rust 타일만 보여준다", () => {
+  it("noTextTotal 이 0이면 전문 없음 수치를 숨기고 npm/rust 수치만 보여준다", () => {
     summaryMock.noTextTotal = 0;
     render(<LicenseSection />);
-    expect(screen.getByTestId("metric-tile-npm").textContent).toContain(String(summaryMock.npmTotal));
-    expect(screen.getByTestId("metric-tile-rust").textContent).toContain(String(summaryMock.rustTotal));
-    expect(screen.queryByTestId("metric-tile-notext")).toBeNull();
+    const text = screen.getByTestId("settings-license-card").textContent ?? "";
+    expect(text).toContain(`${summaryMock.npmTotal}`);
+    expect(text).toContain(`${summaryMock.rustTotal}`);
+    expect(screen.getByTestId("settings-license-counts").textContent).not.toContain(koSettings.license_tile_notext);
     expect(screen.getByTestId("settings-license-generated").textContent).toContain(summaryMock.generatedAt);
   });
 
-  it("noTextTotal 이 3(>0)이면 전문 없음 타일을 보여준다", () => {
+  it("noTextTotal 이 3(>0)이면 전문 없음 수치를 보여준다", () => {
     summaryMock.noTextTotal = 3;
     render(<LicenseSection />);
-    expect(screen.getByTestId("metric-tile-notext").textContent).toContain("3");
+    expect(screen.getByTestId("settings-license-counts").textContent).toMatch(/ · [^·]+ 3$/);
   });
 
   // 한컴 공개 문서 고지(조사 §6.7) — HWPX 가져오기·내보내기가 그 문서를 참고해 만들어졌다는 고지 조건.

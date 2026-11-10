@@ -227,30 +227,33 @@ describe("normalizeFilterRoster (§2.4 HANDOFF-calendar-onboarding.md)", () => {
 describe("normalizeDashboardTabs (W7 §7.3)", () => {
   it("[] (never saved) becomes the canonical dashboard tabs order, all enabled", () => {
     expect(normalizeDashboardTabs([])).toEqual([
-      { id: "board", enabled: true },
+      { id: "brief", enabled: true },
       { id: "calendar", enabled: true },
       { id: "timeline", enabled: true },
       { id: "map", enabled: true },
+      { id: "board", enabled: true },
       { id: "graph", enabled: true },
     ]);
   });
 
-  it("preserves saved custom order and appends missing tabs enabled", () => {
+  it("normalizes into canonical order regardless of custom order, preserving enabled flags", () => {
     const saved = [
       { id: "timeline", enabled: true },
-      { id: "calendar", enabled: true },
+      { id: "calendar", enabled: false },
     ];
     expect(normalizeDashboardTabs(saved)).toEqual([
+      { id: "brief", enabled: true },
+      { id: "calendar", enabled: false },
       { id: "timeline", enabled: true },
-      { id: "calendar", enabled: true },
-      { id: "board", enabled: true },
       { id: "map", enabled: true },
+      { id: "board", enabled: true },
       { id: "graph", enabled: true },
     ]);
   });
 
   it("W23-a: all-disabled dashboard tabs re-enable the first entry", () => {
     const next = normalizeDashboardTabs([
+      { id: "brief", enabled: false },
       { id: "board", enabled: false },
       { id: "calendar", enabled: false },
       { id: "timeline", enabled: false },
@@ -261,15 +264,23 @@ describe("normalizeDashboardTabs (W7 §7.3)", () => {
     expect(next.slice(1).every((e) => e.enabled === false)).toBe(true);
   });
 
-  it("W23-a: preserves a mix of enabled/disabled dashboard tabs", () => {
+  it("W23-a: preserves a mix of enabled/disabled dashboard tabs in canonical order", () => {
     const saved = [
+      { id: "brief", enabled: true },
       { id: "timeline", enabled: true },
       { id: "board", enabled: false },
       { id: "calendar", enabled: true },
       { id: "map", enabled: true },
       { id: "graph", enabled: true },
     ];
-    expect(normalizeDashboardTabs(saved)).toEqual(saved);
+    expect(normalizeDashboardTabs(saved)).toEqual([
+      { id: "brief", enabled: true },
+      { id: "calendar", enabled: true },
+      { id: "timeline", enabled: true },
+      { id: "map", enabled: true },
+      { id: "board", enabled: false },
+      { id: "graph", enabled: true },
+    ]);
   });
 });
 
@@ -535,6 +546,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
         bgDim: 15,
         bgTone: -5,
         bgSat: 0,
+        contentTint: 0,
         surfaceStyle: "acrylic",
         sheetAlpha: 0.65,
         surfaceEffectApplied: true,
@@ -585,6 +597,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
         bgDim: 20,
         bgTone: 4,
         bgSat: 0,
+        contentTint: 0,
         surfaceStyle: "acrylic",
         sheetAlpha: 0.75,
         surfaceEffectApplied: false,
@@ -667,7 +680,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       const root = document.documentElement;
       expect(root.getAttribute("data-theme")).toBe("dark");
       expect(root.getAttribute("data-surface")).toBe("flat");
-      expect(root.style.getPropertyValue("--accent")).toBe("#9cc5a4");
+      expect(root.style.getPropertyValue("--accent")).toBe("#aabbcb");
       expect(root.style.getPropertyValue("--fs")).toBe("1");
     });
 
@@ -683,6 +696,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
         bgDim: 12,
         bgTone: -3,
         bgSat: 0,
+        contentTint: 0,
         surfaceStyle: "acrylic",
         sheetAlpha: 0.7,
         surfaceEffectApplied: true,
@@ -920,10 +934,10 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       expect(useSettingsStore.getState().accent).toBe("#d9817a");
     });
 
-    it("hex 가 아닌 값은 기본 청자색으로 되돌린다(백엔드 is_hex_color 와 같은 판정)", async () => {
+    it("hex 가 아닌 값은 기본 강조색으로 되돌린다(백엔드 is_hex_color 와 같은 판정)", async () => {
       callMock.mockResolvedValueOnce({ settings: { accent: "chartreuse" } });
       await useSettingsStore.getState().load();
-      expect(useSettingsStore.getState().accent).toBe("#9cc5a4");
+      expect(useSettingsStore.getState().accent).toBe("#aabbcb");
     });
 
     it("시드도 같은 판정을 쓴다 — 옛 5색 밖의 hex 가 살아남는다", () => {
@@ -943,11 +957,11 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       useSettingsStore.setState({ themePref: "dark", theme: "dark", contentTint: 0 });
     });
 
-    it("키가 없는 설치는 0 으로 읽는다 — 업데이트만으로 본문 밝기가 바뀌면 안 된다", async () => {
+    it("키가 없는 설치는 기본값 14 로 읽는다(2026-11-09) — 실효 다크 16+14", async () => {
       callMock.mockResolvedValueOnce({ settings: {} });
       await useSettingsStore.getState().load();
-      expect(useSettingsStore.getState().contentTint).toBe(0);
-      expect(document.documentElement.style.getPropertyValue("--content-tint-amount")).toBe("16%");
+      expect(useSettingsStore.getState().contentTint).toBe(14);
+      expect(document.documentElement.style.getPropertyValue("--content-tint-amount")).toBe("30%");
       expect(document.documentElement.style.getPropertyValue("--content-tint-color")).toBe("#000");
     });
 
@@ -997,12 +1011,12 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       });
     });
 
-    it("키가 없는 설치는 0 으로 읽는다 — 업데이트만으로 배경이 물들면 안 된다", async () => {
+    it("키가 없는 설치는 기본값 100 으로 읽는다(2026-11-09)", async () => {
       callMock.mockResolvedValueOnce({ settings: {} });
       await useSettingsStore.getState().load();
-      expect(useSettingsStore.getState().bgSat).toBe(0);
-      // 채도 0 의 --app-canvas 는 테마 기준 캔버스 그대로다.
-      expect(document.documentElement.style.getPropertyValue("--app-canvas")).toBe("#171b1a");
+      expect(useSettingsStore.getState().bgSat).toBe(100);
+      // 채도 100 이면 --app-canvas 가 테마 기준 캔버스에서 테마색 쪽으로 물든다.
+      expect(document.documentElement.style.getPropertyValue("--app-canvas")).not.toBe("#191919");
     });
 
     it("DB 값을 클램프해 읽는다(백엔드 0..=100 과 같은 범위)", async () => {
@@ -1018,7 +1032,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { bg_sat: 40 } });
       expect(callMock).not.toHaveBeenCalledWith("window_set_effect", expect.anything());
       // 캔버스는 즉시 물든다 — 드래그 중 보이는 것이 CSS 쪽이다.
-      expect(document.documentElement.style.getPropertyValue("--app-canvas")).not.toBe("#171b1a");
+      expect(document.documentElement.style.getPropertyValue("--app-canvas")).not.toBe("#191919");
     });
 
     it("소수는 정수로 반올림한다(백엔드 as_i64 가 소수를 통째로 거부한다)", async () => {
@@ -1037,7 +1051,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       expect(osCalls).toHaveLength(1);
       // 보내는 틴트는 채도가 얹힌 색이다 — 안 얹으면 CSS 만 물들고 아크릴이 따로 논다(§4).
       const tint = (osCalls[0][1] as { tint: [number, number, number, number] }).tint;
-      expect(tint).not.toEqual([23, 27, 26, 90]);
+      expect(tint).not.toEqual([25, 25, 25, 90]);
       expect(tint[3]).toBe(90);
     });
 
@@ -1080,7 +1094,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
   });
 
   describe("pet reaction and chat memory settings (W13/W18)", () => {
-    it("loads and persists pet reactions and chat memory", async () => {
+    it("loads and persists pet reactions; retired chat_memory is ignored", async () => {
       callMock.mockResolvedValueOnce({
         settings: {
           pet_dblclick_action: "chat",
@@ -1090,40 +1104,13 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
 
       await useSettingsStore.getState().load();
       expect(useSettingsStore.getState().petDblclickAction).toBe("chat");
-      expect(useSettingsStore.getState().chatMemory).toEqual([
-        { id: "m1", text: "Likes coffee", created_at: "2026-08-21T00:00:00Z" },
-      ]);
+      // 챗 기억은 노트북 맥락(V108)으로 옮겨 은퇴 — 스토어에 칸이 없다.
+      expect("chatMemory" in useSettingsStore.getState()).toBe(false);
 
       await useSettingsStore.getState().setPetDblclickAction("off");
       expect(callMock).toHaveBeenCalledWith("settings_set", {
         entries: { pet_dblclick_action: "off" },
       });
-
-      await useSettingsStore.getState().addChatMemory("Has 2 cats");
-      expect(useSettingsStore.getState().chatMemory).toHaveLength(2);
-      expect(callMock).toHaveBeenCalledWith("settings_set", expect.objectContaining({
-        entries: expect.objectContaining({
-          chat_memory: expect.arrayContaining([
-            expect.objectContaining({ text: "Has 2 cats" }),
-          ]),
-        }),
-      }));
-
-      await useSettingsStore.getState().removeChatMemory("m1");
-      expect(useSettingsStore.getState().chatMemory).toHaveLength(1);
-      expect(useSettingsStore.getState().chatMemory[0].text).toBe("Has 2 cats");
-    });
-
-    it("addChatMemory returns true on success and false on duplicate/failure", async () => {
-      useSettingsStore.setState({ chatMemory: [] });
-      const ok = await useSettingsStore.getState().addChatMemory("Unique memory");
-      expect(ok).toBe(true);
-
-      const dup = await useSettingsStore.getState().addChatMemory("Unique memory");
-      expect(dup).toBe(false);
-
-      const empty = await useSettingsStore.getState().addChatMemory("   ");
-      expect(empty).toBe(false);
     });
 
     it("setCollectExcludedDomains writes mirror on success and skips mirror on rollback", async () => {

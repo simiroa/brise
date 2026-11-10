@@ -57,7 +57,7 @@
   "source_enable": "Activer {{name}}",
   "source_refresh": "Réimporter",
   "source_delete": "Supprimer le calendrier",
-  "source_delete_title": "Supprimer le calendrier importé",
+  "source_delete_title": "Supprimer le calendrier « {{name}} » ?",
   "source_delete_confirm": "Supprime « {{name}} » et ses {{n}} jours.",
   "import_title": "Importer jours fériés et dates spéciales",
   "import_from": "Source",

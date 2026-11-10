@@ -147,7 +147,7 @@ export const NowLine = memo(function NowLine({ nowTop, minutes }: { nowTop: numb
             대비가 2:1 남짓이고, 바로 이 선의 발광이 같은 색으로 번져 글자가 묻혔다(오너
             실기의 "흰색 폰트 + 밝은 배경"이 정확히 이것이다). 이제 눈금 라벨과 **같은**
             `.cal-tick-label` 로 선을 끊고, 글자는 그 배경 위에서 가장 또렷한 --text 다.
-            --accent 는 고르지 않았다: 라이트 테마에서 accent(#7da98c) 대 한지 배경
+            --accent 는 고르지 않았다: 라이트 테마에서 accent(옛 기본 #7da98c) 대 한지 배경
             (#f4efe3)이 2.4:1 로 11px 글자에는 모자라고, "지금"이라는 신호는 2px accent 선과
             맥동 발광이 이미 충분히 말한다. 대신 굵기 한 단(600)으로 --faint 400 인 눈금
             라벨과 구분된다.

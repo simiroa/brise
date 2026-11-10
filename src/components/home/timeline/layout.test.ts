@@ -10,6 +10,7 @@ import {
   itemIntersectsView,
   yearToX,
   xToYear,
+  dayAtX,
   tickStepForSpan,
   tickStepForView,
   AXIS_TICK_MIN_PX,
@@ -982,5 +983,20 @@ describe("timelinePresetView (설정 › 대시보드 › 타임라인 첫 화�
     expect(y1.to - y1.from).toBeCloseTo(1.08, 2);
     expect(m3.to).toBeGreaterThan(2026.8);
     expect(m3.to).toBeLessThan(2027);
+  });
+});
+
+describe("dayAtX", () => {
+  it("resolves the full calendar day under the pointer, floored (not nearest boundary)", () => {
+    // View 2026..2027 over 365 px: x=0 → Jan 1; x=31.5 px (day index 31) → Feb 1; x=364.9 → Dec 31.
+    expect(dayAtX(0, 2026, 2027, 365)).toEqual({ year: 2026, month: 1, day: 1 });
+    expect(dayAtX(31.5, 2026, 2027, 365)).toEqual({ year: 2026, month: 2, day: 1 });
+    expect(dayAtX(364.9, 2026, 2027, 365)).toEqual({ year: 2026, month: 12, day: 31 });
+  });
+  it("clamps outside the view and stays day-precise on a wide (decade) axis", () => {
+    expect(dayAtX(-50, 2026, 2027, 365)).toEqual({ year: 2026, month: 1, day: 1 });
+    const d = dayAtX(500, 2000, 2010, 1000);
+    expect(d.year).toBe(2005);
+    expect(Number.isInteger(d.month) && Number.isInteger(d.day)).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import { MobileModal } from "./MobileModal";
 import { t } from "../i18n/t";
+import { TimeField } from "../components/TimeField";
 import { OFFSET_PRESETS, WEEKDAY_CODES, REPEAT_OPTIONS } from "../components/titlebar/scheduleRrule";
 import { useReminderDraft, type SchedulePatch } from "../components/titlebar/useReminderDraft";
 import { weekdayShortLabels } from "../components/home/dateFmt";
@@ -133,13 +134,14 @@ export function MobileReminderSheet({
         <div className="mobile-settings-row">
           <span>{t("editor.time_start")}</span>
           {hasFullPrecision ? (
-            <input
-              type="time"
+            <TimeField
+              immediate
               className="mobile-preset-ai-input"
               style={{ flex: "none", width: 120 }}
               data-testid="mobile-reminder-start-time"
               value={draftStartTime}
-              onChange={(e) => setStartTime(e.target.value)}
+              ariaLabel={t("editor.time_start")}
+              onCommit={setStartTime}
             />
           ) : (
             <span className="mobile-ai-disabled-hint" data-testid="mobile-reminder-needs-date">

@@ -9,6 +9,7 @@ import { IconAction } from "../IconAction";
 import { SettingsTableRow } from "../SettingsTable";
 import { Toggle } from "../Toggle";
 import { collectIntervalOptions, sourceAddressLabel, sourceIntervalLabel, sourceKindLabel } from "./collectSourceLabels";
+import { folderLabel } from "../../../lib/folderScope";
 
 const LAST_ERROR_MAX = 60;
 
@@ -57,9 +58,9 @@ export function CollectSourceRow({
       ? t("settings.collect_status_ok", { when: formatRelativeTime(s.last_run_at, lang) })
       : t("settings.collect_status_never");
   const targetFolderLabel = s.target_folder_id
-    ? folders.find((f) => f.id === s.target_folder_id)?.name ?? s.target_folder_id
+    ? folderLabel(folders, s.target_folder_id, s.target_folder_id)
     : t("settings.collect_target_folder_inbox");
-  const aiOn = s.post_process === "suggest";
+  const aiOn = s.post_process === "summary";
   const disabledRow = !s.enabled;
   const address = sourceAddressLabel(s);
 
@@ -91,7 +92,7 @@ export function CollectSourceRow({
           `${s.name} (${statusText})`,
           sourceIntervalLabel(s.interval_minutes, intervalOptions),
           targetFolderLabel,
-          aiOn ? t("settings.collect_ai_post_process_badge") : t("settings.collect_ai_off_badge"),
+          aiOn ? t("settings.collect_post_process_summary") : t("settings.collect_ai_off_badge"),
         ].join(" · ")}
       >
         <span

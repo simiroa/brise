@@ -385,17 +385,28 @@ pub async fn section_window_list<R: Runtime>(app: AppHandle<R>) -> Result<serde_
 pub async fn window_close_confirmed(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
     let is_main = window.label() == "main";
     if is_main {
-        // 트레이 "종료" 가 이 닫기를 요청했으면(tray::request_quit) 설정과 무관하게 끝낸다 — 숨기면 종료가 안 된다.
-        if crate::tray::close_to_tray_setting(&app) && !crate::tray::quit_requested(&app) {
-            crate::tray::hide_to_tray(&app);
-        } else {
-            // 본 창은 이미 flushAll 했다 — 분리 창들도 저장을 끝내게 한 뒤 끈다(DB 락을 잡기 **전**에).
-            crate::tray::exit_after_flush(&app).await;
+        let close_to_tray = crate::tray::close_to_tray_setting(&app);
+        let quit_requested = crate::tray::quit_requested(&app);
+        let brief_visible = crate::briefing_window::is_briefing_window_visible(&app);
+        match crate::briefing_window::decide_main_close(close_to_tray, quit_requested, brief_visible) {
+            crate::briefing_window::MainCloseAction::Hide => crate::tray::hide_to_tray(&app),
+            crate::briefing_window::MainCloseAction::Exit => {
+                // 본 창은 이미 flushAll 했다 — 분리 창들도 저장을 끝내게 한 뒤 끈다(DB 락을 잡기 **전**에).
+                crate::tray::exit_after_flush(&app).await;
+            }
         }
     } else {
         let _ = window.destroy();
     }
     Ok(())
+}
+
+/// 브리프 창(#/briefing) 닫기(X / Esc 등) — 숨긴 뒤 메인이 숨어 있고 close_to_tray 가 꺼져 있으면 앱을 종료한다.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn briefing_window_close(app: tauri::AppHandle) -> Result<(), String> {
+    crate::briefing_window::close_briefing_window(&app)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

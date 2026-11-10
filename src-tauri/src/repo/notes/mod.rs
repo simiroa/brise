@@ -169,7 +169,7 @@ fn has_image(conn: &Connection, note_id: &str) -> AppResult<bool> {
 pub fn note_summary(conn: &Connection, note_id: &str) -> AppResult<NoteSummary> {
     let base = conn
         .query_row(
-            &format!("SELECT {SUMMARY_COLS} FROM notes WHERE id = ?1"),
+            &format!("SELECT {} FROM notes WHERE id = ?1", &*SUMMARY_COLS),
             [note_id],
             map_summary_base,
         )
@@ -217,7 +217,7 @@ fn note_summaries_map_internal(
         // 1) base rows. include_deleted 에 따라 deleted_at IS NULL 필터를 조건부 적용.
         let deleted_filter = if include_deleted { "" } else { " AND deleted_at IS NULL" };
         let sql = format!(
-            "SELECT {SUMMARY_COLS} FROM notes WHERE id IN ({placeholders}){deleted_filter}"
+            "SELECT {} FROM notes WHERE id IN ({placeholders}){deleted_filter}", &*SUMMARY_COLS
         );
         let mut stmt = conn.prepare(&sql).map_err(dberr)?;
         let rows = stmt
@@ -595,7 +595,7 @@ pub fn create_today_default(
     month: Option<i64>,
     day: Option<i64>,
 ) -> AppResult<NoteDetail> {
-    create_today_default_with_hook(conn, folder_id, title, year, month, day, |_, _| Ok(()))
+    create_today_default_with_hook(conn, folder_id, title, year, month, day, String::new(), |_, _| Ok(()))
 }
 
 /// `create_today_default` 의 커밋 직전 hook 판(`create_with_sections_with_hook` 와 같은 계약) — 날짜 해석과
@@ -609,12 +609,14 @@ pub(crate) fn create_today_default_with_hook<F>(
     year: Option<i64>,
     month: Option<i64>,
     day: Option<i64>,
+    body_md: String, // 첫 섹션 초기 본문 — 같은 트랜잭션이라 FTS 색인도 한 번에 선다
     hook: F,
 ) -> AppResult<NoteDetail>
 where
     F: FnOnce(&rusqlite::Transaction<'_>, &str) -> AppResult<()>,
 {
     let (ty, tm, td) = crate::util::today_ymd_local();
+    let date_unspecified = year.is_none() && month.is_none() && day.is_none();
     let workspace_id = folder_workspace_id(conn, folder_id)?;
 
     let (year, month, day) = if year.is_none() && month.is_none() && day.is_none() {
@@ -639,6 +641,8 @@ where
             default_section_name_for_lang(&lang).to_string()
         });
 
+    // 날짜를 아무도 안 정했다 = 오늘로 채운 기본값 — 출처 default(커밋 직전, 노트가 만들어진 뒤에 찍는다).
+    let defaulted = date_unspecified;
     create_with_sections_with_hook(
         conn,
         folder_id,
@@ -647,8 +651,13 @@ where
         month,
         day,
         None,
-        vec![(section_name, String::new())],
-        hook,
+        vec![(section_name, body_md)],
+        move |tx, id| {
+            if defaulted {
+                crate::repo::provenance::stamp_date(tx, id, crate::repo::provenance::SetBy::Default)?;
+            }
+            hook(tx, id)
+        },
     )
 }
 
@@ -746,7 +755,8 @@ where
         return Err(AppError::NotFound(format!("folder not found: {folder_id}")));
     }
 
-    let title = title.unwrap_or_else(|| "Untitled Note".to_string());
+    let title = title.unwrap_or_else(|| crate::util::UNTITLED_NOTE.to_string());
+    let date_defaulted = year.is_none(); // 호출자가 연도를 안 줬다 = 1900 은 시스템 기본값(출처 default)
     let year = year.unwrap_or(1900);
     if !(YEAR_MIN..=YEAR_MAX).contains(&year) {
         return Err(AppError::Validation(format!("year out of range: {year}")));
@@ -770,6 +780,9 @@ where
     // 행을 함께 심는다(note_dates 가 진실, notes.* 는 그 투영). 새 노트는 아직 기간·시각·알림·
     // 반복이 없으므로 나머지는 전부 None/false.
     dates::insert_primary_row(&tx, &note_id, year, month, day, None, None, None, None, None, false, None, None, &now)?;
+    if date_defaulted {
+        crate::repo::provenance::stamp_date(&tx, &note_id, crate::repo::provenance::SetBy::Default)?;
+    }
     for (position, (name, body_md)) in section_contents.into_iter().enumerate() {
         let name = name.trim().to_string();
         if name.is_empty() {
@@ -839,6 +852,7 @@ pub fn update(
         }
     }
     let now = now_iso();
+    let new_folder = folder_id.clone();
     let tx = conn.transaction().map_err(dberr)?;
     // 폴백 분기 평가용 — 이후 move 전에 title_only 플래그를 미리 결정
     let title_only_path =
@@ -892,6 +906,10 @@ pub fn update(
     }
     fts::fts_upsert(&tx, id)?;
     tx.commit().map_err(dberr)?;
+    // 사람이 노트를 옮겼다 — 자동화가 둔 곳에서 되옮김(`override_move`)이거나 위키 주제를 꺼내 감(`release`)이면 신호(W6).
+    if let Some(new_folder) = new_folder.as_deref().filter(|f| *f != current.folder_id) {
+        crate::repo::automation::signals::on_note_moved(conn, id, &current.folder_id, new_folder, &now);
+    }
 
     note_summary(conn, id)
 }
@@ -901,6 +919,11 @@ pub fn update(
 /// 가리키는 internal 링크 첨부는 그대로 둔다 — 복구(restore) 시 원상태로 돌아가야 하기 때문이다.
 /// 완전 삭제는 `purge` 참조.
 pub fn delete(conn: &mut Connection, id: &str) -> AppResult<bool> {
+    delete_as(conn, id, None)
+}
+
+/// `delete` + 쓴 주체 — 자동화가 휴지통으로 보낼 때(`Some("automation:<id>")`) 활동 행이 그 주체로 남는다(사람 활동 목록에서 빠진다).
+pub fn delete_as(conn: &mut Connection, id: &str, actor: Option<&str>) -> AppResult<bool> {
     let summary = note_summary(conn, id)?; // NOT_FOUND
     let title = summary.title.clone();
     let now = now_iso();
@@ -914,12 +937,13 @@ pub fn delete(conn: &mut Connection, id: &str) -> AppResult<bool> {
     tx.commit().map_err(dberr)?;
     // QA8 Wave 4A — record delete BEFORE purge can wipe the note row. activity_log.note_id has
     // no FK, so this row survives soft-delete and later hard-purge (unlike note_snapshots).
-    crate::repo::activity::record_for_note(
+    crate::repo::activity::record_for_note_as(
         conn,
         id,
         crate::repo::activity::KIND_DELETE,
         &title,
         None,
+        actor,
     );
     Ok(true)
 }
@@ -1104,6 +1128,20 @@ pub fn toggle_favorite(conn: &mut Connection, id: &str) -> AppResult<bool> {
     .map(|v| v != 0)
 }
 
+/// 오염 표식(R4) — `collected`(수집·가계부·클립보드·캡처에서 온 글) / `derived`(그걸 인용해 만든 글). 이미 `collected` 인 노트는
+/// `derived` 로 낮추지 않는다. 표식은 **올리기만** 한다(자동으로 지우지 않는다).
+pub fn mark_tainted(conn: &Connection, note_id: &str, taint: &str) -> AppResult<()> {
+    if !matches!(taint, "collected" | "derived") {
+        return Err(AppError::Validation(format!("invalid taint: {taint}")));
+    }
+    conn.execute(
+        "UPDATE notes SET taint=?1 WHERE id=?2 AND (taint IS NULL OR (taint='derived' AND ?1='collected'))",
+        params![taint, note_id],
+    )
+    .map_err(dberr)?;
+    Ok(())
+}
+
 /// 더보기 메뉴 "내용잠금" — toggle_favorite 와 정확히 같은 구조(V84, content_locked 컬럼).
 /// ON(true)이면 프런트가 섹션 추가/삭제 + 본문 편집을 막는다(에디터 read-only) — 이 함수
 /// 자체는 플래그만 뒤집을 뿐 그 강제는 하지 않는다(강제는 커맨드 표면이 아니라 프런트 책임 —
@@ -1111,18 +1149,25 @@ pub fn toggle_favorite(conn: &mut Connection, id: &str) -> AppResult<bool> {
 /// 이 컬럼이 그 어느 것도 참조하지 않으므로 잠가도 계속 바뀔 수 있다.
 pub fn toggle_content_lock(conn: &mut Connection, id: &str) -> AppResult<bool> {
     let _ = note_summary(conn, id)?;
+    // 세컨드 브레인 목차는 코드만 다시 쓴다 — 풀면 user_released 가 서서 목차가 영영 멈춘다(L2 ⓓ). UI 만 막으면 모바일·동기화로 샌다.
+    let locked_now: bool = conn.query_row("SELECT content_locked FROM notes WHERE id=?1", [id], |r| r.get::<_, i64>(0)).map_err(dberr)? != 0;
+    if locked_now && crate::automation::report::note_role(conn, id)?.0 {
+        return Err(AppError::Validation("brain_index_locked".into()));
+    }
     conn.execute(
         "UPDATE notes SET content_locked = 1 - content_locked WHERE id=?1",
         [id],
     )
     .map_err(dberr)?;
-    conn.query_row(
-        "SELECT content_locked FROM notes WHERE id=?1",
-        [id],
-        |r| r.get::<_, i64>(0),
-    )
-    .map_err(dberr)
-    .map(|v| v != 0)
+    let locked = conn
+        .query_row("SELECT content_locked FROM notes WHERE id=?1", [id], |r| r.get::<_, i64>(0))
+        .map_err(dberr)
+        .map(|v| v != 0)?;
+    // 사람이 AI 가 가꾸는 위키 노트의 잠금을 풀었다 — 그 노트의 섹션을 풀어 주어 다시 안 쓰게 한다(`unlock`, W6).
+    if !locked {
+        crate::repo::automation::signals::on_unlock(conn, id, &now_iso());
+    }
+    Ok(locked)
 }
 
 
@@ -1130,17 +1175,22 @@ pub fn toggle_content_lock(conn: &mut Connection, id: &str) -> AppResult<bool> {
 /// 빈 문자열/공백만 있는 입력은 해제(NULL)로 정규화한다(태그 정규화와 동일한 관례).
 pub fn set_region(conn: &mut Connection, id: &str, region: Option<String>) -> AppResult<NoteSummary> {
     let _ = note_summary(conn, id)?;
+    write_region(conn, id, region)?;
+    note_summary(conn, id)
+}
+
+/// `set_region` 의 쓰기 한 문장 — 계획 적용(트랜잭션 안)이 같은 정규화를 쓰도록 떼어 둔 것.
+pub(crate) fn write_region(conn: &Connection, id: &str, region: Option<String>) -> AppResult<()> {
     let region = region.and_then(|r| {
         let t = r.trim().to_string();
         if t.is_empty() { None } else { Some(t) }
     });
-    let now = now_iso();
     conn.execute(
         "UPDATE notes SET region=?1, updated_at=?2 WHERE id=?3",
-        params![region, now, id],
+        params![region, now_iso(), id],
     )
     .map_err(dberr)?;
-    note_summary(conn, id)
+    Ok(())
 }
 
 /// 노트 진행 상태(status) 설정/해제 — note_set_region 과 동일한 이유로 전용 커맨드로 분리
@@ -1175,6 +1225,12 @@ pub fn set_location(
     lng: Option<f64>,
 ) -> AppResult<NoteSummary> {
     let _ = note_summary(conn, id)?;
+    write_location(conn, id, lat, lng)?;
+    note_summary(conn, id)
+}
+
+/// `set_location` 의 검증 + 쓰기 — 계획 적용(트랜잭션 안)이 같은 범위 검사를 쓰도록 떼어 둔 것.
+pub(crate) fn write_location(conn: &Connection, id: &str, lat: Option<f64>, lng: Option<f64>) -> AppResult<()> {
     match (lat, lng) {
         (Some(lat_val), Some(lng_val)) => {
             if !(-90.0..=90.0).contains(&lat_val) {
@@ -1195,13 +1251,12 @@ pub fn set_location(
             ));
         }
     }
-    let now = now_iso();
     conn.execute(
         "UPDATE notes SET lat=?1, lng=?2, updated_at=?3 WHERE id=?4",
-        params![lat, lng, now, id],
+        params![lat, lng, now_iso(), id],
     )
     .map_err(dberr)?;
-    note_summary(conn, id)
+    Ok(())
 }
 
 /// §2.3 HANDOFF-calendar-onboarding.md: 사건 축(year) 정밀도 — month/day 설정/해제. note_set_region
@@ -1686,6 +1741,21 @@ mod tests {
         assert!(!note_summary(&conn, &detail.note.id).unwrap().content_locked);
     }
 
+    /// 세컨드 브레인 목차는 풀 수 없다(L2 ⓓ) — 모든 호출자가 지나는 여기서 막는다. 일반 노트는 그대로 풀린다.
+    #[test]
+    fn test_toggle_content_lock_refuses_to_unlock_the_brain_index() {
+        let mut conn = setup_db();
+        let ws: String = conn.query_row("SELECT workspace_id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap();
+        let index = crate::repo::automation::brain::enable(&mut conn, &ws).unwrap().wiki_index_note_id;
+        conn.execute("UPDATE notes SET content_locked=1 WHERE id=?1", [&index]).unwrap();
+        let err = toggle_content_lock(&mut conn, &index).unwrap_err();
+        assert!(matches!(err, AppError::Validation(ref m) if m == "brain_index_locked"), "{err:?}");
+        assert!(note_summary(&conn, &index).unwrap().content_locked, "잠금 유지");
+        // 어떤 경로로 풀려 있었다면 다시 잠그는 건 허용.
+        conn.execute("UPDATE notes SET content_locked=0 WHERE id=?1", [&index]).unwrap();
+        assert!(toggle_content_lock(&mut conn, &index).unwrap());
+    }
+
     /// create() must still stamp now_iso() (both created_at/updated_at) now that it's a thin
     /// wrapper over create_with_timestamp(..., None, None) — a future edit to the wrapper (or to
     /// create_with_timestamp's None-handling) that silently starts leaving these blank/stale
@@ -1958,7 +2028,7 @@ mod tests {
 
         put_notebook_setting_raw(&conn, &b, "new_note_date_precision", "\"year\"");
         put_notebook_setting_raw(&conn, &b, "new_note_section_name", "\"Log\"");
-        let folder_b = folders::create(&mut conn, "B의 폴더", Some(b.clone()), None, None, None)
+        let folder_b = folders::create(&mut conn, "B의 폴더", Some(b.clone()), None, None, None, None)
             .unwrap()
             .id;
 
@@ -2665,6 +2735,7 @@ mod tests {
             NoteQuery {
                 workspace_id: None,
                 folder_ids: None,
+                include_children: false,
                 year_from: None,
                 year_to: None,
                 updated_from: None,

@@ -17,5 +17,6 @@
   "batch_plan": "Organiser & fusionner",
   "empty": "Aucune note dans ce dossier",
   "load_failed": "Impossible de charger le dossier : {{msg}}",
-  "save_failed": "Enregistrement impossible : {{msg}}"
+  "save_failed": "Enregistrement impossible : {{msg}}",
+  "ai_excluded_inherited": "Le dossier parent interdit la lecture par l’IA, donc l’IA ne lit pas non plus ce dossier"
 }

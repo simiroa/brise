@@ -18,6 +18,7 @@ export function ChatComposer({
   topAction,
   onPaste,
   canSubmit,
+  input,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -35,6 +36,8 @@ export function ChatComposer({
   topAction?: ReactNode;
   onPaste?: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
   canSubmit?: boolean;
+  /** 사이드바 데스크톱은 textarea 대신 AskAi 입력 상자를 끼운다 — 빛줄기·보내기·동작 열은 그대로 공유. */
+  input?: ReactNode;
 }) {
   // 답을 기다리는 동안 입력 칸에 AI 빛줄기(tokens.css AI-GLOW › BEAM). stores/ai 의 useAiGlow 와
   // 같은 active → fading(300ms) → 해제 모양을 여기서 직접 낸다 — 이 컴포넌트는 펫 창에서도 쓰여서
@@ -98,7 +101,7 @@ export function ChatComposer({
         data-ai-glow={glow}
         data-ai-glow-beam="true"
       >
-        <textarea
+        {input ?? <textarea
           ref={setRefs}
           rows={rows}
           value={value}
@@ -108,7 +111,7 @@ export function ChatComposer({
           onChange={(e) => onChange(e.target.value)}
           onPaste={onPaste}
           onKeyDown={onKeyDown}
-        />
+        />}
         {topAction ? (
           <div className="pet-chat__field-actions">
             {topAction}

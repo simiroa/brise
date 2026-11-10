@@ -12,6 +12,8 @@
  *   - 한 양력 해 안에 같은 음력 날이 두 번 올 수 있다(음력 12월 말 ↔ 1월 초 경계) — 둘 다 돌려준다.
  */
 
+import { pad2 } from "./dateUtils";
+
 const fmt = (() => {
   try {
     return new Intl.DateTimeFormat("en-u-ca-dangi", { month: "numeric", day: "numeric", timeZone: "UTC" });
@@ -29,10 +31,6 @@ type LunarYearTable = {
 
 const cache = new Map<number, LunarYearTable | null>();
 
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
 function buildYear(year: number): LunarYearTable | null {
   if (!fmt) return null;
   const days = new Map<string, string[]>();
@@ -49,7 +47,7 @@ function buildYear(year: number): LunarYearTable | null {
     const d = Number(dayRaw);
     if (!m || !d) continue;
     const d0 = new Date(t);
-    const iso = `${d0.getUTCFullYear()}-${pad(d0.getUTCMonth() + 1)}-${pad(d0.getUTCDate())}`;
+    const iso = `${d0.getUTCFullYear()}-${pad2(d0.getUTCMonth() + 1)}-${pad2(d0.getUTCDate())}`;
     const key = `${m}-${d}`;
     const list = days.get(key);
     if (list) list.push(iso);

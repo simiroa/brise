@@ -70,7 +70,7 @@ describe("MobileFolderAiSheet — ① 미분류 노트 정리", () => {
     renderSheet();
     fireEvent.click(screen.getByTestId("mobile-folder-ai-inbox"));
     await waitFor(() => expect(screen.getByTestId("batch-modal").textContent).toBe("u1,u2"));
-    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["inbox"], sort: "updated_desc", limit: FOLDER_AI_DEFAULT_LIMIT });
+    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["inbox"], include_children: true, sort: "updated_desc", limit: FOLDER_AI_DEFAULT_LIMIT });
   });
 
   it("is disabled with a reason when the Inbox is empty / missing / AI-excluded", () => {
@@ -105,13 +105,13 @@ describe("MobileFolderAiSheet — 기본 30개 + 더 보기", () => {
     renderSheet();
     fireEvent.click(screen.getByTestId("mobile-folder-ai-inbox"));
     await waitFor(() => expect(screen.getByTestId("mobile-folder-ai-more")).toBeTruthy());
-    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["inbox"], sort: "updated_desc", limit: 30 });
+    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["inbox"], include_children: true, sort: "updated_desc", limit: 30 });
     expect(FOLDER_AI_DEFAULT_LIMIT).toBe(30);
     expect(screen.queryByTestId("batch-modal")).toBeNull();
 
     fireEvent.click(screen.getByTestId("mobile-folder-ai-load-more"));
     await waitFor(() => expect(screen.getByTestId("batch-modal").textContent!.split(",").length).toBe(50));
-    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["inbox"], sort: "updated_desc", limit: FOLDER_AI_NOTE_CAP });
+    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["inbox"], include_children: true, sort: "updated_desc", limit: FOLDER_AI_NOTE_CAP });
   });
 
   it("a full page can also start right away with the 30 loaded", async () => {
@@ -136,7 +136,7 @@ describe("MobileFolderAiSheet — ② 폴더 골라 정리", () => {
 
     fireEvent.click(screen.getByTestId("mobile-folder-ai-pick-f1"));
     await waitFor(() => expect(screen.getByTestId("batch-modal").textContent).toBe("a1"));
-    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["f1"], sort: "updated_desc", limit: FOLDER_AI_DEFAULT_LIMIT });
+    expect(call).toHaveBeenCalledWith("note_query", { folder_ids: ["f1"], include_children: true, sort: "updated_desc", limit: FOLDER_AI_DEFAULT_LIMIT });
   });
 
   it("desktop's 정리·병합 제안 is shown disabled with a reason (ai_apply_plan is not reachable over HTTP)", () => {

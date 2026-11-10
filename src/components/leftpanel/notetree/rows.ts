@@ -1,17 +1,21 @@
 import type { Folder, NoteSummary } from "../../../lib/commands.gen";
+import { folderNoteCountWithChildren } from "../../../lib/folderScope";
 
 /** Visible tree/search rows flattened for react-window (docs/SCALABILITY.md Phase 1 B5). */
 export type TreeRow =
   | { kind: "inbox_hdr" }                                // Wave 2: "미분류" pinned header
   | { kind: "favorites_hdr" }
-  | { kind: "note"; note: NoteSummary; indented: boolean; folderLabel?: string }
+  // deep = 하위 폴더 안의 노트(1단 더 들여쓴다)
+  | { kind: "note"; note: NoteSummary; indented: boolean; folderLabel?: string; deep?: boolean }
   // 아직 note_create 전인 드래프트("+"를 눌러 연 새 노트) 자리표시 행. 실제 노트가 아니므로
   // 제목을 구독하지 않는다 — 타이핑마다 트리 전체를 다시 평탄화하지 않기 위함.
   | { kind: "draft" }
   | { kind: "trash" }
   | { kind: "archive" }                                  // W7-f: same pattern as "trash"
   | { kind: "divider" }
-  | { kind: "folder"; folder: Folder }
+  // sub = 하위 폴더 행(들여쓴다) · count = 접힌 부모가 보여 줄 노트 수(자기 + 하위 폴더, 접히지 않았거나 하위 폴더가 없으면 생략 — Folder.note_count 를 쓴다)
+  // kids = 하위 폴더가 있는 최상위 폴더(끌기: 남의 안으로 못 간다 — 1단 중첩). 있을 때만 싣는다.
+  | { kind: "folder"; folder: Folder; sub?: boolean; count?: number; kids?: true; inBundle?: true }
   | { kind: "empty_filter" }
   | { kind: "empty_workspace" }
   | { kind: "search_empty"; keyword: boolean }
@@ -97,6 +101,46 @@ export type FlattenRowsInput = {
 };
 
 // Flatten visible rows once — List only mounts the viewport slice (Phase 1 B5).
+/** 트리에 그리는 폴더 구조 — 최상위(묶음 폴더 하나만 맨 아래로) + 부모별 하위 폴더(목록 순서). flattenRows 와 folderMovePlan 이 같은 것을 본다. */
+function folderTree(folders: Folder[]): { top: Folder[]; childrenOf: Map<string, Folder[]> } {
+  const ids = new Set(folders.map((f) => f.id));
+  const childrenOf = new Map<string, Folder[]>();
+  const top: Folder[] = [];
+  for (const f of folders) {
+    if (f.parent_id && ids.has(f.parent_id)) childrenOf.set(f.parent_id, [...(childrenOf.get(f.parent_id) ?? []), f]);
+    else top.push(f);
+  }
+  return { top: [...top.filter((f) => !f.brain_bundle), ...top.filter((f) => f.brain_bundle)], childrenOf };
+}
+
+/**
+ * 폴더 행 위에 폴더를 놓았을 때의 folder_move 인자. 앞/뒤 = 그 행의 형제가 된다(하위 폴더 행이면 그 부모 아래, 최상위 행이면 최상위).
+ * "뒤" = 표시 순서상 다음 형제 앞(끄는 폴더 자신은 빼고 센다). 묶음 폴더는 표시만 맨 아래고 DB 위치는 아무 데나일 수 있어 before_id 로 보내지
+ * 않는다 — 그 자리는 null(맨 뒤)이고, 묶음이 늘 맨 아래로 그려지니 화면에서는 묶음 바로 위가 된다. 제자리·불가능한 놓기는 null.
+ */
+export function folderMovePlan(
+  folders: Folder[],
+  draggedId: string,
+  targetId: string,
+  zone: "before" | "after" | "inside",
+): { parent_id: string | null; before_id: string | null } | null {
+  const { top, childrenOf } = folderTree(folders);
+  const target = folders.find((f) => f.id === targetId);
+  if (!target || draggedId === targetId || !folders.some((f) => f.id === draggedId)) return null;
+  const hasKids = childrenOf.has(draggedId);
+  const targetIsSub = !top.some((f) => f.id === targetId);
+  if (zone === "inside") return targetIsSub || hasKids ? null : { parent_id: targetId, before_id: null };
+  if (targetIsSub && hasKids) return null;
+  const parentId = targetIsSub ? (target.parent_id ?? null) : null;
+  const siblings = parentId ? (childrenOf.get(parentId) ?? []) : top;
+  const without = siblings.filter((f) => f.id !== draggedId);
+  const at = without.findIndex((f) => f.id === targetId) + (zone === "after" ? 1 : 0);
+  // 같은 형제 목록 안에서 지금 자리 그대로면 할 일이 없다.
+  if (siblings.findIndex((f) => f.id === draggedId) === at) return null;
+  const next = without[at];
+  return { parent_id: parentId, before_id: next && !next.brain_bundle ? next.id : null };
+}
+
 export function flattenRows(input: FlattenRowsInput): TreeRow[] {
   const {
     searchActive,
@@ -159,13 +203,35 @@ export function flattenRows(input: FlattenRowsInput): TreeRow[] {
   if (trashCount > 0 || sectionTrashCount > 0) out.push({ kind: "trash" });
   if (archiveCount > 0) out.push({ kind: "archive" });
   if (folders.length > 0) out.push({ kind: "divider" });
-  for (const f of folders) {
-    out.push({ kind: "folder", folder: f });
+  // 하위 폴더(1단, PLAN-2026-10-29-subfolders): 최상위 폴더 아래에 한 단 들여써 그린다. 부모를 목록에서 못 찾는 하위 폴더(부모가 미분류라 빠짐 등)는 최상위로 본다.
+  // 부모가 접히면 하위 폴더와 그 노트가 함께 숨는다. 하위 폴더가 먼저, 부모 자신의 노트가 그 뒤다.
+  // 세컨드 브레인 묶음 폴더("세컨드 브레인", brain_bundle) **하나만** 사용자 폴더 뒤로 가라앉힌다 — 안정 분할이라 각 묶음 안의 순서는 그대로다.
+  // 자료·기록·위키는 그 안의 하위 폴더라 함께 내려간다. 묶음 밖의 역할 폴더(원천·수집 폴더 등)는 사용자가 둔 자리에서 일반 정렬 + 역할 배지다.
+  // 포인터가 끊겨 묶음 폴더가 없으면 가라앉힐 것이 없다(PLAN-2026-10-29-subfolders 0-3·함정 7).
+  // 폴더 끌어 옮기기(folderMovePlan)는 이 표시 순서를 기준으로 before_id 를 고르고, 묶음 폴더는 before_id 로 보내지 않는다(DB 위치가 표시와 다르다).
+  const { top: ordered, childrenOf } = folderTree(folders);
+  const pushNotes = (f: Folder, deep: boolean) => {
+    for (const n of filteredByFolder[f.id] ?? []) {
+      out.push({ kind: "note", note: n, indented: true, ...(deep ? { deep: true } : {}) });
+    }
+    if (draftFolderId === f.id) out.push({ kind: "draft" });
+  };
+  for (const f of ordered) {
+    const kids = childrenOf.get(f.id) ?? [];
+    out.push({
+      kind: "folder",
+      folder: f,
+      ...(kids.length > 0 ? { kids: true as const } : {}),
+      ...(kids.length > 0 && !f.is_open ? { count: folderNoteCountWithChildren(folders, f.id) } : {}),
+    });
     if (f.is_open) {
-      for (const n of filteredByFolder[f.id] ?? []) {
-        out.push({ kind: "note", note: n, indented: true });
+      for (const c of kids) {
+        out.push({ kind: "folder", folder: c, sub: true, ...(f.brain_bundle ? { inBundle: true as const } : {}) });
+        if (c.is_open) {
+          pushNotes(c, true);
+        }
       }
-      if (draftFolderId === f.id) out.push({ kind: "draft" });
+      pushNotes(f, false);
     }
   }
   if (tagRegionFilterActive && visibleTreeCount === 0) {

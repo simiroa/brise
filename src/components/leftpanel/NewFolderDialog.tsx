@@ -9,6 +9,10 @@ import { folderColorCss } from "../../lib/ui";
 import { useDismiss } from "../../lib/ui";
 import { beginLongPress, cancelLongPress, consumeLongPress } from "../../lib/longPress";
 import { t } from "../../i18n/t";
+import { BRAIN_ROLES, roleLabel } from "../../lib/brain";
+import type { Folder } from "../../lib/commands.gen";
+import { parentCandidates } from "../../lib/folderScope";
+import { Select } from "../Select";
 
 const FOLDER_RULES_CAP = 4096;
 
@@ -22,22 +26,35 @@ const FOLDER_RULES_CAP = 4096;
  */
 export function NewFolderDialog({
   aiEnabled = false,
+  wikiTaken = false,
+  folders = [],
   onCancel,
   onSubmit,
 }: {
   aiEnabled?: boolean;
+  /** "상위 폴더" 후보를 만들 노트북의 폴더들(미분류는 빼서 넘긴다). 비면 상위 폴더 칸을 그리지 않는다. */
+  folders?: Pick<Folder, "id" | "name" | "parent_id">[];
+  /** 이 노트북에 위키 역할 폴더가 이미 있다 — 위키 역할은 노트북당 하나라 고를 수 없다. */
+  wikiTaken?: boolean;
   onCancel: () => void;
   onSubmit: (value: {
     name: string;
     icon: string | null;
     colorHue: number | null;
     rules: string | null;
+    /** 세컨드 브레인 역할(source/material/record/wiki) — null 이면 일반 폴더. */
+    role: string | null;
+    /** 상위 폴더 id — null 이면 최상위(하위 폴더, 깊이 1). */
+    parentId: string | null;
   }) => void;
 }) {
   const [name, setName] = useState("");
   const [icon, setIcon] = useState<string | null>(null);
   const [colorHue, setColorHue] = useState<number | null>(null);
   const [rules, setRules] = useState("");
+  const [role, setRole] = useState("");
+  const [parentId, setParentId] = useState("");
+  const parents = parentCandidates(folders);
   const [iconPicker, setIconPicker] = useState<{ top: number; left: number } | null>(null);
 
   const iconBtnRef = useRef<HTMLButtonElement>(null);
@@ -72,6 +89,8 @@ export function NewFolderDialog({
       icon,
       colorHue,
       rules: trimmedRules ? trimmedRules : null,
+      role: role || null,
+      parentId: parentId || null,
     });
   };
 
@@ -204,6 +223,38 @@ export function NewFolderDialog({
             {t("tree.folder_color")}
           </span>
           <FolderColorPresets value={colorHue} onPick={setColorHue} />
+        </div>
+
+        {parents.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+            <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("tree.parent_folder")}</span>
+            <Select
+              value={parentId}
+              onChange={setParentId}
+              ariaLabel={t("tree.parent_folder")}
+              testid="new-folder-parent"
+              options={[{ value: "", label: t("tree.parent_folder_none") }, ...parents.map((f) => ({ value: f.id, label: f.name }))]}
+            />
+          </div>
+        )}
+
+        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+          <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("brain.role_label")}</span>
+          <Select
+            value={role}
+            onChange={setRole}
+            ariaLabel={t("brain.role_label")}
+            testid="new-folder-role"
+            options={[
+              { value: "", label: t("brain.role_none") },
+              ...BRAIN_ROLES.map((r) => ({
+                value: r,
+                label: roleLabel(r) ?? r,
+                disabled: r === "wiki" && wikiTaken,
+                title: r === "wiki" && wikiTaken ? t("brain.role_wiki_taken") : undefined,
+              })),
+            ]}
+          />
         </div>
 
         {aiEnabled && (

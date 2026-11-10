@@ -194,11 +194,11 @@ describe("GeneralSection", () => {
     expect(screen.queryByTestId("settings-original-policy")).toBeNull();
   });
 
-  it("제품·업데이트 카드(히어로)가 맨 위, 그 바로 아래에 정보 스트립(통계 타일)이 선다 (2026-10-27)", () => {
+  it("앱 정보 카드가 맨 위, 그 바로 아래에 앱 동작 카드가 선다 (2026-11-09)", () => {
     const { container } = render(<GeneralSection onClose={onClose} />);
     const card = screen.getByTestId("settings-product-card");
     expect(container.firstElementChild).toBe(card);
-    expect(container.children[1]).toBe(screen.getByTestId("settings-storage-stats"));
+    expect(container.children[1]).toBe(screen.getByTestId("settings-app-behavior"));
     expect(card.textContent).toContain("Brise");
   });
 
@@ -304,7 +304,7 @@ describe("GeneralSection", () => {
   });
 
   // ── M3 디자인 시스템 공통 컴포넌트 통합 검증 ────────────────────────────────
-  it("새로운 디자인 시스템 컴포넌트(SwitchGrid, MetricTileGroup)를 렌더링한다", async () => {
+  it("새로운 디자인 시스템 컴포넌트(SwitchGrid)를 렌더링한다", async () => {
     render(<GeneralSection onClose={onClose} />);
 
     // 2. SwitchGrid (데스크톱 모드 2열 그리드)
@@ -317,18 +317,8 @@ describe("GeneralSection", () => {
     expect(screen.getByText("닫기 버튼은 트레이로 보관")).toBeTruthy();
     expect(screen.getByText("트레이 메뉴에 화면 저장 추가")).toBeTruthy();
 
-    // 3. MetricTileGroup (3열 저장소 통계 타일 — 페이지 위, 카드 밖)
-    const metricGroup = screen.getByTestId("settings-storage-stats");
-    expect(metricGroup).toBeTruthy();
-    expect(await screen.findByText("7")).toBeTruthy();
-    expect(await screen.findByText("12")).toBeTruthy();
-    expect(await screen.findByText("5")).toBeTruthy();
-    expect(screen.getByText("사용일")).toBeTruthy();
-    expect(screen.getByText("노트")).toBeTruthy();
-    expect(screen.getByText("첨부파일")).toBeTruthy();
-    expect(screen.getByTestId("metric-tile-days")).toBeTruthy();
-    expect(screen.getByTestId("metric-tile-notes")).toBeTruthy();
-    expect(screen.getByTestId("metric-tile-attachments")).toBeTruthy();
+    // 통계 타일은 2026-11-09 철회(리드/요약 프레임 없음).
+    expect(screen.queryByTestId("metric-tile-days")).toBeNull();
 
     // 저장 공간 게이지와 저장 및 백업 카드는 데이터 관리로 갔다(PLAN-2026-10-24 D6).
     expect(screen.queryByTestId("storage-gauge")).toBeNull();

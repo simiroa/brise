@@ -4,20 +4,28 @@ import { PromptDialog } from "./PromptDialog";
 import { createPlanExecutionId, type AiPlan, type AiPlanAction, executeApprovedPlan } from "../lib/aiAgentBridge";
 import { t } from "../i18n/t";
 import { emitNotice } from "../lib/invoke";
+import { chatWriteToolLabel, type ChatWritesApplied } from "../lib/chatWrites";
+import { applyChatWrites } from "../lib/chatWritesApply";
 
 export interface AiAgentReviewModalProps {
   plan: AiPlan;
   onClose: () => void;
   onSuccess?: (executedCount: number) => void;
+  /** `write_bundle` 적용 결과 — 칩이 "적용 N건 · 되돌리기"와 되돌리기 토스트를 띄운다. */
+  onBundleApplied?: (r: ChatWritesApplied) => void;
 }
 
 function isDestructive(action: AiPlanAction): boolean {
   return action.type === "delete_note" || action.type === "merge_notes";
 }
 
-type PlanBadgeTone = "create" | "title" | "folder" | "body" | "delete" | "merge";
+type PlanBadgeTone = "create" | "title" | "folder" | "body" | "delete" | "merge" | "web";
 
 function badgesFor(action: AiPlanAction): { key: string; label: string; tone: PlanBadgeTone }[] {
+  if (action.write) {
+    const tool = { key: "tool", label: chatWriteToolLabel(action.write.tool), tone: "body" as const };
+    return action.write.from_web ? [tool, { key: "web", label: t("search.chat_writes_from_web"), tone: "web" }] : [tool];
+  }
   if (action.type === "create_note") {
     return [{ key: "create", label: t("note.ai_plan_badge_create"), tone: "create" }];
   }
@@ -52,12 +60,17 @@ const BADGE_TONE: Record<PlanBadgeTone, string> = {
   body: "accent",
   delete: "danger",
   merge: "warn",
+  web: "warn",
 };
 
-export function AiAgentReviewModal({ plan, onClose, onSuccess }: AiAgentReviewModalProps) {
+export function AiAgentReviewModal({ plan, onClose, onSuccess, onBundleApplied }: AiAgentReviewModalProps) {
+  const isBundle = plan.kind === "write_bundle";
   // 기본값은 "아무것도 선택 안 됨"이다. 전체 선택을 기본으로 두면 승인 게이트가 형식이 되고,
   // 그 목록에는 삭제·병합처럼 되돌리기 비싼 액션이 섞여 있다 — 사용자가 한 줄씩 고르게 한다.
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  // 챗 쓰기 묶음(W9)만 예외: 사용자가 그 턴에 직접 요청한 쓰기라 기본 체크 — 단 웹·수집 글을 읽은 턴의 항목은 끈다(인젝션).
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
+    () => new Set(isBundle ? plan.actions.filter((a) => !a.write?.from_web).map((a) => a.id) : []),
+  );
   const [completedIds, setCompletedIds] = useState<Set<string>>(() => new Set());
   const [executionId] = useState(createPlanExecutionId);
   const [executing, setExecuting] = useState(false);
@@ -92,6 +105,17 @@ export function AiAgentReviewModal({ plan, onClose, onSuccess }: AiAgentReviewMo
 
   const runApply = async (approvedActions: AiPlanAction[]) => {
     setExecuting(true);
+    if (isBundle) {
+      // 한 관문 chat_plan_apply — 실패면 Rust 가 적용분을 되돌렸고 call() 이 알렸다. 모달은 열어 둔다(다시 고를 수 있게).
+      const writes = approvedActions.flatMap((a) => (a.write ? [a.write] : []));
+      const done = await applyChatWrites(plan.actions[0]?.id ?? "", writes);
+      setExecuting(false);
+      if (done) {
+        onBundleApplied?.(done);
+        onClose();
+      }
+      return;
+    }
     try {
       const { executed, completedActionIds = [], failed } = await executeApprovedPlan(
         approvedActions,
@@ -165,13 +189,13 @@ export function AiAgentReviewModal({ plan, onClose, onSuccess }: AiAgentReviewMo
             {plan.summary}
           </div>
 
-          <div
+          {isBundle ? null : <div
             data-testid="ai-plan-execution-id"
             style={{ fontSize: "var(--text-xs)", color: "var(--muted)", fontFamily: "var(--font-mono)" }}
           >
             Execution: {executionId}
             {lastExecution ? ` · Applied ${lastExecution.executed}, failed ${lastExecution.failed}` : ""}
-          </div>
+          </div>}
 
           {plan.truncatedCount && plan.truncatedCount > 0 ? (
             <div

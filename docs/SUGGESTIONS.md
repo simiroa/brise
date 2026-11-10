@@ -1,7 +1,7 @@
 # Suggestions — 제안 시스템 (겹침 · 링크 · 테마 · 수집 후처리)
 
 > 한 줄 요약: `suggestions` 테이블 하나가 "이 두 노트가 관련 있을까요?" 류의 후행(백그라운드)
-> 제안 전종류(overlap/link/theme/collect_post_process)를 담는다. 모든 상태 전이는 펫 창의
+> 제안 전종류(overlap/link/theme — collect_post_process 는 W6 에서 폐지)를 담는다. 모든 상태 전이는 펫 창의
 > 다리(`petSuggestionsBridge.ts`)를 경유해야 배지가 60초씩 스테일해지지 않는다.
 
 **SSOT 관계**: 기능 결정의 1차 소스는 `specs/features/suggestions.yaml`(F-SU01, 케이스별
@@ -18,7 +18,7 @@
 | `overlap` | 그래프 탭 로드 시 `related_sql`이 노트 쌍 유사도를 스캔 | 내부 링크(첨부) 하나 생성 — 그래프 탭 경로는 `repo::attachments::add_internal`을 트랜잭션 안에서 직접, "관련 노트" 탭(메인 창 UI) 경로는 `src/lib/attachmentService.ts::addInternalAttachment`(→ `attachment_add_internal` 커맨드)를 경유(§2.4) |
 | `link` | 에디터에 단독 URL 붙여넣기(옵트인, `link_suggestions` 설정) | 없음(제안 자체가 이미 요약 결과) |
 | `theme` | (스키마만 존재, 프로덕션 생산자 없음 — 테스트 전용) | — |
-| `collect_post_process` | 수집 소스의 `post_process="suggest"`로 노트가 생성될 때 | 노트 열기 + organize propose(`ai_organize_note origin="collect_post_process"`) → `AiConfirmModal` 검토·적용 (`petCollectBridge.ts`) |
+| ~~`collect_post_process`~~ | **W6(2026-11-10)에서 폐지** — 수집 `post_process="suggest"` 가 없어지고 같은 일을 세컨드 브레인 정돈이 맡는다. 만드는 쪽·받는 쪽(펫·벨 카드, `petCollectBridge`, `ai_organize_note` origin) 모두 지웠다 | — |
 
 노출 경로는 두 갈래다: (1) 노트 안의 "관련 노트" 탭(`AttachmentsBar` → `useRelatedTiles`)에서
 겹침 제안이 auto-related 타일에 배지로 얹힌다. (2) 펫(별도 웹뷰 창)의 채팅 패널에 카드 형태로
@@ -154,7 +154,7 @@ pending 중복까지 막는다(대상 노트가 달라도 URL이 같으면 막�
   탐지해 `upsert_theme`을 호출하는지)가 프로덕션에 없다. 호출은 `repo/suggestions.rs`
   테스트뿐(`upsert_theme_row_is_listable_and_carries_members` 등).
 - **카드 소비자는 렌더 가능 kind만 통과시킨다** — `bridge/petSuggestionCards.ts::
-  pickRenderableSuggestion`이 overlap/link(payload 유효)/theme(멤버≥2)/collect_post_process만
+  pickRenderableSuggestion`이 overlap/link(payload 유효)/theme(멤버≥2)만
   카드로 바꾸고, 미지의 kind는 건너뛰어 다음 제안을 본다. 예전엔 두 소비자(PetBubbleApp·
   SidebarChat)가 각자 `suggestions[0]`을 overlap으로 폴백해, 자기참조 행(collect_post_process)이
   "X와 X 내용이 겹쳐요" 자기병합 카드로 오렌더되고 큐를 막는 사고가 있었다(2026-08-29 수리).

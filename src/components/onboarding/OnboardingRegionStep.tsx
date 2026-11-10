@@ -3,15 +3,12 @@ import { callSilent } from "../../lib/invoke";
 import { reportFallback } from "../../lib/diag";
 import { t } from "../../i18n/t";
 import { useSettingsStore } from "../../stores/settings";
+import { useOnboardingSession, type RegionSelection } from "../../stores/onboardingSession";
 import { useGeocodeSearch, type GeocodeResultItem } from "../../lib/useGeocodeSearch";
 import { fetchWeather, weatherCodeToVisual, type WeatherSnapshot } from "../../lib/weather";
 import { IconSearch, IconClose, IconClock, IconMapPin, IconCompass, IconCheckMark, IconCalendar, IconWeather } from "../icons";
 
-export interface RegionSelection {
-  label: string;
-  lat: number;
-  lng: number;
-}
+export type { RegionSelection };
 
 type TzState =
   | { status: "idle" }
@@ -66,16 +63,21 @@ function formatLocalTime(timeZone: string, uiLang: string): string | null {
  * Plan §2 "2/4 지역" right column (PLAN-2026-09-28-onboarding-rebuild.md). The shell owns the
  * footer (이전 / 이대로 설정할게요) and persisting the final selection — this only tracks the
  * search→pick draft and previews local time/weather/map-center for it.
+ *
+ * 검색어·고른 곳·휴일 칩은 **세션 스토어의 초안**이다(stores/onboardingSession.ts) — 이 쪽이 언마운트돼도
+ * 남고, 설정에 닿는 건 셸의 "확인"(onboardingFlow.commitPage)뿐이다. 칩을 눌러도 설정은 바뀌지 않는다.
  */
-export function OnboardingRegionStep({
-  onSelectionChange,
-}: {
-  onSelectionChange: (s: RegionSelection | null) => void;
-}) {
+export function OnboardingRegionStep() {
   const uiLang = useSettingsStore((s) => s.uiLang);
-  const holidayRegion = useSettingsStore((s) => s.holidayRegion);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selection, setSelection] = useState<RegionSelection | null>(null);
+  const savedHoliday = useSettingsStore((s) => s.holidayRegion);
+  const searchQuery = useOnboardingSession((s) => s.regionQuery);
+  const selection = useOnboardingSession((s) => s.regionDraft);
+  const holidayDraft = useOnboardingSession((s) => s.holidayDraft);
+  const holidayRegion = holidayDraft ?? savedHoliday;
+  const setSearchQuery = (regionQuery: string) => useOnboardingSession.getState().patch({ regionQuery });
+  // 고른 곳이 바뀌면 휴일 칩 초안은 버린다 — 칩은 한국일 때만 보이니, 남겨 두면 안 보이는 선택이 저장된다.
+  const setSelection = (regionDraft: RegionSelection | null) =>
+    useOnboardingSession.getState().patch({ regionDraft, holidayDraft: null });
   const [tz, setTz] = useState<TzState>({ status: "idle" });
   const [weather, setWeather] = useState<WeatherState>({ status: "idle" });
   const [autoStatus, setAutoStatus] = useState<AutoLocateState>("idle");
@@ -143,10 +145,7 @@ export function OnboardingRegionStep({
     return () => clearInterval(id);
   }, [tz.status]);
 
-  const clearSelection = () => {
-    setSelection(null);
-    onSelectionChange(null);
-  };
+  const clearSelection = () => setSelection(null);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     autoReqRef.current++; // invalidate any in-flight auto-locate
@@ -164,10 +163,8 @@ export function OnboardingRegionStep({
 
   const handlePick = (item: GeocodeResultItem) => {
     const sel: RegionSelection = { label: item.label, lat: item.lat, lng: item.lng };
-    setSelection(sel);
-    setSearchQuery(item.label);
+    useOnboardingSession.getState().patch({ regionDraft: sel, regionQuery: item.label, holidayDraft: null });
     setAutoStatus("idle");
-    onSelectionChange(sel);
   };
 
   const handleAutoLocate = async () => {
@@ -388,11 +385,7 @@ export function OnboardingRegionStep({
                 style={{ alignSelf: "flex-start" }}
                 data-active={holidayRegion === "kr" ? "true" : undefined}
                 data-testid="onboarding-region-holiday-toggle"
-                onClick={() => {
-                  void useSettingsStore
-                    .getState()
-                    .setHolidayRegion(holidayRegion === "kr" ? "none" : "kr"); // setSimplePref already rolls back on failure
-                }}
+                onClick={() => useOnboardingSession.getState().patch({ holidayDraft: holidayRegion === "kr" ? "none" : "kr" })}
               >
                 {holidayRegion === "kr" ? <IconCheckMark size={13} /> : <IconCalendar size={13} />}
                 {t("onboarding.region_holiday_chip")}

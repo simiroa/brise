@@ -123,3 +123,13 @@ describe("useNoteQueryVersion — expanded-view re-fetch subscription", () => {
     expect(result.current).not.toBe(before); // settles to a fresh version once the burst quiets
   });
 });
+
+// PLAN-2026-10-29-subfolders 0-6: 하위 폴더 펼침은 사용자 범위 호출자만 켠다 — 트리 적재(폴더 창)는 축을 주지 않으므로 입력에 안 실린다.
+describe("buildNoteQueryInput includeChildren", () => {
+  it("기본은 include_children 을 싣지 않는다(트리 적재 회귀 방지)", () => {
+    expect(buildNoteQueryInput({ folderIds: ["f1"], limit: 80 })).not.toHaveProperty("include_children");
+  });
+  it("includeChildren 을 주면 include_children: true", () => {
+    expect(buildNoteQueryInput({ folderIds: ["f1"], includeChildren: true })).toMatchObject({ folder_ids: ["f1"], include_children: true });
+  });
+});

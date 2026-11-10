@@ -22,3 +22,11 @@
 /* 벨 행의 여는 단추 — 예전엔 컴포넌트 안 인라인 <style> 이었다. */
 .reminder-row-btn { background: transparent; transition: background var(--dur-fast); }
 .reminder-row-btn:hover { background: var(--hover); }
+
+/* 앱 알림 한 줄 — 아이콘 · 문구 · 행동 · 무시. 무시(×)는 호버·포커스한 행에서만(터치 기기는 항상). */
+.reminder-notice{display:flex;align-items:flex-start;gap:var(--space-2);padding:var(--space-2);border-radius:var(--radius-sm);transition:background var(--dur-fast)}
+.reminder-notice:hover{background:var(--hover)}
+@media (hover: hover){
+  .reminder-notice .reminder-notice-dismiss{opacity:0;transition:opacity var(--dur-fast)}
+  .reminder-notice:hover .reminder-notice-dismiss,.reminder-notice:focus-within .reminder-notice-dismiss{opacity:1}
+}

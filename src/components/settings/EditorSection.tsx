@@ -13,10 +13,10 @@ import { optionsOf, SETTINGS_CTRL_WIDTH } from "./shared";
 import { EDITOR_WIDTHS } from "../../stores/prefs";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
-import { SegGroup } from "./SegGroup";
 import { IconAction } from "./IconAction";
 import { IconSparkles, IconEye, IconFmtText, IconNote, IconClose } from "../icons";
 import { SettingsCard } from "./SettingsCard";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
 
 // "링크 열기" 세그먼트의 내부 값 — 저장은 linkOpenOnClick 불리언 하나뿐이라 이 두 문자열은
 // 화면 표시용 로컬 타입이다(설정 키가 아니다).
@@ -116,7 +116,7 @@ export function EditorSection() {
           disabledReason={editorFullWidth ? t("settings.editor_width_disabled_reason") : undefined}
           data-testid="settings-editor-width"
           control={
-            <SegGroup<EditorWidth>
+            <SegmentedControl<EditorWidth> width={SETTINGS_CTRL_WIDTH}
               value={editorWidth}
               onChange={(v) => void setEditorWidth(v)}
               ariaLabel={t("settings.editor_width_label")}
@@ -168,7 +168,7 @@ export function EditorSection() {
           hint={t("settings.new_note_date_precision_hint")}
           data-testid="settings-new-note-date-precision"
           control={
-            <SegGroup<NewNoteDatePrecision>
+            <SegmentedControl<NewNoteDatePrecision> width={SETTINGS_CTRL_WIDTH}
               value={newNoteDatePrecision}
               onChange={(v) => void setNewNoteDatePrecision(v)}
               ariaLabel={t("settings.new_note_date_precision_label")}
@@ -246,7 +246,7 @@ export function EditorSection() {
           hint={t("settings.date_nudge_mode_hint")}
           data-testid="settings-date-nudge-mode"
           control={
-            <SegGroup<DateNudgeMode>
+            <SegmentedControl<DateNudgeMode> width={SETTINGS_CTRL_WIDTH}
               value={dateNudgeMode}
               onChange={(v) => void setDateNudgeMode(v)}
               ariaLabel={t("settings.date_nudge_mode_label")}
@@ -265,7 +265,7 @@ export function EditorSection() {
           hint={t("settings.region_nudge_mode_hint")}
           data-testid="settings-region-nudge-mode"
           control={
-            <SegGroup<RegionNudgeMode>
+            <SegmentedControl<RegionNudgeMode> width={SETTINGS_CTRL_WIDTH}
               value={regionNudgeMode}
               onChange={(v) => void setRegionNudgeMode(v)}
               ariaLabel={t("settings.region_nudge_mode_label")}
@@ -303,7 +303,7 @@ export function EditorSection() {
           hint={t("settings.link_open_on_click_hint")}
           data-testid="settings-link-open-on-click"
           control={
-            <SegGroup<LinkOpenMode>
+            <SegmentedControl<LinkOpenMode> width={SETTINGS_CTRL_WIDTH}
               value={linkOpenMode}
               onChange={(v) => void setLinkOpenOnClick(v === "click")}
               ariaLabel={t("settings.link_open_on_click_label")}

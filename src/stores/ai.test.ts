@@ -783,7 +783,7 @@ describe("ai store — organizeCurrentNote propose / applyProposal / clearPropos
     expect(callMock).not.toHaveBeenCalledWith("ai_apply_organize", expect.anything());
   });
 
-  it("opts.model overrides the settings-derived model; opts.origin passes through as-is (petCollectBridge.ts)", async () => {
+  it("opts.model overrides the settings-derived model", async () => {
     const organizeArgs: Record<string, unknown>[] = [];
     callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "settings_get_all") {
@@ -800,10 +800,9 @@ describe("ai store — organizeCurrentNote propose / applyProposal / clearPropos
 
     await useAiStore.getState().organizeCurrentNote("note-1", ["title"], undefined, false, {
       model: "override-model",
-      origin: "collect_post_process",
     });
 
-    expect(organizeArgs[0]).toMatchObject({ model: "override-model", origin: "collect_post_process" });
+    expect(organizeArgs[0]).toMatchObject({ model: "override-model" });
   });
 
   it("without opts, keeps prior behavior: model comes from settings, no origin key is sent", async () => {

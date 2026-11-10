@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState, type CSSProperties, Suspense } from "react";
 import { useUiStore } from "../stores/ui";
+import { useSelectionStore } from "../stores/selection";
 import { useNotesStore, displayTitle } from "../stores/notes";
 import { useSettingsStore } from "../stores/settings";
 import { useTaxonomyStore } from "../stores/taxonomy";
@@ -15,7 +16,9 @@ import {
   exportFolder,
   exportFolderBundle,
   moveNote,
+  setFolderParent,
 } from "../lib/noteActions";
+import { dropAiExcluded, folderLabel, folderPathLabel, isBrainLocked, nestedFolderOrder, parentCandidates, pickableFolders as pickableOf } from "../lib/folderScope";
 import { ContextMenuShell } from "./common/ContextMenuShell";
 import type { NoteQueryOutput, NoteSummary } from "../lib/commands.gen";
 import {
@@ -30,8 +33,9 @@ import {
   // W7-f: no dedicated "archive" glyph among current lucide re-exports (icons.tsx shared file,
   // out of scope this wave) — IconBook stands in, same choice as the tree row (TreeListRow.tsx).
   IconBook,
+  IconTag,
 } from "./icons";
-import { statusColorVar, statusOptions, statusOptionLabel } from "../lib/status";
+import { statusColorVar, useStatusStyle } from "../lib/status";
 import { t } from "../i18n/t";
 import { PromptDialog } from "./PromptDialog";
 import { StatusDot } from "./titlebar/StatusControl";
@@ -41,6 +45,7 @@ import { ensureAiAskGate } from "../stores/ai";
 import type { AskAiTarget } from "./AskAiModal";
 import { AiAgentReviewModal, AiBatchOrganizeModal, AskAiModal } from "../lazySurfaces";
 import { preloadIntentProps } from "../lib/lazyPreload";
+import { NO_STATUS, statusChoices, useNoteBatchActions } from "./useNoteBatchActions";
 
 
 
@@ -49,6 +54,8 @@ import { preloadIntentProps } from "../lib/lazyPreload";
 type CtxDialog =
   | { kind: "exportFolder"; id: string }
   | { kind: "moveFolder"; id: string; currentFolderId: string }
+  // 폴더를 다른 폴더의 하위 폴더로(상위 폴더 고르기) — folder_set_parent
+  | { kind: "moveIntoFolder"; id: string }
   | { kind: "changeStatus"; id: string; currentStatus: string | null };
 
 // 컨텍스트 메뉴 항목의 공통 인라인 — 풀폭/좌측정렬/font/border 는 이제 `.menu-item` 클래스가
@@ -58,12 +65,6 @@ const menuItem: CSSProperties = {
   color: "inherit",
 };
 
-/** 상태 선택지에서 null 을 나르는 sentinel — PromptDialog 의 choice value 는 string 이다. */
-const NO_STATUS = "__null__";
-
-function statusDescription(value: string, current: string | null): string | undefined {
-  return value === (current ?? NO_STATUS) ? t("ctx.status_current") : undefined;
-}
 
 // 폴더 색은 여기 모달이 아니라 폴더 설정(FolderOrganizeModal)이 갖는다 — 한때 트리 글리프의 색
 // 전용 팝오버가 두 번째 관문이었지만, 아이콘·규칙·제외와 함께 설정 한 곳으로 합치며 지웠다.
@@ -79,16 +80,25 @@ export function ContextMenu() {
   const selectNote = useNotesStore((s) => s.selectNote);
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
   const customStatuses = useTaxonomyStore((s) => s.statuses);
+  const statusStyle = useStatusStyle();
   const [dialog, setDialog] = useState<CtxDialog | null>(null);
   const [folderReviewPlan, setFolderReviewPlan] = useState<AiPlan | null>(null);
   const [batchOrganizeIds, setBatchOrganizeIds] = useState<string[] | null>(null);
   const [askAiTarget, setAskAiTarget] = useState<AskAiTarget | null>(null);
+  // 여러 장 메뉴(ctxOpen.ids) — 트리 하단 선택 바와 같은 실행·대화상자(useNoteBatchActions).
+  // 트리 선택에서 연 배치면 트리 하단 바와 같게 — 성공한 것은 선택에서 빼고 실패한 것만 남긴다.
+  const batch = useNoteBatchActions((res) => {
+    const tree = useSelectionStore.getState();
+    const ran = new Set([...res.ok, ...res.failed]);
+    if (tree.notes.ids.length === ran.size && tree.notes.ids.every((id) => ran.has(id))) tree.keepNotes(res.failed);
+  });
+  const multiIds = ctxOpen?.ids && ctxOpen.ids.length >= 2 ? ctxOpen.ids : null;
 
   // Wave 2: 사용자 spec — inbox(미분류) 폴더는 트리 폴더 리스트에서 빼고 폴더 피커/이동 대상
   // 에서도 숨긴다. 컨텍스트 메뉴(title, isFolder 판정, move-to-folder 후보, rename/delete
   // 분기) 모든 경로에서 동일하게 inboxFolder 만 빼놓은 리스트로 정규화한다.
   const pickableFolders = useMemo(
-    () => (inboxId ? folders.filter((f) => f.id !== inboxId) : folders),
+    () => pickableOf(folders, inboxId),
     [folders, inboxId]
   );
 
@@ -97,10 +107,26 @@ export function ContextMenu() {
     [ctxOpen, pickableFolders]
   );
 
+  // 하위 폴더(1단): 이 폴더가 "다른 폴더 안으로" 갈 수 있는 상위 폴더 후보 · 이미 하위 폴더면 "밖으로 빼기".
+  // 후보는 최상위 폴더뿐이고 자기·미분류는 뺀다. 하위 폴더를 가진 폴더는 후보가 없다(DB 가 거절하는 경우를 메뉴가 먼저 막는다).
+  const ctxFolder = useMemo(
+    () => (ctxOpen && isFolder ? pickableFolders.find((f) => f.id === ctxOpen.noteId) ?? null : null),
+    [ctxOpen, isFolder, pickableFolders]
+  );
+  const intoCandidates = useMemo(
+    () => (ctxFolder ? parentCandidates(pickableFolders, { folderId: ctxFolder.id }).filter((f) => f.id !== ctxFolder.parent_id) : []),
+    [ctxFolder, pickableFolders]
+  );
+  const ctxFolderHasChildren = ctxFolder ? pickableFolders.some((f) => f.parent_id === ctxFolder.id) : false;
+  // 세컨드 브레인 묶음 안의 자료·기록·위키와 묶음 폴더 자신은 위치가 고정이다(잠금 0-10) — 안으로/밖으로 항목을 아예 그리지 않는다.
+  const ctxFolderPinned = !!ctxFolder && (ctxFolder.brain_bundle || isBrainLocked(pickableFolders, ctxFolder.id));
+
   // W7-d: 미분류(inbox)는 실제로는 일반 폴더(백엔드 folder row)지만 pickableFolders가 의도적으로
   // 빼놓은 목록이라(위 주석) isFolder는 인박스에 대해 항상 false다. "폴더냐 노트냐" 와는 별개로
   // "인박스냐" 를 따로 판정해야 그 전용 메뉴 분기를 걸 수 있다.
   const isInbox = ctxOpen != null && inboxId != null && ctxOpen.noteId === inboxId;
+  // 세컨드 브레인 역할 폴더는 지울 수 없다(Rust 가 거부한다) — 지울 수 있을 것 같은 메뉴 항목 자체를 숨긴다. 지우려면 먼저 역할을 푼다.
+  const isRoleFolder = ctxOpen != null && folders.some((f) => f.id === ctxOpen.noteId && f.auto_role);
 
   // Wave A-4: resolve via resident noteIndex / activeNote, then by-id note_summaries_map
   // so a right-click on a search hit that is not in the partial tree cache still gets a menu.
@@ -140,11 +166,11 @@ export function ContextMenu() {
     [noteSummary, pickableFolders]
   );
 
-  if (!ctxOpen && !dialog && !askAiTarget && !folderReviewPlan) return null;
+  if (!ctxOpen && !dialog && !askAiTarget && !folderReviewPlan && !batch.dialogs) return null;
 
   const title = ctxOpen
     ? isFolder
-      ? pickableFolders.find((f) => f.id === ctxOpen.noteId)?.name ?? t("ctx.folder_fallback_title")
+      ? folderLabel(pickableFolders, ctxOpen.noteId, t("ctx.folder_fallback_title"))
       : isInbox
         ? t("tree.inbox")
         : noteSummary ? displayTitle(noteSummary.title) : ""
@@ -276,9 +302,89 @@ export function ContextMenu() {
     });
   };
 
+  const openBatch = (kind: Parameters<typeof batch.open>[0]) => {
+    if (!multiIds) return;
+    closeCtx();
+    batch.open(kind, multiIds);
+  };
+
   return (
     <>
-      {ctxOpen && (
+      {ctxOpen && multiIds && (
+        <ContextMenuShell anchor={ctxOpen} onClose={closeCtx} minWidth={196}>
+          <div
+            style={{
+              padding: "var(--space-2) var(--space-4) var(--space-2)",
+              fontSize: "var(--text-label)",
+              textTransform: "uppercase",
+              color: "var(--faint)",
+              fontWeight: 600,
+              borderBottom: "1px solid var(--line)",
+              marginBottom: "var(--space-1)",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {t("selection.n_selected", { n: multiIds.length })}
+          </div>
+          <button type="button" className="menu-row menu-item" data-testid="ctx-multi-status" onClick={() => openBatch("status")} style={menuItem}>
+            <span aria-hidden style={{ width: 15, height: 15, borderRadius: "50%", border: "1.5px solid var(--faint)", boxSizing: "border-box", flex: "none" }} />
+            <span>{t("ctx.change_status")}</span>
+          </button>
+          <button
+            type="button"
+            className="menu-row menu-item"
+            data-testid="ctx-multi-move"
+            disabled={!batch.canMove}
+            onClick={() => openBatch("move")}
+            style={{ ...menuItem, opacity: batch.canMove ? 1 : 0.4 }}
+          >
+            <IconFolder size={15} strokeWidth={1.8} />
+            <span>{t("ctx.move_to_folder")}</span>
+          </button>
+          <button type="button" className="menu-row menu-item" data-testid="ctx-multi-tag" onClick={() => openBatch("tag")} style={menuItem}>
+            <IconTag size={15} strokeWidth={1.8} />
+            <span>{t("selection.add_tags")}</span>
+          </button>
+          <button
+            type="button"
+            className="menu-row menu-item"
+            data-testid="ctx-multi-archive"
+            onClick={() => {
+              closeCtx();
+              batch.archive(multiIds);
+            }}
+            style={menuItem}
+          >
+            <IconBook size={15} strokeWidth={1.8} />
+            <span>{t("ctx.archive")}</span>
+          </button>
+          {batch.aiEnabled && (
+            <button
+              type="button"
+              className="menu-row menu-item"
+              data-testid="ctx-multi-ai"
+              onClick={() => openBatch("ai")}
+              style={menuItem}
+              {...preloadIntentProps(AiBatchOrganizeModal)}
+            >
+              <IconSparkles size={15} strokeWidth={1.8} />
+              <span>{t("selection.ai_organize")}</span>
+            </button>
+          )}
+          <div className="menu-sep" />
+          <button
+            type="button"
+            className="menu-row menu-item"
+            data-testid="ctx-multi-delete"
+            onClick={() => openBatch("confirmDelete")}
+            style={{ ...menuItem, marginBottom: 0, color: "var(--danger)" }}
+          >
+            <IconTrash size={15} strokeWidth={1.8} />
+            <span>{t("ctx.remove")}</span>
+          </button>
+        </ContextMenuShell>
+      )}
+      {ctxOpen && !multiIds && (
       <ContextMenuShell
         anchor={ctxOpen}
         onClose={closeCtx}
@@ -372,6 +478,46 @@ export function ContextMenu() {
               </button>
             )}
 
+            {isFolder && !ctxFolderPinned && (
+              <button
+                type="button"
+                className="menu-row menu-item"
+                data-testid="ctx-folder-move-into"
+                disabled={intoCandidates.length === 0}
+                title={ctxFolderHasChildren ? t("ctx.move_into_has_children") : intoCandidates.length === 0 ? t("ctx.move_into_no_candidates") : undefined}
+                onClick={() => {
+                  if (!ctxOpen || intoCandidates.length === 0) return;
+                  setDialog({ kind: "moveIntoFolder", id: ctxOpen.noteId });
+                  closeCtx();
+                }}
+                style={{
+                  ...menuItem,
+                  opacity: intoCandidates.length === 0 ? 0.4 : 1,
+                  cursor: intoCandidates.length === 0 ? "not-allowed" : "pointer",
+                }}
+              >
+                <IconFolder size={15} strokeWidth={1.8} />
+                <span>{t("ctx.move_into_folder")}</span>
+              </button>
+            )}
+
+            {isFolder && ctxFolder?.parent_id && !ctxFolderPinned && (
+              <button
+                type="button"
+                className="menu-row menu-item"
+                data-testid="ctx-folder-move-out"
+                onClick={() => {
+                  const id = ctxOpen!.noteId;
+                  closeCtx();
+                  void setFolderParent(id, null);
+                }}
+                style={menuItem}
+              >
+                <IconFolder size={15} strokeWidth={1.8} />
+                <span>{t("ctx.move_out_of_folder")}</span>
+              </button>
+            )}
+
             {isFolder && aiEnabled && (
               <button
                 type="button"
@@ -423,9 +569,11 @@ export function ContextMenu() {
                   closeCtx();
                   void (async () => {
                     try {
-                      const res = await callSilent<NoteQueryOutput>("note_query", { folder_ids: [folderId], limit: 200 });
-                      if (res.notes && res.notes.length > 0) {
-                        setBatchOrganizeIds(res.notes.map((n) => n.id));
+                      const res = await callSilent<NoteQueryOutput>("note_query", { folder_ids: [folderId], include_children: true, limit: 200 });
+                      // 하위 폴더까지 펼친다 — AI 제외(부모 상속 포함) 하위 폴더의 노트는 넘기지 않는다.
+                      const notes = dropAiExcluded(useNotesStore.getState().folders, res.notes ?? []);
+                      if (notes.length > 0) {
+                        setBatchOrganizeIds(notes.map((n) => n.id));
                       } else {
                         emitNotice(t("ctx.folder_empty"));
                       }
@@ -501,7 +649,7 @@ export function ContextMenu() {
                 style={menuItem}
               >
                 {noteSummary?.status ? (
-                  <StatusDot color={statusColorVar(noteSummary.status)} size={15} />
+                  <StatusDot color={statusColorVar(noteSummary.status, statusStyle)} size={15} />
                 ) : (
                   <span
                     aria-hidden
@@ -533,7 +681,7 @@ export function ContextMenu() {
             {/* 미분류는 이름변경/이동/삭제/색상이 모두 불가능한 자리라(폴더도 아니고 노트도
                 아니다) 삭제 구분선+버튼 자체를 숨긴다 — 비활성 상태로 보여주는 것도 "여기서
                 지울 수 있을 것 같다"는 오해를 준다. */}
-            {!isInbox && (
+            {!isInbox && !isRoleFolder && (
               <>
                 <div className="menu-sep" />
 
@@ -594,11 +742,11 @@ export function ContextMenu() {
           // Wave 2: pickableFolders 는 inbox 가 이미 제외된 리스트 — 사용자가 inbox 로 노트를
           // 옮기는 진입 경로(기준 행동을 트리 pinned 섹션 자체의 컨텍스트 메뉴 외에 "move to
           // folder" 에서도 차단) 를 끊는다. 일반 폴더로의 이동만 선택지로 노출.
-          choices={pickableFolders
+          choices={nestedFolderOrder(pickableFolders)
             .filter((f) => f.id !== dialog.currentFolderId)
             .map((f) => ({
               value: f.id,
-              label: f.name,
+              label: folderPathLabel(pickableFolders, f.id),
               icon: <IconFolder size={15} strokeWidth={1.8} />,
             }))}
           onCancel={() => setDialog(null)}
@@ -610,6 +758,27 @@ export function ContextMenu() {
         />
       )}
 
+      {dialog?.kind === "moveIntoFolder" && (
+        <PromptDialog
+          title={t("ctx.move_into_title")}
+          mode="choice"
+          // 메뉴는 이미 닫혔으므로(ctxOpen 없음) 후보는 대화상자의 폴더 id 로 다시 구한다.
+          choices={parentCandidates(pickableFolders, { folderId: dialog.id })
+            .filter((f) => f.id !== pickableFolders.find((x) => x.id === dialog.id)?.parent_id)
+            .map((f) => ({
+            value: f.id,
+            label: f.name,
+            icon: <IconFolder size={15} strokeWidth={1.8} />,
+          }))}
+          onCancel={() => setDialog(null)}
+          onSubmit={(value) => {
+            const d = dialog;
+            setDialog(null);
+            void setFolderParent(d.id, value as string);
+          }}
+        />
+      )}
+
       {dialog?.kind === "changeStatus" && (
         <PromptDialog
           title={t("ctx.change_status_prompt")}
@@ -617,28 +786,7 @@ export function ContextMenu() {
           // PromptDialog 의 choice value 는 string 이므로 "상태 없음"(= null)은 sentinel 로
           // 감쌌다가 onSubmit 에서 푼다. 현재 상태는 description 으로 표시한다 — 이 메뉴는
           // 바꾸는 곳이면서 "지금 뭐지"를 확인하는 곳이기도 하다.
-          choices={statusOptions(customStatuses).map((opt) => {
-            const value = opt.key === null ? NO_STATUS : opt.key;
-            return {
-              value,
-              label: statusOptionLabel(opt, t),
-              description: statusDescription(value, dialog.currentStatus),
-              icon: opt.colorVar ? (
-                <StatusDot color={opt.colorVar} size={15} />
-              ) : (
-                <span
-                  aria-hidden
-                  style={{
-                    width: 15,
-                    height: 15,
-                    borderRadius: "50%",
-                    border: "1.5px solid var(--faint)",
-                    boxSizing: "border-box",
-                  }}
-                />
-              ),
-            };
-          })}
+          choices={statusChoices(customStatuses, statusStyle, dialog.currentStatus)}
           onCancel={() => setDialog(null)}
           onSubmit={(value) => {
             const d = dialog;
@@ -664,6 +812,7 @@ export function ContextMenu() {
           <AskAiModal target={askAiTarget} onClose={() => setAskAiTarget(null)} />
         </Suspense>
       )}
+      {batch.dialogs}
     </>
   );
 }

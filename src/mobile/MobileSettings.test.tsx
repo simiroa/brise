@@ -339,7 +339,7 @@ describe("MobileSettings — 알림", () => {
 
   it("all-day reminder time is disabled while notifications are off", () => {
     render(<MobileSettings />);
-    const input = screen.getByTestId("mobile-settings-reminder-time").querySelector('input[type="time"]') as HTMLInputElement;
+    const input = screen.getByTestId("mobile-settings-reminder-time").querySelector('input') as HTMLInputElement;
     expect(input.disabled).toBe(true);
     fireEvent.change(input, { target: { value: "09:30" } });
     expect(callMock).not.toHaveBeenCalled();
@@ -349,7 +349,7 @@ describe("MobileSettings — 알림", () => {
     useSettingsStore.setState({ notificationsEnabled: true } as any);
     render(<MobileSettings />);
     const row = screen.getByTestId("mobile-settings-reminder-time");
-    const input = row.querySelector('input[type="time"]') as HTMLInputElement;
+    const input = row.querySelector('input') as HTMLInputElement;
     expect(input.disabled).toBe(false);
     expect(input.value).toBe("00:00");
 
@@ -400,7 +400,7 @@ describe("MobileSettings — 노출 키 드리프트 방지", () => {
     fireEvent.click(within(screen.getByTestId("mobile-settings-notifications-enabled")).getByRole("switch"));
     useSettingsStore.setState({ notificationsEnabled: true } as any);
     fireEvent.change(
-      screen.getByTestId("mobile-settings-reminder-time").querySelector('input[type="time"]')!,
+      screen.getByTestId("mobile-settings-reminder-time").querySelector('input')!,
       { target: { value: "08:00" } },
     );
 

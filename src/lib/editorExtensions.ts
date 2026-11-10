@@ -1,5 +1,6 @@
 import { FootnoteMark } from "../components/editor/footnoteMark";
 import { DateMark } from "../components/editor/dateMark";
+import { CitationNode } from "../components/editor/citationNode";
 import { CodeBlockWithCopy } from "../components/editor/codeBlockCopy";
 import { TableCellSelectionGuard } from "../components/editor/tableCellSelectionGuard";
 import { TableMatrixPaste } from "../components/editor/tableMatrixPaste";
@@ -15,6 +16,7 @@ import { markdownSchemaExtensions } from "./mdSerialize";
 export const PREVIEW_EXTENSIONS = markdownSchemaExtensions({
   footnote: FootnoteMark,
   date: DateMark,
+  citation: CitationNode,
   tableRenderWrapper: true,
   typography: true,
   codeBlock: CodeBlockWithCopy,

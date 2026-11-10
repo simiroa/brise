@@ -51,4 +51,31 @@ describe("AskAiContextStrip", () => {
     const { container } = setup({ items: [] });
     expect(container.querySelector(".askai-ctxstrip")).toBeNull();
   });
+
+  it("keyboard: Backspace on a focused removable chip removes it, arrows move, → past the end exits to the input", () => {
+    const onExit = vi.fn();
+    const { props } = setup({ items: [{ ref: { k: "folder", id: "f1" }, active: true, removable: true }, { ref: { k: "folder", id: "f2" }, active: true, removable: true }], onExit });
+    const first = screen.getByTestId("askai-ctx-folder-0");
+    const second = screen.getByTestId("askai-ctx-folder-1");
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(second, { key: "ArrowRight" });
+    expect(onExit).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(second, { key: "Backspace" });
+    expect(props.onRemove).toHaveBeenCalledWith(1);
+    fireEvent.keyDown(first, { key: "Delete" });
+    expect(props.onRemove).toHaveBeenCalledWith(0);
+  });
+
+  it("names a removable chip for screen readers and marks a warned chip with its reason", () => {
+    setup({ items: [{ ref: { k: "folder", id: "f1" }, active: true, removable: true, warn: "읽을 수 없어요" }] });
+    const chip = screen.getByTestId("askai-ctx-folder-0");
+    expect(chip.getAttribute("aria-label")).toContain("유럽");
+    expect(chip.getAttribute("aria-label")).toContain("읽을 수 없어요");
+    expect(chip.getAttribute("data-warn")).toBe("true");
+    expect(chip.getAttribute("title")).toBe("읽을 수 없어요");
+  });
 });

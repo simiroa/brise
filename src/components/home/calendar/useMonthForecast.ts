@@ -6,12 +6,13 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { monthRange } from "../../leftpanel/expanded/calendarGrid";
-import { toIsoDateLocal, todayLocal } from "../dateFmt";
+import { todayLocal } from "../dateFmt";
 import {
   fetchDailyForecast,
   type DailyForecast,
   type ResolvedWeatherLocation,
 } from "../../../lib/weather";
+import { isoLocal } from "../../../lib/dateUtils";
 
 export type ForecastDay = { code: number; max: number; min: number };
 
@@ -60,7 +61,7 @@ export function useMonthForecast(
       return;
     }
     const { from, to } = monthRange(viewYear, viewMonth);
-    const windowEnd = toIsoDateLocal(new Date(Date.now() + 16 * 24 * 60 * 60 * 1000));
+    const windowEnd = isoLocal(new Date(Date.now() + 16 * 24 * 60 * 60 * 1000));
     if (to < today.day || from > windowEnd) return;
     let cancelled = false;
     void fetchDailyForecast(weatherLoc).then((f) => {

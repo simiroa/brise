@@ -1,30 +1,15 @@
 import { useState } from "react";
 import { t } from "../i18n/t";
 import { MobileModal } from "./MobileModal";
-import { DIAGRAM_TEMPLATE_IDS, diagramTemplateSource } from "../components/diagram/diagramStarter";
-import { parseDiagramText } from "../components/diagram/diagramText";
-import { DiagramTextForm } from "../components/diagram/DiagramSection";
+import { STARTER_IDS, starterBody } from "../components/diagram/starters";
+import { parseText } from "../components/diagram/text";
+import { serializeMap } from "../components/diagram/model";
 
 /**
- * 관계도 시작하기 — the mobile entry point for CREATING a diagram section (the only other way a
- * phone gets a kind:'diagram' section is the AI 관계도 만들기 action). Typing raw diagram source (JSON IR; mermaid text before the 2026-09-04 rebuild) on a
- * phone is the worst case of "authoring from scratch is too hard", so creation goes through the
- * template gallery, never a blank source box.
- *
- * The templates themselves are NOT redefined here — `diagramStarter.ts` is the
- * single source, verified by their tests (EditorPanel.diagram.test.tsx's parseDiagram round-trip
- * over every DIAGRAM_TEMPLATE_IDS source, so every seed is form/click-editable). The real
- * `mermaid.parse` cross-check this used to also name is gone along with the mermaid npm dependency
- * — the JSON IR has no external-library validator, only diagramSchema's own parse/validate. This
- * file is only the mobile PRESENTATION of that same data: a bottom sheet with 48px rows instead of
- * their desktop ModalShell grid, sharing the same `editor.diagram_tpl_*` strings so the two surfaces
- * can never name a template differently.
- * Picking one is the already-proven `insertSection(name, source, "diagram")` call (MobileNote), the
- * same one the AI diagram action uses.
- *
- * Presentation moved from the bottom sheet to the shared centered `MobileModal` (Esc/backdrop close
- * and the focus trap now live there, not here) — same reason as everything else on this surface: a
- * bottom-anchored sheet is where the on-screen keyboard lands.
+ * 관계도 시작하기 — 폰에서 kind:'diagram' 섹션을 만드는 입구(AI 관계도 만들기 말고는 이것뿐).
+ * 빈 소스 상자는 최악의 시작이라 시작 템플릿 몇 줄(`starters.ts`)을 고르거나, 텍스트 몇 줄을 직접 적는다.
+ * 고른 결과는 `onPick(name, body)` — MobileNote 의 insertSection 이 AI 액션과 같은 길로 섹션을 만든다.
+ * 중앙 `MobileModal` 이라 Esc/백드롭/포커스 트랩은 거기 있다.
  */
 
 interface Props {
@@ -35,15 +20,25 @@ interface Props {
 }
 
 export function MobileDiagramSheet({ open, onClose, onPick }: Props) {
-  // 텍스트로 시작(D4) — 템플릿 목록의 대안 진입점. 파싱은 데스크톱 빈 상태와 같은
-  // `DiagramTextForm`(두 번째 사용처가 아니라 이걸로 세 번째 — 캔버스 동사 팝오버가 두 번째다)이
-  // 맡고, 여기는 결과 JSON 을 템플릿 선택과 같은 `onPick(name, source)` 으로 넘길 뿐이다.
   const [textOpen, setTextOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [err, setErr] = useState<number | null>(null);
   if (!open) return null;
+
+  const submit = () => {
+    if (!text.trim()) return;
+    const res = parseText(text);
+    if (!res.ok) {
+      setErr(res.line);
+      return;
+    }
+    void onPick(t("diagram.starter_text"), serializeMap(res.diagram));
+    onClose();
+  };
 
   return (
     <MobileModal
-      title={t("editor.diagram_template_title")}
+      title={t("diagram.starter_title")}
       onClose={onClose}
       footer={
         <button type="button" className="mobile-text-btn" onClick={onClose}>
@@ -52,41 +47,43 @@ export function MobileDiagramSheet({ open, onClose, onPick }: Props) {
       }
     >
       {textOpen ? (
-        <DiagramTextForm
-          onSubmit={(text) => {
-            const res = parseDiagramText(text);
-            if (!res.ok) return { ok: false, error: res.error, line: res.line };
-            void onPick(t("editor.diagram_text_start"), JSON.stringify(res.json, null, 2));
-            onClose();
-            return { ok: true };
-          }}
-        />
+        <div>
+          <textarea
+            className="field"
+            data-testid="diagram-text-input"
+            value={text}
+            placeholder={t("diagram.text_placeholder")}
+            onChange={(e) => setText(e.target.value)}
+            style={{ width: "100%", minHeight: 120, fontFamily: "var(--font-mono)" }}
+          />
+          <button type="button" className="btn btn--sm" data-testid="diagram-text-apply" onClick={submit}>
+            {t("diagram.text_apply")}
+          </button>
+          {err !== null && (
+            <div data-testid="diagram-text-error" role="alert" style={{ color: "var(--danger)", fontSize: "var(--text-xs)" }}>
+              {err}
+            </div>
+          )}
+        </div>
       ) : (
         <div className="mobile-modal-options">
-          <button
-            type="button"
-            className="menu-row mobile-ai-action"
-            data-testid="mobile-diagram-text-start"
-            onClick={() => setTextOpen(true)}
-          >
-            {t("editor.diagram_text_start")}
+          <button type="button" className="menu-row mobile-ai-action" data-testid="mobile-diagram-text-start" onClick={() => setTextOpen(true)}>
+            {t("diagram.starter_text")}
           </button>
-          {DIAGRAM_TEMPLATE_IDS.map((id) => (
+          {STARTER_IDS.map((id) => (
             <button
               key={id}
               type="button"
               className="menu-row mobile-ai-action"
               data-testid={`mobile-diagram-tpl-${id}`}
               onClick={() => {
-                void onPick(t(`editor.diagram_tpl_${id}`), diagramTemplateSource(id));
+                void onPick(t(`diagram.starter_${id}`), starterBody(id));
                 onClose();
               }}
             >
               <span style={{ display: "flex", flexDirection: "column", gap: "var(--space-2xs)", alignItems: "flex-start" }}>
-                {t(`editor.diagram_tpl_${id}`)}
-                <span style={{ fontSize: "var(--text-sm)", fontWeight: 400, color: "var(--muted)" }}>
-                  {t(`editor.diagram_tpl_${id}_hint`)}
-                </span>
+                {t(`diagram.starter_${id}`)}
+                <span style={{ fontSize: "var(--text-sm)", fontWeight: 400, color: "var(--muted)" }}>{t(`diagram.starter_${id}_hint`)}</span>
               </span>
             </button>
           ))}

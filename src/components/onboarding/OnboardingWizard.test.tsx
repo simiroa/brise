@@ -32,25 +32,26 @@ vi.mock("../../lib/dataMove", () => ({
   runDataMove: (...args: unknown[]) => runDataMoveMock(...args),
 }));
 vi.mock("./OnboardingRegionStep", () => ({
-  OnboardingRegionStep: (props: { onSelectionChange: (s: { label: string; lat: number; lng: number } | null) => void }) => (
-    <button onClick={() => props.onSelectionChange({ label: "Seoul", lat: 37.5, lng: 127 })}>mock-region-pick</button>
+  OnboardingRegionStep: () => (
+    <button onClick={() => useOnboardingSession.getState().patch({ regionDraft: { label: "Seoul", lat: 37.5, lng: 127 } })}>
+      mock-region-pick
+    </button>
   ),
 }));
 // onAdoptReady mirrors OnboardingAiStep.tsx's real contract: it hands the shell an adopt function
 // (or null) whenever readiness changes. mock-ai-ready-* buttons let tests flip that without
 // re-implementing the real component's test/adopt flow.
 vi.mock("./OnboardingAiStep", () => ({
-  OnboardingAiStep: (props: {
-    onAdopted: (info: { provider: string; model: string | null }) => void;
-    onAdoptReady?: (adopt: (() => Promise<boolean>) | null) => void;
-  }) => (
+  OnboardingAiStep: (props: { onAdoptReady?: (adopt: (() => Promise<boolean>) | null) => void }) => (
     <div>
       <div>mock-ai-step</div>
-      <button onClick={() => props.onAdopted({ provider: "Gemini", model: "gemini-pro" })}>mock-ai-adopt</button>
+      <button onClick={() => useOnboardingSession.getState().patch({ aiAdopted: { provider: "Gemini", model: "gemini-pro" } })}>
+        mock-ai-adopt
+      </button>
       <button
         onClick={() =>
           props.onAdoptReady?.(async () => {
-            props.onAdopted({ provider: "Gemini", model: "gemini-pro" });
+            useOnboardingSession.getState().patch({ aiAdopted: { provider: "Gemini", model: "gemini-pro" } });
             return true;
           })
         }
@@ -62,17 +63,19 @@ vi.mock("./OnboardingAiStep", () => ({
   ),
 }));
 vi.mock("./OnboardingConnectStep", () => ({
-  OnboardingConnectStep: (props: { onStatusChange: (s: { enabled: boolean; qrSvg: string | null }) => void }) => (
+  OnboardingConnectStep: () => (
     <div>
       <div>mock-connect-step</div>
-      <button onClick={() => props.onStatusChange({ enabled: true, qrSvg: "<svg>mock</svg>" })}>mock-connect-enable</button>
+      <button onClick={() => useOnboardingSession.getState().patch({ connect: { enabled: true, qrSvg: "<svg>mock</svg>" } })}>
+        mock-connect-enable
+      </button>
     </div>
   ),
   ConnectQr: ({ svg }: { svg: string }) => <div data-testid="mock-connect-qr">{svg}</div>,
 }));
 vi.mock("./OnboardingImportStep", () => ({
   OnboardingImportStep: (props: { onImported: () => void; onCancel: () => void }) => (
-    <div>
+    <div ref={() => void ((globalThis as { __obOnImported?: () => void }).__obOnImported = props.onImported)}>
       <button onClick={props.onImported}>mock-import-done</button>
       <button onClick={props.onCancel}>mock-import-cancel</button>
     </div>
@@ -397,7 +400,11 @@ describe("OnboardingWizard", () => {
     });
     render(<OnboardingWizard />);
 
+    // 확정된 이동이 있으면 첫 화면의 "바로 시작"은 안내가 있는 요약 화면을 거친다(경고 없이 복사+재시작하지 않는다).
     await userEvent.click(screen.getByTestId("onboarding-start-blank"));
+    expect(runDataMoveMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId("onboarding-done-move-notice")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Start my notes" }));
 
     await waitFor(() => expect(runDataMoveMock).toHaveBeenCalledWith("/new/location"));
     expect(order).toEqual(["onboardingCompleted", "runDataMove"]);
@@ -410,6 +417,7 @@ describe("OnboardingWizard", () => {
     render(<OnboardingWizard />);
 
     await userEvent.click(screen.getByTestId("onboarding-start-blank"));
+    await userEvent.click(screen.getByRole("button", { name: "Start my notes" }));
 
     await waitFor(() => expect(useNotesStore.getState().newNote).toHaveBeenCalled());
     expect(useSettingsStore.getState().onboardingCompleted).toBe(true);
@@ -475,6 +483,116 @@ describe("OnboardingWizard", () => {
     await userEvent.click(screen.getByText("mock-ai-ready"));
     await userEvent.click(screen.getByTestId("onboarding-setup-page4-next"));
     expect(screen.getByText("mock-connect-step")).toBeTruthy();
+  });
+
+  // ── 초안/확정 계약 (2026-10-28) ──────────────────────────────────────────────────────────────
+  it("skipping the data page discards a picked folder — finish never moves data for it", async () => {
+    render(<OnboardingWizard />);
+    await userEvent.click(screen.getByTestId("onboarding-go-setup"));
+    await userEvent.click(screen.getByRole("button", { name: "Next" })); // 1 -> 2 (data)
+    act(() => useOnboardingSession.getState().patch({ dataDraftPath: "/picked/but/skipped" }));
+    for (let page = 2; page <= 5; page++) await userEvent.click(screen.getByTestId("onboarding-setup-skip"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Start my notes" }));
+    expect(runDataMoveMock).not.toHaveBeenCalled();
+    expect(useNotesStore.getState().newNote).toHaveBeenCalled();
+  });
+
+  it("Next on the data page confirms the folder and the attachment mode; finish then moves data", async () => {
+    useSettingsStore.setState({
+      attachmentStorageMode: "copy",
+      setAttachmentStorageMode: vi.fn().mockImplementation((v: string) => {
+        useSettingsStore.setState({ attachmentStorageMode: v } as never);
+        return Promise.resolve();
+      }),
+    } as never);
+    render(<OnboardingWizard />);
+    await userEvent.click(screen.getByTestId("onboarding-go-setup"));
+    await userEvent.click(screen.getByRole("button", { name: "Next" })); // 1 -> 2 (data)
+    act(() => useOnboardingSession.getState().patch({ dataDraftPath: "/new/place", attachModeDraft: "link" }));
+    expect(useSettingsStore.getState().setAttachmentStorageMode).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByTestId("onboarding-setup-page2-next"));
+    expect(useSettingsStore.getState().setAttachmentStorageMode).toHaveBeenCalledWith("link");
+    expect(useOnboardingSession.getState().pendingDataPath).toBe("/new/place");
+  });
+
+  it("the region draft survives leaving setup and coming back (no invisible selection)", async () => {
+    render(<OnboardingWizard />);
+    await userEvent.click(screen.getByTestId("onboarding-go-setup"));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await userEvent.click(screen.getByTestId("onboarding-setup-page2-next")); // -> 3
+    await userEvent.click(screen.getByText("mock-region-pick"));
+    expect(useOnboardingSession.getState().regionDraft?.label).toBe("Seoul");
+    // 확정 전에 건너뛰면 초안은 확정값(없음)으로 돌아간다 — 안 보이는 선택이 남지 않는다.
+    await userEvent.click(screen.getByTestId("onboarding-setup-skip"));
+    expect(useOnboardingSession.getState().regionDraft).toBeNull();
+    expect(useOnboardingSession.getState().confirmedRegion).toBeNull();
+  });
+
+  it("navigation is locked while a page commit is pending, and the page does not move on a failed commit", async () => {
+    let release!: (v: boolean) => void;
+    useSettingsStore.setState({
+      setDefaultMapLocation: vi.fn().mockImplementation(() => new Promise<boolean>((r) => (release = r))),
+    });
+    render(<OnboardingWizard />);
+    await userEvent.click(screen.getByTestId("onboarding-go-setup"));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await userEvent.click(screen.getByTestId("onboarding-setup-page2-next"));
+    await userEvent.click(screen.getByText("mock-region-pick"));
+    await userEvent.click(screen.getByTestId("onboarding-setup-page3-confirm"));
+
+    expect((screen.getByTestId("onboarding-setup-skip") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("modal-close-btn") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => release(false));
+    expect((screen.getByTestId("onboarding-setup-skip") as HTMLButtonElement).disabled).toBe(false);
+    expect(useOnboardingSession.getState().setupPage).toBe(3);
+  });
+
+  it("a rolled-back completion save reports failure, keeps the session, and a retry does not open a second draft note", async () => {
+    const newNote = vi.fn().mockResolvedValue(undefined);
+    useNotesStore.setState({ newNote } as any);
+    let fail = true;
+    useSettingsStore.setState({
+      setOnboardingCompleted: vi.fn().mockImplementation((v: boolean) => {
+        // 낙관 갱신 뒤 롤백 — 실패하면 값이 그대로 false 다.
+        if (!fail) useSettingsStore.setState({ onboardingCompleted: v });
+        return Promise.resolve();
+      }),
+    });
+    render(<OnboardingWizard />);
+
+    await userEvent.click(screen.getByTestId("onboarding-start-blank"));
+    expect(useSettingsStore.getState().onboardingCompleted).toBe(false);
+    expect(newNote).toHaveBeenCalledTimes(1);
+
+    fail = false;
+    await userEvent.click(screen.getByTestId("onboarding-start-blank"));
+    expect(useSettingsStore.getState().onboardingCompleted).toBe(true);
+    expect(newNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("an import that finishes after the user left the import screen does not complete onboarding", async () => {
+    render(<OnboardingWizard />);
+    await userEvent.click(screen.getByTestId("onboarding-go-import"));
+    const lateImported = (globalThis as { __obOnImported?: () => void }).__obOnImported!;
+    await userEvent.click(screen.getByTestId("onboarding-import-back"));
+
+    await act(async () => lateImported()); // 떠난 뒤 도착한 성공
+    expect(useSettingsStore.getState().onboardingCompleted).toBe(false);
+    expect(screen.getByTestId("onboarding-start-blank")).toBeTruthy();
+  });
+
+  it("the summary warns about copy + restart only when a new storage location is confirmed", async () => {
+    render(<OnboardingWizard />);
+    await userEvent.click(screen.getByTestId("onboarding-go-setup"));
+    for (let page = 1; page <= 5; page++) await userEvent.click(screen.getByTestId("onboarding-setup-skip"));
+    expect(screen.queryByTestId("onboarding-done-move-notice")).toBeNull();
+
+    act(() => useOnboardingSession.getState().patch({ pendingDataPath: "/new/place" }));
+    expect(screen.getByTestId("onboarding-done-move-notice")).toBeTruthy();
   });
 
   it("X closes for this run only: onboarding is not marked completed, restart reopens the first screen", async () => {

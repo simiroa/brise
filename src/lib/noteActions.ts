@@ -24,6 +24,9 @@ import { runBatch, type BatchResult } from "./batchActions";
 import { showUndoToast } from "./undo";
 import { emitProgress } from "./progressToast";
 import { announceSaved } from "../components/export/exportSave";
+import { displayTitleOf } from "./noteTitle";
+import { statusLabel } from "./status";
+import { useTaxonomyStore } from "../stores/taxonomy";
 
 /** 3개 미만은 순식간에 끝나 진행 토스트가 깜빡이기만 한다 — 그 아래는 아예 띄우지 않는다.
  *  단 서식형(hwpx·docx)은 한 개여도 몇 초 걸리므로(L-7) 개수와 무관하게 띄운다. */
@@ -47,7 +50,7 @@ let importInFlight = false;
 export async function exportNote(id: string, noteTitle: string): Promise<boolean> {
   let wrote = false; // 파일을 쓴 뒤 트리 갱신이 던져도 "썼다"는 사실은 남는다
   try {
-    const slug = (noteTitle || t("note.untitled_note")).replace(/[\\/:*?"<>|]/g, "_");
+    const slug = displayTitleOf(noteTitle).replace(/[\\/:*?"<>|]/g, "_");
 
     const { save } = await import("@tauri-apps/plugin-dialog");
     const dest = await save({
@@ -103,6 +106,21 @@ export async function moveNote(id: string, folderId: string): Promise<void> {
   useNotesStore.getState().patchNoteSummary(id, updated);
   if (useNotesStore.getState().activeNote?.note.id === id) {
     await useNotesStore.getState().selectNote(id);
+  }
+}
+
+/**
+ * 폴더를 다른 폴더의 하위 폴더로 옮기거나(parentId) 최상위로 뺀다(null) — folder_set_parent. 규칙(깊이 1·같은 노트북·자식 있는 폴더는 불가)은 Rust/DB 가 지키고
+ * 위반은 call() 이 토스트로 말한다. position 도 바뀌므로 트리를 다시 읽는다. 성공 여부를 돌려준다.
+ */
+export async function setFolderParent(folderId: string, parentId: string | null): Promise<boolean> {
+  try {
+    await call("folder_set_parent", { id: folderId, parent_id: parentId });
+    await useNotesStore.getState().loadTree();
+    return true;
+  } catch {
+    // call() 이 토스트를 띄웠다 — 트리는 그대로다
+    return false;
   }
 }
 
@@ -472,28 +490,96 @@ export async function deleteTag(name: string): Promise<void> {
   await afterTagMutation();
 }
 
+// Per-note in-flight counter — a rapid second move must not let the first request's failure roll
+// back the second's optimistic move, nor let a late success patch overwrite the newer status.
+// Same pattern as notes.ts selectNoteSeq. (Moved here from BoardPane so every mover shares it.)
+const statusWriteSeqByNote = new Map<string, number>();
+
 /**
- * setNoteStatus: optimistic patchNoteSummary → note_set_status → patch with returned row →
- * reselect active note if it is the target → roll summary back on throw.
+ * setNoteStatus: the one path for "move a note to another status" from outside the editor —
+ * board drop, ContextMenu change-status, (later) board keyboard move. GRILL-2026-11-10 Q3.
  *
- * Shared by ContextMenu (change-status dialog). Lives here
- * (not in lib/status.ts) because it needs the notes store; noteActions already owns that
- * import direction for multi-caller note mutations (export/rename/delete). Do NOT fold
+ * optimistic patchNoteSummary → note_set_status → patch with returned row → reselect active note
+ * if it is the target → on success an undo toast ("A → B · 되돌리기", also Ctrl+Z); on throw roll
+ * the summary back (call() already toasted). patchNoteSummary bumps noteQueryVersion, so mounted
+ * views (board included) re-read on their own — callers don't patch their lists for undo.
+ *
+ * Returns false only when THIS write failed and was rolled back (a stale failure superseded by a
+ * newer move returns true — the newer move owns the UI). Same-status calls are a no-op (true).
+ *
+ * Lives here (not lib/status.ts) because it needs the notes store. Do NOT fold
  * useNotesStore.setStatus into this — that path is active-note-only and also updates
  * activeNote / savedState for the editor.
  */
-export async function setNoteStatus(id: string, status: string | null): Promise<void> {
+export async function setNoteStatus(
+  id: string,
+  status: string | null,
+  opts: { undo?: boolean } = {},
+): Promise<boolean> {
   const prevStatus = useNotesStore.getState().noteIndex.get(id)?.status ?? null;
+  if (prevStatus === status) return true;
   useNotesStore.getState().patchNoteSummary(id, { status });
+  const seq = (statusWriteSeqByNote.get(id) ?? 0) + 1;
+  statusWriteSeqByNote.set(id, seq);
   try {
     const updated = await call<NoteSummary>("note_set_status", { id, status });
+    if (statusWriteSeqByNote.get(id) !== seq) return true;
     useNotesStore.getState().patchNoteSummary(id, updated);
     if (useNotesStore.getState().activeNote?.note.id === id) {
       void useNotesStore.getState().selectNote(id);
     }
   } catch {
+    if (statusWriteSeqByNote.get(id) !== seq) return true;
     useNotesStore.getState().patchNoteSummary(id, { status: prevStatus });
+    return false;
   }
+  if (opts.undo !== false) {
+    const customs = useTaxonomyStore.getState().statuses;
+    showUndoToast(
+      t("home.board.moved", { from: statusLabel(prevStatus, customs), to: statusLabel(status, customs) }),
+      () => {
+        // Changed again elsewhere (editor, tree, agent) since this move → don't clobber it.
+        const now = useNotesStore.getState().noteIndex.get(id)?.status ?? null;
+        if (now !== status) return;
+        void setNoteStatus(id, prevStatus, { undo: false });
+      },
+    );
+  }
+  return true;
+}
+
+/**
+ * 여러 노트의 상태를 한 번에 — 칸반 여러 장 드래그·여러 장 우클릭 메뉴가 같이 쓴다. 한 장짜리
+ * setNoteStatus 를 토스트 없이 순차로 돌리고, 되돌리기 토스트는 배치 전체에 **한 번만** 띄운다
+ * (장마다 띄우면 N개가 쌓인다). 되돌릴 때도 Q3 규칙 그대로 — 그 사이 다른 곳에서 바뀐 노트는 건너뛴다.
+ * 실패한 id 는 결과에 남겨 호출자가 되돌리거나(칸반 낙관적 이동) 알린다(reportBatch).
+ */
+export async function setNotesStatus(
+  ids: string[],
+  status: string | null,
+  onProgress?: (done: number, total: number) => void,
+): Promise<BatchResult> {
+  const index = useNotesStore.getState().noteIndex;
+  const prev = new Map(ids.map((id) => [id, index.get(id)?.status ?? null] as const));
+  const res = await runBatch(
+    ids,
+    async (id) => {
+      if (!(await setNoteStatus(id, status, { undo: false }))) throw new Error("note_set_status failed");
+    },
+    onProgress,
+  );
+  const moved = res.ok.filter((id) => prev.get(id) !== status);
+  if (moved.length > 0) {
+    const customs = useTaxonomyStore.getState().statuses;
+    showUndoToast(t("selection.status_moved", { n: moved.length, to: statusLabel(status, customs) }), () => {
+      void runBatch(moved, async (id) => {
+        const now = useNotesStore.getState().noteIndex.get(id)?.status ?? null;
+        if (now !== status) return;
+        await setNoteStatus(id, prev.get(id) ?? null, { undo: false });
+      });
+    });
+  }
+  return res;
 }
 
 /**
@@ -507,7 +593,7 @@ export async function duplicateNote(id: string): Promise<void> {
   const detail = await call<NoteDetail>("note_get", { id });
   const created = await call<NoteDetail>("note_create", {
     folder_id: detail.note.folder_id,
-    title: `${detail.note.title || t("note.untitled_note")} (copy)`,
+    title: `${displayTitleOf(detail.note.title)} (copy)`,
     // Pass month/day through too, not just year — note_create now defaults an omitted
     // month/day to *today's*, which would otherwise stamp a duplicate of an old note with
     // today's day-of-month while keeping its historical year.

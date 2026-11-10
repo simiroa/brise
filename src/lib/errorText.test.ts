@@ -26,6 +26,14 @@ describe('errorText (U-4, FIX2-B)', () => {
   });
 
   describe('messages', () => {
+    it('maps folder rule prefixes (nesting · bundle lock · AI role) to localized text', () => {
+      expect(getFriendlyErrorMessage('VALIDATION', 'folder_nesting: parent folder is already a subfolder')).toContain('한 단계');
+      expect(getFriendlyErrorMessage('VALIDATION', 'brain_bundle_locked: role folders stay inside')).toContain('세컨드 브레인');
+      expect(getFriendlyErrorMessage('VALIDATION', 'folder_ai_role: a role folder cannot go under')).toContain('AI 읽기 금지');
+      expect(getFriendlyErrorMessage('VALIDATION', 'folder_wiki_taken: this notebook already has a wiki folder')).toContain('위키 폴더');
+      expect(getFriendlyErrorMessage('VALIDATION', 'content_locked: note n1')).toContain('잠겨');
+    });
+
     it('leaves pure user-facing messages containing Korean untouched when no technical pattern matches', () => {
       const msg = '노트 이름을 입력해 주세요';
       expect(getFriendlyErrorMessage('VALIDATION', msg)).toBe(msg);
@@ -82,8 +90,8 @@ describe('errorText (U-4, FIX2-B)', () => {
     });
 
     it('rewrites raw ASCII technical error from IO / DB with fallback', () => {
-      expect(getFriendlyErrorMessage('IO', 'Broken pipe at line 42')).toBe('문제가 생겼어요 · 자세한 내용은 진단 탭');
-      expect(getFriendlyErrorMessage('DB', 'disk I/O error')).toBe('문제가 생겼어요 · 자세한 내용은 진단 탭');
+      expect(getFriendlyErrorMessage('IO', 'Broken pipe at line 42')).toBe('문제가 생겼어요. 자세한 내용은 진단 탭에서 볼 수 있어요');
+      expect(getFriendlyErrorMessage('DB', 'disk I/O error')).toBe('문제가 생겼어요. 자세한 내용은 진단 탭에서 볼 수 있어요');
     });
 
     it('leaves non-IO/DB English user messages untouched even if containing words like timeout or network', () => {
@@ -95,6 +103,12 @@ describe('errorText (U-4, FIX2-B)', () => {
 
       const syncWarning = 'Network address changed — turn sync off and on again.';
       expect(getFriendlyErrorMessage('VALIDATION', syncWarning)).toBe(syncWarning);
+    });
+
+    it('hides developer-shaped text (IPC args, unknown command, raw ids) behind a fallback', () => {
+      expect(getFriendlyErrorMessage('NOT_FOUND', 'note not found: 00000000-0000-0000-0000-000000000000')).toBe('찾는 항목이 없어요. 이미 지워졌을 수 있어요');
+      expect(getFriendlyErrorMessage('VALIDATION', 'invalid args `id` for command `note_get`: command note_get missing required key id')).toBe('문제가 생겼어요. 자세한 내용은 진단 탭에서 볼 수 있어요');
+      expect(getFriendlyErrorMessage('VALIDATION', 'Command __x__ not found')).toBe('문제가 생겼어요. 자세한 내용은 진단 탭에서 볼 수 있어요');
     });
 
     it('rewrites IO errors containing timeout to friendly message', () => {
@@ -113,6 +127,13 @@ describe('errorText (U-4, FIX2-B)', () => {
       const res = formatFriendlyError({ code: 'IO', message: 'os error 32: file is locked' });
       expect(res.title).toBe('연결·파일 오류');
       expect(res.message).toBe('다른 앱에서 열려 있어요');
+    });
+
+    // 2026-10-30 재점검: "입력 확인" 제목 아래 "문제가 생겼어요…"가 붙어 서로 안 맞았다.
+    it('drops the code title when the message fell back', () => {
+      const res = formatFriendlyError({ code: 'VALIDATION', message: 'invalid args `id` for command `note_get`' });
+      expect(res.title).toBe(getFriendlyErrorTitle(''));
+      expect(res.title).not.toBe(getFriendlyErrorTitle('VALIDATION'));
     });
   });
 });

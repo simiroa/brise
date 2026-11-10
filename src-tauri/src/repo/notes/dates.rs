@@ -175,7 +175,7 @@ pub(crate) fn next_position(tx: &rusqlite::Transaction, note_id: &str) -> AppRes
 /// 거기서 **날짜 축까지** 부르면 손상된 기존 데이터(역전된 기간 등)에서만 새 오류가 나므로
 /// 동작 변경이 된다 — 그래서 둘로 나뉘어 있어야 한다.
 #[allow(clippy::too_many_arguments)]
-fn validate_row(
+pub(crate) fn validate_row(
     year: i64,
     month: Option<i64>,
     day: Option<i64>,
@@ -339,7 +339,34 @@ pub fn date_add(
     // — position=0 특례가 필요 없다(date_update 와 다른 점).
     label: Option<String>,
 ) -> AppResult<String> {
-    let exists: bool = conn
+    let tx = conn.transaction().map_err(dberr)?;
+    let id = date_add_tx(
+        &tx, note_id, year, month, day, end_year, end_month, end_day, start_time, end_time, remind,
+        remind_offset_min, rrule, label,
+    )?;
+    tx.commit().map_err(dberr)?;
+    Ok(id)
+}
+
+/// `date_add` 의 본체 — 호출자의 트랜잭션 안에서(챗 쓰기 묶음 `plan_apply` AddDate, PLAN-2026-11-02 W9). 커밋은 호출자.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn date_add_tx(
+    tx: &rusqlite::Transaction<'_>,
+    note_id: &str,
+    year: i64,
+    month: Option<i64>,
+    day: Option<i64>,
+    end_year: Option<i64>,
+    end_month: Option<i64>,
+    end_day: Option<i64>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    remind: bool,
+    remind_offset_min: Option<i64>,
+    rrule: Option<String>,
+    label: Option<String>,
+) -> AppResult<String> {
+    let exists: bool = tx
         .query_row("SELECT 1 FROM notes WHERE id=?1", [note_id], |_| Ok(true))
         .optional()
         .map_err(dberr)?
@@ -358,8 +385,7 @@ pub fn date_add(
     // D3 폐지(V85): 관련 날짜끼리 (year,month,day) 중복 검사는 더 이상 하지 않는다(위 doc 참조).
     let id = new_id();
     let now = now_iso();
-    let tx = conn.transaction().map_err(dberr)?;
-    let position = next_position(&tx, note_id)?;
+    let position = next_position(tx, note_id)?;
     tx.execute(
         "INSERT INTO note_dates(id, note_id, position, year, month, day, end_year, end_month, end_day, start_time, end_time, remind, remind_offset_min, rrule, created_at, label)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
@@ -369,8 +395,7 @@ pub fn date_add(
         ],
     )
     .map_err(dberr)?;
-    project_primary(&tx, note_id)?;
-    tx.commit().map_err(dberr)?;
+    project_primary(tx, note_id)?;
     Ok(id)
 }
 
@@ -614,6 +639,49 @@ pub fn date_update(
     project_primary(&tx, &note_id)?;
     tx.commit().map_err(dberr)?;
     date_get(conn, id)
+}
+
+/// 자동화 `SetMeta` 의 날짜 — **대표(position 0) 행을 사건 날짜로 바꾼다**(추가하면 달력에 작성일과 두 번 뜬다,
+/// PLAN-2026-10-08 F24). 넘어온 칸만 덮고 나머지(종료일·알림·반복)는 그대로 둔다. 검증은 `date_update` 와
+/// 같은 `validate_row`, 투영도 같은 `project_primary`. 호출자의 트랜잭션 안에서 돈다.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_primary_event_tx(
+    tx: &rusqlite::Transaction,
+    note_id: &str,
+    year: Option<i64>,
+    month: Option<i64>,
+    day: Option<i64>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+) -> AppResult<()> {
+    #[allow(clippy::type_complexity)]
+    let cur: (String, i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<String>, Option<String>, Option<i64>, Option<String>) = tx
+        .query_row(
+            "SELECT id, year, month, day, end_year, end_month, end_day, start_time, end_time, remind_offset_min, rrule
+             FROM note_dates WHERE note_id=?1 AND position=0",
+            [note_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?)),
+        )
+        .optional()
+        .map_err(dberr)?
+        .ok_or_else(|| AppError::Db(format!("note {note_id} has no position=0 note_dates row (invariant violated)")))?;
+    let (id, cur_year, cur_month, cur_day, end_year, end_month, end_day, cur_start, cur_end, offset, rrule) = cur;
+    // 연도가 바뀌면 월·일은 새 값만 인정한다(옛 월·일이 새 연도에 남아 엉뚱한 날이 되는 것 방지).
+    let new_year = year.unwrap_or(cur_year);
+    let (new_month, new_day) = if year.is_some() && year != Some(cur_year) {
+        (month, if month.is_some() { day } else { None })
+    } else {
+        (month.or(cur_month), day.or(cur_day))
+    };
+    let start_time = super::normalize_blank(start_time).or(cur_start);
+    let end_time = super::normalize_blank(end_time).or(cur_end);
+    validate_row(new_year, new_month, new_day, end_year, end_month, end_day, &start_time, &end_time, offset, &rrule)?;
+    tx.execute(
+        "UPDATE note_dates SET year=?1, month=?2, day=?3, start_time=?4, end_time=?5 WHERE id=?6",
+        params![new_year, new_month, new_day, start_time, end_time, id],
+    )
+    .map_err(dberr)?;
+    project_primary(tx, note_id)
 }
 
 /// notes.yaml::note_date_reorder — 관련 날짜(position != 0)의 순서를 바꾼다. note_region_reorder

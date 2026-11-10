@@ -1,52 +1,19 @@
 use crate::commands::AppState;
 use crate::error::{db as dberr, AppError, AppResult};
 use crate::repo::ai::{self, AiOrganizeResult, ConnectionTest};
-use crate::repo::{activity, attachments, folders, fts, notes, settings};
-use crate::util::{new_id, now_iso, today_ymd_local};
+use crate::repo::{attachments, folders, notes, settings};
+use crate::util::now_iso;
 use rusqlite::{params, OptionalExtension, Transaction};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use serde::Serialize;
+use std::collections::HashSet;
 
-/// §6-A 전역 AI 정책 사다리(docs/PLAN-2026-08-30-ai-surface-and-clients.md §2·§6-A) — §2 의
-/// 3계층(손질/정돈/수집)과 값이 같다. 여기서는 "이 커맨드가 요구하는 최소 레벨"로 쓴다: 사용자가
-/// 정책을 낮추면(=Gather 쪽으로) 그 위 레벨을 요구하는 커맨드는 전부 거부된다. 선언 순서가 곧
-/// 랭크다(derive(PartialOrd, Ord) 는 variant 선언 순서를 따른다) — Gather < Refine < Organize.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum AiPolicyLevel {
-    Gather,
-    Refine,
-    Organize,
-}
-
-impl AiPolicyLevel {
-    /// 알 수 없는 값(오타·구버전 프런트가 보낸 값)과 결측 키는 전부 Organize(가장 넓음)로
-    /// 폴백한다 — settings_schema.rs::default_settings 의 시드값("organize")과 반드시 같아야
-    /// 한다("기존 동작 유지, 회귀 없음" 요구).
-    fn parse(raw: &str) -> Self {
-        match raw {
-            "gather" => AiPolicyLevel::Gather,
-            "refine" => AiPolicyLevel::Refine,
-            _ => AiPolicyLevel::Organize,
-        }
-    }
-
-    fn as_str(&self) -> &'static str {
-        match self {
-            AiPolicyLevel::Gather => "gather",
-            AiPolicyLevel::Refine => "refine",
-            AiPolicyLevel::Organize => "organize",
-        }
-    }
-}
+// §6-A 전역 AI 정책 사다리는 repo::ai::gate 로 옮겼다(연결 기반 판독기와 한 곳에 — F2).
+pub(crate) use crate::repo::ai::gate::AiPolicyLevel;
 
 fn read_ai_policy_level(state: &AppState) -> AppResult<AiPolicyLevel> {
     let conn = state.db.lock();
-    let s = settings::get_all(&conn)?;
-    Ok(s.get("ai_policy_level")
-        .and_then(|v| v.as_str())
-        .map(AiPolicyLevel::parse)
-        .unwrap_or(AiPolicyLevel::Organize))
+    let workspace_id = folders::active_workspace_id(&conn)?;
+    crate::repo::ai::gate::policy_level_for(&conn, &workspace_id)
 }
 
 /// 정책 레벨 검사만 떼어낸 진입점 — `ai_apply_organize`/`ai_apply_plan` 처럼 모델 호출이 없어
@@ -138,20 +105,9 @@ pub async fn ai_organize_note_inner<T: ai::TextTransport>(
     api_key: Option<String>,
     model: Option<String>,
     custom_prompt: Option<String>,
-    origin: Option<String>,
     state: &AppState,
     transport: &T,
 ) -> AppResult<AiOrganizeResult> {
-    // origin은 감사 배선용 폐쇄 화이트리스트 — 수집 후처리 카드 수락 경로("collect_post_process")
-    // 하나만 허용한다. 그 외 값(오타·미래의 지어낸 값)은 조용히 무시하지 않고 즉시 거부해 감사
-    // 로그가 알 수 없는 action_type으로 새는 것을 막는다.
-    if let Some(o) = origin.as_deref() {
-        if o != "collect_post_process" {
-            return Err(crate::error::AppError::Validation(format!(
-                "unknown origin: {o}"
-            )));
-        }
-    }
 
     let (p, ep) = ai::resolve_provider_and_endpoint(&provider, endpoint)?;
 
@@ -167,16 +123,7 @@ pub async fn ai_organize_note_inner<T: ai::TextTransport>(
     let (body_md, folder_candidates, candidate_tags, workspace_id, folder_rules) = {
         let conn = state.db.lock();
         let detail = notes::note_detail(&conn, &id)?;
-        let folder_ai_excluded: bool = conn
-            .query_row(
-                "SELECT ai_excluded FROM folders WHERE id=?1",
-                [&detail.note.folder_id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(crate::error::db)?
-            .map(|v| v != 0)
-            .unwrap_or(false);
+        let folder_ai_excluded = crate::repo::folders::effective_exclusions(&conn, &detail.note.folder_id)?.is_some_and(|(_, ai)| ai);
         if folder_ai_excluded {
             return Err(crate::error::AppError::Validation(
                 "folder is excluded from AI (ai_excluded)".to_string(),
@@ -243,7 +190,7 @@ pub async fn ai_organize_note_inner<T: ai::TextTransport>(
                 state,
                 Some(&workspace_id),
                 Some(&id),
-                origin_audit_event(&origin, ai::AiAuditEvent::OrganizeProposed),
+                ai::AiAuditEvent::OrganizeProposed,
                 Some("metadata proposal"),
                 "[metadata proposal completed]",
             );
@@ -255,7 +202,7 @@ pub async fn ai_organize_note_inner<T: ai::TextTransport>(
                 state,
                 Some(&workspace_id),
                 Some(&id),
-                origin_audit_event(&origin, ai::AiAuditEvent::OrganizeFailed),
+                ai::AiAuditEvent::OrganizeFailed,
                 Some("metadata proposal"),
                 &summary,
             );
@@ -326,7 +273,6 @@ pub async fn ai_organize_note(
     api_key: Option<String>,
     model: Option<String>,
     custom_prompt: Option<String>,
-    origin: Option<String>,
     request_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<AiOrganizeResult> {
@@ -346,19 +292,9 @@ pub async fn ai_organize_note(
     };
     ai::call_log::with_call_ctx(
         ctx,
-        ai_organize_note_inner(id, fields, provider, endpoint, api_key, model, custom_prompt, origin, &state, &transport),
+        ai_organize_note_inner(id, fields, provider, endpoint, api_key, model, custom_prompt, &state, &transport),
     )
     .await
-}
-
-/// origin="collect_post_process" 호출은 성공/실패 모두 `default`(organize.proposed/failed) 대신
-/// 단일 `AiAuditEvent::CollectPostProcess`로 기록된다 — ai_organize_note_inner 진입부의 화이트리스트
-/// 검증을 이미 통과했으므로 여기선 "collect_post_process"인지만 다시 본다.
-fn origin_audit_event(origin: &Option<String>, default: ai::AiAuditEvent) -> ai::AiAuditEvent {
-    match origin.as_deref() {
-        Some("collect_post_process") => ai::AiAuditEvent::CollectPostProcess,
-        _ => default,
-    }
 }
 
 /// ai_apply_organize의 반환 타입 — 실제로 변경된 필드 목록만 담는다.
@@ -655,338 +591,13 @@ pub fn ai_apply_organize_inner(
     Ok(AiApplyOrganizeResult { applied })
 }
 
-// ── Agent-plan apply: a narrow, durable mutation boundary ────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AiPlanActionKind {
-    CreateNote,
-    UpdateNote,
-    DeleteNote,
-    MergeNotes,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct AiPlanActionPayload {
-    pub note_id: Option<String>,
-    pub source_note_ids: Option<Vec<String>>,
-    pub title: Option<String>,
-    pub body_md: Option<String>,
-    pub folder_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct AiPlanAction {
-    pub action_id: String,
-    pub kind: AiPlanActionKind,
-    pub payload: AiPlanActionPayload,
-}
-
-/// App-hydrated plan scope. Model output never supplies this: it proves which current notes and
-/// folders the user reviewed, and makes an old plan fail closed if its target changes meanwhile.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct AiPlanScope {
-    pub note_revisions: HashMap<String, String>,
-    pub note_folder_ids: HashMap<String, String>,
-    pub folder_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AiPlanActionStatus {
-    Applied,
-    AlreadyApplied,
-    Failed,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct AiPlanActionResult {
-    pub action_id: String,
-    pub status: AiPlanActionStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-fn validate_execution_key(label: &str, value: &str) -> AppResult<()> {
-    if value.trim().is_empty() || value.len() > 128 {
-        return Err(AppError::Validation(format!("{label} must be 1..=128 characters")));
-    }
-    Ok(())
-}
-
-fn receipt_for(
-    conn: &rusqlite::Connection,
-    execution_id: &str,
-    action_id: &str,
-) -> AppResult<Option<(String, String, Option<String>, Option<String>)>> {
-    conn.query_row(
-        "SELECT payload_hash, status, note_id, error FROM ai_plan_action_receipts WHERE execution_id=?1 AND action_id=?2",
-        params![execution_id, action_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    )
-    .optional()
-    .map_err(dberr)
-}
-
-fn record_failed_receipt(
-    conn: &rusqlite::Connection,
-    execution_id: &str,
-    action_id: &str,
-    payload_hash: &str,
-    error: &AppError,
-) -> AppResult<()> {
-    conn.execute(
-        "INSERT INTO ai_plan_action_receipts(execution_id, action_id, payload_hash, status, note_id, error, created_at)
-         VALUES (?1, ?2, ?3, 'failed', NULL, ?4, ?5)
-         ON CONFLICT(execution_id, action_id) DO UPDATE SET
-           status='failed', note_id=NULL, error=excluded.error, created_at=excluded.created_at",
-        params![execution_id, action_id, payload_hash, error.to_string(), now_iso()],
-    )
-    .map_err(dberr)?;
-    Ok(())
-}
-
-fn action_payload_hash(action: &AiPlanAction) -> AppResult<String> {
-    let canonical = serde_json::to_vec(action)
-        .map_err(|error| AppError::Validation(format!("could not serialize plan action: {error}")))?;
-    let mut hasher = Sha256::new();
-    hasher.update(canonical);
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-fn validate_scoped_folder_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    scope: &AiPlanScope,
-    folder_id: &str,
-) -> AppResult<()> {
-    if !scope.folder_ids.iter().any(|id| id == folder_id) {
-        return Err(AppError::Validation("plan folder is outside the approved scope".to_string()));
-    }
-    let actual_workspace: Option<String> = tx
-        .query_row("SELECT workspace_id FROM folders WHERE id=?1", [folder_id], |row| row.get(0))
-        .optional()
-        .map_err(dberr)?;
-    match actual_workspace {
-        None => Err(AppError::NotFound(format!("folder not found: {folder_id}"))),
-        Some(actual) if actual != workspace_id => Err(AppError::Validation("plan folder is outside the approved workspace".to_string())),
-        Some(_) => Ok(()),
-    }
-}
-
-fn validate_scoped_note_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    scope: &AiPlanScope,
-    note_id: &str,
-) -> AppResult<()> {
-    let expected_revision = scope.note_revisions.get(note_id)
-        .ok_or_else(|| AppError::Validation("plan note is outside the approved scope".to_string()))?;
-    let expected_folder = scope.note_folder_ids.get(note_id)
-        .ok_or_else(|| AppError::Validation("plan note folder is outside the approved scope".to_string()))?;
-    let row: Option<(String, String, String)> = tx.query_row(
-        "SELECT n.updated_at, n.folder_id, f.workspace_id FROM notes n JOIN folders f ON f.id=n.folder_id WHERE n.id=?1",
-        [note_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional().map_err(dberr)?;
-    let Some((actual_revision, actual_folder, actual_workspace)) = row else {
-        return Err(AppError::NotFound(format!("note not found: {note_id}")));
-    };
-    if actual_workspace != workspace_id {
-        return Err(AppError::Validation("plan note is outside the approved workspace".to_string()));
-    }
-    if &actual_revision != expected_revision || &actual_folder != expected_folder {
-        return Err(AppError::Conflict("plan is stale; note changed after review".to_string()));
-    }
-    Ok(())
-}
-
-fn require_body<'a>(payload: &'a AiPlanActionPayload, kind: &str) -> AppResult<&'a str> {
-    payload.body_md.as_deref().ok_or_else(|| AppError::Validation(format!("{kind} requires body_md")))
-}
-
-fn require_note_id<'a>(payload: &'a AiPlanActionPayload, kind: &str) -> AppResult<&'a str> {
-    payload.note_id.as_deref().filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| AppError::Validation(format!("{kind} requires note_id")))
-}
-
-fn create_plan_note_tx(
-    tx: &Transaction<'_>,
-    folder_id: &str,
-    title: Option<&str>,
-    body_md: &str,
-) -> AppResult<String> {
-    let note_id = new_id();
-    let now = now_iso();
-    let (year, month, day) = today_ymd_local();
-    tx.execute(
-        "INSERT INTO notes(id, folder_id, title, year, month, day, is_favorite, exported_at, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, ?7)",
-        params![note_id, folder_id, title.unwrap_or("Untitled Note"), year, month, day, now],
-    ).map_err(dberr)?;
-    // PLAN-2026-09-08-dates-rebuild.md W1: 이 경로도 노트 생성 경로다 — position=0 행을 함께 심는다
-    // (repo::notes::create_with_sections_with_hook 과 동일 이유, repo::notes::dates::insert_primary_row).
-    crate::repo::notes::dates::insert_primary_row(
-        tx, &note_id, year, Some(month), Some(day), None, None, None, None, None, false, None, None, &now,
-    )?;
-    tx.execute(
-        "INSERT INTO sections(id, note_id, name, body_md, position, updated_at)
-         VALUES (?1, ?2, 'Overview', ?3, 0, ?4)",
-        params![new_id(), note_id, body_md, now],
-    ).map_err(dberr)?;
-    fts::fts_upsert(tx, &note_id)?;
-    Ok(note_id)
-}
-
-fn apply_plan_action(
-    conn: &mut rusqlite::Connection,
-    workspace_id: &str,
-    scope: &AiPlanScope,
-    execution_id: &str,
-    payload_hash: &str,
-    action: &AiPlanAction,
-) -> AppResult<String> {
-    validate_execution_key("execution_id", execution_id)?;
-    validate_execution_key("action_id", &action.action_id)?;
-
-    // Every scope check happens after the transaction has started. The DB mutex excludes local
-    // writers while this command runs, and this second boundary keeps future callers from
-    // accidentally validating a stale plan outside its mutation transaction.
-    let tx = conn.transaction().map_err(dberr)?;
-    let workspace_exists: bool = tx.query_row("SELECT 1 FROM workspaces WHERE id=?1", [workspace_id], |_| Ok(true))
-        .optional().map_err(dberr)?.unwrap_or(false);
-    if !workspace_exists {
-        return Err(AppError::NotFound(format!("workspace not found: {workspace_id}")));
-    }
-    let audit_note_id = match action.kind {
-        AiPlanActionKind::CreateNote => {
-            let folder_id = action.payload.folder_id.as_deref().filter(|id| !id.trim().is_empty())
-                .ok_or_else(|| AppError::Validation("create_note requires folder_id".to_string()))?;
-            require_body(&action.payload, "create_note")?;
-            validate_scoped_folder_tx(&tx, workspace_id, scope, folder_id)?;
-            None
-        }
-        AiPlanActionKind::UpdateNote | AiPlanActionKind::DeleteNote => {
-            let note_id = require_note_id(&action.payload, match action.kind { AiPlanActionKind::UpdateNote => "update_note", _ => "delete_note" })?;
-            validate_scoped_note_tx(&tx, workspace_id, scope, note_id)?;
-            if matches!(action.kind, AiPlanActionKind::UpdateNote) && action.payload.title.is_none() && action.payload.body_md.is_none() {
-                return Err(AppError::Validation("update_note requires title or body_md".to_string()));
-            }
-            Some(note_id.to_string())
-        }
-        AiPlanActionKind::MergeNotes => {
-            let sources = action.payload.source_note_ids.as_deref().unwrap_or_default();
-            if sources.len() < 2 || sources.iter().collect::<HashSet<_>>().len() != sources.len() {
-                return Err(AppError::Validation("merge_notes requires at least two distinct source_note_ids".to_string()));
-            }
-            let folder_id = action.payload.folder_id.as_deref().filter(|id| !id.trim().is_empty())
-                .ok_or_else(|| AppError::Validation("merge_notes requires folder_id".to_string()))?;
-            require_body(&action.payload, "merge_notes")?;
-            validate_scoped_folder_tx(&tx, workspace_id, scope, folder_id)?;
-            for source_id in sources {
-                validate_scoped_note_tx(&tx, workspace_id, scope, source_id)?;
-            }
-            sources.first().cloned()
-        }
-    };
-    let note_id = match action.kind {
-        AiPlanActionKind::CreateNote => {
-            let note_id = create_plan_note_tx(
-                &tx,
-                action.payload.folder_id.as_deref().unwrap(),
-                action.payload.title.as_deref(),
-                action.payload.body_md.as_deref().unwrap(),
-            )?;
-            activity::record_tx(
-                &tx,
-                &workspace_id,
-                Some(&note_id),
-                activity::KIND_CREATE,
-                action.payload.title.as_deref().unwrap_or("Untitled Note"),
-                None,
-            )?;
-            note_id
-        }
-        AiPlanActionKind::UpdateNote => {
-            let note_id = action.payload.note_id.as_deref().unwrap();
-            let current_title: String = tx.query_row("SELECT title FROM notes WHERE id=?1", [note_id], |row| row.get(0)).map_err(dberr)?;
-            let current_section: (String, String) = tx.query_row(
-                "SELECT id, body_md FROM sections WHERE note_id=?1 ORDER BY position LIMIT 1", [note_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional().map_err(dberr)?.ok_or_else(|| AppError::Validation("update_note requires an existing section".to_string()))?;
-            let title_changed = action.payload.title.as_deref().is_some_and(|title| title != current_title);
-            let body_changed = action.payload.body_md.as_deref().is_some_and(|body| body != current_section.1);
-            // 한 동작 = 한 시각. 예전엔 now_iso() 를 쓰기마다 따로 불러 제목·본문·노트 시각이 어긋났다.
-            let now = now_iso();
-            if title_changed {
-                tx.execute("UPDATE notes SET title=?1, updated_at=?2 WHERE id=?3", params![action.payload.title.as_deref(), now, note_id]).map_err(dberr)?;
-            }
-            if let Some(body) = action.payload.body_md.as_deref().filter(|_| body_changed) {
-                crate::repo::sections::write_body_tx(&tx, note_id, &current_section.0, body, &now)?;
-            }
-            if title_changed || body_changed { fts::fts_upsert(&tx, note_id)?; }
-            if body_changed {
-                let activity_title = action.payload.title.as_deref().unwrap_or(&current_title);
-                activity::record_tx(&tx, &workspace_id, Some(note_id), activity::KIND_EDIT, activity_title, None)?;
-            }
-            note_id.to_string()
-        }
-        AiPlanActionKind::DeleteNote => {
-            let note_id = action.payload.note_id.as_deref().unwrap();
-            let title: String = tx.query_row("SELECT title FROM notes WHERE id=?1", [note_id], |row| row.get(0)).map_err(dberr)?;
-            tx.execute("UPDATE notes SET deleted_at=?1 WHERE id=?2", params![now_iso(), note_id]).map_err(dberr)?;
-            fts::fts_delete(&tx, note_id)?;
-            activity::record_tx(&tx, &workspace_id, Some(note_id), activity::KIND_DELETE, &title, None)?;
-            note_id.to_string()
-        }
-        AiPlanActionKind::MergeNotes => {
-            let note_id = create_plan_note_tx(
-                &tx,
-                action.payload.folder_id.as_deref().unwrap(),
-                action.payload.title.as_deref(),
-                action.payload.body_md.as_deref().unwrap(),
-            )?;
-            activity::record_tx(
-                &tx,
-                &workspace_id,
-                Some(&note_id),
-                activity::KIND_CREATE,
-                action.payload.title.as_deref().unwrap_or("Untitled Note"),
-                None,
-            )?;
-            for source_id in action.payload.source_note_ids.as_deref().unwrap() {
-                let title: String = tx.query_row("SELECT title FROM notes WHERE id=?1", [source_id], |row| row.get(0)).map_err(dberr)?;
-                tx.execute("UPDATE notes SET deleted_at=?1 WHERE id=?2", params![now_iso(), source_id]).map_err(dberr)?;
-                fts::fts_delete(&tx, source_id)?;
-                activity::record_tx(&tx, &workspace_id, Some(source_id), activity::KIND_DELETE, &title, None)?;
-            }
-            note_id
-        }
-    };
-    tx.execute(
-        "INSERT INTO ai_plan_action_receipts(execution_id, action_id, payload_hash, status, note_id, error, created_at)
-         VALUES (?1, ?2, ?3, 'applied', ?4, NULL, ?5)
-         ON CONFLICT(execution_id, action_id) DO UPDATE SET
-           status='applied', note_id=excluded.note_id, error=NULL, created_at=excluded.created_at",
-        params![execution_id, action.action_id, payload_hash, note_id, now_iso()],
-    ).map_err(dberr)?;
-    ai::record_history(
-        &tx,
-        workspace_id,
-        audit_note_id.as_deref(),
-        ai::AiAuditEvent::PlanApplied.action_type(),
-        None,
-        &format!("[plan action applied · {:?}]", action.kind),
-    )?;
-    tx.commit().map_err(dberr)?;
-    Ok(note_id)
-}
+// ── Agent-plan apply ─────────────────────────────────────────────────────────────────────────
+// 적용 본체는 repo::ai::plan_apply 로 옮겼다(PLAN-2026-10-08 W1) — 이 파일은 IPC 얇은 껍질이다.
+pub use crate::repo::ai::plan_apply::{
+    AiPlanAction, AiPlanActionKind, AiPlanActionPayload, AiPlanActionResult, AiPlanActionStatus, AiPlanScope,
+};
+use crate::repo::ai::plan;
+use crate::repo::ai::plan_apply::{self, Actor};
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn ai_apply_plan(
@@ -1010,42 +621,124 @@ pub fn ai_apply_plan_inner(
     // 호출한다. http:false(specs/commands/ai.yaml) 라 sync_server 로는 원래도 원격 호출이
     // 불가능하지만, 로컬(데스크톱 IPC)에서는 여전히 도달 가능하므로 정책은 여기서도 지킨다.
     require_ai_policy_level(state, AiPolicyLevel::Organize)?;
-    validate_execution_key("execution_id", &execution_id)?;
+    plan_apply::validate_execution_key("execution_id", &execution_id)?;
     let mut conn = state.db.lock();
-    let mut results = Vec::with_capacity(actions.len());
-    for action in actions {
-        validate_execution_key("action_id", &action.action_id)?;
-        let payload_hash = action_payload_hash(&action)?;
-        if let Some((stored_hash, status, note_id, error)) = receipt_for(&conn, &execution_id, &action.action_id)? {
-            if stored_hash != payload_hash {
-                return Err(AppError::Conflict("plan action id was reused with a different payload".to_string()));
-            }
-            if status != "applied" {
-                // Failure receipts preserve observability, but the identical payload is
-                // retryable after a transient external condition is removed. A changed payload
-                // above is CONFLICT and must receive a new action id after fresh review.
-            } else {
-            results.push(AiPlanActionResult {
-                action_id: action.action_id,
-                status: AiPlanActionStatus::AlreadyApplied,
-                note_id,
-                error,
-            });
-            continue;
-            }
-        }
-        match apply_plan_action(&mut conn, &workspace_id, &scope, &execution_id, &payload_hash, &action) {
-            Ok(note_id) => {
-                crate::events::publish(Some(&note_id), false);
-                results.push(AiPlanActionResult { action_id: action.action_id, status: AiPlanActionStatus::Applied, note_id: Some(note_id), error: None });
-            }
-            Err(error) => {
-                record_failed_receipt(&conn, &execution_id, &action.action_id, &payload_hash, &error)?;
-                results.push(AiPlanActionResult { action_id: action.action_id, status: AiPlanActionStatus::Failed, note_id: None, error: Some(error.to_string()) });
-            }
-        }
-    }
-    Ok(results)
+    plan_apply::apply_actions(&mut conn, &workspace_id, &scope, &execution_id, actions, &Actor::AiPlan, &now_iso)
+}
+
+// ── 계획 엔진(repo::ai::plan) — 수동 진입점 5곳과 워커가 같은 판정을 지난다(PLAN-2026-10-08 W2) ─────────
+
+fn workspace_of_notes(conn: &rusqlite::Connection, notes: &[plan::NoteMeta], folder_id: Option<&str>) -> Option<String> {
+    let folder = folder_id.or(notes.first().map(|n| n.folder_id.as_str()))?;
+    conn.query_row("SELECT workspace_id FROM folders WHERE id=?1", [folder], |r| r.get(0)).ok()
+}
+
+/// 모델 원시 출력 → 검토 가능한 계획(범위·`workspace_id` 까지). 모델은 부르지 않는다. 실패는 null.
+// sync-ok: 메모리 안 JSON 판정 + 폴더 한 건 조회뿐(모델·네트워크·큰 쿼리 없음)
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub fn ai_plan_finalize(
+    raw: String,
+    kind: plan::FinalizeKind,
+    allowed_note_ids: Vec<String>,
+    notes_meta: Vec<plan::NoteMeta>,
+    folder_id: Option<String>,
+    source_notes: Option<Vec<plan::SourceNote>>,
+    allowed_kinds: Option<Vec<plan::PlanActionType>>,
+    state: tauri::State<'_, AppState>,
+) -> AppResult<Option<plan::AiPlan>> {
+    let workspace_id = workspace_of_notes(&state.db.lock(), &notes_meta, folder_id.as_deref());
+    Ok(plan::finalize(plan::FinalizeInput {
+        raw: &raw,
+        kind,
+        allowed_note_ids: allowed_note_ids.into_iter().collect(),
+        notes: notes_meta,
+        folder_id,
+        workspace_id,
+        source_notes: source_notes.unwrap_or_default(),
+        allowed_kinds,
+    }))
+}
+
+/// 병합 2차 패스의 판정부 — 1차 계획(`base_plan`)에서 요약 단계 병합을 빼고, 원본 전문으로 쓴 초안에서 검증된
+/// 병합만 되살린다. 원본·초안을 못 얻었으면 `source_notes`/`draft_raw` 를 null 로 보낸다.
+// sync-ok: 메모리 안 JSON 판정 + 폴더 한 건 조회뿐(모델·네트워크·큰 쿼리 없음)
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub fn ai_plan_merge_draft(
+    base_plan: plan::AiPlan,
+    draft_raw: Option<String>,
+    source_notes: Option<Vec<plan::SourceNote>>,
+    allowed_note_ids: Vec<String>,
+    notes_meta: Vec<plan::NoteMeta>,
+    folder_id: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> AppResult<Option<plan::AiPlan>> {
+    let workspace_id = workspace_of_notes(&state.db.lock(), &notes_meta, folder_id.as_deref());
+    let allowed: HashSet<String> = allowed_note_ids.into_iter().collect();
+    Ok(plan::apply_merge_draft(
+        base_plan,
+        draft_raw.as_deref(),
+        source_notes.as_deref().filter(|s| plan::merge_sources_fit(s)),
+        &allowed,
+        &notes_meta,
+        folder_id.as_deref(),
+        workspace_id,
+    ))
+}
+
+/// 모델 자격 — 설정에서 해결(워커는 노트북별로 같은 함수를 부른다). 정책 사다리 Organize 필요.
+fn plan_creds(state: &AppState, workspace_id_hint: &str) -> AppResult<plan::folder::Creds> {
+    require_ai_policy_level(state, AiPolicyLevel::Organize)?;
+    let conn = state.db.lock();
+    let c = ai::read_ai_creds_from(&settings::get_all(&conn)?);
+    let (provider, endpoint) = ai::resolve_provider_and_endpoint(&c.provider.to_lowercase(), c.endpoint)?;
+    Ok(plan::folder::Creds {
+        provider,
+        endpoint,
+        api_key: c.api_key,
+        model: c.model,
+        // 프라이버시 게이트는 **그 폴더의 노트북** 값으로 — 활성 노트북이 아닐 수 있다(F2).
+        ai_enabled: ai::gate::ai_enabled_for(&conn, workspace_id_hint)?,
+    })
+}
+
+pub async fn ai_plan_folder_inner<T: ai::TextTransport>(
+    state: &AppState,
+    req: plan::folder::FolderPlanRequest,
+    transport: &T,
+) -> AppResult<Option<plan::AiPlan>> {
+    let workspace_id = {
+        let conn = state.db.lock();
+        conn.query_row("SELECT workspace_id FROM folders WHERE id=?1", [&req.folder_id], |r| r.get::<_, String>(0))
+            .map_err(|_| AppError::NotFound(format!("folder not found: {}", req.folder_id)))?
+    };
+    let creds = plan_creds(state, &workspace_id)?;
+    plan::folder::plan_folder(&state.db, req, creds, transport).await
+}
+
+/// 폴더 정리 계획 한 번(수집 → 모델 → 판정 → 병합 2차). 폴더 메뉴 3곳과 워커의 진입점. 계획이 없으면 null.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn ai_plan_folder(
+    folder_id: String,
+    instruction: Option<String>,
+    destinations: Option<Vec<String>>,
+    allowed_kinds: Option<Vec<plan::PlanActionType>>,
+    request_id: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> AppResult<Option<plan::AiPlan>> {
+    let ctx = ai::call_log::CallCtx {
+        op: Some("plan_folder".to_string()),
+        caller: Some("ai_plan_folder".to_string()),
+        note_id: None,
+        request_id,
+    };
+    let req = plan::folder::FolderPlanRequest { folder_id, instruction, destinations, allowed_kinds };
+    ai::call_log::with_call_ctx(
+        ctx,
+        ai_plan_folder_inner(&state, req, &ai::RealTextTransport::new(fallback_model_setting(&state))),
+    )
+    .await
 }
 
 // P1 security fix: every sibling ai_* command (organize/translate/cleanup/generate) calls
@@ -1091,6 +784,44 @@ pub async fn ai_test_connection_before_enable(
 ) -> AppResult<ConnectionTest> {
     let (p, ep) = ai::resolve_provider_and_endpoint(&provider, endpoint)?;
     ai::test_connection(p, ep, api_key).await
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WebSearchTest {
+    pub ok: bool,
+    pub backend: &'static str,
+    pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// 설정 → AI '웹 검색'의 연결 테스트(PLAN-2026-11-02 W7, specs/commands/ai.yaml). 키 API 갈래 하나에 짧은 질의 1회.
+/// 인자가 없으면 저장된 값 — 화면에서 편집 중인 값을 시험하려면 둘 다 넘긴다. 자체 검색은 시험하지 않는다(챗 프로바이더 = None).
+/// 실패도 Ok(ok:false) — 오류 문구는 send_capped 가 키를 지운 것. 키는 돌려주지 않는다.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn web_search_test(
+    provider: Option<String>,
+    creds: Option<serde_json::Value>,
+    state: tauri::State<'_, AppState>,
+) -> AppResult<WebSearchTest> {
+    use crate::repo::web_search;
+    let (provider, creds) = {
+        let conn = state.db.lock();
+        let s = crate::repo::settings::get_all(&conn)?;
+        let provider = provider.unwrap_or_else(|| s.get("web_search_provider").and_then(|v| v.as_str()).unwrap_or("auto").to_string());
+        let creds = web_search::WebCreds::from_value(creds.as_ref().or(s.get("web_search_creds")));
+        (provider, creds)
+    };
+    let backend = web_search::resolve(&provider, None, &creds);
+    let label = backend.label();
+    if !backend.usable() {
+        return Ok(WebSearchTest { ok: false, backend: label, count: 0, error: Some(label.to_string()) });
+    }
+    let cfg = web_search::WebSearchCfg { backend, provider: ai::Provider::Ollama, endpoint: String::new(), api_key: None, model: None };
+    Ok(match web_search::web_search(&cfg, "weather").await {
+        Ok(r) => WebSearchTest { ok: true, backend: label, count: r.len(), error: None },
+        Err(e) => WebSearchTest { ok: false, backend: label, count: 0, error: Some(e.to_string()) },
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1481,6 +1212,26 @@ pub fn ai_calls_summary(days: u32) -> AppResult<ai::call_log::CallsSummary> {
     Ok(ai::call_log::summarize(days))
 }
 
+// ── E0(PLAN-2026-11-02-token-economy): 효율 장부 조회 — AI 기록 창 "효율" 탭 ──────────────────
+// 동기 커맨드는 메인 스레드에서 돈다(check:sync-commands) — 집계 조회는 작아도 DB 를 읽으므로
+// dashboard.rs spawn_db 와 같은 꼴로 블로킹 풀에서 돌린다.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn ai_efficiency_report(state: tauri::State<'_, AppState>, days: u32) -> AppResult<ai::usage::EfficiencyReport> {
+    if !(AI_CALLS_SUMMARY_MIN_DAYS..=AI_CALLS_SUMMARY_MAX_DAYS).contains(&days) {
+        return Err(AppError::Validation(format!(
+            "days must be {AI_CALLS_SUMMARY_MIN_DAYS}..={AI_CALLS_SUMMARY_MAX_DAYS}, got {days}"
+        )));
+    }
+    let db = std::sync::Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db.lock();
+        let overrides = ai::usage::parse_price_overrides(settings::get_all(&conn)?.get("ai_model_prices"));
+        ai::usage::report(&conn, i64::from(days), &ai::usage::local_day(), chrono::Utc::now(), &overrides)
+    })
+    .await
+    .map_err(|e| AppError::Io(format!("ai_efficiency_report worker failed: {e}")))?
+}
+
 // ── I4: 게이트 [버리기] 사유 주석 ────────────────────────────────────────────────────────────────
 const DISCARD_REASONS: [&str; 4] = ["wrong", "too_long", "bad_format", "other"];
 
@@ -1718,7 +1469,6 @@ mod ai_policy_level_tests {
                 None,
                 None,
                 None,
-                None,
                 &state,
                 &transport,
             )
@@ -1742,7 +1492,6 @@ mod ai_policy_level_tests {
             "nonexistent-note-id".into(),
             None,
             "ollama".into(),
-            None,
             None,
             None,
             None,

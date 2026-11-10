@@ -1,4 +1,5 @@
 {
+  "brief_tab": "Brief",
   "back": "Back",
   "search_hint": "Search your notes by title or content.",
   "search_no_results": "No results found.",
@@ -101,9 +102,7 @@
   "save_conflict_overwrite": "Discard the other device's changes and overwrite with mine",
   "media_loading": "Loading the original…",
   "media_load_failed": "Couldn't load the original. Check the connection and reopen.",
-  "timeline_loading": "Loading…",
   "timeline_load_failed": "Couldn't load notes. Check the connection.",
-  "calendar_loading": "Loading…",
   "calendar_load_failed": "Couldn't load — tap to retry",
   "calendar_schedule_group": "Schedule",
   "calendar_allday": "All day"

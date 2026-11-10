@@ -264,7 +264,7 @@ export function MobileCalendarView({ onOpenNote, initialDay }: MobileCalendarVie
       {/* Distinct 3 states: Loading / Error / Content (with empty) */}
       {isLoading && (
         <div className="mobile-empty mobile-empty--hint" data-testid="mobile-calendar-loading">
-          {t("mobile.calendar_loading")}
+          {t("common.loading")}
         </div>
       )}
 

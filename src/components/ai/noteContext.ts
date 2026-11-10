@@ -8,10 +8,12 @@
  */
 import { callSilent } from "../../lib/invoke";
 import type { NoteDetail } from "../../lib/commands.gen";
+import { isAiExcluded } from "../../lib/folderScope";
+import { useNotesStore } from "../../stores/notes";
 
 /**
  * 제목 + 섹션 body_md 를 빈 줄로 이은 본문. `noteBodyForAi` 와 달리 그 노트를 **선택하지 않는다**
- * (탭 전환 없음 — 곁다리 컨텍스트가 사용자 화면을 바꾸면 안 된다). 못 읽으면(삭제됨 등) null.
+ * (탭 전환 없음 — 곁다리 컨텍스트가 사용자 화면을 바꾸면 안 된다). 못 읽거나(삭제됨 등) AI 제외 폴더면 null.
  * `skipSectionId` — 그 섹션 하나만 뺀다(표를 고치는 섹션 자신을 근거에서 빼는 용도).
  */
 export async function readNoteForContext(
@@ -20,6 +22,9 @@ export async function readNoteForContext(
 ): Promise<{ title: string; body: string } | null> {
   const detail = await callSilent<NoteDetail>("note_get", { id }).catch(() => null);
   if (!detail) return null;
+  // AI 제외 폴더(부모 상속 포함)의 노트는 사용자가 골라 넣어도 AI 로 나가지 않는다 — 노트 참조·폴더 본문·표 근거가 모두 여기를 지난다.
+  const folder = useNotesStore.getState().folders.find((f) => f.id === detail.note.folder_id);
+  if (folder && isAiExcluded(folder)) return null;
   const sections = opts.skipSectionId ? detail.sections.filter((s) => s.id !== opts.skipSectionId) : detail.sections;
   return { title: detail.note.title, body: sections.map((s) => s.body_md).join("\n\n") };
 }

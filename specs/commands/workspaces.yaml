@@ -33,7 +33,7 @@ commands:
       노트북 복제 — 노트·첨부·설정(workspace_settings)·반복 일정·달력 표시일까지 새 id 로 통째로
       (dump_workspace → add_notebook, 가져오기와 같은 재매핑 규칙). 아이콘은 옮기고 배경 이미지는 옮기지 않는다.
       활성 노트북은 바꾸지 않는다. 2026-09-20: 펫 대화(pet_sessions/pet_messages)·수집 소스
-      (collect_sources/collect_seen)·에디터 자동저장 스냅샷(note_snapshots)도 함께 복제한다 — 단, 이
+      (들여오기 역할 = automations 의 fetch_* 행 + automation_state, collect_seen — W6)·에디터 자동저장 스냅샷(note_snapshots)도 함께 복제한다 — 단, 이
       셋은 노트북 내보내기 파일(brise-bundle.json)에는 절대 실리지 않는다(다른 사람에게 건네는 파일이
       AI 대화 이력을 몰래 나르면 안 된다 — note_snapshots는 애초에 device-local 캐시라 별도 이유로도
       내보내기 대상이 아니다). 복제는 파일을 거치지 않는 DB 내부 경로라 예외적으로 옮긴다. 수집 소스는
@@ -173,7 +173,36 @@ commands:
       되돌린다(region_remove 와 달리 status 는 FK 검증 대상이라 고아 참조를 남기지 않는다 —
       repo::taxonomy::remove_status, 단일 트랜잭션).
 
+  # ── 노트북 맥락(PLAN-2026-11-02-brain-longevity L4, repo/notebook_context.rs) ──
+  notebook_context_get:
+    input:  { workspace_id: "uuid|omit=active" }
+    output: NotebookContext
+    errors: [NOT_FOUND]
+    notes: |
+      "AI 가 기억하는 것" 한 화면의 재료 — 입력 섹션 셋(me·standards·ongoing, 행이 없으면 빈 본문) + 읽기 전용 모아 보기
+      (현재 결정 노트 · 지침이 있는 폴더 · 위키 목차 노트). 챗·펫은 항상, 세컨드 브레인은 켜져 있을 때 이 섹션들을 프롬프트에 싣는다.
+
+  notebook_context_set:
+    input:  { workspace_id: "uuid|omit=active", section: string, body: string }
+    output: NotebookContext
+    errors: [NOT_FOUND, VALIDATION]   # section 이 me|standards|ongoing 밖 · body 4096자 초과
+    http: false   # 매 턴 시스템 프롬프트에 들어가는 글 — 원격 토큰이 새면 영구 인젝션(remote_policy 의 chat_memory 차단과 같은 이유)
+    notes: |
+      편집면 저장 — 섹션 본문 통째로. 쓰기는 사람만(이 커맨드와 notebook_context_append 둘뿐).
+
+  notebook_context_append:
+    input:  { workspace_id: "uuid|omit=active", section: string, text: string }
+    output: NotebookContext
+    errors: [NOT_FOUND, VALIDATION]   # section 밖 · 빈 줄 · 합친 길이 4096자 초과
+    http: false   # notebook_context_set 과 같은 이유
+    notes: |
+      챗 "맥락에 추가" — 한 줄을 섹션 끝에 "- 문장"으로. 같은 줄이 이미 있으면 그대로(멱등).
+
 shared_types:
+  # 노트북 맥락(L4) — repo/notebook_context.rs::NotebookContext 1:1.
+  ContextSection: "{ section: string, body: string, updated_at: iso8601|null }"
+  NamedRef: "{ id: uuid, name: string }"
+  NotebookContext: "{ workspace_id: uuid, sections: ContextSection[], decisions: NamedRef[], rule_folders: NamedRef[], wiki_index_note_id: uuid|null }"
   Workspace: "{ id: uuid, name: string, created_at: iso8601, folder_count: integer, note_count: integer, bg_image_path: string|null, icon: string|null }"
   RegionEntry: "{ id: uuid, workspace_id: uuid, name: string, position: integer }"
   EraEntry: "{ id: uuid, workspace_id: uuid, name: string, from_year: integer, to_year: integer, position: integer }"

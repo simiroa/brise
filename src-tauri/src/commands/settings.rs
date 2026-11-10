@@ -27,6 +27,17 @@ pub fn settings_set(
     entries: BTreeMap<String, Value>,
 ) -> Result<super::Okay, AppError> {
     let mut conn = state.db.lock();
+    // 질문 답변 역할(W5)이 참조하는 프리셋의 프롬프트는 사람 없이 도는 AI 지침이다 — 원격은 그 프롬프트를 고치거나 그 프리셋을 지울 수 없다(0-B7).
+    // (예약 자체는 프리셋이 아니라 역할이라 `automation_save` 가 http:false 로 막고, 프리셋 검증은 옛 `schedule` 필드를 거부한다.)
+    if let Some(incoming) = entries.get(crate::automation::answer::PRESETS_KEY) {
+        if crate::events::is_remote_call() {
+            let stored = settings::get_all(&conn)?.remove(crate::automation::answer::PRESETS_KEY);
+            let referenced = crate::automation::answer::referenced_preset_ids(&conn)?;
+            if crate::automation::answer::changes_referenced(stored.as_ref(), incoming, &referenced) {
+                return Err(AppError::Validation("settings_set: a preset used by an answer role cannot be changed over the remote API".to_string()));
+            }
+        }
+    }
     let ok = settings::set(&mut conn, &entries)?;
     // PLAN-2026-09-05 §3 C-3: ai_debug_verbose 핫리로드. 이전엔 repo::ai::call_log 의 verbose
     // AtomicBool 이 lib.rs 부팅 시 스냅샷 한 번뿐이라, 설정에서 꺼도 재시작 전까지 노트 내용이
@@ -38,7 +49,8 @@ pub fn settings_set(
     // 설정 대부분은 기기 로컬 UI 상태(창 크기/패널 폭/스펠체크...)라 통지하지 않는다 — 드래그마다
     // 다른 기기를 재조회시키는 이벤트 폭풍이 될 뿐이다. 예외는 활성 워크스페이스: HTTP 피드가
     // active_workspace_id 로 스코프되므로(GET /api/v1/notes) 이게 바뀌면 폰이 다른 목록을 봐야 한다.
-    if entries.contains_key("active_workspace_id") {
+    // okf_mirror_path 도 — 미러 워커는 이 통지(note_id 없음)로 전체를 다시 쓴다. 없으면 켠 뒤 재시작 전까지 비어 있다.
+    if entries.contains_key("active_workspace_id") || entries.contains_key("okf_mirror_path") {
         crate::events::publish(None, false);
     }
     // W8-h(펫 대화창 스타일 상속): 펫 창은 settings_get_all 을 못 불러 pet_theme 로 부팅 시 한 번만
@@ -72,6 +84,8 @@ pub fn settings_set(
                     // ai_enabled)를 따른다 — tray.rs 가 이 이벤트를 듣고 메뉴를 다시 짠다.
                     | "ai_provider"
                     | "ai_endpoint"
+                    // 트레이 메뉴 문구는 ui_lang 으로 만든다(tray::tray_strings) — 언어를 바꾸면 메뉴도 다시 짠다.
+                    | "ui_lang"
                     | "pet_dblclick_action"
                     | "chat_write_enabled"
                     // 노트북 전환 — 위 값 중 노트북 키(theme·accent·ai_enabled…)가 통째로 바뀐다

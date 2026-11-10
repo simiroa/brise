@@ -67,3 +67,12 @@
    포커스 가능한 투명 버튼이 남아 접근성이 나빠진다). */
 .treerow.menu-row.menu-item .folder-add-btn { display: inline-flex; visibility: hidden; }
 .treerow.menu-row.menu-item:hover .folder-add-btn { visibility: visible; }
+
+/* 폴더 끌어 옮기기 — 행 위/아래 1/4 에 놓으면 앞/뒤로 끼운다는 삽입선(lib/noteDrag.ts folderDropZone). 가운데(안으로)는 공용 .note-drop-over. */
+.note-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.note-drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* 지난 노트(지식 봉투 수명 "지난" 또는 만료 시점 지남, 장기 유지 L8) — 칩 대신 흐림으로(R7). 고른 행은 또렷하게. */
+.treerow[data-past]:not([data-selected="true"]) {
+  opacity: var(--dim-disabled);
+}

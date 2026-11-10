@@ -6,17 +6,22 @@ import { call, callSilent, emitNotice } from "../lib/invoke";
 
 import type { NoteQueryOutput, NoteSummary } from "../lib/commands.gen";
 import { t } from "../i18n/t";
-import { useNotesStore, displayTitle } from "../stores/notes";
+import { BRAIN_OPEN_RULES_EVENT, BRAIN_ROLES, roleLabel } from "../lib/brain";
+import { dropAiExcluded, isAiExcluded, isBrainLocked, parentCandidates } from "../lib/folderScope";
+import { setFolderParent } from "../lib/noteActions";
+import { listenMany } from "../lib/tauriListen";
+import { Select } from "./Select";
+import { FolderColorPresets } from "./leftpanel/FolderColorPresets";
+import { useNotesStore, displayTitle, folderColorOfHue } from "../stores/notes";
 import { useUiStore } from "../stores/ui";
 import { useSettingsStore } from "../stores/settings";
 import { setFolderColor } from "../lib/noteActions";
 import { generateFolderOrganizePlan } from "../stores/aiAgentActions";
 import type { AiPlan } from "../lib/aiAgentBridge";
-import { folderColorCss, FOLDER_PRESET_HUES } from "../lib/ui";
 import { Toggle } from "./settings/Toggle";
 import { IconGrid, IconPickerPopover } from "./IconPicker";
 import { IconCheckMark, IconFolder, IconHelp } from "./icons";
-import { noteIconComp } from "../lib/noteIcons";
+import { folderIconComp } from "../lib/noteIcons";
 import { NoteIcon } from "./leftpanel/NoteIconControl";
 import "./FolderOrganizeModal.css";
 import { AiBatchOrganizeModal } from "../lazySurfaces";
@@ -77,10 +82,26 @@ export function FolderOrganizeModal() {
     setAiExcluded(current.ai_excluded);
     setIconOpen(false);
     setSelected(new Set());
-    void callSilent<NoteQueryOutput>("note_query", { folder_ids: [current.id], sort: "updated_desc", limit: 200 })
+    void callSilent<NoteQueryOutput>("note_query", { folder_ids: [current.id], include_children: true, sort: "updated_desc", limit: 200 })
       .then((res) => setNotes(res.notes))
       .catch((e) => emitNotice(t("folderOrganize.load_failed", { msg: String(e?.message ?? e) })));
   }, [folderId]);
+
+  // 설정 창(별도 OS 창)의 세컨드 브레인 카드가 "지침 열기"를 누르면 그 폴더의 설정 모달을 연다 — 모달은 이 창에만 있다(창마다 스토어가 따로).
+  // 훅이라 아래 조기 반환보다 위에 둔다(함정 1). 이 모달은 GlobalModalsHost 가 항상 마운트하므로 트리가 접혀 있어도 신호가 닿는다.
+  useEffect(
+    () =>
+      listenMany([
+        [
+          BRAIN_OPEN_RULES_EVENT,
+          (e: { payload?: { folder_id?: string } }) => {
+            const id = e.payload?.folder_id;
+            if (id) useUiStore.getState().openFolderFiles(id);
+          },
+        ],
+      ]),
+    [],
+  );
 
   if (!folderId || !folder) return null;
 
@@ -110,7 +131,7 @@ export function FolderOrganizeModal() {
   // NewFolderDialog lets you pick a folder icon at creation time, but until this existed there was
   // no way to change it afterwards — folder_set_icon had zero callers. Same IconGrid (lucide keys
   // only, no emoji tab) as the creation dialog, so both entry points offer the identical palette
-  // and every folder-glyph render site (tree row, FolderBadge, FolderDotFilter) keeps working off
+  // and every folder-glyph render site (tree row, FolderBadge) keeps working off
   // noteIconComp unchanged.
   const saveIcon = async (next: string | null) => {
     setIconOpen(false);
@@ -133,9 +154,32 @@ export function FolderOrganizeModal() {
         ai_excluded: nextAiExcluded,
       });
       await loadTree();
-    } catch (e: unknown) {
-      emitNotice(t("folderOrganize.save_failed", { msg: String((e as { message?: string })?.message ?? e) }));
+    } catch {
+      // 스위치는 먼저 바뀌었다(낙관적) — 저장 실패면 스토어 값으로 되돌린다. 이유(역할 폴더 거부 등)는 call() 이 번역된 토스트로 말했다.
+      setSearchExcluded(folder.search_excluded);
+      setAiExcluded(folder.ai_excluded);
     }
+  };
+
+  // 세컨드 브레인 역할 — 값은 스토어의 폴더가 들고 있어 따로 상태를 두지 않는다(실패하면 선택이 저절로 옛 값으로 돌아온다).
+  // 위키는 노트북당 하나라, 다른 폴더가 이미 위키면 고를 수 없다.
+  const wikiTaken = folders.some((f) => f.auto_role === "wiki" && f.id !== folder.id);
+  const saveRole = async (next: string) => {
+    if ((folder.auto_role ?? "") === next) return;
+    try {
+      await call("folder_set_auto_role", { folder_id: folder.id, role: next || null });
+      await loadTree();
+    } catch {
+      // call() 이 토스트로 거절 이유(위키 중복·AI 제외 폴더 등)를 말했다
+    }
+  };
+
+  // 상위 폴더(하위 폴더, 깊이 1) — 값은 스토어의 폴더가 들고 있다. 후보는 최상위 폴더뿐이고 자기·미분류는 뺀다. 하위 폴더를 가진 폴더는 후보가 없어 잠근다.
+  const parentOptions = parentCandidates(folders, { folderId: folder.id, excludeIds: [inboxId] });
+  const hasSubfolders = folders.some((f) => f.parent_id === folder.id);
+  const saveParent = async (next: string) => {
+    if ((folder.parent_id ?? "") === next) return;
+    await setFolderParent(folder.id, next || null);
   };
 
   const toggle = (id: string) => {
@@ -149,12 +193,19 @@ export function FolderOrganizeModal() {
 
   const allSelected = notes.length > 0 && notes.every((note) => selected.has(note.id));
   const folderDisplayName = isInbox ? t("tree.inbox") : folder.name;
-  const Glyph = noteIconComp(folder.icon, IconFolder);
-  const aiBlockedTitle = folder.ai_excluded ? t("folderOrganize.ai_excluded_disabled_tooltip") : undefined;
+  const Glyph = folderIconComp(folder);
+  // 유효값(부모 상속 포함). 상속분은 스토어에서 읽고(부모만 바꿀 수 있다), 자기 칸은 스위치 상태를 따른다.
+  const aiInherited = isAiExcluded(folder) && !folder.ai_excluded;
+  const aiBlocked = aiExcluded || aiInherited;
+  const aiBlockedTitle = aiInherited
+    ? t("folderOrganize.ai_excluded_inherited")
+    : aiBlocked
+      ? t("folderOrganize.ai_excluded_disabled_tooltip")
+      : undefined;
   // 규칙은 AI 만 읽는 지시문이다 — AI 읽기 금지면 아무도 읽지 않으므로 편집을 잠근다. 값은
   // 건드리지 않는다(disabled 는 입력만 막고 state 는 그대로): 금지를 껐을 때 예전 규칙이
   // 그 자리에 되돌아와야 한다.
-  const rulesLocked = !isInbox && aiExcluded;
+  const rulesLocked = !isInbox && aiBlocked;
 
   return (
     <>
@@ -178,7 +229,7 @@ export function FolderOrganizeModal() {
                 title={`${t("tree.folder_icon")} · ${t("folderOrganize.color")}`}
                 data-testid="folder-icon-toggle"
                 onClick={() => setIconOpen((o) => !o)}
-                style={{ color: folder.color_hue != null ? folderColorCss(folder.color_hue) : "var(--accent)" }}
+                style={{ color: folderColorOfHue(folder.color_hue) }}
               >
                 <Glyph size={18} strokeWidth={1.7} />
               </button>
@@ -201,26 +252,7 @@ export function FolderOrganizeModal() {
                 onClose={() => setIconOpen(false)}
                 ignoreRef={iconBtnRef}
               >
-                <div className="folder-organize-swatches">
-                  <button
-                    type="button"
-                    className="folder-organize-swatch"
-                    data-on={folder.color_hue == null ? "true" : undefined}
-                    aria-label={t("folderOrganize.color_reset")}
-                    onClick={() => void setFolderColor(folder.id, null)}
-                  />
-                  {FOLDER_PRESET_HUES.map((hue) => (
-                    <button
-                      key={hue}
-                      type="button"
-                      className="folder-organize-swatch"
-                      data-on={folder.color_hue === hue ? "true" : undefined}
-                      aria-label={`${hue}`}
-                      style={{ background: folderColorCss(hue) }}
-                      onClick={() => void setFolderColor(folder.id, hue)}
-                    />
-                  ))}
-                </div>
+                <FolderColorPresets value={folder.color_hue} resetLabel={t("folderOrganize.color_reset")} onPick={(hue) => void setFolderColor(folder.id, hue)} />
                 <div style={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
                   <IconGrid value={folder.icon} defaultComp={IconFolder} onPick={(key) => void saveIcon(key)} />
                 </div>
@@ -260,6 +292,48 @@ export function FolderOrganizeModal() {
                   }}
                   aria-label={t("folderOrganize.ai_excluded")}
                   data-testid="folder-ai-excluded-toggle"
+                />
+              </div>
+            )}
+
+            {/* 세컨드 브레인 묶음 폴더와 그 안의 자료·기록·위키는 위치가 고정이다(잠금 0-10). */}
+            {!isInbox && !folder.brain_bundle && !isBrainLocked(folders, folder.id) && (hasSubfolders || parentOptions.length > 0 || folder.parent_id) && (
+              <div className="folder-organize-switches">
+                <span className="folder-organize-field-label">{t("tree.parent_folder")}</span>
+                <span title={hasSubfolders ? t("tree.parent_folder_has_children") : undefined}>
+                  <Select
+                    value={folder.parent_id ?? ""}
+                    onChange={(v) => void saveParent(v)}
+                    ariaLabel={t("tree.parent_folder")}
+                    testid="folder-parent"
+                    disabled={hasSubfolders}
+                    options={[
+                      { value: "", label: t("tree.parent_folder_none") },
+                      // 지금의 상위 폴더는 후보 목록에 항상 있다(최상위 폴더라서).
+                      ...parentOptions.map((f) => ({ value: f.id, label: f.name })),
+                    ]}
+                  />
+                </span>
+              </div>
+            )}
+
+            {!isInbox && (
+              <div className="folder-organize-switches">
+                <span className="folder-organize-field-label">{t("brain.role_label")}</span>
+                <Select
+                  value={folder.auto_role ?? ""}
+                  onChange={(v) => void saveRole(v)}
+                  ariaLabel={t("brain.role_label")}
+                  testid="folder-role"
+                  options={[
+                    { value: "", label: t("brain.role_none") },
+                    ...BRAIN_ROLES.map((r) => ({
+                      value: r,
+                      label: roleLabel(r) ?? r,
+                      disabled: r === "wiki" && wikiTaken,
+                      title: r === "wiki" && wikiTaken ? t("brain.role_wiki_taken") : undefined,
+                    })),
+                  ]}
                 />
               </div>
             )}
@@ -342,9 +416,10 @@ export function FolderOrganizeModal() {
               <button
                 type="button"
                 className="btn"
-                disabled={selected.size === 0 || !aiEnabled || folder.ai_excluded}
+                disabled={selected.size === 0 || !aiEnabled || aiBlocked}
                 title={aiBlockedTitle}
-                onClick={() => setBatchIds([...selected])}
+                // 하위 폴더 노트도 목록에 든다 — AI 제외 하위 폴더의 노트는 넘기지 않는다.
+                onClick={() => setBatchIds(dropAiExcluded(folders, notes.filter((n) => selected.has(n.id))).map((n) => n.id))}
                 {...preloadIntentProps(AiBatchOrganizeModal)}
               >
                 {t("folderOrganize.batch_organize")}
@@ -352,7 +427,7 @@ export function FolderOrganizeModal() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!aiEnabled || planning || notes.length === 0 || folder.ai_excluded}
+                disabled={!aiEnabled || planning || notes.length === 0 || aiBlocked}
                 title={aiBlockedTitle}
                 onClick={() => {
                   setPlanning(true);

@@ -57,10 +57,11 @@ if (typeof window !== "undefined") {
   });
 }
 
-export type CloseAction = "main-flow" | "hide" | "destroy";
+export type CloseAction = "main-flow" | "hide" | "destroy" | "briefing-close";
 
 /**
  * closeActionForLabel: main 창만 기존 지오메트리 저장 + window_close_confirmed 흐름을 타고,
+ * briefing 창은 briefing_window_close 흐름(D13: 브리프 닫기 시 close_to_tray 꺼짐 + 메인 숨김이면 전체 종료),
  * 그 외 라벨(pet/pet-bubble/settings/activity/ai-history 등 보조 창)은 hide 로 끝낸다 —
  * AuxWindowChrome 의 X 버튼과 동일한 결말. 순수 함수라 라벨 분기만 따로 단위 테스트한다.
  *
@@ -70,10 +71,14 @@ export type CloseAction = "main-flow" | "hide" | "destroy";
  */
 export function closeActionForLabel(label: string): CloseAction {
   if (label === "main") return "main-flow";
+  if (label === "briefing") return "briefing-close";
   return label.startsWith("section-") ? "destroy" : "hide";
 }
 
 // R1: flush pending saves before window close.
+// ⚠️ 이 핸들러가 창 닫기의 **유일한 결정자**다. 같은 창에 onCloseRequested 리스너를 하나 더 달면 그 리스너도 반드시
+// `e.preventDefault()` 를 불러야 한다 — Tauri JS 는 리스너마다 따로 "막혔나"를 보고, 하나라도 안 막으면 그 즉시
+// window.destroy() 를 불러 여기의 flush·확인(window_close_confirmed)이 잘린다(bootWindow.trackWindowGeometry 가 겪었다).
 // try/catch: outside Tauri (vitest/jsdom) getCurrentWindow() can throw synchronously — the trailing
 // .catch() only handles a rejected promise, not a sync throw at import time. Guard the whole
 // registration so importing this module never crashes in a non-Tauri environment.
@@ -94,6 +99,14 @@ void getCurrentWindow()
         await win.destroy();
       } catch (err) {
         reportDiag("error", "section_window", "destroy_failed", String(err));
+      }
+      return;
+    }
+    if (closeActionForLabel(win.label) === "briefing-close") {
+      try {
+        await callSilent("briefing_window_close");
+      } catch (err) {
+        console.error("briefing_window_close failed; window left open", err);
       }
       return;
     }

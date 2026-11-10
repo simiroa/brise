@@ -165,3 +165,46 @@ pub fn workspace_bg_base_dir(state: State<AppState>) -> Result<WorkspaceBgBaseDi
         base: dir.to_string_lossy().to_string(),
     })
 }
+
+// ── 노트북 맥락(PLAN-2026-11-02-brain-longevity L4) — 판정·쓰기는 repo::notebook_context 한 관문 ──
+
+fn context_ws(conn: &Connection, workspace_id: Option<String>) -> Result<String, AppError> {
+    match workspace_id.filter(|w| !w.trim().is_empty()) {
+        Some(w) => Ok(w),
+        None => crate::repo::folders::active_workspace_id(conn),
+    }
+}
+
+// sync-ok: 노트북 하나의 맥락 세 줄 + 결정·지침 폴더 목록 읽기
+#[tauri::command(rename_all = "snake_case")]
+pub fn notebook_context_get(state: State<AppState>, workspace_id: Option<String>) -> Result<crate::repo::notebook_context::NotebookContext, AppError> {
+    let conn = state.db.lock();
+    let ws = context_ws(&conn, workspace_id)?;
+    crate::repo::notebook_context::get(&conn, &ws)
+}
+
+// sync-ok: 노트북 맥락 행 하나 쓰기
+#[tauri::command(rename_all = "snake_case")]
+pub fn notebook_context_set(
+    state: State<AppState>,
+    workspace_id: Option<String>,
+    section: String,
+    body: String,
+) -> Result<crate::repo::notebook_context::NotebookContext, AppError> {
+    let conn = state.db.lock();
+    let ws = context_ws(&conn, workspace_id)?;
+    crate::repo::notebook_context::set(&conn, &ws, &section, &body)
+}
+
+// sync-ok: 노트북 맥락 행 하나 쓰기
+#[tauri::command(rename_all = "snake_case")]
+pub fn notebook_context_append(
+    state: State<AppState>,
+    workspace_id: Option<String>,
+    section: String,
+    text: String,
+) -> Result<crate::repo::notebook_context::NotebookContext, AppError> {
+    let conn = state.db.lock();
+    let ws = context_ws(&conn, workspace_id)?;
+    crate::repo::notebook_context::append(&conn, &ws, &section, &text)
+}

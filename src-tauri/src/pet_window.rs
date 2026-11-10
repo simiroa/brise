@@ -60,6 +60,9 @@ pub struct BubblePayload {
     pub mode: String,
     pub text: String,
     pub note_id: Option<String>,
+    /// 알림 말풍선의 버튼 — "briefing" = 브리핑 창 열기(습관 알림, 열 노트가 없다). None = 버튼 없음.
+    #[serde(default)]
+    pub action: Option<String>,
 }
 
 static BUBBLE_PAYLOAD: parking_lot::Mutex<Option<BubblePayload>> = parking_lot::Mutex::new(None);
@@ -236,12 +239,21 @@ pub fn toggle_chat(app: &AppHandle) -> tauri::Result<bool> {
 
 /// 알림 말풍선. 이미 채팅이 열려 있으면 밀어내지 않는다(대화 중에 알림이 화면을 빼앗지 않게).
 pub fn show_notice(app: &AppHandle, text: String, note_id: Option<String>) -> tauri::Result<bool> {
+    notice_with(app, BubblePayload { mode: "notice".to_string(), text, note_id, action: None })
+}
+
+/// 습관 알림 말풍선 — 노트 대신 "브리핑 열기" 버튼을 단다(리뷰 6). 채팅 양보 규칙은 show_notice 와 같다.
+pub fn show_habit_notice(app: &AppHandle, text: String) -> tauri::Result<bool> {
+    notice_with(app, BubblePayload { mode: "notice".to_string(), text, note_id: None, action: Some("briefing".to_string()) })
+}
+
+fn notice_with(app: &AppHandle, payload: BubblePayload) -> tauri::Result<bool> {
     if let Some(existing) = BUBBLE_PAYLOAD.lock().as_ref() {
         if existing.mode == "chat" && app.get_webview_window(BUBBLE_LABEL).is_some() {
             return Ok(false);
         }
     }
-    open_bubble(app, BubblePayload { mode: "notice".to_string(), text, note_id })?;
+    open_bubble(app, payload)?;
     Ok(true)
 }
 
@@ -251,7 +263,7 @@ pub fn show_notice(app: &AppHandle, text: String, note_id: Option<String>) -> ta
 /// 잃는 게 없다(pet_chat_history 가 복원한다). 창 크기는 notice 와 같은 규칙(내용 높이 실측 →
 /// pet_bubble_resize)을 그대로 탄다 — mode 가 "chat" 이 아니면 전부 그 경로다.
 pub fn show_clip(app: &AppHandle, payload_json: String) -> tauri::Result<()> {
-    open_bubble(app, BubblePayload { mode: "clip".to_string(), text: payload_json, note_id: None })
+    open_bubble(app, BubblePayload { mode: "clip".to_string(), text: payload_json, note_id: None, action: None })
 }
 
 fn open_bubble(app: &AppHandle, payload: BubblePayload) -> tauri::Result<()> {
@@ -535,6 +547,7 @@ mod tests {
             "pet_session_list",
             "pet_session_new",
             "pet_session_open",
+            "pet_session_delete",
             "attachment_add_bytes",
         ] {
             assert!(!is_pet_command_allowed(denied), "{denied} 는 펫 창에서 막혀야 한다");

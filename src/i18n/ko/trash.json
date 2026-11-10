@@ -11,6 +11,7 @@
   "empty_state": "휴지통이 비어 있습니다",
   "notes_heading": "노트",
   "sections_heading": "섹션",
-  "section_from": "\"{{name}}\" — {{note}} 에서",
-  "section_restore_blocked": "원 노트가 휴지통에 있어 복구할 수 없습니다"
+  "section_restore_blocked": "원 노트가 휴지통에 있어 복구할 수 없습니다",
+  "delete_confirm_title": "\"{{title}}\"을(를) 완전히 삭제할까요?",
+  "delete_confirm_body": "되돌릴 수 없습니다."
 }

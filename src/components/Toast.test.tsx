@@ -25,6 +25,7 @@ vi.mock("../lib/undo", () => ({
 
 import { Toast } from "./Toast";
 import { emitProgress } from "../lib/progressToast";
+import { runNoticeAction, useFrameNotices } from "../lib/frameNotices";
 import { useSettingsStore } from "../stores/settings";
 
 describe("Toast", () => {
@@ -83,6 +84,27 @@ describe("Toast", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  // 그릴 2026-10-29 Q3: 진행 토스트의 × 는 숨기기 — 배치는 계속 돌고 벨 메뉴 알림 행으로 남는다.
+  it("hiding a progress toast moves it to the bell notices, Show brings it back, finishing clears both", () => {
+    useSettingsStore.setState({ uiLang: "en" });
+    render(<Toast />);
+    act(() => emitProgress("hide-me", "Importing 1/5"));
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.queryByText(/Importing/)).toBeNull();
+
+    act(() => emitProgress("hide-me", "Importing 2/5"));
+    expect(screen.queryByText(/Importing/)).toBeNull(); // 숨긴 동안은 토스트로 다시 안 뜬다
+    const row = useFrameNotices.getState().notices.find((n) => n.key === "progress:hide-me");
+    expect(row?.text).toBe("Importing 2/5");
+
+    act(() => runNoticeAction("progress:hide-me"));
+    expect(screen.getByRole("status").textContent).toContain("Importing 2/5");
+    expect(useFrameNotices.getState().notices.some((n) => n.key === "progress:hide-me")).toBe(false);
+
+    act(() => emitProgress("hide-me", null));
+    expect(screen.queryByText(/Importing/)).toBeNull();
+  });
+
   it("does not evict a progress toast when the 3-toast cap is exceeded by notices", () => {
     render(<Toast />);
     act(() => emitProgress("import", "Importing 1/5"));
@@ -126,6 +148,15 @@ describe("Toast", () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onFolder).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("merges an identical error into the toast already showing instead of stacking a second one", () => {
+    render(<Toast />);
+    act(() => reportError?.({ code: "NETWORK", message: "Request failed." }));
+    act(() => reportError?.({ code: "NETWORK", message: "Request failed." }));
+
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert").textContent).toContain("×2");
   });
 
   it("a one-action toast keeps its old layout: action then close, no second button", () => {

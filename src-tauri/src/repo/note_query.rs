@@ -41,6 +41,9 @@ pub struct NoteQuery {
     /// Restrict to these folders (open folders / inbox). `None` = all folders in the workspace.
     /// `Some([])` = empty result (no open folders).
     pub folder_ids: Option<Vec<String>>,
+    /// `folder_ids` 를 하위 폴더까지 펼친다(`folders::with_children`, PLAN-2026-10-29-subfolders 0-6). 기본 false — 트리 적재는 폴더마다 자기 노트만 읽으므로
+    /// 켜면 안 된다. 사용자가 고른 폴더 범위를 보는 호출자(폴더 정돈·지도 필터)만 켠다. `folder_ids` 가 없으면(전 폴더) 의미 없다.
+    pub include_children: bool,
     /// Inclusive lower year bound. `None` = no lower bound.
     pub year_from: Option<i64>,
     /// Inclusive upper year bound. `None` = no upper bound.
@@ -153,6 +156,13 @@ pub fn query(conn: &Connection, q: NoteQuery) -> AppResult<NoteQueryResult> {
     }
 
     validate_note_query_bounds(&q)?;
+
+    let mut q = q;
+    if q.include_children {
+        if let Some(ids) = q.folder_ids.take() {
+            q.folder_ids = Some(crate::repo::folders::with_children(conn, &ids)?);
+        }
+    }
 
     let offset = q.offset.max(0);
     let limit = q

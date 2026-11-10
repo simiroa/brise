@@ -167,6 +167,21 @@ pub(super) fn swap_live_state(
         new_conn
             .execute("DELETE FROM settings WHERE key IN ('sync_enabled', 'sync_token')", [])
             .map_err(dberr)?;
+        // 스왑해 들어온 DB 는 신뢰 경계 밖이다 — 참조 첨부(ext_path)가 `\\host\share` 를 가리키면 미리보기·열기만으로
+        // SMB 접속이 나가 Windows 로그인 해시가 넘어간다(NTLM). 원본은 원래 zip 에 없으므로 행째 버린다.
+        // CHECK(rel_path XOR ext_path) 때문에 ext_path 만 비울 수는 없다.
+        // ponytail: NAS 를 참조 첨부로 쓰던 본인 백업도 끊긴다 — 필요해지면 복원 후 "다시 연결" 흐름으로.
+        let dropped = new_conn
+            .execute(
+                // 첫 두 글자가 각각 `/`·`\` 중 하나 — Windows 는 둘을 같게 보므로 `\/host`·`/\host` 도 UNC 다.
+                "DELETE FROM attachments
+                 WHERE substr(ext_path,1,1) IN ('/','\\') AND substr(ext_path,2,1) IN ('/','\\')",
+                [],
+            )
+            .map_err(dberr)?;
+        if dropped > 0 {
+            crate::diag::warn("backup", "unc_reference_dropped", format!("{op}: {dropped}"));
+        }
         super::import::restore_secret_settings(&new_conn, carry_secrets)?;
         Ok(new_conn)
     })();

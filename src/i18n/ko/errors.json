@@ -15,5 +15,11 @@
   "net_rate_limit": "요청이 많아요. 잠시 후 다시 시도해 주세요",
   "net_server_error": "서버가 잠시 응답하지 않아요",
   "net_connection_failed": "연결할 수 없어요",
-  "technical_fallback": "문제가 생겼어요 · 자세한 내용은 진단 탭"
+  "technical_fallback": "문제가 생겼어요. 자세한 내용은 진단 탭에서 볼 수 있어요",
+  "not_found_fallback": "찾는 항목이 없어요. 이미 지워졌을 수 있어요",
+  "folder_nesting": "하위 폴더는 한 단계까지만 둘 수 있어요. 하위 폴더가 있는 폴더는 다른 폴더 안에 넣을 수 없어요",
+  "brain_bundle_locked": "세컨드 브레인 폴더에는 자료·기록·위키 폴더만 들어가고, 그 폴더들은 밖으로 옮길 수 없어요",
+  "folder_ai_role": "세컨드 브레인 역할 폴더는 AI 읽기 금지 폴더(또는 그 하위)에 둘 수 없어요. 역할을 먼저 해제하세요",
+  "folder_wiki_taken": "이 노트북에는 이미 위키 폴더가 있어요. 위키 폴더는 노트북마다 하나예요",
+  "collect_feed_invalid": "이 주소는 동작하는 RSS/Atom 피드가 아니라서(항목을 찾지 못함) 등록하지 않았어요"
 }

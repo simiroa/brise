@@ -15,11 +15,10 @@ import {
 import { useFeatureBriefTrigger } from "../../lib/useFeatureBrief";
 import { groupCardStyle, isExternalProvider, linkBtn } from "./shared";
 import { Toggle } from "./Toggle";
-import { SegGroup } from "./SegGroup";
 import { Badge } from "./Badge";
 import { HintBadge } from "./HintBadge";
 import { SettingsRow } from "./SettingsRow";
-import { PageLead } from "./PageLead";
+import { SettingsCard } from "./SettingsCard";
 import { SectionHeader } from "./SectionHeader";
 import { SegmentedControl } from "../common/SegmentedControl";
 import { useAiConnectionSettings } from "./useAiConnectionSettings";
@@ -39,10 +38,12 @@ import {
   IconPlus,
   IconSpellCheck,
   IconArrowRight,
+  IconShield,
 } from "../icons";
 import { IconAction } from "./IconAction";
 import ChevronUp from "lucide-react/dist/esm/icons/chevron-up.mjs";
 import PenLine from "lucide-react/dist/esm/icons/pen-line.mjs";
+import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
 
 /**
  * 설정 > AI > 기능 — AI 기능 카탈로그.
@@ -237,7 +238,7 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
 
   // AI 기능 레벨은 페이지 맨 위 카드의 첫 줄 설정 행(PLAN-2026-10-24 D4, 옛 히어로 우측 동작).
   const policyCard = (
-    <PageLead testId="ai-capability-policy-card">
+    <SettingsCard title={t("settings.ai_policy_group")} icon={<IconShield size={14} strokeWidth={2} />} testId="ai-capability-policy-card">
       {/* 제공자 한 줄 요약(2026-10-28) — 어떤 모델에 연결돼 있고 데이터가 밖으로 나가는지(꺼져 있으면 "AI 꺼짐"). 바꾸는 곳은 연결 페이지다.
           AI 꺼짐 안내는 이 줄 하나다 — 같은 "AI 제공자 페이지로" 링크를 AiOffLink 가 한 번 더 그려 연달아 두 줄이 나오던 것을 걷어냈다. */}
       <p data-testid="ai-provider-summary" style={{ margin: "0 0 var(--space-2)", fontSize: "var(--text-sm)", color: "var(--muted)" }}>
@@ -253,7 +254,7 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
         label={t("settings.ai_policy_level_title")}
         hint={t("settings.ai_policy_level_hint")}
         control={
-          <SegGroup<AiPolicyLevel>
+          <SegmentedControl<AiPolicyLevel> width={SETTINGS_CTRL_WIDTH}
             value={aiPolicyLevel}
             onChange={(v) => void setAiPolicyLevel(v)}
             ariaLabel={t("settings.ai_policy_level_title")}
@@ -264,7 +265,7 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
           />
         }
       />
-    </PageLead>
+    </SettingsCard>
   );
 
   return (

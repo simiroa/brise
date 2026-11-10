@@ -20,6 +20,7 @@ import { useEffect, useMemo, useRef, useState, useCallback, type ReactNode } fro
 import { t } from "../../../i18n/t";
 import { CreatePopover } from "../CreatePopover";
 import { Select } from "../../Select";
+import { FORM_MODAL_WIDTH, FormGrid, FormRow, FormSpan } from "../../settings/FormField";
 import { NoteDatesList } from "../../attachments/NoteDatesList";
 import { useNotesStore } from "../../../stores/notes";
 import { parseIsoDay } from "../calendarLayout";
@@ -104,47 +105,46 @@ export function CreateRangePopover({
       onConfirm={() => void handleCreateFromRange()}
       onCancel={onClosePopover}
     >
-      <input
-        ref={createTitleRef}
-        type="text"
-        data-testid="cal-create-title"
-        value={createTitle}
-        placeholder={t("note.untitled_note")}
-        onChange={(e) => setCreateTitle(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void handleCreateFromRange();
-          }
-        }}
-        className="field"
-        style={{
-          height: 30,
-          padding: "0 var(--space-3)",
-          fontSize: "var(--text-sm)",
-        }}
-      />
-      <label style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
-        <span style={{ color: "var(--faint)", fontSize: "var(--text-xs)", flex: "none" }}>
-          {t("home.cal_create_folder")}
-        </span>
-        <Select
-          value={createFolderId}
-          onChange={setCreateFolderId}
-          options={folderOptions}
-          ariaLabel={t("home.cal_create_folder")}
-          testid="cal-create-folder"
-          style={{ flex: 1, minWidth: 0 }}
-        />
-      </label>
-      {/* 날짜는 이미 드래그로 골랐다 — 달력을 또 넣지 않는다(파일 헤더 주석). 벨·시각·반복은
-          NoteDatesList 하나로 다 된다(그 파일이 SSOT). 두 번째 관련 날짜를 추가하려면 노트의
-          날짜 칩(DateBadge)을 연다 — 거긴 화면에 다른 달력이 없으니 그리드가 그대로 맞다. */}
-      {createdNoteId && (
-        <div data-testid="cal-create-dates" style={{ width: 296, maxWidth: "100%" }}>
-          <NoteDatesList noteId={createdNoteId} />
-        </div>
-      )}
+      {/* 폼 모달 계약(S4): 라벨 열 + 컨트롤 열, 폭 한 값. 날짜 목록은 고정 296 이 아니라 컨트롤 폭을 따른다(글자 넘침 수리). */}
+      <div style={{ width: FORM_MODAL_WIDTH, maxWidth: "100%" }}>
+        <FormGrid>
+          <FormRow as="label" label={t("home.cal_event_title")}>
+            <input
+              ref={createTitleRef}
+              type="text"
+              data-testid="cal-create-title"
+              value={createTitle}
+              placeholder={t("note.untitled_note")}
+              onChange={(e) => setCreateTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleCreateFromRange();
+                }
+              }}
+              className="field"
+              style={{ flex: 1 }}
+            />
+          </FormRow>
+          <FormRow label={t("home.cal_create_folder")}>
+            <Select
+              value={createFolderId}
+              onChange={setCreateFolderId}
+              options={folderOptions}
+              ariaLabel={t("home.cal_create_folder")}
+              testid="cal-create-folder"
+              style={{ flex: 1, minWidth: 0 }}
+            />
+          </FormRow>
+          {/* 날짜는 이미 드래그로 골랐다 — 달력을 또 넣지 않는다(파일 헤더 주석). 벨·시각·반복은
+              NoteDatesList 하나로 다 된다(그 파일이 SSOT). */}
+          {createdNoteId && (
+            <FormSpan data-testid="cal-create-dates">
+              <NoteDatesList noteId={createdNoteId} />
+            </FormSpan>
+          )}
+        </FormGrid>
+      </div>
     </CreatePopover>
   );
 }

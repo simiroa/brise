@@ -18,11 +18,6 @@ commands:
       custom_prompt: "string|omit"                             # Wave(EDITABLE METADATA PROMPT): settings의 "메타데이터" 프리셋
                                                                  # 프롬프트. 없으면 백엔드 고정 OUTPUT CONTRACT만 전송(하위호환).
                                                                  # 있으면 guidance로만 합성 — JSON 스키마는 이 값으로 못 바꾼다.
-      origin: "string|omit"                                    # 호출 출처 감사 배선. 생략 또는 omit=일반 노트 메뉴 호출(organize.proposed/
-                                                                 # failed 그대로). "collect_post_process"만 허용 — 수집 후처리 카드 수락 경로가
-                                                                 # 이 값으로 넘기면 ai_history/ai_usage에 action_type='collect_post_process'로
-                                                                 # 기록되어 collect_get_stats 통계 카드와 AiHistoryPanel 라벨에 집계된다.
-                                                                 # 그 외 값은 VALIDATION.
       request_id: "string|omit"                                # AUDIT-2026-09-05-ai-guard-friction §2-4(권장 6): 배치 정리
                                                                  # (AiBatchOrganizeModal)가 한 배치를 하나의 request_id로 묶어 [중단] 시
                                                                  # ai_cancel_call{request_id}로 진행 중 호출을 실제로 끊을 수 있게 한다.
@@ -40,7 +35,7 @@ commands:
       lng: "number?"
       source_urls: "string[]?"
       confidence: number                                       # 0.0~1.0 — 프론트가 낮은 확신도를 사용자에게 경고하는 용도(더 이상 백엔드 auto-apply 게이트가 아님)
-    errors: [NOT_FOUND, VALIDATION, IO]                        # VALIDATION: 프라이버시 게이트 거부 / 본문 8KB 초과 / 응답 JSON 파싱 실패 / 알 수 없는 origin
+    errors: [NOT_FOUND, VALIDATION, IO]                        # VALIDATION: 프라이버시 게이트 거부 / 본문 8KB 초과 / 응답 JSON 파싱 실패
     notes: |
       흐름(propose-only — 어떤 DB 쓰기도 하지 않는다):
       1. 프라이버시 게이트(R11, ai_translate_text/ai_cleanup_text와 동일 판정): provider=ollama
@@ -127,6 +122,53 @@ commands:
       destination before soft-deleting any source. A changed receipt payload is CONFLICT;
       stale note revisions are returned as a per-action failed result.
 
+  ai_plan_finalize:
+    http: false                                               # 로컬 검토 흐름 — sync-HTTP 로 노출하지 않는다(ai_apply_plan 과 동일)
+    input:
+      raw: string                                             # 모델 원시 출력(펜스·산문 허용)
+      kind: "'split'|'fill'|'folder'|'workspace'|'merge_pair'"
+      allowed_note_ids: "string[]"                            # 이 밖의 노트를 참조하는 동작은 버린다(주입 경계)
+      notes_meta: "NotePlanMeta[]"                            # 앱이 채운 id·folder_id·title·updated_at(NoteSummary 그대로 가능)
+      folder_id: "string|omit"                                # 목적지 폴더(분할·채우기는 원본 노트의 폴더가 기본)
+      source_notes: "PlanSourceNote[]|omit"                   # merge_pair 검토용 원본
+      allowed_kinds: "string[]|omit"                         # create_note|update_note|delete_note|merge_notes 중에서
+    output: "AiPlanOut|null"
+    errors: []
+    notes: |
+      PLAN-2026-10-08 W2 — 파서·정규화·목적지 정규화·적용 범위(`workspace_id` 포함)를 Rust 한 곳으로 모은 것.
+      5종 생성기가 모두 이 커맨드를 지난다. 모델은 부르지 않는다. 쓸 수 있는 동작이 하나도 안 남으면 null.
+      `allowed_kinds` 밖의 동작은 계획에서 빠지고 진단 `automation/dropped_action` 이 남는다(실패 아님).
+
+  ai_plan_merge_draft:
+    http: false
+    input:
+      base_plan: AiPlanOut                                    # 1차 계획(병합 후보 포함)
+      draft_raw: "string|omit"                                # 2차 패스 모델 출력. 못 얻었으면 생략
+      source_notes: "PlanSourceNote[]|omit"                   # 병합 원본 전문. 수집 실패면 생략
+      allowed_note_ids: "string[]"
+      notes_meta: "NotePlanMeta[]"
+      folder_id: "string|omit"
+    output: "AiPlanOut|null"
+    errors: []
+    notes: |
+      병합 2차 패스의 판정부: 1차의 요약 단계 병합을 빼고, 원본 전문으로 쓴 초안에서 **정확한 원본으로 검증된**
+      병합만 되살린다. 원본이 8개·32k자를 넘으면 병합은 모두 빠진다(자르지 않는다).
+
+  ai_plan_folder:
+    http: false
+    input:
+      folder_id: uuid
+      instruction: "string|omit"                              # 있으면 폴더 정리 기본 지침 대신 이것이 간다
+      destinations: "uuid[]|omit"                             # 모델에게 보일 목적지 후보(빈 배열 = 전체 역할 폴더). 생략 = 목적지 블록 없음
+      allowed_kinds: "string[]|omit"                         # create_note|update_note|delete_note|merge_notes 중에서
+      request_id: "string|omit"
+    output: "AiPlanOut|null"
+    errors: [VALIDATION, NOT_FOUND]
+    notes: |
+      폴더 정리 계획 한 번 — 노트 수집(최대 500, 넘치면 truncatedCount) → 모델 → 판정 → 병합이 있으면 원본 전문으로
+      2차 패스. 폴더 메뉴 3곳과 세컨드 브레인 워커가 같은 길을 지난다. AI 제외 폴더거나 비었으면 모델을 부르지 않고
+      null. 정책 사다리 Organize 필요(ai_apply_plan 과 동일).
+
   ai_test_connection:                                          # SettingsModal의 "Test connection" 버튼
     input:
       provider: "'ollama'|'openai'|'claude'|'gemini'|'minimax'|'openrouter'"
@@ -150,6 +192,18 @@ commands:
       은 ai_enabled 가 꺼져 있으면 클라우드를 거부해서, 켜기 전 테스트가 불가능했다("AI 를 켜려면
       먼저 AI 를 켜야 하는" 잠금 — ai_openrouter_connect 와 같은 논리). 연결 확인은 노트 내용을
       보내지 않는다. 키는 설정에서 읽지 않고 인자로만 받는다.
+
+  web_search_test:                                             # 설정 → AI '웹 검색'의 "연결 테스트" 버튼(PLAN-2026-11-02 W7)
+    http: false   # 키를 인자로 받아 바깥 검색 API 를 부른다 — 원격 클라이언트가 이 기기에서 쓰게 할 이유가 없다.
+    input:
+      provider: "'auto'|'off'|'tavily'|'brave'|'naver'|omit=web_search_provider setting"
+      creds: "json|omit=web_search_creds setting"   # { tavily?, brave?, naver_id?, naver_secret? } — 화면에서 편집 중인 값
+    output: { ok: boolean, backend: "'tavily'|'brave'|'naver'|'unconfigured'|'off'", count: integer, error: "string|omit" }
+    errors: []
+    notes: |
+      키 API 갈래 하나에 아주 짧은 질의 1회("weather"). 자체 검색(프로바이더)은 시험하지 않는다 — auto 면 키가 있는
+      첫 키 API(tavily → brave → naver). 실패는 오류가 아니라 ok:false + error(상태 문구, 키는 지움). 키를 돌려주지 않는다.
+      노트 내용은 보내지 않는다.
 
   ai_openrouter_connect:                                       # 설정 → AI 프로바이더의 "OpenRouter 로그인" 버튼
     http: false   # OS 브라우저를 열고 이 기기의 loopback 포트를 잠깐 연다 — 원격 클라이언트가
@@ -327,6 +381,22 @@ commands:
       nearest-rank 백분위수(보간 없이 실제 관측값)이며 duration 데이터가 하나도 없으면 omit.
       `discard_reasons`는 `ai_call_annotate`가 남긴 kind="annotation" 줄만 집계한다.
 
+  ai_efficiency_report:                                        # E0(PLAN-2026-11-02-token-economy): AI 기록 창 "효율" 탭
+    http: false                                                # 기기 로컬 통계 — ai_calls_summary 와 동일 표기
+    input:
+      days: integer                                            # 1..=90, 범위 밖은 VALIDATION
+    output: AiEfficiencyReport
+    errors: [VALIDATION, DB]
+    notes: |
+      영구 일별 집계 표 `ai_usage_daily`(V103) 에서 오늘(로컬) 포함 최근 `days`일 행을 읽는다.
+      모델 호출(T2)은 `transport::logged_call` → `call_log::finish` 가 호출마다 upsert(토큰 = 공급자
+      응답 usage, 없으면 크기 추정 + estimated_calls), T0(코드 거름)·T1(로컬 판정)은
+      `repo::ai::usage::record_tier_skip`. 비용은 저장하지 않고 조회 때 내장 단가표
+      (specs/ai/model_prices.json) + 설정 `ai_model_prices` 로 곱한다 — 단가를 고치면 과거분도 다시
+      계산된다. 모르는 모델은 est_cost omit(토큰만). week_remote_cost = 최근 7일 T2 추정 비용(단가
+      아는 것만), local_pct = (T0+T1)/전체×100, savings = (T0+T1) × 같은 기능의 평균 원격 토큰/비용,
+      quality = 최근 14일 정돈 이동 대비 교정(override_*)·되돌리기. 본문·제목 없음.
+
   ai_call_annotate:                                            # WI 잔여: 게이트 [버리기] 사유 기록
     http: false                                                # ai_cancel_call과 동일 이유 — 원격 sync 클라이언트엔 의미 없음
     input:
@@ -342,10 +412,15 @@ commands:
       있게 한다. `ai_calls_summary`의 `discard_reasons`가 이 annotation 줄만 집계한다.
 
 shared_types:
+  NotePlanMeta: "{ id: string, folder_id: string, title?: string, updated_at?: string }"
+  PlanSourceNote: "{ id: string, title: string, bodyMd: string }"
+  AiPlanOut: "{ title: string, summary: string, actions: { id: string, type: 'create_note'|'update_note'|'delete_note'|'merge_notes', description: string, payload: { noteId?: string, sourceNoteIds?: string[], title?: string, bodyMd?: string, folderId?: string, sourceNotes?: PlanSourceNote[] } }[], applyScope?: { workspaceId?: string, noteRevisions: { [key: string]: string }, noteFolderIds: { [key: string]: string }, folderIds: string[] }, truncatedCount?: number, filteredOutOfScopeCount?: number }"
   AiPlanAction: "{ action_id: string, kind: 'create_note'|'update_note'|'delete_note'|'merge_notes', payload: { note_id?: string, source_note_ids?: string[], title?: string, body_md?: string, folder_id?: string } }"
   AiPlanScope: "{ note_revisions: { [key: string]: string }, note_folder_ids: { [key: string]: string }, folder_ids: uuid[] }"
   AiPlanActionResult: "{ action_id: string, status: 'applied'|'already_applied'|'failed', note_id?: string, error?: string }"
   AiHistoryItem: "{ id: string, workspace_id: string, note_id?: string, action_type: 'operation.outcome', prompt_or_input?: string, result_text: string, created_at: string }"
   AiUsageRow: "{ workspace_id: string, day: string, action_type: string, provider: string, calls: number }"
-  CallLogEntry: "{ ts: string, id: string, op?: string, caller?: string, provider: string, model: string, fallback_used: boolean, note_id?: string, attempts: number, http_status?: number, duration_ms?: number, prompt_bytes: number, response_bytes?: number, outcome?: 'ok'|'error'|'deadline'|'cancelled', error?: string, prompt_head?: string, response_head?: string, request_id?: string, discard_reason?: string }"
+  CallLogEntry: "{ ts: string, id: string, op?: string, caller?: string, provider: string, model: string, fallback_used: boolean, note_id?: string, attempts: number, http_status?: number, duration_ms?: number, prompt_bytes: number, response_bytes?: number, outcome?: 'ok'|'error'|'deadline'|'cancelled', error?: string, prompt_head?: string, response_head?: string, request_id?: string, discard_reason?: string, tokens_in?: number, tokens_out?: number, tokens_estimated?: boolean }"
+  UsageDailyRow: "{ day: string, feature: string, tier: 'T0'|'T1'|'T2', provider: string, model: string, calls: number, ok: number, err: number, tokens_in: number, tokens_out: number, estimated_calls: number, ms_p50?: number, est_cost?: number }"
+  AiEfficiencyReport: "{ days: number, rows: UsageDailyRow[], week_remote_cost: number, week_unpriced_calls: number, local_pct?: number, quality: { window_days: number, tidy_moves: number, corrections: number, undos: number, correction_rate?: number }, savings: { skipped_calls: number, unestimated_calls: number, tokens_saved: number, cost_saved: number } }"
   CallsSummary: "{ total: number, by_outcome: { [key: string]: number }, by_provider: { [key: string]: number }, median_duration_ms?: number, p90_duration_ms?: number, discard_reasons: { [key: string]: number } }"

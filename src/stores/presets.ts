@@ -55,24 +55,11 @@ export const TODO_PRESET_BODY_MD = `<ul data-type="taskList">${TASK_ITEM_HTML.re
 // bare list of headings — see the PresetList row comment for the case each one earns its slot
 // with. Same markdown+passthrough-HTML shape TODO_PRESET_BODY_MD already relies on (raw HTML task
 // list blocks survive @tiptap/markdown's parse untouched, same citation as above).
-export const DAILY_PRESET_BODY_MD =
-  "## 오늘 있었던 일\n\n\n" +
-  "## 오늘 감사했던 것\n\n\n" +
-  "## 내일 할 일\n\n" +
-  `<ul data-type="taskList">${TASK_ITEM_HTML.repeat(2)}</ul>\n`;
-
-export const TRAVEL_PRESET_BODY_MD =
-  "## 언제 · 어디로\n\n\n" +
-  "## 일정\n\n\n" +
-  "## 준비물\n\n" +
-  `<ul data-type="taskList">${TASK_ITEM_HTML.repeat(3)}</ul>\n\n` +
-  "## 다녀와서 기억할 것\n\n";
-
-export const RETRO_PRESET_BODY_MD =
-  "## 이 시기를 한 문장으로 요약하면\n\n\n" +
-  "## 잘한 것\n\n\n" +
-  "## 아쉬웠던 것\n\n\n" +
-  "## 다음엔 이렇게\n\n";
+// 본문은 i18n(presets.json *_body)이다 — 모듈 평가 때가 아니라 쓸 때 로케일로 만든다(그래서 상수가 아니라 함수).
+const taskList = (n: number) => `<ul data-type="taskList">${TASK_ITEM_HTML.repeat(n)}</ul>`;
+export const dailyPresetBodyMd = () => t("presets.daily_body", { tasks: taskList(2) });
+export const travelPresetBodyMd = () => t("presets.travel_body", { tasks: taskList(3) });
+export const retroPresetBodyMd = () => t("presets.retro_body");
 
 import {
   createBudgetSheetJson,
@@ -80,6 +67,7 @@ import {
   createScheduleSheetJson,
   createTrackerSheetJson,
 } from "../components/sheet/sheetStarter";
+import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 export interface BuiltinPreset {
   id: BuiltinPresetId;
@@ -96,12 +84,13 @@ export const BUILTIN_PRESETS: BuiltinPreset[] = [
   { id: "diagram_mindmap" },
   { id: "diagram_sequence" },
   { id: "sheet", bodyMd: createEmptySheetJson() },
-  { id: "budget", bodyMd: createBudgetSheetJson() },
-  { id: "sheet_schedule", bodyMd: createScheduleSheetJson() },
-  { id: "sheet_tracker", bodyMd: createTrackerSheetJson() },
-  { id: "daily", bodyMd: DAILY_PRESET_BODY_MD },
-  { id: "travel", bodyMd: TRAVEL_PRESET_BODY_MD },
-  { id: "retro", bodyMd: RETRO_PRESET_BODY_MD },
+  // 로케일을 따르는 본문은 getter — 읽는 때의 UI 언어로 만든다(모듈 평가 때 굳지 않게).
+  { id: "budget", get bodyMd() { return createBudgetSheetJson(); } },
+  { id: "sheet_schedule", get bodyMd() { return createScheduleSheetJson(); } },
+  { id: "sheet_tracker", get bodyMd() { return createTrackerSheetJson(); } },
+  { id: "daily", get bodyMd() { return dailyPresetBodyMd(); } },
+  { id: "travel", get bodyMd() { return travelPresetBodyMd(); } },
+  { id: "retro", get bodyMd() { return retroPresetBodyMd(); } },
   { id: "ai" },
 ];
 
@@ -184,10 +173,6 @@ function parseHiddenBuiltinIds(raw: unknown): BuiltinPresetId[] {
  *                 탭에 조용히 써지는 일이 없다). 고스트를 그릴 EditorContent 자체가 없다.
  */
 export type PresetTargetState = "ready" | "has_content" | "diagram" | "sheet";
-/** DiagramAssist 의 배치 행이 `setHovered(prefix + name, 재직렬화 본문)` 으로 알린다 — 고스트(EditorGhostOverlay)가
- *  이 접두로 배치 행을 가린다. 여기 두는 이유: 에디터 쪽 파일에 두면 보조 패널이 상수 하나 때문에 에디터 스택을 정적으로 끌고 온다. */
-export const LAYOUT_HOVER_PREFIX = "layout:";
-
 export type EditorKind = "text" | "sheet" | "diagram";
 
 interface PresetsState {
@@ -305,7 +290,7 @@ export const usePresetsStore = create<PresetsState>((set, get) => ({
 
   saveFromNote: async (title, bodyMd) => {
     const trimmed = title.trim();
-    if (!trimmed || trimmed === "Untitled Note") {
+    if (!storedTitleOrEmpty(trimmed)) {
       emitNotice(t("presets.save_needs_title"));
       return false;
     }

@@ -14,7 +14,7 @@ import type { NoteDetail, SectionUpdateOutput } from "../../lib/commands.gen";
 import { fetchDailyForecast, savedWeatherLocation, weatherLabelKey } from "../../lib/weather";
 import { useAiStore, suppressEditorGlow } from "../../stores/ai";
 import { runAiAction } from "../../stores/runAiAction";
-import { DIAGRAM_EDIT_ID, DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_PROGRESS_ID, SHEET_CREATE_ID, SHEET_EDIT_ID, type AiActionKind, type AskAiProposal, type AskAiWhere } from "../../stores/aiPrompts";
+import { DIAGRAM_EDIT_ID, DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TIDY_ID, SHEET_CREATE_ID, SHEET_EDIT_ID, type AiActionKind, type AskAiProposal, type AskAiWhere } from "../../stores/aiPrompts";
 import { generateAutoFootnotes, formatAutoFootnotesAsMarkdown, applyAutoFootnotes, type AutoFootnoteTerm } from "../../lib/autoFootnote";
 import { useNotesStore } from "../../stores/notes";
 import {
@@ -33,7 +33,7 @@ import { runWithAiResultGate, aiResultTarget, type AiGenerateOutcome } from "../
 import type { AskAiTarget, AttachedFileItem } from "./askAiTypes";
 import type { CtxRef, SerializedRequest } from "./composer/types";
 import { parseSheet } from "../../lib/sheet/types";
-import { parseDiagramJson, validateDiagramModel } from "../diagram/diagramSchema";
+import { parseMap } from "../diagram/model";
 import { getSectionToken } from "../../lib/sectionTokens";
 import { noteBodyForAi, runMetadataProposal, runTagsProposal, runMetadataFollowUp, enginePreset } from "./askAiHelpers";
 import { readNoteForContext } from "./noteContext";
@@ -454,9 +454,8 @@ async function insertCachedNonTextPreset(
       return false;
     }
   } else {
-    const model = parseDiagramJson(cached);
-    const validation = validateDiagramModel(model);
-    if (!validation.valid || !!model.error) {
+    const model = parseMap(cached);
+    if (!model || model.nodes.length === 0) {
       emitNotice(t("aiResult.diagram_parse_error"));
       return false;
     }
@@ -512,10 +511,14 @@ async function routeContent(input: DispatchInput, noteId: string | undefined, so
     }
   }
 
-  if (input.presetId === DIAGRAM_PROGRESS_ID) {
-    const preset = await enginePreset(DIAGRAM_PROGRESS_ID);
+  // 전체 정리(O3 ③)는 요청 입력이 없는 도구 타일이다 — 빈 프롬프트로 아래에서 멈추기 전에 갈라
+  // runAiAction 의 고정 지시문 수정 경로로 보낸다(옛 진행 상황 갱신 자리).
+  if (input.presetId === DIAGRAM_TIDY_ID) {
+    const live = getDiagramTarget();
+    if (!live) return notice(t("ai.diagram_edit_no_section"));
+    const preset = await enginePreset(DIAGRAM_TIDY_ID);
     if (!preset) return notice(t("ai.preset_missing"));
-    return runAiAction(preset, { contextText: "", insertSection: insertAiSection });
+    return runAiAction(preset, { contextText: "", insertSection: insertAiSection, diagram: { ...live } });
   }
 
   if (input.presetId === "auto_footnote") {
@@ -617,7 +620,7 @@ ${block(t("ai.ctx_label_request"), req.instruction.trim())}` },
       }
       const preset = await enginePreset(DIAGRAM_EDIT_ID);
       if (!preset) return notice(t("ai.preset_missing"));
-      const instruction = target.kind === "diagram" ? `[선택 노드: "${target.label}" (ID: ${target.id})]\n${prompt}` : prompt;
+      const instruction = target.kind === "diagram" ? `[선택 노드: "${target.label}" (^${target.id})]\n${prompt}` : prompt;
       return runAiAction(preset, { contextText: "", insertSection: insertAiSection, diagram: { source: live.source, instruction, replaceSection: live.replaceSection } });
     }
     if (isSheetTarget(target)) {

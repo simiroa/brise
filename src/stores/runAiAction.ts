@@ -2,37 +2,37 @@ import { emitNotice, flushAll, call } from "../lib/invoke";
 import { t } from "../i18n/t";
 import { useAiStore, ensureAiAskGate, AI_GLOW_KEYS, isEditorGlowSuppressed, type TranslateLang } from "./ai";
 import type { AiTranslateTextOutput } from "../lib/commands.gen";
-import { getActiveSection, insertAiSection, getDiagramTarget, getSheetTarget, formatDiagramAsContext } from "../lib/aiSectionBridge";
+import {
+  getActiveSection,
+  insertAiSection,
+  getDiagramTarget,
+  getSheetTarget,
+  formatDiagramAsContext,
+  diagramFromSource,
+} from "../lib/aiSectionBridge";
 import { runWithAiResultGate, aiResultTarget, type AiGenerateOutcome } from "./aiResultGate";
 import {
   type AiActionPreset,
   AI_METADATA_FIELDS,
   isDiagramEditPreset,
-  isDiagramProgressPreset,
   isDiagramExpandBranchPreset,
+  isDiagramTidyPreset,
   isSheetEditPreset,
   isAgentPlanPreset,
   isChatBuiltinPreset,
   buildDiagramEditPrompt,
-  buildDiagramProgressPrompt,
   buildDiagramExpandBranchPrompt,
   buildSheetEditPrompt,
-  stripMermaidFence,
+  cleanDiagramText,
   stripJsonFence,
   stripTextFence,
 } from "./aiPrompts";
-import {
-  parseDiagramJson,
-  validateDiagramModel,
-  sanitizeDiagramAiOutput,
-  isDiagramStructureEqual,
-  serializeDiagram,
-  type DiagramModel,
-  type DiagramNode,
-} from "../components/diagram/diagramSchema";
+import { serializeMap, type DiagramV2 } from "../components/diagram/model";
+import { parseText, serializeText, type TextError } from "../components/diagram/text";
 import { parseSheet, serializeSheet, type SheetDoc } from "../lib/sheet/types";
 import { usedBounds } from "../lib/sheet/ops";
 import { colToLetters, formatRange, refKey } from "../lib/sheet/a1";
+import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 /**
  * Single entry point both desktop and mobile call to run a preset against the active note — this
@@ -77,7 +77,7 @@ export interface AiActionCtx {
    */
   allowEmptyContext?: boolean;
   /**
-   * 관계도 수정하기 (DIAGRAM_EDIT_ID) / 진행 상황 갱신 target
+   * 관계도 수정하기·가지 넓히기·전체 정리 target
    */
   diagram?: {
     sectionId?: string;
@@ -112,7 +112,7 @@ export interface AiActionCtx {
 // 뜨지 않은 채로는 안 보인다 — 게이트를 열기 전에 미리 재서 이유를 알려준다.
 //
 // 이 파일의 모든 게이트 경로가 실제로 부르는 커맨드는 `ai_generate_from_prompt` 하나뿐이다
-// (diagram_edit/diagram_progress/diagram_expand_branch/sheet_edit도 자체 프롬프트를 만들어
+// (diagram_edit/diagram_expand_branch/diagram_tidy/sheet_edit도 자체 프롬프트를 만들어
 // generateFromPrompt에 실어 보낸다 — generateDiagramWithRepair가 그 위에 한 겹 쌓일 뿐, 결국
 // 같은 커맨드) — `ai_cleanup_text`/`ai_translate_text`(AI_TEXT_CHAR_CAP=8192, 조용히 절단)는 이
 // 파일이 부르지 않는다(stores/ai.ts의 cleanupText/translateNow가 별도 경로). 그래서 캡은
@@ -147,7 +147,7 @@ function noticeIfGenerateInputTooLong(prompt: string, context: string | null | u
 export interface DiagramRepairResult {
   ok: boolean;
   json?: string;
-  model?: DiagramModel;
+  model?: DiagramV2;
   attempts: number;
   lastRaw?: string;
   errors?: string[];
@@ -160,12 +160,12 @@ async function currentNoteTitle(): Promise<string | undefined> {
   // 새 노트의 저장된 제목은 센티널 "Untitled Note"(notesActive.displayTitle 과 같은 판정) — 그대로 넘기면 결과 창
   // 제목이 한국어 화면에서도 영어로 "Untitled Note" 가 됐다(2026-10-07 S22). 비었으면 undefined → 결과 창이
   // aiResult.modal_title_untitled 로 그린다.
-  return title && title.trim() && title !== "Untitled Note" ? title : undefined;
+  return storedTitleOrEmpty(title) || undefined;
 }
 
 /**
- * §2 B-2 재대조 — [삽입] 직전에 대상 섹션이 대기 중 바뀌지 않았는지 다시 본다. 관계도 수정·진행
- * 갱신·분기 전개·시트 수정 4분기가 공유한다. `getLive`는 데스크톱 경로에서는 다시
+ * §2 B-2 재대조 — [삽입] 직전에 대상 섹션이 대기 중 바뀌지 않았는지 다시 본다. 관계도 수정·가지
+ * 넓히기·전체 정리·시트 수정 4분기가 공유한다. `getLive`는 데스크톱 경로에서는 다시
  * getDiagramTarget()/getSheetTarget()를 불러 지금 화면에 실제 붙어 있는 섹션을 보고, ctx로
  * target이 명시 주입된 경로(모바일·테스트)는 K5(2026-09-06)부터 `target.getLive`가 있으면 그걸로
  * "지금" 값을 다시 읽는다(모바일은 `MobileAiSheet`가 `getActiveSection()`을 다시 불러 채운다) —
@@ -206,6 +206,35 @@ export interface SheetRepairResult {
   errors?: string[];
 }
 
+/** 관계도 노드 수 상한 — 넘으면 수리 재요청. 프롬프트는 25개 안팎을 요구하고, 이건 폭주만 막는 천장이다. */
+export const DIAGRAM_AI_MAX_NODES = 80;
+
+const TEXT_ERROR_HINT: Record<TextError, string> = {
+  dup_id: "같은 ^id 꼬리가 두 줄에 있습니다",
+  edge_no_node: "-> 줄 위에 노드 줄이 없습니다",
+  unknown_target: "-> 의 대상 라벨이 관계도에 없습니다",
+  self_edge: "-> 가 자기 자신을 가리킵니다",
+};
+
+/** 생성 결과 → (모델 | 수리 지시 한 줄). 파서 하나가 사람 입력·AI 출력을 다 받는다(PLAN-2026-10-30 R5). */
+function checkDiagramText(cleaned: string, prev: DiagramV2 | undefined): { diagram: DiagramV2 } | { error: string } {
+  if (!cleaned) return { error: "빈 응답입니다" };
+  // `{` 나 `[` 로 시작하면 JSON — 단 `[[제목]]`(노트 링크 노드)은 문법이다.
+  if (/^(?:\{|\[(?!\[))/.test(cleaned)) return { error: "JSON 이 아니라 들여쓰기 텍스트 문법으로 쓰세요" };
+  const r = parseText(cleaned, prev);
+  if (!r.ok) return { error: `${r.line}줄: ${TEXT_ERROR_HINT[r.error]}` };
+  const n = r.diagram.nodes.length;
+  if (n === 0) return { error: "노드가 하나도 없습니다" };
+  if (n > DIAGRAM_AI_MAX_NODES) return { error: `노드가 ${n}개로 너무 많습니다 — ${DIAGRAM_AI_MAX_NODES}개 이하로 줄이세요` };
+  return { diagram: r.diagram };
+}
+
+/**
+ * 관계도 생성·수정 공용 — 모델은 텍스트 문법을 쓰고, 여기서 `parseText` 로 검증해 v2 JSON 으로 돌려준다
+ * (하류 계약 불변: 새 섹션은 `json` 본문, 제자리 교체는 `replaceSection(json)`). 실패면 줄 번호 오류와 이전 출력을
+ * 실어 같은 문법으로 다시 쓰게 한다(최대 `maxAttempts` 회). `prev` 를 주면 텍스트의 `^id` 로 이전 모델과 병합된다
+ * (위치·색·링크 보존). 위치 인자 계약은 옛 JSON 판과 같다(어시스트가 `(prompt, null)` 로 부른다).
+ */
 export async function generateDiagramWithRepair(
   prompt: string,
   contextText: string | null,
@@ -213,9 +242,12 @@ export async function generateDiagramWithRepair(
   onAttempt?: (attempt: number, maxAttempts: number) => void,
   requestId?: string,
   presetId?: string,
-  existingDiagram?: DiagramModel | DiagramNode[] | null,
+  prev?: DiagramV2 | null,
 ): Promise<DiagramRepairResult> {
   const aiStore = useAiStore.getState();
+  // "json" 목적은 백엔드 시스템 프롬프트가 JSON 객체 하나를 강요한다 — 텍스트 문법과 정면충돌. 노트 본문이 주
+  // 입력이면 transform, 아니면(고치기류는 소스가 프롬프트 안에 있다) generate.
+  const purpose = contextText?.trim() ? "transform" : "generate";
   let currentPrompt = prompt;
   let attempts = 0;
   let lastRaw = "";
@@ -224,45 +256,22 @@ export async function generateDiagramWithRepair(
   while (attempts < maxAttempts) {
     attempts++;
     onAttempt?.(attempts, maxAttempts);
-    const generated = await aiStore.generateFromPrompt(
-      currentPrompt,
-      contextText,
-      { requestId, presetId, purpose: "json" },
-    );
+    const generated = await aiStore.generateFromPrompt(currentPrompt, contextText, { requestId, presetId, purpose });
     if (generated === null) {
       lastErrors = ["AI generation request failed"];
       break;
     }
-    if (!generated.trim()) {
-      lastErrors = ["Empty AI response"];
-      lastRaw = "";
-      currentPrompt = `${prompt}\n\n[이전 시도 실패: 빈 응답이 반환되었습니다. 유효한 JSON IR v1 형식으로 다시 생성하세요.]`;
-      continue;
-    }
-
-    const cleaned = stripMermaidFence(generated);
+    const cleaned = cleanDiagramText(generated);
     lastRaw = cleaned;
-    const model = parseDiagramJson(cleaned);
-    const validation = validateDiagramModel(model);
-
-    if (validation.valid) {
-      const sanitized = sanitizeDiagramAiOutput(model, existingDiagram);
-      const json = serializeDiagram(sanitized);
-      return {
-        ok: true,
-        json,
-        model: sanitized,
-        attempts,
-        lastRaw,
-      };
+    const checked = checkDiagramText(cleaned, prev ?? undefined);
+    if ("diagram" in checked) {
+      return { ok: true, json: serializeMap(checked.diagram), model: checked.diagram, attempts, lastRaw };
     }
 
-    lastErrors = validation.errors;
+    lastErrors = [checked.error];
     const feedbackHeader =
-      `${prompt}\n\n[이전 출력 유효성 검사 실패 (${attempts}회차)]\n` +
-      `다음 오류를 수정한 올바른 JSON IR v1을 다시 작성하세요:\n` +
-      validation.errors.map((e) => `- ${e}`).join("\n") +
-      `\n\n[이전 출력]\n`;
+      `${prompt}\n\n[이전 출력 오류 (${attempts}회차)]\n${checked.error}\n` +
+      `위 문법 그대로 전체 관계도를 다시 쓰세요. 설명·코드 펜스·JSON 없이 관계도 줄만 출력하세요.\n\n[이전 출력]\n`;
 
     const contextLen = codePointLength(contextText ?? "");
     const headerLen = codePointLength(feedbackHeader);
@@ -275,12 +284,7 @@ export async function generateDiagramWithRepair(
     currentPrompt = feedbackHeader + trimmedRaw;
   }
 
-  return {
-    ok: false,
-    attempts,
-    lastRaw,
-    errors: lastErrors,
-  };
+  return { ok: false, attempts, lastRaw, errors: lastErrors };
 }
 
 export async function generateSheetWithRepair(
@@ -358,30 +362,34 @@ export async function generateSheetWithRepair(
   };
 }
 
-async function runDiagramEdit(preset: AiActionPreset, target: AiActionCtx["diagram"]): Promise<boolean> {
+/**
+ * 관계도 제자리 교체 3종(수정·가지 넓히기·전체 정리)의 공통 몸통 — 대상 확인, 캡 확인, 글로우, 결과 게이트,
+ * [삽입] 직전 재대조. 모델에 보이는 소스는 언제나 텍스트 문법이다(모바일은 본문 JSON 을 주므로 여기서 투영한다).
+ * `buildPrompt` 가 null 이면 이미 안내를 띄웠으니 그대로 멈춘다.
+ */
+async function runDiagramReplace(
+  preset: AiActionPreset,
+  target: AiActionCtx["diagram"],
+  buildPrompt: (d: NonNullable<AiActionCtx["diagram"]>, sourceText: string) => string | null,
+): Promise<boolean> {
   const diagTarget = target ?? getDiagramTarget();
   if (!diagTarget || !diagTarget.source.trim()) {
     emitNotice(t("ai.diagram_edit_no_section"));
     return false;
   }
-  const instruction = (diagTarget.instruction ?? "").trim();
-  if (!instruction) {
-    emitNotice(t("ai.diagram_edit_no_instruction"));
-    return false;
-  }
+  const prev = diagramFromSource(diagTarget.source);
+  const sourceText = prev ? serializeText(prev) : diagTarget.source;
+  // G2 — 실제로 generateFromPrompt에 실릴 prompt를 한 번 만들어 캡을 확인하고, 그대로 재사용한다.
+  const fullPrompt = buildPrompt(diagTarget, sourceText);
+  if (fullPrompt === null) return false;
+  if (noticeIfGenerateInputTooLong(fullPrompt, null)) return false;
   // §2 B-2 재대조용 시작 스냅샷 — [삽입] 시점에 이걸 지금의 라이브 target과 비교한다.
   const startSnapshot = { sectionId: diagTarget.sectionId, source: diagTarget.source };
   const getLiveDiagramTarget = () => (target ? liveInjectedTarget(target) : getDiagramTarget());
 
-  // G2 — 실제로 generateFromPrompt에 실릴 prompt를 한 번 만들어 캡을 확인하고, 그대로 재사용한다
-  // (생성 콜백 안에서 다시 만들면 같은 문자열을 두 번 만드는 셈이다).
-  const editPrompt = buildDiagramEditPrompt(preset.prompt, diagTarget.source, instruction);
-  if (noticeIfGenerateInputTooLong(editPrompt, null)) return false;
-
   const aiStore = useAiStore.getState();
   const actionKey = AI_GLOW_KEYS.action(preset.id);
   const diagramKey = diagTarget.sectionId ? AI_GLOW_KEYS.diagram(diagTarget.sectionId) : null;
-
   aiStore.addGlow(actionKey);
   if (diagramKey) aiStore.addGlow(diagramKey);
 
@@ -389,18 +397,9 @@ async function runDiagramEdit(preset: AiActionPreset, target: AiActionCtx["diagr
     return await runWithAiResultGate(
       { title: preset.name, target: aiResultTarget.replaceDiagram(), kind: "diagram", noteTitle: await currentNoteTitle(), replacesExisting: true },
       async (requestId, onAttempt): Promise<AiGenerateOutcome<string>> => {
-        const origModel = parseDiagramJson(diagTarget.source);
-        const res = await generateDiagramWithRepair(editPrompt, null, 3, onAttempt, requestId, preset.id, origModel);
-        if (!res.ok || !res.json) {
-          const errorMsg = t("ai.diagram_validation_failed", {
-            attempts: res.attempts,
-            errors: res.errors?.join(", ") ?? "Invalid JSON syntax",
-          });
-          const fullError = `${errorMsg}\n\n${res.lastRaw ?? ""}`.trim();
-          emitNotice(fullError);
-          return { ok: false, error: fullError };
-        }
-        // Replaces this section's body — an edit is never a new section.
+        const res = await generateDiagramWithRepair(fullPrompt, null, 3, onAttempt, requestId, preset.id, prev);
+        if (!res.ok || !res.json) return diagramFailure(res);
+        // 이 섹션 본문을 바꾼다 — 고치기는 절대 새 섹션이 아니다.
         return { ok: true, raw: res.json, preview: res.json };
       },
       (json) => applyIfFresh(getLiveDiagramTarget, startSnapshot, (live) => live.replaceSection(json)),
@@ -411,138 +410,39 @@ async function runDiagramEdit(preset: AiActionPreset, target: AiActionCtx["diagr
   }
 }
 
-async function runDiagramProgress(
-  preset: AiActionPreset,
-  target: AiActionCtx["diagram"],
-  contextText?: string,
-): Promise<boolean> {
-  const diagTarget = target ?? getDiagramTarget();
-  if (!diagTarget || !diagTarget.source.trim()) {
-    emitNotice(t("ai.diagram_progress_no_section"));
-    return false;
-  }
+/** 수리 루프까지 실패 — 시도 수·마지막 오류·마지막 출력을 한 번 알리고 게이트에 같은 문장을 준다. */
+function diagramFailure(res: DiagramRepairResult): AiGenerateOutcome<string> {
+  const errorMsg = t("ai.diagram_validation_failed", { attempts: res.attempts, errors: res.errors?.join(", ") ?? "" });
+  const fullError = `${errorMsg}\n\n${res.lastRaw ?? ""}`.trim();
+  emitNotice(fullError);
+  return { ok: false, error: fullError };
+}
 
-  let noteBody = (contextText ?? "").trim();
-  if (!noteBody) {
-    const notesStore = (await import("./notes")).useNotesStore.getState();
-    const activeNote = notesStore.activeNote;
-    if (activeNote) {
-      const textSections = activeNote.sections.filter((s) => s.kind !== "diagram");
-      noteBody = textSections.map((s) => s.body_md).join("\n\n").trim();
+function runDiagramEdit(preset: AiActionPreset, target: AiActionCtx["diagram"]): Promise<boolean> {
+  return runDiagramReplace(preset, target, (d, source) => {
+    const instruction = (d.instruction ?? "").trim();
+    if (!instruction) {
+      emitNotice(t("ai.diagram_edit_no_instruction"));
+      return null;
     }
-  }
-
-  if (!noteBody) {
-    emitNotice(t("editor.ai_empty_result"));
-    return false;
-  }
-  // §2 B-2 재대조용 시작 스냅샷.
-  const startSnapshot = { sectionId: diagTarget.sectionId, source: diagTarget.source };
-  const getLiveDiagramTarget = () => (target ? liveInjectedTarget(target) : getDiagramTarget());
-
-  // G2 — 캡 체크용으로 한 번 만들고 그대로 재사용.
-  const progressPrompt = buildDiagramProgressPrompt(preset.prompt, diagTarget.source, noteBody);
-  if (noticeIfGenerateInputTooLong(progressPrompt, null)) return false;
-
-  const aiStore = useAiStore.getState();
-  const actionKey = AI_GLOW_KEYS.action(preset.id);
-  const diagramKey = diagTarget.sectionId ? AI_GLOW_KEYS.diagram(diagTarget.sectionId) : null;
-
-  aiStore.addGlow(actionKey);
-  if (diagramKey) aiStore.addGlow(diagramKey);
-
-  try {
-    return await runWithAiResultGate(
-      { title: preset.name, target: aiResultTarget.replaceDiagram(), kind: "diagram", noteTitle: await currentNoteTitle(), replacesExisting: true },
-      async (requestId, onAttempt): Promise<AiGenerateOutcome<string>> => {
-        const origModel = parseDiagramJson(diagTarget.source);
-        const res = await generateDiagramWithRepair(
-          progressPrompt,
-          null,
-          3,
-          onAttempt,
-          requestId,
-          preset.id,
-          origModel,
-        );
-        if (!res.ok || !res.json) {
-          const errorMsg = t("ai.diagram_validation_failed", {
-            attempts: res.attempts,
-            errors: res.errors?.join(", ") ?? "Invalid JSON syntax",
-          });
-          const fullError = `${errorMsg}\n\n${res.lastRaw ?? ""}`.trim();
-          emitNotice(fullError);
-          return { ok: false, error: fullError };
-        }
-
-        const newModel = parseDiagramJson(res.json);
-        if (!isDiagramStructureEqual(origModel, newModel)) {
-          const msg = t("ai.diagram_progress_structure_changed");
-          emitNotice(msg);
-          return { ok: false, error: msg };
-        }
-
-        return { ok: true, raw: res.json, preview: res.json };
-      },
-      (json) => applyIfFresh(getLiveDiagramTarget, startSnapshot, (live) => live.replaceSection(json)),
-    );
-  } finally {
-    aiStore.removeGlow(actionKey);
-    if (diagramKey) aiStore.removeGlow(diagramKey);
-  }
+    return buildDiagramEditPrompt(preset.prompt, source, instruction);
+  });
 }
 
-async function runDiagramExpandBranch(preset: AiActionPreset, target: AiActionCtx["diagram"]): Promise<boolean> {
-  const diagTarget = target ?? getDiagramTarget();
-  if (!diagTarget || !diagTarget.source.trim()) {
-    emitNotice(t("ai.diagram_edit_no_section"));
-    return false;
-  }
-  const targetNodeId = diagTarget.selectedNodeId;
-  if (!targetNodeId) {
-    emitNotice("하위 단계를 확장할 노드를 먼저 선택해 주세요.");
-    return false;
-  }
-  // §2 B-2 재대조용 시작 스냅샷.
-  const startSnapshot = { sectionId: diagTarget.sectionId, source: diagTarget.source };
-  const getLiveDiagramTarget = () => (target ? liveInjectedTarget(target) : getDiagramTarget());
-
-  // G2 — 캡 체크용으로 한 번 만들고 그대로 재사용.
-  const expandBranchPrompt = buildDiagramExpandBranchPrompt(preset.prompt, diagTarget.source, targetNodeId, diagTarget.selectedNodeLabel);
-  if (noticeIfGenerateInputTooLong(expandBranchPrompt, null)) return false;
-
-  const aiStore = useAiStore.getState();
-  const actionKey = AI_GLOW_KEYS.action(preset.id);
-  const diagramKey = diagTarget.sectionId ? AI_GLOW_KEYS.diagram(diagTarget.sectionId) : null;
-
-  aiStore.addGlow(actionKey);
-  if (diagramKey) aiStore.addGlow(diagramKey);
-
-  try {
-    return await runWithAiResultGate(
-      { title: preset.name, target: aiResultTarget.replaceDiagram(), kind: "diagram", noteTitle: await currentNoteTitle(), replacesExisting: true },
-      async (requestId, onAttempt): Promise<AiGenerateOutcome<string>> => {
-        const origModel = parseDiagramJson(diagTarget.source);
-        const res = await generateDiagramWithRepair(expandBranchPrompt, null, 3, onAttempt, requestId, preset.id, origModel);
-        if (!res.ok || !res.json) {
-          const errorMsg = t("ai.diagram_validation_failed", {
-            attempts: res.attempts,
-            errors: res.errors?.join(", ") ?? "Invalid JSON syntax",
-          });
-          const fullError = `${errorMsg}\n\n${res.lastRaw ?? ""}`.trim();
-          emitNotice(fullError);
-          return { ok: false, error: fullError };
-        }
-        return { ok: true, raw: res.json, preview: res.json };
-      },
-      (json) => applyIfFresh(getLiveDiagramTarget, startSnapshot, (live) => live.replaceSection(json)),
-    );
-  } finally {
-    aiStore.removeGlow(actionKey);
-    if (diagramKey) aiStore.removeGlow(diagramKey);
-  }
+/** 전체 정리(O3 ③) — 요청 입력 없이 고정 지시문으로 수정 경로를 그대로 탄다. */
+function runDiagramTidy(preset: AiActionPreset, target: AiActionCtx["diagram"]): Promise<boolean> {
+  return runDiagramReplace(preset, target, (_d, source) => buildDiagramEditPrompt(preset.prompt, source, t("ai.diagram_tidy_instruction")));
 }
 
+function runDiagramExpandBranch(preset: AiActionPreset, target: AiActionCtx["diagram"]): Promise<boolean> {
+  return runDiagramReplace(preset, target, (d, source) => {
+    if (!d.selectedNodeId) {
+      emitNotice(t("ai.diagram_expand_select_node"));
+      return null;
+    }
+    return buildDiagramExpandBranchPrompt(preset.prompt, source, d.selectedNodeId, d.selectedNodeLabel);
+  });
+}
 
 async function runSheetEdit(preset: AiActionPreset, target: AiActionCtx["sheet"]): Promise<boolean> {
   const sheetTarget = target ?? getSheetTarget();
@@ -704,8 +604,8 @@ export async function runAiAction(preset: AiActionPreset, ctx?: AiActionCtx): Pr
   }
 
   if (isDiagramEditPreset(preset)) return runDiagramEdit(preset, ctx?.diagram);
-  if (isDiagramProgressPreset(preset)) return runDiagramProgress(preset, ctx?.diagram, ctx?.contextText);
   if (isDiagramExpandBranchPreset(preset)) return runDiagramExpandBranch(preset, ctx?.diagram);
+  if (isDiagramTidyPreset(preset)) return runDiagramTidy(preset, ctx?.diagram);
   if (isSheetEditPreset(preset)) return runSheetEdit(preset, ctx?.sheet);
 
   const aiStore = useAiStore.getState();
@@ -793,15 +693,7 @@ export async function runAiAction(preset: AiActionPreset, ctx?: AiActionCtx): Pr
         { title: preset.name, target: aiResultTarget.insertNewSection(), kind: "diagram", noteTitle: await currentNoteTitle() },
         async (requestId, onAttempt): Promise<AiGenerateOutcome<string>> => {
           const res = await generateDiagramWithRepair(preset.prompt, text, 3, onAttempt, requestId, preset.id);
-          if (!res.ok || !res.json) {
-            const errorMsg = t("ai.diagram_validation_failed", {
-              attempts: res.attempts,
-              errors: res.errors?.join(", ") ?? "Invalid JSON syntax",
-            });
-            const fullError = `${errorMsg}\n\n${res.lastRaw ?? ""}`.trim();
-            emitNotice(fullError);
-            return { ok: false, error: fullError };
-          }
+          if (!res.ok || !res.json) return diagramFailure(res);
           return { ok: true, raw: res.json, preview: res.json };
         },
         (json) => insert(preset.name, json, finalNoteId, "diagram", { aiOrigin: preset.id }).then(() => {}),

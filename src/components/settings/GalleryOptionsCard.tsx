@@ -3,11 +3,12 @@ import { GALLERY_SORTS, GALLERY_TILE_SIZES, type GallerySort, type GalleryTileSi
 import { t } from "../../i18n/t";
 import { optionsOf } from "./shared";
 import { SettingsRow } from "./SettingsRow";
-import { SegGroup } from "./SegGroup";
 import { Select } from "../Select";
 import { Toggle } from "./Toggle";
 import { IconImage } from "../icons";
 import { SettingsCard } from "./SettingsCard";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
+import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
 
 const TILE_LABELS: Record<GalleryTileSize, () => string> = {
   small: () => t("settings.gallery_tile_small"),
@@ -39,7 +40,7 @@ export function GalleryOptionsCard() {
         anchor="gallery_tile_size"
         label={t("settings.gallery_tile_size")}
         control={
-          <SegGroup<GalleryTileSize>
+          <SegmentedControl<GalleryTileSize> width={SETTINGS_CTRL_WIDTH}
             value={size}
             onChange={(v) => void setSize(v)}
             ariaLabel={t("settings.gallery_tile_size")}

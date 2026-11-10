@@ -286,7 +286,7 @@ describe("TimelineRoutineSection", () => {
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("timeline_routine_list", {}));
 
     fireEvent.click(screen.getByTestId("timeline-routine-delete-r1"));
-    expect(screen.getByText("Delete recurring schedule")).toBeTruthy();
+    expect(screen.getByText('Delete the recurring schedule "출근"?')).toBeTruthy();
     expect(callMock).not.toHaveBeenCalledWith("timeline_routine_delete", expect.anything());
 
     // 행의 휴지통 아이콘과 확인 버튼이 같은 이름("Delete")이라 확인 대화상자 안에서 고른다.

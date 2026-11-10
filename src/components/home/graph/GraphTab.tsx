@@ -10,12 +10,12 @@ import type {
   Suggestion,
   SuggestionsListOutput,
 } from "../../../lib/commands.gen";
-import { folderColorCss, snippetText } from "../../../lib/ui";
+import { snippetText } from "../../../lib/ui";
 import { t } from "../../../i18n/t";
-import { useNotesStore, displayTitle } from "../../../stores/notes";
+import { useNotesStore, displayTitle, folderColorOfHue } from "../../../stores/notes";
 import { useAiStore } from "../../../stores/ai";
 import { useSettingsStore } from "../../../stores/settings";
-import { useUiStore } from "../../../stores/ui";
+import { useFolderFilter } from "../../../lib/useFolderFilter";
 import { GraphCanvas, type DashboardGraphEdge, type DashboardGraphResult } from "./GraphCanvas";
 import { GraphSuggestionsPanel } from "./GraphSuggestionsPanel";
 import { linkName, useGraphConnect } from "./useGraphConnect";
@@ -155,7 +155,7 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
   // Dashboard-wide folder filter (nav row dot control, stores/ui.ts) — replaces the old local
   // useState + the graph-legend folder bubbles. Removal (not dim) semantics below (`visible`,
   // `neighbours`) are unchanged from before the move.
-  const folderFilter = useUiStore((state) => state.dashboardFolderFilter);
+  const { scope: folderScope } = useFolderFilter();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const requestGeneration = useRef(0);
@@ -395,7 +395,7 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
   const visible = useMemo(() => {
     if (!result) return null;
     const nodes = result.nodes.filter((node) => {
-      if (folderFilter && node.folder_id !== folderFilter) return false;
+      if (folderScope && !folderScope.has(node.folder_id)) return false;
       // 설정 › 대시보드 › 관계: 연결 없는 노트 숨기기. selectedId 를 이 계산에 넣지 않는다 — 선택마다 노드 배열이 새로 생겨
       // 힘 시뮬레이션이 다시 시작된다. 연결이 없는 노트는 숨겨진 채 선택될 일이 없고, 연결을 만들면 degree 가 올라 다시 보인다.
       if (hideIsolated && node.degree === 0) return false;
@@ -407,7 +407,7 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
       nodes,
       edges: result.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target)),
     };
-  }, [folderFilter, result, hideIsolated]);
+  }, [folderScope, result, hideIsolated]);
   const selected = result?.nodes.find((node) => node.id === selectedId) ?? null;
   const neighbours = useMemo(() => {
     if (!selected || !result) return [];
@@ -415,10 +415,10 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
       if (edge.source !== selected.id && edge.target !== selected.id) return [];
       const id = edge.source === selected.id ? edge.target : edge.source;
       const node = result.nodes.find((candidate) => candidate.id === id);
-      if (!node || (folderFilter && node.folder_id !== folderFilter)) return [];
+      if (!node || (folderScope && !folderScope.has(node.folder_id))) return [];
       return [{ node, edge }];
     }).sort((a, b) => b.edge.weight - a.edge.weight);
-  }, [folderFilter, result, selected]);
+  }, [folderScope, result, selected]);
   const folderById = useMemo(() => new Map(folders.map((folder) => [folder.id, folder])), [folders]);
 
   useEffect(() => {
@@ -466,10 +466,9 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
   const getFolderColor = useCallback((noteId: string) => {
     const node = result?.nodes.find((n) => n.id === noteId);
     if (node) {
-      const folder = folderById.get(node.folder_id);
-      if (folder && folder.color_hue != null) return folderColorCss(folder.color_hue);
+      return folderColorOfHue(folderById.get(node.folder_id)?.color_hue);
     }
-    return "var(--muted)";
+    return folderColorOfHue(null);
   }, [folderById, result?.nodes]);
 
   const handleConnectSelected = useCallback(
@@ -481,7 +480,11 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
     async (sourceIds: string[]) => {
       if (!sourceIds || sourceIds.length === 0) return;
       try {
+        // note_create 의 folder_id 는 필수다(Rust `folder_id: String`) — 인박스를 먼저 해석한다.
+        const notes = useNotesStore.getState();
+        const folderId = notes.inboxId ?? (await notes.ensureInboxId());
         const created = await call<NoteDetail>("note_create", {
+          folder_id: folderId,
           title: "",
         });
         const newNoteId = created.note.id;
@@ -597,7 +600,7 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
               <header>
                 {(() => {
                   const folder = folderById.get(selected.folder_id);
-                  const color = folder?.color_hue == null ? "var(--muted)" : folderColorCss(folder.color_hue);
+                  const color = folderColorOfHue(folder?.color_hue);
                   return <span className="dashboard-folder-chip"><i style={{ background: color }} />{folder?.name ?? "—"}</span>;
                 })()}
                 <div className="dashboard-detail-actions">
@@ -643,7 +646,7 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
               <div className="dashboard-list">
                 {neighbours.map(({ node, edge }) => {
                   const folder = folderById.get(node.folder_id);
-                  const color = folder?.color_hue == null ? "var(--muted)" : folderColorCss(folder.color_hue);
+                  const color = folderColorOfHue(folder?.color_hue);
                   return (
                     <button
                       type="button"

@@ -7,7 +7,6 @@ import { reportFallback } from "../../lib/diag";
 import { createInboxMemo } from "../../lib/noteActions";
 import { aiCreds } from "../../stores/ai";
 import { row } from "./shared";
-import { SubGroup } from "./SubGroup";
 import { SettingsRow } from "./SettingsRow";
 import { PromptDialog } from "../PromptDialog";
 import { PetPersonaEditor } from "./pet/PetPersonaEditor";
@@ -20,6 +19,7 @@ import {
 import { useLocalOllama } from "./useLocalOllama";
 import { IconAction } from "./IconAction";
 import { IconTrash } from "../icons";
+import { isoLocal } from "../../lib/dateUtils";
 
 /**
  * 설정 > AI > ③펫 — 말투/페르소나(docs/PLAN-2026-08-08-presets-schedule.md Q4·Q6).
@@ -140,7 +140,7 @@ export function PetPersonaSection({ onPresetChange }: PetPersonaSectionProps = {
 
       if (res && res.generated) {
         const now = new Date();
-        const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        const dateStr = isoLocal(now);
         const title = t("settings.persona_insight_title", { date: dateStr });
         const created = await createInboxMemo(res.generated, title);
         if (created?.note_id) {
@@ -157,8 +157,8 @@ export function PetPersonaSection({ onPresetChange }: PetPersonaSectionProps = {
   };
 
   return (
-    // 그룹 제목은 "어시스턴트" — "페르소나" 는 안쪽 행(PetPersonaEditor)의 라벨이라 두 번 쓰지 않는다.
-    <SubGroup title={t("settings.chat_group_assistant")} data-testid="settings-pet-persona-section">
+    // 그룹 제목은 부모 카드(AiChatSection 의 "어시스턴트")가 갖는다 — 여기는 행만.
+    <div data-testid="settings-pet-persona-section">
       {/* AI 게이트는 **편집면에만** 걸린다 — 아래 기록 관리 행은 AI 가 꺼져 있어도 남는다(F6). */}
       {!aiChatReady && (
         <>
@@ -193,7 +193,7 @@ export function PetPersonaSection({ onPresetChange }: PetPersonaSectionProps = {
 
       {confirmClear && (
         <PromptDialog
-          title={t("settings.pet_chat_clear")}
+          title={t("settings.pet_chat_clear_confirm_title")}
           description={t("settings.pet_chat_clear_confirm")}
           mode="confirm"
           danger
@@ -202,6 +202,6 @@ export function PetPersonaSection({ onPresetChange }: PetPersonaSectionProps = {
           onSubmit={() => void doClearChat()}
         />
       )}
-    </SubGroup>
+    </div>
   );
 }

@@ -12,6 +12,7 @@ import type { HolidayRegion } from "../stores/settings";
 import { holidaysForYear } from "./holidays";
 import { lunarToSolarDays } from "./lunar";
 import { t } from "../i18n/t";
+import { pad2 } from "./dateUtils";
 
 export const BUILTIN_SOURCE = "builtin";
 
@@ -27,10 +28,6 @@ export interface DayMarkMaps {
   labels: Map<string, string>;
 }
 
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
 function isLeap(y: number): boolean {
   return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 }
@@ -38,14 +35,14 @@ function isLeap(y: number): boolean {
 /** 표시일 한 줄이 양력 `year` 에 떨어지는 날들(0개 이상). */
 export function markDaysInYear(m: CalendarMark, year: number): string[] {
   if (m.repeat === "once") {
-    return m.year === year ? [`${year}-${pad(m.month)}-${pad(m.day)}`] : [];
+    return m.year === year ? [`${year}-${pad2(m.month)}-${pad2(m.day)}`] : [];
   }
   // 매년: 처음 해 이전엔 없다(첫해를 모르면 언제나).
   if (m.year != null && year < m.year) return [];
   if (m.lunar) return lunarToSolarDays(year, m.month, m.day);
   // 양력 2/29 매년 기념일은 평년에 2/28.
   const day = m.month === 2 && m.day === 29 && !isLeap(year) ? 28 : m.day;
-  return [`${year}-${pad(m.month)}-${pad(day)}`];
+  return [`${year}-${pad2(m.month)}-${pad2(day)}`];
 }
 
 /** "N주년/N번째" 표시에 쓰는 햇수 — 매년이고 첫해를 알 때만, 1 이상일 때만. */

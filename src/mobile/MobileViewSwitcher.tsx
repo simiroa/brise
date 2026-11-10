@@ -5,7 +5,8 @@ import { t } from "../i18n/t";
 import { IconModeTree, ROSTER_ICON, ROSTER_LABEL_KEY } from "../components/leftpanel/yearfilter/shared";
 import { isPhoneUnavailableMode } from "./phoneRoster";
 import { preloadIntentProps } from "../lib/lazyPreload";
-import { RegionExpanded, WorldMapGL } from "../lazySurfaces";
+import { MobileBriefView, RegionExpanded, WorldMapGL } from "../lazySurfaces";
+import { IconSun } from "../components/icons";
 
 /**
  * Mobile mirror of leftpanel/YearFilter.tsx's view-switcher segment — same roster
@@ -15,7 +16,7 @@ import { RegionExpanded, WorldMapGL } from "../lazySurfaces";
  *
  * Excluded modes (chat D7, region D6) live in phoneRoster.ts — Settings reads the same set.
  */
-export function MobileViewSwitcher() {
+export function MobileViewSwitcher({ briefOn = false, onBrief, onLeaveBrief }: { briefOn?: boolean; onBrief?: () => void; onLeaveBrief?: () => void } = {}) {
   const filterRoster = useSettingsStore((s) => s.filterRoster);
   const filterMode = useSearchStore((s) => s.filterMode);
   const setFilterMode = useSearchStore((s) => s.setFilterMode);
@@ -33,14 +34,17 @@ export function MobileViewSwitcher() {
   }, [filterMode, setFilterMode, aiEnabled]);
 
   const seg = (mode: YearFilterMode, label: string, icon: React.ReactNode) => {
-    const on = filterMode === mode;
+    const on = filterMode === mode && !briefOn;
     return (
       <button
         key={mode}
         type="button"
         className="mobile-view-switcher-tab"
         data-active={on}
-        onClick={() => setFilterMode(mode)}
+        onClick={() => {
+          onLeaveBrief?.();
+          setFilterMode(mode);
+        }}
         title={label}
         aria-label={label}
         aria-pressed={on}
@@ -56,6 +60,21 @@ export function MobileViewSwitcher() {
   return (
     <div className="mobile-view-switcher scroll" role="group" aria-label={t("search.view_switcher")}>
       {seg("tree", t("search.mode_tree"), <IconModeTree />)}
+      {onBrief && (
+        <button
+          type="button"
+          className="mobile-view-switcher-tab"
+          data-active={briefOn}
+          onClick={onBrief}
+          title={t("mobile.brief_tab")}
+          aria-label={t("mobile.brief_tab")}
+          aria-pressed={briefOn}
+          data-testid="view-tab-brief"
+          {...preloadIntentProps(MobileBriefView)}
+        >
+          <IconSun size={20} strokeWidth={1.8} aria-hidden />
+        </button>
+      )}
       {visibleRoster.map((r) => seg(r.mode, t(ROSTER_LABEL_KEY[r.mode]), ROSTER_ICON[r.mode]))}
     </div>
   );

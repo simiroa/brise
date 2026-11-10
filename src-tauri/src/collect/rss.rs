@@ -25,6 +25,27 @@ pub fn collect(config: &str, ctx: &CollectCtx) -> AppResult<Vec<CollectedItem>> 
     parse_feed(&xml)
 }
 
+/// W6(Q7) — 등록 전 검증 판정(순수): RSS/Atom 으로 파싱되고 항목이 1개 이상이면 통과.
+/// 실패는 `collect_feed_invalid: <짧은 사유>` (프런트 errorText 가 이 접두를 번역한다).
+pub(crate) fn check_feed_xml(xml: &str) -> AppResult<()> {
+    match parse_feed(xml) {
+        Ok(items) if !items.is_empty() => Ok(()),
+        Ok(_) => Err(AppError::Validation("collect_feed_invalid: no feed items".to_string())),
+        Err(e) => Err(feed_invalid(&e)),
+    }
+}
+
+fn feed_invalid(e: &AppError) -> AppError {
+    let msg: String = e.to_string().chars().take(120).collect();
+    AppError::Validation(format!("collect_feed_invalid: {msg}"))
+}
+
+/// 등록 전 한 번 실제로 가져와 검증 — 수집 파이프라인과 같은 fetch(SSRF 가드·타임아웃·크기 상한).
+pub(crate) async fn verify_feed_url(url: &str) -> AppResult<()> {
+    let xml = fetch_feed_xml(url.trim()).await.map_err(|e| feed_invalid(&e))?;
+    check_feed_xml(&xml)
+}
+
 async fn fetch_feed_xml(url: &str) -> AppResult<String> {
     fetch_public_text(
         url,
@@ -434,6 +455,18 @@ mod tests {
                 matches!(err, AppError::Validation(_)),
                 "{url} must be blocked"
             );
+        }
+    }
+
+    #[test]
+    fn check_feed_xml_accepts_feeds_with_items_and_rejects_the_rest() {
+        let rss = "<rss><channel><item><title>a</title><link>https://e.com/a</link></item></channel></rss>";
+        assert!(check_feed_xml(rss).is_ok());
+        let empty = "<rss><channel><title>x</title></channel></rss>";
+        let html = "<html><body><p>not a feed</p></body></html>";
+        for bad in [empty, html, "", "<rss><channel><item>"] {
+            let e = check_feed_xml(bad).unwrap_err().to_string();
+            assert!(e.contains("collect_feed_invalid:"), "{e}");
         }
     }
 }

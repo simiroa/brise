@@ -16,7 +16,7 @@ use crate::models::NoteDetail;
 // 가 계속 통하도록 여기서 재수출한다(외부에서 보던 `export::Bundle` 경로 유지).
 pub use super::bundle::{
     AttachmentRow, Bundle, CalendarMarkHideRow, FolderRow, KvRow, NoteDateRow, NoteRegionRow, NoteRelatedExclusionRow,
-    NoteRow, NoteTagRow, RoutineCompletionRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow,
+    KnowledgeRows, NotebookContextRow, NoteCitationRow, NoteKnowledgeRow, NoteRow, NoteTagRow, NoteVerificationRow, RoutineCompletionRow, SectionRoleRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow,
     TagRow, TimelineRoutineRow, WorkspaceEraRow, WorkspaceRegionRow, WorkspaceRow,
     WorkspaceSettingRow, WorkspaceStatusRow,
 };
@@ -54,7 +54,8 @@ pub(crate) fn is_secret_setting_key(key: &str) -> bool {
     // 이 설치본의 서버를 그대로 조회할 수 있다.
     // capture_ingest_token (크롬 익스텐션 ingest 리스너 bearer) — sync_token 과 같은 이유.
     // ai_provider_creds (비활성 프로바이더들의 키 보관함, settings_schema 주석) — ai_api_key 와 같은 비밀.
-    matches!(key, "ai_api_key" | "ai_provider_creds" | "sync_token" | "capture_ingest_token")
+    // web_search_creds (웹 검색 키 API 키 묶음, PLAN-2026-11-02 W7) — ai_api_key 와 같은 비밀.
+    matches!(key, "ai_api_key" | "ai_provider_creds" | "web_search_creds" | "sync_token" | "capture_ingest_token")
 }
 
 /// Sync Phase 0 G3: `device_id` identifies *this* physical install, not the notes it holds — a
@@ -95,6 +96,19 @@ pub(crate) fn is_device_local_setting_key(key: &str) -> bool {
             | "capture_screenshot_dir"
             // 내보내기 기본 폴더 — 같은 종류(이 기기 파일시스템 경로, 사용자명이 든 경로를 번들에 실어 남에게 넘긴다).
             | "export_default_dir"
+            // OKF 디스크 미러 폴더(노트북 키) — 이 기기 파일시스템 경로다. 번들을 받는 PC 가 남의 경로로 미러를 쓰기 시작하면 안 된다.
+            // 노트북 키라 전역 settings 가 아니라 workspace_settings 행으로 오가므로 dump*/insert_notebook_settings 가 이 함수로 거른다.
+            | "okf_mirror_path"
+            // 세컨드 브레인 기기 키 6종 — "이 PC 에서만". 번들을 받는 PC 에서 백그라운드 AI 호출이 저절로 켜지면 안 된다.
+            | "brain_enabled"
+            | "brain_tidy_period"
+            | "brain_tidy_at"
+            | "brain_report_period"
+            | "brain_report_day"
+            | "brain_daily_call_cap"
+            | "brain_light_model"
+            | "ai_judge_modes"
+            | "ai_judge_baseline"
     )
 }
 
@@ -180,8 +194,9 @@ fn export_folder_with<D: Db>(db: &mut D, data_dir: &Path, id: &str, dest_dir: &P
     for note_id in &note_ids {
         let detail = db.run(|conn| notes::note_detail(conn, note_id));
         let written = detail.and_then(|detail| {
+            let cites = db.run(|conn| crate::repo::knowledge::citations(conn, &detail.note.id)).unwrap_or_default();
             let file = out_dir.join(unique_filename(&out_dir, &slugify(&detail.note.title), "md"));
-            write_note_md(data_dir, &detail, &file)
+            write_note_md(data_dir, &detail, &cites, &file)
         });
         match written {
             Ok(r) => exported.push((note_id.clone(), r.exported_at)),
@@ -226,7 +241,8 @@ pub fn export_note(conn: &mut Connection, data_dir: &Path, id: &str, dest_path: 
 fn export_note_with<D: Db>(db: &mut D, data_dir: &Path, id: &str, dest_path: &Path) -> AppResult<ExportResult> {
     check_export_note_dest(dest_path)?;
     let detail = db.run(|conn| notes::note_detail(conn, id))?; // NOT_FOUND
-    let out = write_note_md(data_dir, &detail, dest_path)?;
+    let cites = db.run(|conn| crate::repo::knowledge::citations(conn, &detail.note.id)).unwrap_or_default();
+    let out = write_note_md(data_dir, &detail, &cites, dest_path)?;
     db.run(|conn| mark_exported(conn, &detail.note.id, &out.exported_at))?;
     Ok(out)
 }
@@ -253,7 +269,7 @@ fn mark_exported(conn: &mut Connection, note_id: &str, at: &str) -> AppResult<()
 /// 디스크 상태와 무관하다 — 그래서 **덮어써도 되는 폴더만** 고른다: 이 내보내기가 바꾸는 `.md` 가 가리키던 폴더(같은 파일로 다시
 /// 내보내기 — 복사본이 ` (2)` 로 쌓이지 않는다)이거나 아직 없는 폴더. 원본이 없는 첨부는 복사하지 않고 링크 없이 이름만 적는다.
 /// 마크다운은 tmp→rename(`write_atomic`). DB 는 건드리지 않는다.
-fn write_note_md(data_dir: &Path, detail: &NoteDetail, dest_file: &Path) -> AppResult<ExportResult> {
+fn write_note_md(data_dir: &Path, detail: &NoteDetail, cites: &[crate::repo::knowledge::NoteCitation], dest_file: &Path) -> AppResult<ExportResult> {
     let stem = dest_file
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -290,7 +306,7 @@ fn write_note_md(data_dir: &Path, detail: &NoteDetail, dest_file: &Path) -> AppR
     // Load footnote .md bodies for GFM rewrite in render_md (storage stays attachment rows).
     let footnote_bodies = load_footnote_bodies(data_dir, detail);
     let links = AttachmentLinks { dir: &files_dir_name, names: &copied };
-    let content = render_md(detail, &now, &footnote_bodies, &links);
+    let content = super::render::cites_to_footnotes(&render_md(detail, &now, &footnote_bodies, &links), cites);
     let written_path = write_atomic(dest_file, content.as_bytes(), "md")?;
 
     // `exported_at` 은 여기서 찍지 않는다 — DB 잠금을 쥔 채 파일을 복사하지 않도록 호출자가 잠금을 다시 잡아 찍는다(`mark_exported`).
@@ -436,11 +452,11 @@ pub struct ExportSectionMdResult {
 /// 방향으로 DB 를 읽는다는 점에서는 export_note 와 같은 부류 — kind 검사는 repo::sheet::set_cells
 /// 와 같은 조회+검증 자리(SELECT body_md, kind ... .optional() ... NotFound/Validation).
 pub fn export_section_md(conn: &Connection, section_id: &str, dest_path: &Path) -> AppResult<ExportSectionMdResult> {
-    let (body_md, kind): (String, String) = conn
+    let (body_md, kind, note_id): (String, String, String) = conn
         .query_row(
-            "SELECT body_md, kind FROM sections WHERE id=?1",
+            "SELECT body_md, kind, note_id FROM sections WHERE id=?1",
             [section_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(dberr)?
@@ -450,8 +466,11 @@ pub fn export_section_md(conn: &Connection, section_id: &str, dest_path: &Path) 
             "section {section_id} is kind '{kind}', not 'text'"
         )));
     }
+    // 출처 인용 섬(K4)은 파일에서 `[^key]` + 정의 줄로 — 섬이 없으면 body_md 그대로(바이트 동일).
+    let cites = crate::repo::knowledge::citations(conn, &note_id).unwrap_or_default();
+    let content = super::render::cites_to_footnotes(&body_md, &cites);
     Ok(ExportSectionMdResult {
-        written_path: write_atomic(dest_path, body_md.as_bytes(), "md")?,
+        written_path: write_atomic(dest_path, content.as_bytes(), "md")?,
     })
 }
 
@@ -492,15 +511,37 @@ pub(crate) fn dump_folder(conn: &Connection, folder_id: &str) -> AppResult<Bundl
     let version = migrations::current_version(conn)?;
     let folder: FolderRow = conn
         .query_row(
-            "SELECT id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded FROM folders WHERE id=?1",
+            &format!("SELECT {} FROM folders WHERE id=?1", super::bundle::FOLDER_COLS),
             [folder_id],
             FolderRow::from_row,
         )
         .map_err(dberr)?;
+    // 범위 = 고른 폴더 + 하위 폴더(PLAN-2026-10-29-subfolders 0-6, `folders::with_children`). 부모를 내보내면 하위 폴더와 그 노트가 함께 가고,
+    // 하위 폴더 하나만 내보내면 부모가 번들에 없으므로 sanitize_nesting 이 그 `parent_id` 를 NULL 로 비운다(받는 쪽에서 최상위로 들어간다).
+    let scope = crate::repo::folders::with_children(conn, &[folder_id.to_string()])?;
+    let mut folders: Vec<FolderRow> = vec![folder];
+    for id in scope.iter().filter(|id| id.as_str() != folder_id) {
+        folders.push(
+            conn.query_row(
+                &format!("SELECT {} FROM folders WHERE id=?1", super::bundle::FOLDER_COLS),
+                [id],
+                FolderRow::from_row,
+            )
+            .map_err(dberr)?,
+        );
+    }
+    // 고른 폴더가 하위 폴더면 부모가 번들 밖이라 연결이 끊긴다 — 부모에게서 물려받던 제외 표식을 그 행에 굳혀 보낸다(받는 쪽에서 최상위가 돼도 그대로 제외).
+    if folders[0].parent_id.is_some() {
+        if let Some((search, ai)) = crate::repo::folders::effective_exclusions(conn, folder_id)? {
+            folders[0].search_excluded = search;
+            folders[0].ai_excluded = ai;
+        }
+    }
+    super::bundle::sanitize_nesting(&mut folders);
     let workspace: WorkspaceRow = conn
         .query_row(
             "SELECT id, name, created_at FROM workspaces WHERE id=?1",
-            [&folder.workspace_id],
+            [&folders[0].workspace_id],
             WorkspaceRow::from_row,
         )
         .map_err(dberr)?;
@@ -511,11 +552,12 @@ pub(crate) fn dump_folder(conn: &Connection, folder_id: &str) -> AppResult<Bundl
     // archived_at is intentionally NOT filtered — archive is "hidden, not excluded" (W7-f), so an
     // archived note still rides along here; its archived_at column just needs to travel with it
     // (bundle.rs NoteRow archived_at comment — 이전엔 이 컬럼이 SELECT 에 없어 조용히 사라졌다).
+    let placeholders = std::iter::repeat_n("?", scope.len()).collect::<Vec<_>>().join(",");
     let mut notes_stmt = conn
-        .prepare("SELECT id, folder_id, title, year, is_favorite, exported_at, created_at, updated_at, region, status, month, day, remind, end_year, end_month, end_day, icon, lat, lng, start_time, end_time, remind_offset_min, rrule, archived_at FROM notes WHERE folder_id=?1 AND deleted_at IS NULL")
+        .prepare(&format!("SELECT {} FROM notes WHERE folder_id IN ({placeholders}) AND deleted_at IS NULL", super::bundle::note_cols("")))
         .map_err(dberr)?;
     let notes: Vec<NoteRow> = notes_stmt
-        .query_map([folder_id], NoteRow::from_row)
+        .query_map(rusqlite::params_from_iter(scope.iter()), NoteRow::from_row)
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
@@ -534,11 +576,13 @@ pub(crate) fn dump_folder(conn: &Connection, folder_id: &str) -> AppResult<Bundl
         tags,
         routine_completions,
     ) = load_note_children(conn, &note_ids)?;
+    let section_roles = load_section_roles(conn, &sections)?;
+    let knowledge = load_knowledge(conn, &note_ids)?;
 
     Ok(Bundle {
         version,
         workspaces: vec![workspace],
-        folders: vec![folder],
+        folders,
         notes,
         sections,
         sources,
@@ -560,6 +604,10 @@ pub(crate) fn dump_folder(conn: &Connection, folder_id: &str) -> AppResult<Bundl
         calendar_sources: Vec::new(),
         calendar_marks: Vec::new(),
         calendar_mark_hides: Vec::new(),
+        section_roles,
+        knowledge,
+        notebook_context: Vec::new(),
+        habits: Default::default(),
     })
 }
 
@@ -580,7 +628,7 @@ pub(crate) fn dump_workspace(conn: &Connection, workspace_id: &str) -> AppResult
 
     let mut folders_stmt = conn
         .prepare(
-            "SELECT id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded FROM folders WHERE workspace_id=?1",
+            &format!("SELECT {} FROM folders WHERE workspace_id=?1", super::bundle::FOLDER_COLS),
         )
         .map_err(dberr)?;
     let folders: Vec<FolderRow> = folders_stmt
@@ -593,12 +641,13 @@ pub(crate) fn dump_workspace(conn: &Connection, workspace_id: &str) -> AppResult
     // deleted_at IS NULL: same resurrection guard as dump_folder. archived_at stays unfiltered for
     // the same reason as dump_folder above (archive hides, it doesn't exclude from export).
     let mut notes_stmt = conn
-        .prepare(
-            "SELECT n.id, n.folder_id, n.title, n.year, n.is_favorite, n.exported_at, n.created_at, n.updated_at, n.region, n.status, n.month, n.day, n.remind, n.end_year, n.end_month, n.end_day, n.icon, n.lat, n.lng, n.start_time, n.end_time, n.remind_offset_min, n.rrule, n.archived_at
+        .prepare(&format!(
+            "SELECT {}
              FROM notes n
              JOIN folders f ON f.id = n.folder_id
              WHERE f.workspace_id=?1 AND n.deleted_at IS NULL",
-        )
+            super::bundle::note_cols("n.")
+        ))
         .map_err(dberr)?;
     let notes: Vec<NoteRow> = notes_stmt
         .query_map([workspace_id], NoteRow::from_row)
@@ -619,6 +668,8 @@ pub(crate) fn dump_workspace(conn: &Connection, workspace_id: &str) -> AppResult
         tags,
         routine_completions,
     ) = load_note_children(conn, &note_ids)?;
+    let section_roles = load_section_roles(conn, &sections)?;
+    let knowledge = load_knowledge(conn, &note_ids)?;
 
     let workspace_regions = conn
         .prepare("SELECT id, workspace_id, name, position, created_at FROM workspace_regions WHERE workspace_id=?1")
@@ -651,13 +702,18 @@ pub(crate) fn dump_workspace(conn: &Connection, workspace_id: &str) -> AppResult
         .map_err(dberr)?;
 
     // PLAN-2026-09-19-notebook-settings §5: 이 노트북의 설정과 반복 일정.
+    let notebook_context = load_notebook_context(conn, Some(workspace_id))?;
+    let habits = load_habits(conn, Some(workspace_id))?;
     let workspace_settings: Vec<WorkspaceSettingRow> = conn
         .prepare("SELECT workspace_id, key, value FROM workspace_settings WHERE workspace_id=?1 ORDER BY key")
         .map_err(dberr)?
         .query_map([workspace_id], WorkspaceSettingRow::from_row)
         .map_err(dberr)?
-        .collect::<Result<_, _>>()
-        .map_err(dberr)?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?
+        .into_iter()
+        .filter(|r| !is_device_local_setting_key(&r.key))
+        .collect();
     let timeline_routines: Vec<TimelineRoutineRow> = conn
         .prepare(&format!(
             "SELECT {} FROM timeline_routines WHERE workspace_id=?1 ORDER BY position",
@@ -713,6 +769,10 @@ pub(crate) fn dump_workspace(conn: &Connection, workspace_id: &str) -> AppResult
         calendar_sources,
         calendar_marks,
         calendar_mark_hides,
+        section_roles,
+        knowledge,
+        notebook_context,
+        habits,
     })
 }
 
@@ -748,6 +808,107 @@ fn dump_calendar(conn: &Connection, workspace_id: Option<&str>) -> AppResult<Cal
     Ok((sources, marks, hides))
 }
 
+/// 습관·D-day와 체크 이력(보관된 것 포함) — 한 노트북(`Some`) 또는 전부(`None`).
+pub(crate) fn load_habits(conn: &Connection, workspace_id: Option<&str>) -> AppResult<super::bundle::HabitRows> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT {} FROM habits WHERE ?1 IS NULL OR workspace_id=?1 ORDER BY workspace_id, position", crate::repo::habits::SELECT_COLUMNS))
+        .map_err(dberr)?;
+    let habits = stmt
+        .query_map([workspace_id], crate::repo::habits::row_to_habit)
+        .map_err(dberr)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?;
+    let mut stmt = conn
+        .prepare("SELECT c.habit_id, c.day, c.done_at, c.count FROM habit_checks c JOIN habits h ON h.id=c.habit_id WHERE ?1 IS NULL OR h.workspace_id=?1 ORDER BY c.habit_id, c.day")
+        .map_err(dberr)?;
+    let checks = stmt
+        .query_map([workspace_id], |r| Ok(super::bundle::HabitCheckRow { habit_id: r.get(0)?, day: r.get(1)?, done_at: r.get(2)?, count: r.get(3)? }))
+        .map_err(dberr)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?;
+    Ok(super::bundle::HabitRows { habits, checks })
+}
+
+/// 노트북 맥락(L4) — 한 노트북(`Some`) 또는 전부(`None`, 전체 덤프).
+pub(crate) fn load_notebook_context(conn: &Connection, workspace_id: Option<&str>) -> AppResult<Vec<NotebookContextRow>> {
+    let mut stmt = conn
+        .prepare("SELECT workspace_id, section, body, updated_at FROM notebook_context WHERE ?1 IS NULL OR workspace_id=?1 ORDER BY workspace_id, section")
+        .map_err(dberr)?;
+    let rows = stmt
+        .query_map([workspace_id], |r| Ok(NotebookContextRow { workspace_id: r.get(0)?, section: r.get(1)?, body: r.get(2)?, updated_at: r.get(3)? }))
+        .map_err(dberr)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?;
+    Ok(rows)
+}
+
+/// 실린 노트들의 지식 봉투 세 표(K1) — 노트 id 그대로. 받는 쪽이 노트 맵으로 옮긴다.
+pub(crate) fn load_knowledge(conn: &Connection, note_ids: &[String]) -> AppResult<KnowledgeRows> {
+    let mut out = KnowledgeRows::default();
+    for chunk in note_ids.chunks(crate::util::IN_CHUNK) {
+        let ph = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
+        let args = || rusqlite::params_from_iter(chunk.iter());
+        let mut stmt = conn
+            .prepare(&format!("SELECT note_id, kind_override, description, lifecycle, superseded_by, stale_after, generated_by, generated_at, updated_at FROM note_knowledge WHERE note_id IN ({ph}) ORDER BY note_id"))
+            .map_err(dberr)?;
+        let rows = stmt
+            .query_map(args(), |r| {
+                Ok(NoteKnowledgeRow { note_id: r.get(0)?, kind_override: r.get(1)?, description: r.get(2)?, lifecycle: r.get(3)?, superseded_by: r.get(4)?, stale_after: r.get(5)?, generated_by: r.get(6)?, generated_at: r.get(7)?, updated_at: r.get(8)? })
+            })
+            .map_err(dberr)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(dberr)?;
+        out.notes.extend(rows);
+        let mut stmt = conn
+            .prepare(&format!("SELECT note_id, verified_by, at, content_hash FROM note_verifications WHERE note_id IN ({ph}) ORDER BY note_id, at, id"))
+            .map_err(dberr)?;
+        let rows = stmt
+            .query_map(args(), |r| Ok(NoteVerificationRow { note_id: r.get(0)?, verified_by: r.get(1)?, at: r.get(2)?, content_hash: r.get(3)? }))
+            .map_err(dberr)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(dberr)?;
+        out.verifications.extend(rows);
+        let mut stmt = conn
+            .prepare(&format!("SELECT note_id, key, resource, title, author, last_modified, created_at FROM note_citations WHERE note_id IN ({ph}) ORDER BY note_id, key"))
+            .map_err(dberr)?;
+        let rows = stmt
+            .query_map(args(), |r| Ok(NoteCitationRow { note_id: r.get(0)?, key: r.get(1)?, resource: r.get(2)?, title: r.get(3)?, author: r.get(4)?, last_modified: r.get(5)?, created_at: r.get(6)? }))
+            .map_err(dberr)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(dberr)?;
+        out.citations.extend(rows);
+        let mut stmt = conn
+            .prepare(&format!("SELECT topic_note_id, alias, alias_key, created_at FROM automation_topic_aliases WHERE topic_note_id IN ({ph}) ORDER BY topic_note_id, alias_key"))
+            .map_err(dberr)?;
+        let rows = stmt
+            .query_map(args(), |r| Ok(super::bundle::TopicAliasRow { topic_note_id: r.get(0)?, alias: r.get(1)?, alias_key: r.get(2)?, created_at: r.get(3)? }))
+            .map_err(dberr)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(dberr)?;
+        out.aliases.extend(rows);
+    }
+    Ok(out)
+}
+
+/// 실린 섹션들의 세컨드 브레인 역할 — 자동화 id 는 빼고 싣는다(bundle.rs `section_roles` 주석).
+pub(crate) fn load_section_roles(conn: &Connection, sections: &[SectionRow]) -> AppResult<Vec<SectionRoleRow>> {
+    let ids: Vec<&str> = sections.iter().map(|s| s.id.as_str()).collect();
+    let mut out = Vec::new();
+    for chunk in ids.chunks(crate::util::IN_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
+        let mut stmt = conn
+            .prepare(&format!("SELECT section_id, role, user_released FROM automation_section_roles WHERE section_id IN ({placeholders}) ORDER BY section_id"))
+            .map_err(dberr)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok(SectionRoleRow { section_id: r.get(0)?, role: r.get(1)?, user_released: r.get(2)? }))
+            .map_err(dberr)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(dberr)?;
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
 /// Shared per-note child loader for scoped dumps (`dump_folder` / `dump_workspace`). Returns
 /// (sections, sources, attachments, note_tags, note_regions, note_dates, note_related_exclusions, tags, routine_completions).
 fn load_note_children(
@@ -778,7 +939,8 @@ fn load_note_children(
         let placeholders = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
 
         let sql = format!(
-            "SELECT id, note_id, name, body_md, position FROM sections WHERE note_id IN ({placeholders})"
+            "SELECT {} FROM sections WHERE note_id IN ({placeholders})",
+            super::bundle::SECTION_COLS
         );
         let mut stmt = conn.prepare(&sql).map_err(dberr)?;
         let rows: Vec<SectionRow> = stmt
@@ -1030,26 +1192,28 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     let folders = conn
-        .prepare("SELECT id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded FROM folders")
+        .prepare(&format!("SELECT {} FROM folders", super::bundle::FOLDER_COLS))
         .map_err(dberr)?
         .query_map([], FolderRow::from_row)
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
-    let notes = conn
-        .prepare("SELECT id, folder_id, title, year, is_favorite, exported_at, created_at, updated_at, region, status, month, day, remind, end_year, end_month, end_day, icon, lat, lng, start_time, end_time, remind_offset_min, rrule, archived_at FROM notes")
+    let notes: Vec<NoteRow> = conn
+        .prepare(&format!("SELECT {} FROM notes", super::bundle::note_cols("")))
         .map_err(dberr)?
         .query_map([], NoteRow::from_row)
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
-    let sections = conn
-        .prepare("SELECT id, note_id, name, body_md, position FROM sections")
+    let sections: Vec<SectionRow> = conn
+        .prepare(&format!("SELECT {} FROM sections", super::bundle::SECTION_COLS))
         .map_err(dberr)?
         .query_map([], SectionRow::from_row)
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
+    let section_roles = load_section_roles(conn, &sections)?;
+    let knowledge = load_knowledge(conn, &notes.iter().map(|n: &NoteRow| n.id.clone()).collect::<Vec<_>>())?;
     let sources = conn
         .prepare("SELECT id, note_id, name, ext, body, position, created_at FROM sources")
         .map_err(dberr)?
@@ -1099,13 +1263,18 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         // 노트북 키는 전역 행이 죽은 행이다(get_all 이 무시) — 노트북별 값은 workspace_settings 로 간다.
         .filter(|kv| !crate::repo::settings_schema::is_notebook_setting_key(&kv.key))
         .collect();
+    let notebook_context = load_notebook_context(conn, None)?;
+    let habits = load_habits(conn, None)?;
     let workspace_settings: Vec<WorkspaceSettingRow> = conn
         .prepare("SELECT workspace_id, key, value FROM workspace_settings ORDER BY workspace_id, key")
         .map_err(dberr)?
         .query_map([], WorkspaceSettingRow::from_row)
         .map_err(dberr)?
-        .collect::<Result<_, _>>()
-        .map_err(dberr)?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?
+        .into_iter()
+        .filter(|r| !is_device_local_setting_key(&r.key))
+        .collect();
     let timeline_routines: Vec<TimelineRoutineRow> = conn
         .prepare(&format!(
             "SELECT {} FROM timeline_routines ORDER BY workspace_id, position",
@@ -1212,6 +1381,10 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         calendar_sources,
         calendar_marks,
         calendar_mark_hides,
+        section_roles,
+        knowledge,
+        notebook_context,
+        habits,
     })
 }
 
@@ -1414,6 +1587,41 @@ mod tests {
             .workspace_settings
             .iter()
             .any(|r| r.workspace_id == ws && r.key == "theme" && r.value == "\"dark\""));
+    }
+
+    /// W13 — OKF 미러 폴더(`okf_mirror_path`)는 이 PC 의 경로라 노트북 번들에 실리지 않고, 가져오기도 받지 않는다.
+    #[test]
+    fn okf_mirror_path_never_travels_in_a_notebook_bundle() {
+        let mut conn = export_test_db();
+        let ws = crate::repo::folders::active_workspace_id(&conn).unwrap();
+        for (k, v) in [("okf_mirror_path", "\"C:\\Users\\me\\mirror\""), ("theme", "\"dark\"")] {
+            conn.execute(
+                "INSERT OR REPLACE INTO workspace_settings(workspace_id, key, value) VALUES (?1, ?2, ?3)",
+                params![&ws, k, v],
+            )
+            .unwrap();
+        }
+        // 내보내기: 두 경로(전체 dump · 노트북 dump_workspace) 모두 키를 빼고, 대조군(theme)은 싣는다.
+        for b in [dump(&conn).unwrap(), dump_workspace(&conn, &ws).unwrap()] {
+            assert!(!b.workspace_settings.iter().any(|r| r.key == "okf_mirror_path"));
+            assert!(b.workspace_settings.iter().any(|r| r.key == "theme"));
+        }
+        // 가져오기: 손으로 만든 번들이 키를 실어 와도 노트북 설정 행이 생기지 않는다(음성 테스트 — theme 은 들어온다).
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM workspace_settings", []).unwrap();
+        let rows = vec![
+            WorkspaceSettingRow { workspace_id: ws.clone(), key: "okf_mirror_path".into(), value: "\"/evil\"".into() },
+            WorkspaceSettingRow { workspace_id: ws.clone(), key: "theme".into(), value: "\"dark\"".into() },
+        ];
+        super::super::import::insert_notebook_settings(&tx, &rows, &[], &[ws.clone()]).unwrap();
+        let keys: Vec<String> = tx
+            .prepare("SELECT key FROM workspace_settings WHERE workspace_id=?1")
+            .unwrap()
+            .query_map([&ws], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(keys, vec!["theme".to_string()]);
     }
 
     #[test]

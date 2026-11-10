@@ -17,13 +17,10 @@
 import type { ParsedComponents, ParsedResult } from "chrono-node";
 import type { EventDate, EventEnd } from "../../components/titlebar/eventDate";
 import type { NlDateConfidence, NlDateParseResult } from "./types";
+import { pad2 } from "../dateUtils";
 
 export interface ChronoLocale {
   parse(text: string, ref?: Date): ParsedResult[];
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
 }
 
 /** chrono can return several disjoint matches (e.g. two separate mentions in one sentence); this

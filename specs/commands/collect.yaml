@@ -4,7 +4,9 @@
 # 2026-08-23 오너 결정 번복(docs/PLAN-2026-08-23-collect-advanced.md): 구조화 폼을 주 경로로 승격
 # (collect_source_create / collect_source_update), 자연어 입력은 지름길(collect_source_add_nl)로 존치.
 # 실제 수집 실행(fetch·파싱·인박스 append)은 백그라운드 러너(src-tauri/src/collect/mod.rs)가 하고,
-# 이 커맨드들은 collect_sources 테이블 CRUD만 담당한다.
+# 이 커맨드들은 수집 소스 CRUD만 담당한다. W6(PLAN-2026-11-10-brain-roles, V120): 수집 소스 = 들여오기 역할(automations 의 kind fetch_* 행,
+# surface='collect' — 표 SSOT specs/db/schemas/automation_fetch.sql). collect_sources 표는 없다. 저장은 자동화 저장 관문(repo::automation::def::save ·
+# validate_fetch)을 지나고, CollectSource 는 그 행의 화면용 보기(repo::collect)다. last_status/last_error 는 마지막 실행 기록(automation_runs).
 commands:
   collect_source_list:
     http: false   # 수집 소스는 서버 로컬 파일/네트워크 자원을 사용하므로 원격 sync API에 노출하지 않는다.
@@ -74,7 +76,8 @@ commands:
     output: CollectSource
     errors: [VALIDATION, IO]
     notes: |
-      구조화 폼을 통한 수집 소스 생성.
+      구조화 폼을 통한 수집 소스 생성 — 들여오기 역할 행 하나(켜진 채). post_process 는 none | summary(W6 에서 suggest 폐지 — 정돈이 맡는다).
+      interval_minutes 0 = 창을 열 때(trigger {on_open:true}), 그 밖 = {every_min}(하한 15). config 안의 옛 interval_minutes 는 트리거로 옮겨 뺀다.
 
   collect_source_update:
     http: false
@@ -109,8 +112,12 @@ commands:
       기록(입력 원문 + 구조화 결과 요약).
       챗 경유 진입(PLAN-2026-09-01 W11): pet_chat의 add_collect_source 액션(repo/pet/mod.rs)이 이
       커맨드를 그대로 재사용한다(lib/chatPipeline.ts) — 새 판정 로직 없음. collect_chat_register
-      킬스위치(기본 OFF)와 allow_write가 둘 다 켜져 있을 때만 호출되고, 꺼져 있으면 IPC를 쏘지 않고
+      킬스위치(기본 OFF)와 allow_write가 둘 다 켜져 있을 때 "수집 소스로 등록" 칩이 뜨고 사용자가 칩을 눌러야 호출된다(입력은 사용자가 친 글만 — 첨부 발췌 제외). 꺼져 있으면 IPC를 쏘지 않고
       안내 메시지로 강등한다.
+      W6(Q7) 피드 검증: kind=rss(유튜브 채널→rss 포함)는 저장 전에 피드 URL 을 한 번 실제로 가져와
+      (collect::rss::verify_feed_url — 수집과 같은 SSRF 가드·타임아웃) RSS/Atom 파싱 + 항목 ≥1 을 확인한다.
+      실패 → VALIDATION `collect_feed_invalid: <짧은 사유>`, 아무것도 저장하지 않는다(프런트 errorText 가 번역).
+      web·로컬 kind 는 그대로. 설정 화면의 수동 등록(collect_source_create)은 이 검증을 타지 않는다.
 
   collect_resolve_youtube_channel:
     http: false   # 채널 페이지를 서버가 직접 fetch한다(SSRF 가드 필요, 서버 로컬 네트워크 부수효과).
@@ -214,6 +221,30 @@ commands:
       브리핑에서 끈 소스의 노트도 이력엔 나온다. 발췌·태그·new_count 는 돌려주지 않는다(표가 안 쓴다). 삭제된 노트·
       다른 노트북은 제외, 원본 소스가 삭제된 노트는 source_name 이 null.
 
+  collected_recent:
+    # http:true — 읽기 전용이고 AI 제외 폴더를 SQL 에서 거른다. 챗 도구 `collected_recent`(repo::pet::tools)가 이 이름으로
+    # agent-tools 카탈로그의 readOnly 관문을 지난다(실행은 같은 repo 함수를 직접 부른다).
+    input:
+      workspace_id: "uuid|omit=active"
+      since: "string|omit"    # "today" | "YYYY-MM-DD"(로컬 자정 이후). 없으면 하한 없음.
+      source: "string|omit"   # 수집 소스 이름에 포함된 글자(대소문자 무시).
+      limit: "integer|omit"   # 기본 10, 1..30 로 클램프.
+    output:
+      items: "CollectRecentNote[]"   # collected_at 내림차순
+    errors: [VALIDATION]             # since 형식 오류
+    agent:
+      kind: read
+      description: |
+        수집 소스(RSS·웹 등)가 최근 가져온 노트(제목·소스 이름·원문 URL·수집 시각·짧은 발췌)를 최신순으로 조회한다. 뉴스·이슈 보고서의 근거로 쓴다.
+      args:
+        workspace_id: "조회할 노트북 id (workspace_list의 active_id 등)"
+        since: "today 또는 YYYY-MM-DD — 그날 로컬 자정 이후 수집분"
+        source: "수집 소스 이름에 들어 있는 글자"
+        limit: "최대 개수"
+    notes: |
+      repo::briefing::collected_recent. 활성 노트북·살아있는 노트·AI 제외 폴더(부모 상속) 제외. 브리핑 노출 설정(show_in_briefing)과 무관.
+      url 은 수집이 본문 끝에 붙이는 `[출처](url)` 에서 읽는다(없으면 null).
+
   collect_get_stats:
     http: false
     input:
@@ -226,8 +257,7 @@ commands:
     errors: []
     notes: |
       수집 탭 상단 "이번 주 AI 호출" 카드용 집계. ai_usage 테이블을 workspace+since 이후로
-      action_type별로 그룹핑. 수집 관련 action_type(link_suggest, link_preview,
-      collect_post_process)만 필터링 — 나머지 AI 호출(organize, translate 등)은
+      action_type별로 그룹핑. 수집 관련 action_type(link_suggest, link_preview)만 필터링(collect_post_process 는 W6 에서 폐지) — 나머지 AI 호출(organize, translate 등)은
       AiHistoryPanel.tsx 가 이미 보여준다. providers 분해는 카운트가 0인 provider 는
       생략하고 카운트 내림차순으로 정렬한다.
 
@@ -238,6 +268,7 @@ shared_types:
   CollectSource: "{ id: uuid, workspace_id: uuid, kind: string, name: string, config: string, enabled: boolean, dry_run: boolean, show_in_briefing: boolean, target_folder_id: string|null, post_process: string, post_process_model: string|null, interval_minutes: integer|null, last_run_at: timestamp|null, last_status: string|null, last_error: string|null, created_at: timestamp, updated_at: timestamp }"
   DryRunItem: "{ title: string, guid: string, seen: boolean, preview: string }"
   CollectHistoryNote: "{ note_id: uuid, title: string, source_name: string|null, collected_at: timestamp }"
+  CollectRecentNote: "{ note_id: uuid, title: string, source_name: string|null, url: string|null, collected_at: timestamp, snippet: string }"
   CollectActionStat: "{ action_type: string, calls: integer, providers: CollectProviderBreakdown[] }"
   CollectProviderBreakdown: "{ provider: string, calls: integer }"
   LocalCandidate: "{ key: string, kind: string, label: string, detail: string, recent_count: integer, last_seen_at: string|null, source_id: string|null, config: string }"

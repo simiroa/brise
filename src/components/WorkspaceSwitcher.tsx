@@ -55,7 +55,15 @@ export function WorkspaceSwitcher() {
       setRenamingId(null);
       setBgEditId(null);
     },
-    { escape: false },
+    {
+      // 이름 바꾸는 중의 Esc 는 입력 취소만(입력 핸들러가 이미 처리) — 메뉴까지 닫지 않는다. 그 밖엔 Esc 로 닫혀야
+      // 한다: 안 닫히면 다음 클릭이 엉뚱한 노트북 항목을 눌러 전환된다.
+      onEscape: () => {
+        if (renamingId) return;
+        setOpen(false);
+        setBgEditId(null);
+      },
+    },
   );
 
   const active = workspaces.find((w) => w.id === activeId) ?? null;

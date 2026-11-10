@@ -229,7 +229,7 @@ describe("TimelineTab (static chronology)", () => {
     }
   });
 
-  it("bars/points paint in their folder's color; an unresolvable folder falls back to accent (2026-08-09)", async () => {
+  it("bars/points paint in their folder's color; an unresolvable folder falls back to muted (2026-08-09; 폴백은 FOLDER_COLOR_FALLBACK 한 값, 2026-11-09)", async () => {
     callMock.mockResolvedValue(
       sampleResult({
         items: [
@@ -249,13 +249,13 @@ describe("TimelineTab (static chronology)", () => {
       getAllByTestId("timeline-item").find((el) => el.getAttribute("data-note-id") === id) as HTMLElement;
     const a1 = byId("a1"); // fA, color_hue 120
     const a2 = byId("a2"); // fB, color_hue 240
-    const a3 = byId("a3"); // not in the folders store → var(--accent) fallback
+    const a3 = byId("a3"); // not in the folders store → var(--muted) fallback
 
     expect(a1.style.border).not.toBe("");
-    expect(a1.style.border).not.toContain("var(--accent)"); // resolved folder color
-    expect(a2.style.border).not.toContain("var(--accent)");
+    expect(a1.style.border).not.toContain("var(--muted)"); // resolved folder color
+    expect(a2.style.border).not.toContain("var(--muted)");
     expect(a1.style.border).not.toBe(a2.style.border); // fA and fB paint differently
-    expect(a3.style.border).toContain("var(--accent)"); // unresolvable folder → fallback
+    expect(a3.style.border).toContain("var(--muted)"); // unresolvable folder → fallback
   });
 
   it("overlapping bars (any folders) stack into sub-lanes on the single row; disjoint bars share row 0", async () => {
@@ -607,6 +607,63 @@ describe("TimelineTab (static chronology)", () => {
       ).toBeGreaterThanOrEqual(fetches);
     });
     expect(selectNoteMock).not.toHaveBeenCalled();
+  });
+
+  describe("right-click on empty canvas → new note on that day", () => {
+    async function setup() {
+      mockCreateFlow();
+      const ui = render(<TimelineTab />);
+      await frameItems(ui);
+      await waitFor(() => expect(ui.getAllByTestId("timeline-item").length).toBe(2));
+      const canvas = ui.getByTestId("timeline-canvas");
+      vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, top: 0, left: 0, bottom: 400, right: 800, width: 800, height: 400,
+        toJSON: () => ({}),
+      } as DOMRect);
+      return { ui, canvas };
+    }
+    const rightClick = (el: Element, x = 400, y = 300) => {
+      el.dispatchEvent(new MouseEvent("mousedown", { button: 2, clientX: x, clientY: y, bubbles: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { button: 2, clientX: x, clientY: y, bubbles: true }));
+      el.dispatchEvent(new MouseEvent("contextmenu", { button: 2, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    };
+
+    it("creates a plain-day note (no period) in the inbox and opens it", async () => {
+      const { ui, canvas } = await setup();
+      rightClick(canvas);
+      const item = await waitFor(() => ui.getByTestId("timeline-day-menu-new-note"));
+      // The label carries the resolved y.m.d day (full day precision, whatever the axis zoom).
+      const label = item.textContent ?? "";
+      expect(label).toMatch(/\d{4}\.\d{2}\.\d{2}/);
+
+      fireEvent.click(item);
+      await waitFor(() => expect(selectNoteMock).toHaveBeenCalledWith("new1"));
+      const createCall = callMock.mock.calls.find((c) => c[0] === "note_create")!;
+      const args = createCall[1] as { folder_id: string; year: number; month: number; day: number };
+      expect(args.folder_id).toBe("inbox1");
+      expect(Number.isInteger(args.month) && Number.isInteger(args.day)).toBe(true);
+      const iso = `${args.year}.${String(args.month).padStart(2, "0")}.${String(args.day).padStart(2, "0")}`;
+      expect(label).toContain(iso);
+      // A day point: no end date written.
+      expect(callMock.mock.calls.some((c) => c[0] === "note_date_update")).toBe(false);
+      expect(ui.queryByTestId("timeline-day-menu")).toBeNull();
+    });
+
+    it("a right-drag pan does not open the menu", async () => {
+      const { ui, canvas } = await setup();
+      canvas.dispatchEvent(new MouseEvent("mousedown", { button: 2, clientX: 100, clientY: 300, bubbles: true }));
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 300, clientY: 300, bubbles: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { button: 2, clientX: 300, clientY: 300, bubbles: true }));
+      canvas.dispatchEvent(new MouseEvent("contextmenu", { button: 2, clientX: 300, clientY: 300, bubbles: true, cancelable: true }));
+      expect(ui.queryByTestId("timeline-day-menu")).toBeNull();
+    });
+
+    it("right-click on an item keeps the move-to-folder flow, not the day menu", async () => {
+      const { ui } = await setup();
+      const bar = ui.getAllByTestId("timeline-item")[0];
+      rightClick(bar);
+      expect(ui.queryByTestId("timeline-day-menu")).toBeNull();
+    });
   });
 
   it("drag over empty canvas shows a ghost bar with its live date range before anything is created", async () => {

@@ -2,6 +2,8 @@ import { useState } from "react";
 import { formatEventDate, toDateInputValue, parseDateInputValue } from "../components/titlebar/eventDate";
 import {
   BUILT_IN_STATUSES,
+  builtInStatusLabel,
+  useStatusStyle,
   statusColorVar,
   customStatusName,
   statusOptions,
@@ -82,13 +84,14 @@ export function MobileNoteBadges({
   setRemind,
   setSchedule,
 }: MobileNoteBadgesProps) {
+  const style = useStatusStyle();
   const [statusSheetOpen, setStatusSheetOpen] = useState(false);
   const [regionSheetOpen, setRegionSheetOpen] = useState(false);
   const [reminderSheetOpen, setReminderSheetOpen] = useState(false);
 
   const builtIn = BUILT_IN_STATUSES.find((s) => s.key === status);
   const customName = status ? customStatusName(status, customStatuses) : undefined;
-  const statusLabel = builtIn ? t(builtIn.labelKey) : (customName ?? t("note.no_status"));
+  const statusLabel = builtIn ? builtInStatusLabel(builtIn.key, style) : (customName ?? t("note.no_status"));
 
   return (
     <div className="mobile-note-badges">
@@ -128,7 +131,7 @@ export function MobileNoteBadges({
             StatusControl.tsx): a set status gets its color dot, unset gets a hollow ring rather
             than nothing, same as the trigger button there. */}
         {status ? (
-          <StatusDotSmall color={statusColorVar(status)} />
+          <StatusDotSmall color={statusColorVar(status, style)} />
         ) : (
           <span aria-hidden style={{ width: 9, height: 9, borderRadius: "50%", border: "1.5px solid var(--faint)", flex: "none" }} />
         )}
@@ -174,7 +177,7 @@ export function MobileNoteBadges({
           }
         >
           <div className="mobile-ai-actions mobile-modal-options">
-            {statusOptions(customStatuses).map((opt) => (
+            {statusOptions(customStatuses, style).map((opt) => (
               <button
                 key={opt.key ?? "__none__"}
                 type="button"
@@ -187,7 +190,7 @@ export function MobileNoteBadges({
                 style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}
               >
                 {opt.colorVar ? <StatusDotSmall color={opt.colorVar} /> : null}
-                {statusOptionLabel(opt, t)}
+                {statusOptionLabel(opt, t, style)}
               </button>
             ))}
           </div>

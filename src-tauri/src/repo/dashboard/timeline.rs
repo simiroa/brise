@@ -323,11 +323,11 @@ mod tests {
     fn timeline_capped_downgrades_to_folder_year_buckets() {
         let mut conn = setup_db();
         let (ws, folder_a) = ws_and_folder(&conn);
-        let folder_b = crate::repo::folders::create(&mut conn, "B", Some(ws.clone()), None, None, None)
+        let folder_b = crate::repo::folders::create(&mut conn, "B", Some(ws.clone()), None, None, None, None)
             .unwrap()
             .id;
         // 범위 안에 한 행도 없는 폴더 — 버킷에 나타나면 안 된다.
-        let folder_empty = crate::repo::folders::create(&mut conn, "Empty", Some(ws.clone()), None, None, None)
+        let folder_empty = crate::repo::folders::create(&mut conn, "Empty", Some(ws.clone()), None, None, None, None)
             .unwrap()
             .id;
 

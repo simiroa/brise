@@ -10,7 +10,10 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // 영향 없다(시드는 키가 없을 때만 쓰인다). 프런트의 첫 페인트 짝은
         // lib/appearance.ts::defaultSeed() 와 index.html 인라인 스크립트.
         ("theme", "\"system\"".to_string()),
-        ("accent", "\"#9cc5a4\"".to_string()),
+        // 2026-11-09 오너: 색 4개(accent·bg_tone·bg_sat·content_tint)를 오너가 개발 앱에서 맞춘 값으로.
+        // 마이그레이션 없음(시드는 키가 없을 때만). 프런트 짝: lib/accentPalette.ts::DEFAULT_ACCENT,
+        // lib/appearance.ts::DEFAULT_APPEARANCE_SEED, stores/prefs.ts(contentTint), index.html, tokens.css.
+        ("accent", "\"#aabbcb\"".to_string()),
         ("font_scale", "1".to_string()),
         // 2026-09-09: 기본 글꼴 serif → 번들 Pretendard(오너). 시드는 키가 없을 때만 쓰이므로
         // 기존 설치는 migrations.rs::V78_SQL 이 한 번 옮긴다.
@@ -19,13 +22,14 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         ("font_editor", "\"\"".to_string()),
         ("font_mono", "\"source-code-pro\"".to_string()),
         ("bg_dim", "0".to_string()),
-        ("bg_tone", "0".to_string()),
-        // PLAN-2026-09-12 §3/E3: 배경 채도 슬라이더. 0 = 채도 없음 = 지금까지의 화면과 픽셀
-        // 동일이다(프런트 lib/appearance.ts::saturateCanvas 가 0 에서 입력을 그대로 돌려준다).
-        ("bg_sat", "0".to_string()),
+        ("bg_tone", "10".to_string()),
+        // PLAN-2026-09-12 §3/E3: 배경 채도 슬라이더. 0 = 채도 없음(saturateCanvas 가 0 에서 입력을
+        // 그대로 돌려준다). 기본값은 2026-11-09 부터 100(상한)이다 — 0 의 뜻은 그대로다.
+        ("bg_sat", "100".to_string()),
         // PLAN-2026-09-12 §5/D6: 본문(.content-canvas) 전용 틴트 슬라이더. 값은 **부호 있는
-        // 오프셋**이라 0 = 지금까지의 화면 그대로다 — 자세한 의미는 아래 validate_setting arm 주석.
-        ("content_tint", "0".to_string()),
+        // 오프셋**이라 0 = 테마 기준값 그대로다(기본값 14 는 그 위로 14%p) — 자세한 의미는 아래
+        // validate_setting arm 주석.
+        ("content_tint", "14".to_string()),
         ("surface_style", "\"flat\"".to_string()),
         ("sheet_alpha", "0.85".to_string()),
         ("ai_provider", "\"ollama\"".to_string()),
@@ -67,13 +71,15 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // 진입점이 숨고 stores/taxonomy.ts::addStatus 가 IPC 를 쏘지 않는다 — 내장 3종
         // (lib/status.ts::BUILT_IN_STATUSES)과 기존 커스텀 상태의 개명·삭제는 영향받지 않는다.
         ("status_add_locked", "false".to_string()),
+        // 칸반 열 편집 모달 — 상태 키(내장 키 또는 workspace_statuses.id)별 표시 덮어쓰기 {name?, color?}. 노트북별.
+        // 빈 객체 = 덮어쓴 것 없음(내장 이름은 i18n, 색은 기본 토큰). 커스텀 상태 이름은 테이블이 원본이라 name 은 내장 전용.
+        ("status_style", "{}".to_string()),
         // 대시보드 탭별 설정(PLAN-2026-10-27 W3b, 2026-10-28) — 전부 앱 전역(status_add_locked 와 같은 부류).
         // 타임라인 첫 화면 범위: fit(노트에 맞춤, 지금까지의 동작) | around_now(올해 ±1) | recent_3m | recent_1y.
         ("timeline_default_range", "\"fit\"".to_string()),
         // 칸반 완료 카드 자동 숨김: off | 7d | 30d (완료 열에서 updated_at 이 이보다 오래된 카드).
         ("board_done_autohide", "\"off\"".to_string()),
         // 칸반 카드 표시 요소 — 기본 모두 보임(지금까지의 동작).
-        ("board_card_thumb", "true".to_string()),
         ("board_card_date", "true".to_string()),
         // 관계 탭: 연결 없는 노트 숨기기, 노드 수 상한(0 = 서버 기본 500).
         ("graph_hide_isolated", "false".to_string()),
@@ -90,6 +96,10 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // 때 넣어 두는 자리다(프런트 lib/aiProviderSwitch.ts 가 유일한 작성자). ai_api_key 와 같은
         // 비밀이라 export::is_secret_setting_key 에 있고, 앱 전역이다(NOTEBOOK_KEYS 아님).
         ("ai_provider_creds", "{}".to_string()),
+        // 웹 검색(PLAN-2026-11-02 W7, GRILL Q16) — 제공자 선택 + 키 API 키 묶음. 해석은 repo::web_search::resolve.
+        // web_search_creds 는 ai_api_key 와 같은 비밀(export::is_secret_setting_key, 원격 차단), 둘 다 앱 전역.
+        ("web_search_provider", "\"auto\"".to_string()),
+        ("web_search_creds", "{}".to_string()),
         ("ai_model", "\"\"".to_string()),
         // 1회 폴백 모델(2026-08-05). 빈 값 = "설정 안 함" — gemini 는 그때
         // repo::ai::DEFAULT_GEMINI_FALLBACK_MODEL 로 떨어진다(오너 고정 조합), 나머지
@@ -158,6 +168,10 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // CloseRequested 핸들러가 매 이벤트마다 이 값을 다시 읽는다).
         ("close_to_tray", "true".to_string()),
         ("week_start", "\"sunday\"".to_string()),
+        // 대시보드 시작 탭(PLAN-2026-11-08-brief-tab D2) — "last"(마지막에 본 탭, 기본) | "first"(탭 순서의 첫 번째 켜진 탭).
+        // dashboard_last_tab 은 마지막에 본 탭 id(빈 문자열 = 아직 없음). 기기 키(NOTEBOOK_KEYS 아님).
+        ("dashboard_start_mode", "\"last\"".to_string()),
+        ("dashboard_last_tab", "\"\"".to_string()),
         // 시간축 표현 범위 — 24시 아래에 이어 붙이는 익일 시간(0 = 당일만). 기본 3 = 익일 03시까지(새벽 일정이 잦은 오너 요청,
         // 2026-10-27). 대시보드·사이드바·브리핑의 TimeAxis 가 같은 값을 읽는다.
         ("calendar_axis_tail_hours", "3".to_string()),
@@ -296,6 +310,24 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // 브리핑 창(PLAN-2026-09-30-briefing §3). 전부 기기 전역(NOTEBOOK_KEYS 아님) — 하루 1회 자동 표시는
         // 앱 단위다. 화면 구성 키 5종(briefing_view/presets/layout/cards/options)은 브리핑 재작성으로
         // 은퇴했다(PLAN-2026-10-19-briefing-rewrite §9.1) — 아래 RETIRED_KEYS 참고.
+        // 세컨드 브레인(PLAN-2026-10-28-second-brain-M1 §2 W3). 기기 키 6종 — 워커 관문 `brain_enabled` 하나(기본 꺼짐),
+        // 정돈 주기(daily|weekly|monthly)+시각, 보고서 주기(weekly|monthly)+요일(0=월 … 6=일, 습관 weekday_mask 와 같은 ISO 순서),
+        // 하루 모델 호출 상한. 전부 NOTEBOOK_KEYS 밖이다 — "이 PC 에서만".
+        ("brain_enabled", "false".to_string()),
+        ("brain_tidy_period", "\"daily\"".to_string()),
+        ("brain_tidy_at", "\"03:00\"".to_string()),
+        ("brain_report_period", "\"daily\"".to_string()), // twice_daily|daily|weekly|monthly — 기본 매일(GRILL-2026-10-30 Q3)
+        ("brain_report_day", "0".to_string()),
+        ("brain_daily_call_cap", "200".to_string()),
+        ("brain_light_model", "\"\"".to_string()), // E2 가벼운 작업 모델(분류·판정류) — 비면 기본 모델
+        // 노트북 키 2종 — 위키 폴더·목차 노트 id 포인터(빈 문자열 = 없음). 노트북과 함께 내보내지지만 가져오기는 비운다
+        // (역할 칸이 W9 전까지 안 실려 가므로 — repo::automation::WIKI_POINTER_KEYS).
+        ("wiki_folder_id", "\"\"".to_string()),
+        ("wiki_index_note_id", "\"\"".to_string()),
+        // 세컨드 브레인 묶음 폴더("세컨드 브레인") 포인터 — 위 둘과 같은 규칙(빈 문자열 = 없음, 가져오기는 비운다).
+        ("brain_folder_id", "\"\"".to_string()),
+        // OKF 디스크 미러(지식 봉투 K5) — 노트북 키 2종: 미러 폴더 절대 경로(빈 문자열 = 끔)·AI 제외 폴더도 싣기(기본 끔, R7).
+        ("okf_mirror_path", "\"\"".to_string()),
         ("briefing_enabled", "false".to_string()),
         ("briefing_when", "\"time\"".to_string()),
         ("briefing_time", "\"08:00\"".to_string()),
@@ -307,6 +339,9 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         ("briefing_notify", "\"window\"".to_string()),
         // W7: 브리핑이 마지막으로 "새 항목"을 보여 준 시각(RFC3339, 빈 값 = 없음 → 지금-24h).
         ("briefing_last_seen", "\"\"".to_string()),
+        // 브리핑 오른쪽 열 카드 가감(2026-11-04) — "다가오는 일정"·"검토할 수집분". 기본 켬.
+        ("briefing_show_upcoming", "true".to_string()),
+        ("briefing_show_collect_review", "true".to_string()),
         // W18: pet_click_action 삭제 (클릭=채팅 고정). pet_dblclick_action 허용값 chat|new_note|off.
         ("pet_dblclick_action", "\"new_note\"".to_string()),
         // P3 수집 v2: 첨부 저장 모드 ("copy" | "link" | "reference")
@@ -316,8 +351,6 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         ("slide_preview", "\"auto\"".to_string()),
         // soffice 실행 파일 override. 빈 값이면 PATH → OS 표준 설치 경로 자동 탐지.
         ("soffice_path", "\"\"".to_string()),
-        // W13: 챗봇 메모리 (결정 10, 최대 50개)
-        ("chat_memory", "[]".to_string()),
         // F-P01 비서/펫 노트 쓰기 게이트. 기본 true — 기존 웹뷰 localStorage 가 fail-open
         // 이었고, 키 없는 구 설치도 켜진 채로 읽어야 업그레이드 직후 갑자기 쓰기가 막히지 않는다.
         ("chat_write_enabled", "true".to_string()),
@@ -326,6 +359,8 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         ("chat_read_files", "true".to_string()),
         // E4: 자동 업데이트 확인 킬스위치. 기본 true.
         ("update_check_auto", "true".to_string()),
+        // 업데이트 직후 브리프에 "이번 버전에서 바뀐 것"을 보이기 위한 변경 로그 보관(JSON {"version","notes"}, 빈 값 = 없음).
+        ("release_notes_pending", "\"\"".to_string()),
         // reminder_last_tick_at(워터마크)은 **시드하지 않는다** — 부재 = 첫 실행이고, 첫 실행은
         // 과거를 소급 발화하지 않는다(§5.4). window_geometry/pet_pos_* 와 같은 패턴.
     ]
@@ -353,6 +388,9 @@ pub fn is_appearance_setting_key(key: &str) -> bool {
     APPEARANCE_KEYS.contains(&key)
 }
 
+/// status_style 의 color 허용 값 — 프런트 lib/status.ts::STATUS_COLORS 와 같은 목록(토큰 키, 헥스 아님).
+pub const STATUS_COLORS: [&str; 6] = ["accent", "ok", "info", "warn", "danger", "muted"];
+
 /// 노트북 키 — 노트북을 바꾸면 따라 바뀌고, 노트북과 함께 내보내지는 설정
 /// (docs/PLAN-2026-09-19-notebook-settings.md §2 ①, 오너 결정: 노트북마다 완전 격리).
 /// 값은 `workspace_settings` 에 노트북별로 살고, `repo::settings::get_all` 이 활성 노트북 값으로
@@ -362,7 +400,7 @@ pub fn is_appearance_setting_key(key: &str) -> bool {
 ///
 /// ⚠️ 마이그레이션 V86 이 이 목록의 **그 시점 사본**으로 전역 값을 옮겼다. 목록에 키를 **더할** 때는
 /// 기존 전역 값이 노트북으로 넘어가지 않는다(새 마이그레이션이 필요하다) — 새로 만드는 키면 무관.
-pub const NOTEBOOK_KEYS: [&str; 50] = [
+pub const NOTEBOOK_KEYS: [&str; 54] = [
     // 모양 (= APPEARANCE_KEYS)
     "theme",
     "accent",
@@ -409,6 +447,7 @@ pub const NOTEBOOK_KEYS: [&str; 50] = [
     "filter_roster",
     "link_suggestions",
     "status_add_locked",
+    "status_style",
     "source_original_policy",
     "slide_preview",
     // AI 행동(연결 — 공급자·키·모델 — 은 전역)
@@ -418,10 +457,15 @@ pub const NOTEBOOK_KEYS: [&str; 50] = [
     "ai_confirm_before_apply",
     "assist_preset_autorun",
     "ai_chat_memory",
-    "chat_memory",
+    "okf_mirror_path",
     "chat_write_enabled",
     "chat_read_history",
     "chat_read_files",
+    // 세컨드 브레인 포인터(2026-10-28) — 노트북마다 위키가 하나라 노트북 키다.
+    "wiki_folder_id",
+    "wiki_index_note_id",
+    // 세컨드 브레인 묶음 폴더 포인터(PLAN-2026-10-29-subfolders 0-3).
+    "brain_folder_id",
 ];
 
 pub fn is_notebook_setting_key(key: &str) -> bool {
@@ -433,6 +477,7 @@ pub fn is_notebook_setting_key(key: &str) -> bool {
 /// 이 키 하나 때문에 replace 가져오기가 통째로 거부된다. 가져오기는 이 목록을 조용히 건너뛴다.
 /// 키를 없앨 때(arm 삭제) 여기에 한 줄 보탠다.
 const RETIRED_KEYS: &[&str] = &[
+    "okf_mirror_include_excluded", // 2026-11-05 AI 제외 폴더는 미러에 언제나 안 싣는다
     // 브리핑 재작성(2026-10-19, PLAN-2026-10-19-briefing-rewrite §9.1) — 블록 격자·프리셋·레거시 화면 구성.
     "briefing_view",
     "briefing_presets",
@@ -443,6 +488,8 @@ const RETIRED_KEYS: &[&str] = &[
     "canvas_shortcut",        // 〃
     "header_weather_visible", // D11(2026-09-12)
     "mica_alpha",             // sheet_alpha 로 리네임(2026-07-24)
+    "chat_memory",            // 노트북 맥락(notebook_context, V108)으로 이관(2026-11-03, 장기 유지 L4)
+    "board_card_thumb",       // 칸반 카드 커버 썸네일 삭제(2026-11-10, GRILL-2026-11-10-kanban-upgrade Q1)
 ];
 
 pub fn is_retired_setting_key(key: &str) -> bool {
@@ -477,10 +524,11 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         // 쪽으로 물들이는 세기**다(강조색이 아니다 — 배경은 구조다, §2 판정 기준).
         //
         // 0..=100 은 퍼센트가 아니라 **상한의 몇 %인가**이고, 상한은 프런트
-        // lib/appearance.ts::BG_SAT_MAX_CHROMA(OKLCH 채도 0.0226)다. 그 숫자는 구분선
+        // lib/appearance.ts::BG_SAT_MAX_CHROMA(OKLCH 채도 0.0208)다. 그 숫자는 구분선
         // (`color-mix(--theme 26%, transparent)`) 합성색의 채도 — 즉 "배경은 머리카락 선보다
         // 더 색을 띠지 않는다"가 상한의 뜻이고, 두 테마에서 같은 값으로 떨어진다.
-        // 0 = 지금까지의 화면과 픽셀 동일(업데이트만으로 배경이 물들지 않는다).
+        // 0 = 채도 없음(옛 화면과 픽셀 동일). 기본값은 2026-11-09 부터 100 — 행이 없는 노트북은
+        // 업데이트 후 물든다(마이그레이션 없음, 오너 결정).
         //
         // 프런트 짝: stores/settings.ts::setBgSat(live/commit 분리) → applyCssVars 가
         // `--app-canvas` 한 줄에 얹고, 확정 시 OS 아크릴 틴트에도 같은 색을 한 번 보낸다.
@@ -500,7 +548,9 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         // *밝아질* 수 없다 — 검정을 0% 까지 줄여야 겨우 같아진다. 라이트 테마에서 "본문이
         // 사이드바보다 밝았으면 좋겠다"가 나왔고, 그러려면 실효값이 음수로 내려가 틴트가 흰색으로
         // 뒤집혀야 한다. -30 이면 라이트 실효값이 -23(23% 흰색), 다크는 -14(14% 흰색)이다.
-        // 0 = 지금까지의 화면 그대로(기본값) — 업데이트만으로 본문 밝기가 바뀌지 않는다.
+        // 0 = 테마 기준값 그대로. 기본값은 2026-11-09 부터 14(오너가 맞춘 값) — 행이 없는 노트북은
+        // 업데이트 후 본문이 그만큼 짙어진다(마이그레이션 없음, 오너 결정). 위 "0 이 현재와 동일"
+        // 논증은 기본값이 0 이던 때의 것이고, 0 의 뜻(기준값)은 그대로다.
         //
         // 프런트 짝: stores/settings.ts 의 PREFS 한 줄 + lib/appearance.ts::applyCssVars 가
         // 실효값의 **부호로 `--content-tint-color`(#000/#fff), 절댓값으로 `--content-tint-amount`**
@@ -550,9 +600,24 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         "collect_chat_register" => value.is_boolean(),
         // PLAN-2026-09-01 W0 — 상태 추가 진입점 잠금(기본 OFF, default_settings 에 시드).
         "status_add_locked" => value.is_boolean(),
+        "status_style" => value.as_object().is_some_and(|obj| {
+            obj.iter().all(|(k, v)| {
+                !k.is_empty()
+                    && v.as_object().is_some_and(|o| {
+                        o.iter().all(|(f, x)| match f.as_str() {
+                            "name" => x.as_str().is_some_and(|n| n.trim().chars().count() <= 40),
+                            "color" => x.as_str().is_some_and(|c| STATUS_COLORS.contains(&c)),
+                            "kind" => x.as_str().is_some_and(|k| crate::repo::taxonomy::STATUS_KINDS.contains(&k)),
+                            // 모르는 필드는 통과(GRILL-2026-11-10 Q4) — 새 필드(kind·노출 정책)를 든 번들을 구버전이
+                            // 통째 거부하지 않게. 아는 필드만 엄격하다.
+                            _ => true,
+                        })
+                    })
+            })
+        }),
         "timeline_default_range" => matches!(value.as_str(), Some("fit") | Some("around_now") | Some("recent_3m") | Some("recent_1y")),
         "board_done_autohide" => matches!(value.as_str(), Some("off") | Some("7d") | Some("30d")),
-        "board_card_thumb" | "board_card_date" | "graph_hide_isolated" => value.is_boolean(),
+        "board_card_date" | "graph_hide_isolated" => value.is_boolean(),
         "graph_node_cap" => value.as_i64().map(|n| (0..=500).contains(&n)).unwrap_or(false),
         "gallery_tile_size" => matches!(value.as_str(), Some("small") | Some("medium") | Some("large")),
         "gallery_sort" => matches!(value.as_str(), Some("newest") | Some("oldest") | Some("name")),
@@ -569,8 +634,8 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         // 개수, 0..=99.
         "collect_detect_pending" => value.as_i64().map(|n| (0..=99).contains(&n)).unwrap_or(false),
         // PLAN-2026-09-04-local-import §3b — 첫 실행 자동 감지를 이미 돌렸는지(수집 페이지를
-        // 한 번이라도 열면 true). 시드하지 않음(부재 = false) — 이 값이 false인 동안만 App.tsx의
-        // 부팅 이펙트가 collect_detect_local을 무음(callSilent) 호출한다(lib/collectDetectOnce.ts).
+        // 한 번이라도 열면 true). 시드하지 않음(부재 = false) — 부팅 자동 감지는 2026-10-28 제거됨
+        // (수집은 사용자가 열기 전까지 아무것도 훑지 않는다) — 호환용 키.
         "collect_detect_seen" => value.is_boolean(),
         // PLAN-2026-08-30 §4 W7 — FeatureBriefModal "본 브리핑" id 배열(+ 소급 시딩 sentinel).
         // ai_action_presets 와 같은 "배열이면 각 원소를 검사, 하나라도 어긋나면 전체 거부" 모양이되,
@@ -613,9 +678,27 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                     })
             })
             .unwrap_or(false),
+        // W7 웹 검색 — auto(프로바이더 자체 검색 → 키 API) · off · 키 API 하나 고정.
+        "web_search_provider" => matches!(value.as_str(), Some("auto" | "off" | "tavily" | "brave" | "naver")),
+        // { tavily?, brave?, naver_id?, naver_secret? } — 문자열, 각 512자. 모르는 필드는 거부(키가 엉뚱한 칸에 숨지 않게).
+        "web_search_creds" => value
+            .as_object()
+            .map(|obj| {
+                obj.iter().all(|(field, v)| {
+                    matches!(field.as_str(), "tavily" | "brave" | "naver_id" | "naver_secret")
+                        && v.as_str().map(|s| s.len() <= 512).unwrap_or(false)
+                })
+            })
+            .unwrap_or(false),
         // ai_model_fallback: 기본 모델 호출이 재시도할 만한 실패(429/5xx/모델 없음)로 끝났을 때
         // 딱 한 번 갈아탈 모델 id. 형식 검증만 한다(ai_model 과 같은 이유 — 프로바이더가 최종 판정자).
         "ai_model" | "ai_model_fallback" => value.is_string(),
+        "brain_light_model" => value.as_str().is_some_and(|m| m.len() <= 128),
+        // E4 판정 종류별 켜기 (kind 별 shadow 또는 on) — 없으면 전부 그림자. 켜는 건 사람의 승인, 앱은 제안만.
+        "ai_judge_modes" => crate::repo::ai::judge::valid_modes(value),
+        "ai_judge_baseline" => crate::repo::ai::judge::valid_baseline(value),
+        // 효율 장부 단가 수정 { "<모델 접두사>": { in, out } } — 검사는 읽는 쪽(usage.rs)과 한 곳.
+        "ai_model_prices" => crate::repo::ai::usage::valid_price_overrides(value),
         "ui_lock" => value.is_boolean(),
         "sidebar_collapsed" => value.is_boolean(),
         "favorites_open" => value.is_boolean(),
@@ -659,6 +742,12 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         "backup_nudge_pending" => value.is_boolean(),
         "ui_lang" => matches!(value.as_str(), Some("en") | Some("fr") | Some("ko")),
         "week_start" => matches!(value.as_str(), Some("sunday") | Some("monday")),
+        "dashboard_start_mode" => matches!(value.as_str(), Some("last") | Some("first")),
+        // 마지막에 본 탭 id — 빈 문자열은 "아직 없음". 알 수 없는 id 는 거부(프런트 DashboardTabId 와 같은 목록).
+        "dashboard_last_tab" => matches!(
+            value.as_str(),
+            Some("") | Some("brief") | Some("board") | Some("calendar") | Some("timeline") | Some("map") | Some("graph")
+        ),
         "calendar_axis_tail_hours" => value.as_i64().map(|n| (0..=12).contains(&n)).unwrap_or(false),
         // 기준 지역 활용 마스터(PLAN-2026-09-15 R2). pet_enabled 와 같은
         // "0"/"1" 문자열 — boolean 이 아니다. default_settings 가 "1" 로 시드한다.
@@ -810,7 +899,7 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                     entry.as_object().map(|obj| {
                         matches!(
                             obj.get("id").and_then(|v| v.as_str()),
-                            Some("board") | Some("calendar") | Some("timeline") | Some("map") | Some("graph")
+                            Some("brief") | Some("board") | Some("calendar") | Some("timeline") | Some("map") | Some("graph")
                         ) && obj.get("enabled").map(|v| v.is_boolean()).unwrap_or(false)
                     }).unwrap_or(false)
                 })
@@ -974,6 +1063,9 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                                             .unwrap_or(false)
                                     })
                                     .unwrap_or(true)
+                                // 프리셋은 예약을 갖지 않는다 — 반복은 질문 답변 역할(`automation::answer`, PLAN-2026-11-10 W5)이 프리셋 id 를 참조해 갖는다.
+                                // 옛 `schedule` 필드는 V119 가 역할로 옮기며 지웠고, 다시 들어오면(낡은 클라이언트·원격) 목록째 거부한다 — 예약을 프리셋 API 로 몰래 만들 수 없다(0-B7).
+                                && !obj.contains_key("schedule")
                         })
                         .unwrap_or(false)
                 })
@@ -1117,12 +1209,25 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
             .unwrap_or(false),
         // 브리핑(PLAN-2026-09-30-briefing §3). 시각 형식 관문은 reminder_all_day_at 와 같은 parse_hhmm_min.
         "briefing_enabled" => value.is_boolean(),
+        "brain_enabled" => value.is_boolean(),
+        "brain_tidy_period" => matches!(value.as_str(), Some("daily") | Some("weekly") | Some("monthly")),
+        "brain_tidy_at" => value
+            .as_str()
+            .map(|s| crate::repo::schedule::parse_hhmm_min(s).is_some())
+            .unwrap_or(false),
+        "brain_report_period" => matches!(value.as_str(), Some("twice_daily") | Some("daily") | Some("weekly") | Some("monthly")),
+        "brain_report_day" => value.as_i64().map(|n| (0..=6).contains(&n)).unwrap_or(false),
+        // 하루 상한 — 0 은 "끔"과 헷갈리므로 1 부터. 위쪽은 사고(오타 한 자리 더)를 막는 천장이다.
+        "brain_daily_call_cap" => value.as_i64().map(|n| (1..=10_000).contains(&n)).unwrap_or(false),
+        // 노트북 id 포인터 — 빈 문자열 = 없음. id 는 uuid(≤ 64자)라 길이만 막는다(존재 검증은 쓰는 쪽이 한다).
+        "wiki_folder_id" | "wiki_index_note_id" | "brain_folder_id" => value.as_str().map(|s| s.len() <= 64 && !s.contains(' ')).unwrap_or(false),
         "briefing_when" => matches!(value.as_str(), Some("time") | Some("launch") | Some("manual")),
         "briefing_time" => value
             .as_str()
             .map(|s| crate::repo::schedule::parse_hhmm_min(s).is_some())
             .unwrap_or(false),
         "briefing_evening_enabled" => value.is_boolean(),
+        "briefing_show_upcoming" | "briefing_show_collect_review" => value.is_boolean(),
         "briefing_evening_time" => value
             .as_str()
             .map(|s| crate::repo::schedule::parse_hhmm_min(s).is_some())
@@ -1157,28 +1262,23 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
             value.as_str(),
             Some("chat") | Some("new_note") | Some("off")
         ),
-        // W13 (결정 10): 챗봇 메모리 — JSON 배열 [{ id, text, created_at }]. 최대 50개, 텍스트 200자 캡.
-        // ponytail: settings 키 하나. 항목 50개 캡. 넘치게 쓰이면 그때 전용 테이블로
-        "chat_memory" => value
-            .as_array()
-            .map(|arr| {
-                arr.len() <= 50
-                    && arr.iter().all(|entry| {
-                        entry.as_object().map(|obj| {
-                            let id_ok = obj.get("id").and_then(|v| v.as_str()).map(|s| !s.is_empty() && s.chars().count() <= 64).unwrap_or(false);
-                            let text_ok = obj.get("text").and_then(|v| v.as_str()).map(|s| !s.is_empty() && s.chars().count() <= 200).unwrap_or(false);
-                            let created_ok = obj.get("created_at").and_then(|v| v.as_str()).map(|s| !s.is_empty() && s.chars().count() <= 64).unwrap_or(false);
-                            id_ok && text_ok && created_ok
-                        }).unwrap_or(false)
-                    })
-            })
-            .unwrap_or(false),
         // F-P01 비서/펫 노트 쓰기 게이트. 클라 allow_write 와 AND — 저장된 false 는 클라가 못 덮는다.
+        // OKF 디스크 미러(K5) — 빈 문자열(끔) 또는 절대 경로(OS 무관 판정). 미러는 이 경로 밖에 쓰지 않는다.
+        "okf_mirror_path" => value.as_str().is_some_and(|s| s.is_empty() || (s.chars().count() <= 1024 && is_absolute_path_any_os(s))),
         "chat_write_enabled" => value.is_boolean(),
         // 챗봇 권한: 이전 대화 내용 및 사용자 파일/노트 참조 게이트.
         "chat_read_history" | "chat_read_files" => value.is_boolean(),
         // E4: 자동 업데이트 확인 킬스위치.
         "update_check_auto" => value.is_boolean(),
+        // 빈 문자열(없음) 또는 {"version": 비지 않은 문자열, "notes": ≤8000자 문자열} 을 담은 JSON 문자열.
+        "release_notes_pending" => value.as_str().is_some_and(|s| {
+            s.is_empty()
+                || (s.chars().count() <= 8_400
+                    && serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| {
+                        v.get("version").and_then(|x| x.as_str()).is_some_and(|x| !x.is_empty())
+                            && v.get("notes").and_then(|x| x.as_str()).is_some_and(|x| x.chars().count() <= 8000)
+                    }))
+        }),
         _ => return Err(AppError::Validation(format!("unknown setting key: {key}"))),
     };
     if ok {
@@ -1244,6 +1344,11 @@ mod tests {
         use crate::repo::transfer::export::{is_device_local_setting_key, is_secret_setting_key};
         for key in NOTEBOOK_KEYS {
             assert!(!is_secret_setting_key(key), "{key} is secret");
+            // okf_mirror_path 는 노트북별 값이지만 이 PC 의 경로라 번들에는 안 실린다(W13) — 걸러내는 쪽이 export.rs 의
+            // workspace_settings 필터이고, 그 계약은 okf_mirror_path_never_travels_in_a_notebook_bundle 이 본다.
+            if key == "okf_mirror_path" {
+                continue;
+            }
             assert!(!is_device_local_setting_key(key), "{key} is device-local");
         }
     }
@@ -1471,6 +1576,18 @@ mod tests {
         assert!(validate_setting("collect_chat_register", &json!("1")).is_err());
         assert!(validate_setting("status_add_locked", &json!(false)).is_ok());
         assert!(validate_setting("status_add_locked", &json!("0")).is_err());
+        // status_style — 상태 키별 {name?, color?, …}; 색은 토큰 키 목록만, 헥스는 거부. 모르는 필드는 통과(새 필드를
+        // 든 번들을 구버전이 통째 거부하지 않게, GRILL-2026-11-10 Q4).
+        assert!(validate_setting("status_style", &json!({})).is_ok());
+        assert!(validate_setting("status_style", &json!({"done": {"name": "끝", "color": "info"}, "abc": {"color": "muted"}})).is_ok());
+        assert!(validate_setting("status_style", &json!({"done": {"color": "#fff"}})).is_err());
+        assert!(validate_setting("status_style", &json!({"done": {"extra": 1, "hide_after_days": 7}})).is_ok());
+        assert!(validate_setting("status_style", &json!({"done": {"extra": 1, "color": "#fff"}})).is_err(), "아는 필드는 여전히 엄격");
+        assert!(validate_setting("status_style", &json!({"exported": {"kind": "active"}, "x": {"kind": "waiting"}})).is_ok());
+        assert!(validate_setting("status_style", &json!({"done": {"kind": "archived"}})).is_err(), "종류는 4종만");
+        assert!(validate_setting("status_style", &json!({"done": "ok"})).is_err());
+        assert!(validate_setting("status_style", &json!([])).is_err());
+        assert!(NOTEBOOK_KEYS.contains(&"status_style"));
 
         let dir = tempfile::tempdir().unwrap();
         let mut conn = crate::db::bootstrap(dir.path()).unwrap();
@@ -1681,6 +1798,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn release_notes_pending_is_json_string_capped_and_defaults_empty() {
+        assert!(validate_setting("release_notes_pending", &json!("")).is_ok());
+        assert!(validate_setting("release_notes_pending", &json!("{\"version\":\"0.5.5\",\"notes\":\"고침\"}")).is_ok());
+        assert!(validate_setting("release_notes_pending", &json!("{\"version\":\"\",\"notes\":\"x\"}")).is_err());
+        assert!(validate_setting("release_notes_pending", &json!("{\"version\":\"1\"}")).is_err());
+        assert!(validate_setting("release_notes_pending", &json!("not json")).is_err());
+        assert!(validate_setting("release_notes_pending", &json!({"version": "1", "notes": ""})).is_err());
+        let long = "가".repeat(8001);
+        assert!(validate_setting("release_notes_pending", &json!(format!("{{\"version\":\"1\",\"notes\":\"{long}\"}}"))).is_err());
+        assert!(!is_notebook_setting_key("release_notes_pending"));
+        assert_eq!(
+            default_settings("ws-1").into_iter().find(|(k, _)| *k == "release_notes_pending").map(|(_, v)| v),
+            Some("\"\"".to_string())
+        );
+        // 왕복 — arm 이 없으면 set 이 조용히 실패한다(함정 3).
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("release_notes_pending"), Some(&json!("")));
+        let v = "{\"version\":\"0.5.5\",\"notes\":\"고침\"}";
+        let mut e = std::collections::BTreeMap::new();
+        e.insert("release_notes_pending".to_string(), json!(v));
+        crate::repo::settings::set(&mut conn, &e).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("release_notes_pending"), Some(&json!(v)));
+    }
+
     // 리스크 감사 A: backup_auto_last_error 도 함정 #3 대상 — arm 없으면 record_auto_backup_error
     // (repo/transfer/backup.rs)의 settings::set 호출이 조용히 실패한다. default_settings 에는
     // 시드하지 않는다("없음" = 정상 상태이자 "실패한 적 없음"의 의미).
@@ -1765,6 +1908,27 @@ mod tests {
         let all = crate::repo::settings::get_all(&conn).unwrap();
         assert_eq!(all.get("briefing_notify"), Some(&json!("both")));
         assert_eq!(all.get("briefing_evening_enabled"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn test_validate_setting_briefing_card_toggles_round_trip() {
+        for k in ["briefing_show_upcoming", "briefing_show_collect_review"] {
+            assert!(validate_setting(k, &json!(false)).is_ok(), "{k}");
+            assert!(validate_setting(k, &json!("false")).is_err(), "{k}");
+            assert!(!is_notebook_setting_key(k), "{k}"); // 앱 단위 키
+        }
+        // 왕복: 기본 켬이 시드되고, 끄면 저장·재독이 된다(allowlist arm 누락 = 조용한 저장 실패 방지).
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        let all = crate::repo::settings::get_all(&conn).unwrap();
+        assert_eq!(all.get("briefing_show_upcoming"), Some(&json!(true)));
+        assert_eq!(all.get("briefing_show_collect_review"), Some(&json!(true)));
+        for k in ["briefing_show_upcoming", "briefing_show_collect_review"] {
+            let mut e = std::collections::BTreeMap::new();
+            e.insert(k.to_string(), json!(false));
+            crate::repo::settings::set(&mut conn, &e).unwrap();
+            assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get(k), Some(&json!(false)), "{k}");
+        }
     }
 
     #[test]
@@ -1913,6 +2077,18 @@ mod tests {
         );
     }
 
+    // 프리셋은 예약을 갖지 않는다(W5) — 옛 `schedule` 필드가 다시 들어오면(낡은 클라이언트·원격) 목록째 거부한다. 예약은 질문 답변 역할(automation_save, http:false)만 만든다.
+    #[test]
+    fn test_ai_action_presets_reject_the_retired_schedule_field() {
+        let base = json!({"id": "c1", "name": "아침 보고", "prompt": "어제 노트 정리해줘", "kind": "text", "isBuiltin": false, "hidden": false});
+        assert!(validate_setting("ai_action_presets", &json!([base.clone()])).is_ok());
+        for schedule in [json!({"rrule": "FREQ=DAILY", "time": "08:00", "start": "2026-11-02", "enabled": true}), json!({}), json!("FREQ=DAILY")] {
+            let mut with = base.clone();
+            with["schedule"] = schedule;
+            assert!(validate_setting("ai_action_presets", &json!([base.clone(), with])).is_err());
+        }
+    }
+
     #[test]
     fn test_validate_setting_ai_internal_instructions() {
         assert!(validate_setting("ai_internal_instructions", &json!({})).is_ok());
@@ -1974,6 +2150,38 @@ mod tests {
         crate::repo::settings::set(&mut conn, &entries).unwrap();
         let after = crate::repo::settings::get_all(&conn).unwrap();
         assert_eq!(after.get("ai_provider_creds"), Some(&creds));
+    }
+
+    #[test]
+    fn web_search_keys_validate_and_round_trip_as_app_global_secrets() {
+        for ok in ["auto", "off", "tavily", "brave", "naver"] {
+            assert!(validate_setting("web_search_provider", &json!(ok)).is_ok(), "{ok}");
+        }
+        assert!(validate_setting("web_search_provider", &json!("google")).is_err());
+        assert!(validate_setting("web_search_provider", &json!(1)).is_err());
+        assert!(validate_setting("web_search_creds", &json!({})).is_ok());
+        assert!(validate_setting("web_search_creds", &json!({ "tavily": "tvly-x", "naver_id": "i", "naver_secret": "s", "brave": "" })).is_ok());
+        assert!(validate_setting("web_search_creds", &json!({ "bing": "x" })).is_err());
+        assert!(validate_setting("web_search_creds", &json!({ "tavily": 1 })).is_err());
+        assert!(validate_setting("web_search_creds", &json!({ "tavily": "x".repeat(513) })).is_err());
+        assert!(validate_setting("web_search_creds", &json!("tvly-x")).is_err());
+        let seed = |k: &str| default_settings("ws-1").into_iter().find(|(kk, _)| *kk == k).map(|(_, v)| v);
+        assert_eq!(seed("web_search_provider"), Some("\"auto\"".to_string()));
+        assert_eq!(seed("web_search_creds"), Some("{}".to_string()));
+        assert!(!is_notebook_setting_key("web_search_provider"));
+        assert!(!is_notebook_setting_key("web_search_creds"));
+        assert!(crate::repo::transfer::export::is_secret_setting_key("web_search_creds"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        let creds = json!({ "tavily": "tvly-secret", "naver_id": "id", "naver_secret": "sec" });
+        let mut entries = BTreeMap::new();
+        entries.insert("web_search_provider".to_string(), json!("naver"));
+        entries.insert("web_search_creds".to_string(), creds.clone());
+        crate::repo::settings::set(&mut conn, &entries).unwrap();
+        let after = crate::repo::settings::get_all(&conn).unwrap();
+        assert_eq!(after.get("web_search_provider"), Some(&json!("naver")));
+        assert_eq!(after.get("web_search_creds"), Some(&creds));
     }
 
     #[test]
@@ -2297,7 +2505,7 @@ mod tests {
         assert!(validate_setting("timeline_default_range", &json!("all")).is_err());
         assert!(validate_setting("board_done_autohide", &json!("30d")).is_ok());
         assert!(validate_setting("board_done_autohide", &json!("1d")).is_err());
-        assert!(validate_setting("board_card_thumb", &json!(false)).is_ok());
+        assert!(validate_setting("board_card_thumb", &json!(false)).is_err()); // 은퇴(Q1)
         assert!(validate_setting("board_card_date", &json!("no")).is_err());
         assert!(validate_setting("graph_hide_isolated", &json!(true)).is_ok());
         assert!(validate_setting("graph_node_cap", &json!(200)).is_ok());
@@ -2309,21 +2517,21 @@ mod tests {
         let before = crate::repo::settings::get_all(&conn).unwrap();
         assert_eq!(before.get("timeline_default_range"), Some(&json!("fit")));
         assert_eq!(before.get("board_done_autohide"), Some(&json!("off")));
-        assert_eq!(before.get("board_card_thumb"), Some(&json!(true)));
+        assert_eq!(before.get("board_card_thumb"), None);
         assert_eq!(before.get("board_card_date"), Some(&json!(true)));
         assert_eq!(before.get("graph_hide_isolated"), Some(&json!(false)));
         assert_eq!(before.get("graph_node_cap"), Some(&json!(0)));
         let mut entries = BTreeMap::new();
         entries.insert("timeline_default_range".to_string(), json!("recent_1y"));
         entries.insert("board_done_autohide".to_string(), json!("7d"));
-        entries.insert("board_card_thumb".to_string(), json!(false));
+        entries.insert("board_card_date".to_string(), json!(false));
         entries.insert("graph_hide_isolated".to_string(), json!(true));
         entries.insert("graph_node_cap".to_string(), json!(200));
         crate::repo::settings::set(&mut conn, &entries).unwrap();
         let after = crate::repo::settings::get_all(&conn).unwrap();
         assert_eq!(after.get("timeline_default_range"), Some(&json!("recent_1y")));
         assert_eq!(after.get("board_done_autohide"), Some(&json!("7d")));
-        assert_eq!(after.get("board_card_thumb"), Some(&json!(false)));
+        assert_eq!(after.get("board_card_date"), Some(&json!(false)));
         assert_eq!(after.get("graph_hide_isolated"), Some(&json!(true)));
         assert_eq!(after.get("graph_node_cap"), Some(&json!(200)));
     }
@@ -3160,12 +3368,31 @@ mod tests {
     // D11(2026-09-12): 날씨 표시 토글 제거 — `header_weather_visible` 의 검증/왕복 테스트는
     // 키와 함께 사라졌다. 키가 다시 필요해지는 일은 없다(날씨는 항상 표시).
     #[test]
+    fn dashboard_start_mode_and_last_tab_validation() {
+        // PLAN-2026-11-08-brief-tab D2 — 시작 탭 규칙과 마지막에 본 탭.
+        assert!(validate_setting("dashboard_start_mode", &json!("last")).is_ok());
+        assert!(validate_setting("dashboard_start_mode", &json!("first")).is_ok());
+        assert!(validate_setting("dashboard_start_mode", &json!("brief")).is_err());
+        assert!(validate_setting("dashboard_start_mode", &json!(true)).is_err());
+        for id in ["", "brief", "board", "calendar", "timeline", "map", "graph"] {
+            assert!(validate_setting("dashboard_last_tab", &json!(id)).is_ok(), "{id}");
+        }
+        assert!(validate_setting("dashboard_last_tab", &json!("space")).is_err());
+        assert!(validate_setting("dashboard_last_tab", &json!(1)).is_err());
+        let defaults = default_settings("w1");
+        let get = |k: &str| defaults.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("dashboard_start_mode"), Some("\"last\""));
+        assert_eq!(get("dashboard_last_tab"), Some("\"\""));
+    }
+
+    #[test]
     fn test_dashboard_tabs_validation_and_round_trip() {
         use std::collections::BTreeMap;
         assert!(validate_setting("dashboard_tabs", &json!([])).is_ok());
         assert!(validate_setting(
             "dashboard_tabs",
             &json!([
+                {"id": "brief", "enabled": true},
                 {"id": "board", "enabled": true},
                 {"id": "calendar", "enabled": true},
                 {"id": "timeline", "enabled": true},
@@ -3174,6 +3401,8 @@ mod tests {
             ])
         )
         .is_ok());
+        // brief(PLAN-2026-11-08-brief-tab W2) 가 허용목록에 없으면 저장이 조용히 거부된다 — 단독으로도 통과해야 한다.
+        assert!(validate_setting("dashboard_tabs", &json!([{"id": "brief", "enabled": false}])).is_ok());
 
         // invalid id
         assert!(validate_setting(
@@ -3245,7 +3474,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = crate::db::bootstrap(dir.path()).unwrap();
         let initial = crate::repo::settings::get_all(&conn).unwrap();
-        assert_eq!(initial.get("content_tint"), Some(&json!(0)));
+        assert_eq!(initial.get("content_tint"), Some(&json!(14))); // 2026-11-09 기본값
 
         let mut entries = BTreeMap::new();
         entries.insert("content_tint".to_string(), json!(24));
@@ -3256,9 +3485,8 @@ mod tests {
     }
 
     /// PLAN-2026-09-12 §3/E3 — 배경 채도 슬라이더 키. content_tint 와 같은 이유로 왕복까지
-    /// 본다(CLAUDE.md 함정 3: arm 이 없으면 저장이 **조용히** 실패한다). 시드 0 을 함께 못
-    /// 박는 것도 같은 이유다 — 0 이 "지금 화면 그대로"라서, 이 값이 흔들리면 업데이트만으로
-    /// 모든 사용자의 배경이 물든다.
+    /// 본다(CLAUDE.md 함정 3: arm 이 없으면 저장이 **조용히** 실패한다). 시드 기본값(2026-11-09 부터 100)도
+    /// 함께 못 박는다 — 이 값이 흔들리면 행이 없는 노트북의 배경이 업데이트만으로 바뀐다.
     #[test]
     fn test_bg_sat_validate_and_roundtrip() {
         use std::collections::BTreeMap;
@@ -3274,7 +3502,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = crate::db::bootstrap(dir.path()).unwrap();
         let initial = crate::repo::settings::get_all(&conn).unwrap();
-        assert_eq!(initial.get("bg_sat"), Some(&json!(0)));
+        assert_eq!(initial.get("bg_sat"), Some(&json!(100))); // 2026-11-09 기본값(오너가 맞춘 값)
 
         let mut entries = BTreeMap::new();
         entries.insert("bg_sat".to_string(), json!(35));
@@ -3342,30 +3570,20 @@ mod tests {
         assert!(validate_setting("pet_dblclick_action", &json!("off")).is_ok());
         assert!(validate_setting("pet_dblclick_action", &json!("invalid")).is_err());
 
-        assert!(validate_setting("chat_memory", &json!([])).is_ok());
-        assert!(validate_setting("chat_memory", &json!([
-            {"id": "m1", "text": "Likes coffee", "created_at": "2026-08-21T00:00:00Z"}
-        ])).is_ok());
-        assert!(validate_setting("chat_memory", &json!([
-            {"id": "", "text": "Likes coffee", "created_at": "2026-08-21T00:00:00Z"}
-        ])).is_err());
-        assert!(validate_setting("chat_memory", &json!([
-            {"id": "m1", "text": "a".repeat(201), "created_at": "2026-08-21T00:00:00Z"}
-        ])).is_err());
+        // chat_memory 는 노트북 맥락으로 이관돼 은퇴했다(V108) — 검증 arm 이 없다.
+        assert!(validate_setting("chat_memory", &json!([])).is_err());
 
         let dir = tempfile::tempdir().unwrap();
         let mut conn = crate::db::bootstrap(dir.path()).unwrap();
         let initial = crate::repo::settings::get_all(&conn).unwrap();
         assert_eq!(initial.get("pet_dblclick_action"), Some(&json!("new_note")));
-        assert_eq!(initial.get("chat_memory"), Some(&json!([])));
+        assert_eq!(initial.get("chat_memory"), None);
 
         let mut entries = BTreeMap::new();
         entries.insert("pet_dblclick_action".to_string(), json!("new_note"));
-        entries.insert("chat_memory".to_string(), json!([{"id": "m1", "text": "Remember me", "created_at": "2026-08-21T00:00:00Z"}]));
         crate::repo::settings::set(&mut conn, &entries).unwrap();
 
         let after = crate::repo::settings::get_all(&conn).unwrap();
         assert_eq!(after.get("pet_dblclick_action"), Some(&json!("new_note")));
-        assert_eq!(after.get("chat_memory"), Some(&json!([{"id": "m1", "text": "Remember me", "created_at": "2026-08-21T00:00:00Z"}])));
     }
 }

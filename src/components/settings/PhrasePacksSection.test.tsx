@@ -37,7 +37,7 @@ describe("PhrasePacksSection (W7 §7.5)", () => {
     ]);
   });
 
-  it("renders phrase packs settings (preview lives in DashboardMiniPreview now)", async () => {
+  it("renders phrase packs settings", async () => {
     render(<PhrasePacksSection />);
     expect(screen.getByTestId("settings-phrase-packs")).toBeTruthy();
     expect(screen.queryByTestId("settings-phrase-preview")).toBeNull();

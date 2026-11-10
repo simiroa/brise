@@ -2,17 +2,18 @@ import { useSettingsStore, type BriefingNotify, type BriefingWhen } from "../../
 import { Toggle } from "../Toggle";
 import { t } from "../../../i18n/t";
 import { SettingsRow } from "../SettingsRow";
-import { TimeField } from "../TimeField";
+import { TimeField } from "../../TimeField";
 import { Select } from "../../Select";
 import { IconClock } from "../../icons";
 import { SettingsCard } from "../SettingsCard";
 
 /**
- * 브리핑을 언제 띄우나 — 지정 시각 / 앱 실행 시 / 수동만(PLAN-2026-09-30 D3). 사용 토글은 페이지 헤더.
- * 브리핑이 꺼져 있으면 행은 전부 `disabled` + 이유 툴팁(SettingsRow 가 조작을 막는다).
+ * 브리프 창을 언제 자동으로 띄우나 — 지정 시각 / 앱 실행 시 / 수동만(PLAN-2026-09-30 D3). 첫 행이 `briefing_enabled` 스위치.
+ * 꺼져 있으면 아래 행은 전부 `disabled` + 이유 툴팁(SettingsRow 가 조작을 막는다).
  */
 export function ScheduleWhenSection() {
   const enabled = useSettingsStore((s) => s.briefingEnabled);
+  const setEnabled = useSettingsStore((s) => s.setBriefingEnabled);
   const when = useSettingsStore((s) => s.briefingWhen);
   const setWhen = useSettingsStore((s) => s.setBriefingWhen);
   const time = useSettingsStore((s) => s.briefingTime);
@@ -29,6 +30,19 @@ export function ScheduleWhenSection() {
 
   return (
     <SettingsCard title={t("settings.briefing_schedule_section")} icon={<IconClock size={14} strokeWidth={2} />} anchor="schedule" testId="briefing-schedule-card">
+      {/* 마스터 스위치 = "정해진 때 창으로 띄우기"(W5) — 탭 표시와 무관, 아래 행들이 이 스위치에 종속된다. */}
+      <SettingsRow
+        anchor="briefing_enable"
+        label={t("settings.briefing_enable")}
+        control={
+          <Toggle
+            checked={enabled}
+            onChange={(next) => void setEnabled(next)}
+            aria-label={t("settings.briefing_enable")}
+            data-testid="briefing-enabled-toggle"
+          />
+        }
+      />
       <SettingsRow
         anchor="briefing_when"
         label={t("settings.briefing_when")}

@@ -19,6 +19,8 @@ export interface TagsExpandedCloudProps {
   tags: string[];
   tagCounts: Map<string, number>;
   maxLines?: number;
+  /** 부모가 높이를 주지 않는 자리(필터 모달) — 행 수만큼만, 최대 maxRows 행. 없으면 부모 높이를 채운다(flex:1). */
+  maxRows?: number;
 }
 
 interface CloudRowProps {
@@ -214,7 +216,7 @@ function CloudChipRow({
  * Virtualised tag cloud — packs chips into rows, then only mounts the
  * viewport slice. Supports drag-to-pan, maxLines capping, and inline tag addition.
  */
-export function TagsExpandedCloud({ tags, tagCounts, maxLines }: TagsExpandedCloudProps) {
+export function TagsExpandedCloud({ tags, tagCounts, maxLines, maxRows }: TagsExpandedCloudProps) {
   const tagColors = useNotesStore((s) => s.tagColors);
   const selectedTags = useSearchStore((s) => s.selectedTags);
   const selectTag = useSearchStore((s) => s.selectTag);
@@ -372,10 +374,13 @@ export function TagsExpandedCloud({ tags, tagCounts, maxLines }: TagsExpandedClo
                   ? "calc(var(--text-xs) * 1.3 + var(--space-1) * 2 + 2px)"
                   : "calc((var(--text-xs) * 1.3 + var(--space-1) * 2 + 2px) * 2 + var(--space-1))",
             }
-          : {
-              flex: 1,
-              minHeight: 0,
-            }),
+          : maxRows
+            ? // 비-flex 부모에서 flex:1 은 높이를 못 받아 측정 기본값(120)이 스스로 굳었다 — 필터 모달의 빈 띠(그릴 2026-10-29 Q9).
+              { height: Math.min(Math.max(rows.length, 1), maxRows) * TAG_CLOUD_ROW_HEIGHT }
+            : {
+                flex: 1,
+                minHeight: 0,
+              }),
       }}
     >
       <List

@@ -11,13 +11,11 @@ import { useNotesStore } from "../../stores/notes";
 import { runTranslateAction, generateDiagramWithRepair, runAiAction } from "../../stores/runAiAction";
 import { runMetadataProposal, runTagsProposal, runNoteSummary } from "../AskAiModal";
 import { emitNotice } from "../../lib/invoke";
-import { diagramTemplateSource } from "../diagram/diagramStarter";
-import { DIAGRAM_TYPES } from "../diagram/types/registry";
+import { STARTER_IDS, starterBody } from "../diagram/starters";
 import { useSheetFocus } from "../../stores/sheetFocus";
 import { emptySheet, type SheetDoc } from "../../lib/sheet/types";
 import { SheetEngine } from "../../lib/sheet/engine";
 import * as addChartMod from "../../lib/sheet/addChart";
-import { useDiagramFocus } from "../../stores/diagramFocus";
 import { runAutoFootnoteAction } from "../editor/autoFootnote";
 import { AskAiModal as LazyAskAiModal, SheetAssist as LazySheetAssist, TextAssist as LazyTextAssist } from "../../lazySurfaces";
 
@@ -127,22 +125,22 @@ describe("AssistPanel", () => {
   const ASSIST_MATRIX = [
     ["text", true,
       ["assist-ai-prompt-start"],
-      ["note-assist", "assist-ai-spellcheck", "diagram-type-groups", "sheet-explore-group"]],
+      ["note-assist", "assist-ai-spellcheck", "diagram-starters", "sheet-explore-group"]],
     ["text", false,
       ["note-assist", "assist-ai-spellcheck", "assist-ai-reorganize-list", "assist-ai-metadata", "assist-ai-tags", "assist-ai-summary", "assist-ai-translate"],
       ["assist-ai-prompt-start"]],
     ["sheet", true,
       ["assist-ai-sheet-start"],
-      ["note-assist", "sheet-explore-group", "diagram-type-groups"]],
+      ["note-assist", "sheet-explore-group", "diagram-starters"]],
     ["sheet", false,
       ["note-assist", "assist-ai-sheet-formula-helper", "assist-ai-sheet-summary-row", "assist-ai-sheet-format"],
       ["assist-ai-sheet-start"]],
     ["diagram", true,
-      ["diagram-type-groups", "diagram-type-group-structure", "diagram-type-group-flow", "diagram-type-group-state", "diagram-type-group-layout", "diagram-type-people"],
+      ["diagram-starters", "diagram-starter-mind", "diagram-starter-concept", "diagram-starter-pipeline"],
       ["note-assist", "assist-ai-diagram-start"]],
     ["diagram", false,
       ["note-assist", "assist-ai-diagram-add-node", "assist-ai-diagram-simplify", "assist-ai-diagram-layout"],
-      ["diagram-type-groups"]],
+      ["diagram-starters"]],
   ] as const;
 
   function runMatrixRow(kind: "text" | "sheet" | "diagram", blank: boolean, visible: readonly string[], hidden: readonly string[]) {
@@ -293,74 +291,67 @@ describe("AssistPanel", () => {
     expect(screen.queryByText(t("presets.budget_verb"))).toBeNull();
   });
 
-  // ── 관계도 · 시작(ready) — 레지스트리 타입 · AI로 채우기 ────────────────────────────────────
-  describe("관계도 어시스트 · 시작 모드 (레지스트리 타입 · AI로 채우기)", () => {
+  // ── 관계도 · 시작(ready) — 시작 템플릿 3행 · AI로 채우기 ────────────────────────────────────
+  describe("관계도 어시스트 · 시작 모드 (시작 템플릿 · AI로 채우기)", () => {
     beforeEach(() => {
       usePresetsStore.setState({ targetState: "ready", activeEditorKind: "diagram" } as never);
     });
 
-    it("레지스트리 타입이 전부 행으로 뜨고, 그룹 헤더 4개가 전부 있다", () => {
+    it("시작 템플릿 3행이 뜬다", () => {
       render(<AssistPanel />);
-      for (const def of DIAGRAM_TYPES) {
-        expect(screen.getByTestId(`diagram-type-${def.id}`)).toBeTruthy();
-        expect(screen.getByText(t(def.nameKey))).toBeTruthy();
+      for (const id of STARTER_IDS) {
+        expect(screen.getByTestId(`diagram-starter-${id}`)).toBeTruthy();
+        expect(screen.getByText(t(`diagram.starter_${id}`))).toBeTruthy();
       }
-      expect(screen.getByTestId("diagram-type-group-structure")).toBeTruthy();
-      expect(screen.getByTestId("diagram-type-group-flow")).toBeTruthy();
-      expect(screen.getByTestId("diagram-type-group-state")).toBeTruthy();
-      expect(screen.getByTestId("diagram-type-group-layout")).toBeTruthy();
     });
 
-    it("타입 행 클릭 → 그 타입의 시드로 applyDiagramPreset, 섹션 이름은 타입 이름", async () => {
+    it("행 클릭 → 그 템플릿 본문으로 applyDiagramPreset, 섹션 이름은 템플릿 이름", async () => {
       render(<AssistPanel />);
-      fireEvent.click(screen.getByTestId("diagram-type-people"));
+      fireEvent.click(screen.getByTestId("diagram-starter-mind"));
       await vi.waitFor(() => expect(applyDiagramPreset).toHaveBeenCalledTimes(1));
       expect(applyDiagramPreset).toHaveBeenCalledWith({
         title: null,
-        bodyMd: diagramTemplateSource("people"),
-        sectionName: t("editor.diagram_tpl_people"),
+        bodyMd: starterBody("mind"),
+        sectionName: t("diagram.starter_mind"),
         renameOnInsert: false, // 이 테스트엔 열린 노트가 없다 — 새 노트의 첫 섹션이라 이름 입력을 켜지 않는다
       });
     });
 
-    it("타입 행 호버는 적용과 같은 시드를 고스트에 넘긴다", () => {
+    it("행 호버는 적용과 같은 본문을 고스트에 넘긴다", () => {
       render(<AssistPanel />);
-      fireEvent.mouseEnter(screen.getByTestId("diagram-type-people"));
-      expect(usePresetsStore.getState().setHovered).toHaveBeenCalledWith("people", diagramTemplateSource("people"));
+      fireEvent.mouseEnter(screen.getByTestId("diagram-starter-mind"));
+      expect(usePresetsStore.getState().setHovered).toHaveBeenCalledWith("mind", starterBody("mind"));
     });
 
     it("AI로 채우기 버튼은 AI 켜짐 + 도달일 때만 존재한다(비활성이 아니라 부재)", () => {
       const { unmount } = render(<AssistPanel />);
-      expect(screen.queryByTestId("diagram-type-ai-people")).toBeNull();
+      expect(screen.queryByTestId("diagram-starter-ai-mind")).toBeNull();
       unmount();
 
       useSettingsStore.setState({ aiEnabled: true } as never);
       useAiStore.setState({ aiReachable: false } as never);
       const r2 = render(<AssistPanel />);
-      expect(screen.queryByTestId("diagram-type-ai-people")).toBeNull();
+      expect(screen.queryByTestId("diagram-starter-ai-mind")).toBeNull();
       r2.unmount();
 
       useAiStore.setState({ aiReachable: true } as never);
       render(<AssistPanel />);
-      for (const def of DIAGRAM_TYPES) expect(screen.getByTestId(`diagram-type-ai-${def.id}`)).toBeTruthy();
+      for (const id of STARTER_IDS) expect(screen.getByTestId(`diagram-starter-ai-${id}`)).toBeTruthy();
     });
 
-    it("AI로 채우기: aiHintKey 문구 + 시드의 states/route 를 실어 generateDiagramWithRepair → 결과 JSON 으로 새 섹션", async () => {
+    it("AI로 채우기: 템플릿 이름·설명을 요청에 실어 generateDiagramWithRepair → 결과 JSON 으로 새 섹션", async () => {
       useSettingsStore.setState({ aiEnabled: true } as never);
       useAiStore.setState({ aiReachable: true } as never);
-      const json = JSON.stringify({ v: 1, nodes: [{ id: "n1", label: "A" }], edges: [] });
+      const json = JSON.stringify({ v: 2, view: "mind", nodes: [{ id: "n1", label: "A" }], edges: [] });
       vi.mocked(generateDiagramWithRepair).mockResolvedValue({ ok: true, json, attempts: 1 });
       render(<AssistPanel />);
-      fireEvent.click(screen.getByTestId("diagram-type-ai-people"));
+      fireEvent.click(screen.getByTestId("diagram-starter-ai-concept"));
       await vi.waitFor(() => expect(applyDiagramPreset).toHaveBeenCalledTimes(1));
 
       const [prompt, ctx] = vi.mocked(generateDiagramWithRepair).mock.calls[0];
       expect(ctx).toBeNull();
-      expect(prompt).toContain(t("editor.diagram_tpl_people_ai_hint"));
-      expect(prompt).toContain('states: ["핵심","협력","외부"]');
-      expect(prompt).toContain('route: "curve"');
-      expect(prompt).toContain("관계도로 만들어줘");
-      expect(applyDiagramPreset).toHaveBeenCalledWith({ title: null, bodyMd: json, sectionName: t("editor.diagram_tpl_people") });
+      expect(prompt).toContain(t("diagram.starter_concept_hint"));
+      expect(applyDiagramPreset).toHaveBeenCalledWith({ title: null, bodyMd: json, sectionName: t("diagram.starter_concept") });
       expect(emitNotice).not.toHaveBeenCalled();
     });
 
@@ -369,13 +360,13 @@ describe("AssistPanel", () => {
       useAiStore.setState({ aiReachable: true } as never);
       vi.mocked(generateDiagramWithRepair).mockResolvedValue({ ok: false, attempts: 3, errors: ["bad json"] });
       render(<AssistPanel />);
-      fireEvent.click(screen.getByTestId("diagram-type-ai-system"));
+      fireEvent.click(screen.getByTestId("diagram-starter-ai-pipeline"));
       await vi.waitFor(() => expect(emitNotice).toHaveBeenCalledTimes(1));
       expect(vi.mocked(emitNotice).mock.calls[0][0]).toBe(t("editor.diagram_ai_error", { error: "bad json" }));
       expect(applyDiagramPreset).not.toHaveBeenCalled();
 
       vi.mocked(generateDiagramWithRepair).mockRejectedValue(new Error("boom"));
-      fireEvent.click(screen.getByTestId("diagram-type-ai-system"));
+      fireEvent.click(screen.getByTestId("diagram-starter-ai-pipeline"));
       await vi.waitFor(() => expect(emitNotice).toHaveBeenCalledTimes(2));
       expect(vi.mocked(emitNotice).mock.calls[1][0]).toBe(t("editor.diagram_ai_error", { error: "boom" }));
     });
@@ -471,44 +462,22 @@ describe("AssistPanel", () => {
     });
   });
 
-  // ── 관계도 · 작업(has content) — 배치 바꾸기(베타, PLAN-2026-09-21 W4/D4) ───────────────────────
-  describe("관계도 어시스트 · 작업 모드 — 배치 바꾸기(베타)", () => {
-    beforeEach(() => {
-      usePresetsStore.setState({ targetState: "diagram", activeEditorKind: "diagram" } as never);
-    });
-    afterEach(() => {
-      useDiagramFocus.setState({ focus: null });
-    });
-
-    it("diagram-layout-* 는 diagramFocus 가 있을 때만 존재한다", () => {
-      const { unmount } = render(<AssistPanel />);
-      expect(screen.queryByTestId("diagram-layout-group")).toBeNull();
-      expect(screen.queryByTestId("diagram-layout-radial")).toBeNull();
-      unmount();
-
-      useDiagramFocus.setState({ focus: { sectionId: "sec-d1", layout: undefined, source: "", setLayout: vi.fn() } });
-      render(<AssistPanel />);
-      expect(screen.getByTestId("diagram-layout-group")).toBeTruthy();
-      expect(screen.getByTestId("diagram-layout-radial")).toBeTruthy();
-    });
-  });
-
-  // ── 관계도 · 작업(has content) — 진행 상황 갱신(도구 항목, PLAN-2026-09-27 §7-4) ──
-  describe("관계도 어시스트 · 작업 모드 — 진행 상황 갱신", () => {
+  // ── 관계도 · 작업(has content) — 전체 정리(도구 항목, PLAN-2026-09-27 §7-4) ──
+  describe("관계도 어시스트 · 작업 모드 — 전체 정리", () => {
     beforeEach(() => {
       usePresetsStore.setState({ targetState: "diagram", activeEditorKind: "diagram" } as never);
     });
 
-    it("assist-ai-diagram-progress 행이 있고, 클릭하면 diagram_progress presetId로 AI 모달이 열린다", () => {
+    it("assist-ai-diagram-tidy 행이 있고, 클릭하면 diagram_tidy presetId로 AI 모달이 열린다", () => {
       render(<AssistPanel />);
-      fireEvent.click(screen.getByTestId("assist-ai-diagram-progress"));
-      expect(screen.getByTestId("ask-ai-modal").getAttribute("data-preset-id")).toBe("diagram_progress");
+      fireEvent.click(screen.getByTestId("assist-ai-diagram-tidy"));
+      expect(screen.getByTestId("ask-ai-modal").getAttribute("data-preset-id")).toBe("diagram_tidy");
     });
 
-    it("프리셋 목록에 diagram_progress 가 없으면 행이 렌더되지 않는다", () => {
+    it("프리셋 목록에 diagram_tidy 가 없으면 행이 렌더되지 않는다", () => {
       useAiPresetsStore.setState({ list: [] } as never);
       render(<AssistPanel />);
-      expect(screen.queryByTestId("assist-ai-diagram-progress")).toBeNull();
+      expect(screen.queryByTestId("assist-ai-diagram-tidy")).toBeNull();
     });
   });
 

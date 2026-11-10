@@ -75,15 +75,7 @@ export function MapPlaceSearch({ onPick, compact, touch, style }: MapPlaceSearch
   // useDismiss listens for mousedown, which a phone only synthesizes after a tap the page didn't
   // preventDefault — the map canvas does (MapLibre's touch pan), so tapping the map would leave the
   // dropdown hanging over it. pointerdown fires for touch regardless; only needed while open.
-  useEffect(() => {
-    if (!touch || !open) return;
-    const onDown = (e: PointerEvent) => {
-      if (wrapRef.current?.contains(e.target as Node)) return;
-      setOpen(false);
-    };
-    window.addEventListener("pointerdown", onDown);
-    return () => window.removeEventListener("pointerdown", onDown);
-  }, [touch, open]);
+  useDismiss(Boolean(touch && open), [wrapRef], () => setOpen(false), { pointer: true, escape: false });
 
   const rowStyle: React.CSSProperties | undefined = touch
     ? { minHeight: 44, paddingTop: "var(--space-4)", paddingBottom: "var(--space-4)", fontSize: "var(--text-sm)" }

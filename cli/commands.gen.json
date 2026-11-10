@@ -242,11 +242,6 @@
           "required": false
         },
         {
-          "name": "origin",
-          "type": "string",
-          "required": false
-        },
-        {
           "name": "request_id",
           "type": "string",
           "required": false
@@ -550,6 +545,151 @@
       "doc": "interval/keep 은 backup_auto_interval/backup_auto_keep 설정값 그대로(스케줄 UI는 settings_set 으로 직접 씀).",
       "args": []
     },
+    "brain_digest": {
+      "group": "automation",
+      "doc": "세컨드 브레인이 한 일의 숫자 한 구조(BrainSummary) — 자료·기록·주제·연결은 since 이후 저널에서, 대기·확인 필요·미확인은 지금 값. 보고서 report.counts 도 같은 구조. 본문·제목 없음.",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "since",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "brain_note_role": {
+      "group": "automation",
+      "doc": "장기 유지 L2 — 세컨드 브레인 위키에서 이 노트의 자리. index = 목차 노트(wiki_index_note_id, 코드가 다시 쓴다 → 에디터 머리 띠·",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "brain_proposals": {
+      "group": "automation",
+      "doc": "브리프 제안 덱(PLAN-2026-11-08-brief-tab D10) — 세컨드 브레인이 사람의 승인·확인을 기다리는 것 세 종류를 **현재 상태로** 읽는다",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "brain_review_done": {
+      "group": "automation",
+      "doc": "보고서의 [확인](장기 유지 L10 ③, 승인 등급 사람 행동) — 그 노트의 \"확인 필요\"를 푼다. 이벤트 `review_done` 하나(본문 없음).",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "brain_run_get": {
+      "group": "automation",
+      "doc": "실행 하나 — 보고(report)와 dry_run 계획(plan)까지. 보고서 실행(automation_kind=report)의 report =",
+      "args": [
+        {
+          "name": "run_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "brain_runs_list": {
+      "group": "automation",
+      "doc": "최근 실행부터. 계획 본문(plan)은 싣지 않는다 — brain_run_get 으로. surface 로 갈린다(GRILL Q4 — 저장·기록은 하나, 화면은 기능별).",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "surface",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "brain_summary_resume": {
+      "group": "automation",
+      "doc": "장기 유지 L2 ⓒ [AI에게 다시 맡기기] — 사람이 누르는 승인 등급 동작. 멈춘 요약 섹션의 ai_origin 을 그 섹션을 만든 정의의",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "briefing_note_quote": {
+      "group": "briefing",
+      "doc": "repo::briefing::note_quote. 후보 = 그 노트북의 살아 있는 노트(삭제·보관 제외, search_excluded 폴더 제외) 중 최근 수정 2000개(ponytail: 10만 노트 전체 무작위 정렬 회피 — 천장·업그레이드는 코드 주석). 그 안에서 무작위 순서로 ",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "exclude_note_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "briefing_recent_collected": {
+      "group": "briefing",
+      "doc": "repo::briefing::recent_collected. NoteSummary 는 늘리지 않는다.",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "since",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "required": false
+        }
+      ]
+    },
+    "briefing_recent_notes": {
+      "group": "briefing",
+      "doc": "repo::briefing::recent_notes. activity_log 의 kind IN ('create','edit') · note_id NOT NULL 행을 노트별로 묶어 MAX(created_at)=last_at. 삭제(deleted_at)·보관(archived_at) 노트,",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "required": false
+        }
+      ]
+    },
     "calendar_marks_list": {
       "group": "calendar_marks",
       "doc": "repo::calendar_marks::list",
@@ -557,6 +697,32 @@
         {
           "name": "workspace_id",
           "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "collected_recent": {
+      "group": "collect",
+      "doc": "repo::briefing::collected_recent. 활성 노트북·살아있는 노트·AI 제외 폴더(부모 상속) 제외. 브리핑 노출 설정(show_in_briefing)과 무관.",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "since",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "limit",
+          "type": "integer",
           "required": false
         }
       ]
@@ -694,6 +860,11 @@
           "name": "rules",
           "type": "string",
           "required": false
+        },
+        {
+          "name": "parent_id",
+          "type": "string",
+          "required": false
         }
       ]
     },
@@ -725,6 +896,27 @@
       "args": [
         {
           "name": "workspace_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "folder_move": {
+      "group": "notes",
+      "doc": "한 트랜잭션. 부모가 바뀌면 parent_id 를 쓰고(DB 트리거 `folder_nesting:` 이 folder_set_parent 와 같은 규칙으로 검사 → VALIDATION),",
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "parent_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "before_id",
           "type": "string",
           "required": false
         }
@@ -764,7 +956,7 @@
     },
     "folder_set_exclusions": {
       "group": "notes",
-      "doc": "",
+      "doc": "VALIDATION(`folder_ai_role:`): ai_excluded 를 **켤 때** 자기나 하위 폴더에 역할(auto_role)이 있으면 거부.",
       "args": [
         {
           "name": "id",
@@ -812,6 +1004,22 @@
           "name": "is_open",
           "type": "boolean",
           "required": true
+        }
+      ]
+    },
+    "folder_set_parent": {
+      "group": "notes",
+      "doc": "VALIDATION(DB 트리거 `folder_nesting:`): 자기 자신 · 부모가 이미 하위 폴더 · 다른 노트북의 폴더 · 부모가 없는 id · 하위 폴더를 가진 폴더를",
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "parent_id",
+          "type": "string",
+          "required": false
         }
       ]
     },
@@ -906,6 +1114,175 @@
         }
       ]
     },
+    "habit_check": {
+      "group": "habits",
+      "doc": "멱등 — done=true 를 두 번 보내도 행 하나(최초 done_at 유지), done=false 는 행 삭제.",
+      "args": [
+        {
+          "name": "habit_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "day",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "done",
+          "type": "boolean",
+          "required": true
+        },
+        {
+          "name": "count",
+          "type": "integer",
+          "required": false
+        }
+      ]
+    },
+    "habit_history": {
+      "group": "habits",
+      "doc": "repo::habits::history — 브리핑 \"오늘의 습관\" 12주 히트맵. from..to 의 모든 날(오래된 날 먼저)을 하루 한 칸으로",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "from",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "to",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "habit_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "week_start",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "habit_list": {
+      "group": "habits",
+      "doc": "repo::habits::list",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "habit_today": {
+      "group": "habits",
+      "doc": "repo::habits::today — week() 한 판정(due_today)을 그대로 요약. 기한이 지난 습관은 빠진다.",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "day",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "habit_week": {
+      "group": "habits",
+      "doc": "week_start 없으면 기준일로 끝나는 7일(day-6 .. day, 오래된 날 먼저), 있으면 기준일이 속한 주의 첫날..+6일",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "day",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "week_start",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "goal_week_start",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "knowledge_drop": {
+      "group": "notes",
+      "doc": "생성자 = agent:<client>(지식 봉투), 바깥 글이라 오염 표식 collected(정돈이 격리 경로로 읽는다). 하루(로컬) 상한은 에이전트 이름별",
+      "args": [
+        {
+          "name": "client",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "body",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "knowledge_get": {
+      "group": "notes",
+      "doc": "렌더러는 내보내기·디스크 미러와 하나(repo/transfer/render.rs render_okf, K5).",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "knowledge_index": {
+      "group": "notes",
+      "doc": "AI 제외(부모 상속 포함) 폴더는 목록에서 빠지고 직접 열면 NOT_FOUND. 대체된 노트는 숨긴다(새 판이 자기 폴더 목차에 있다).",
+      "args": [
+        {
+          "name": "folder_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "knowledge_log": {
+      "group": "notes",
+      "doc": "AI 제외 폴더 노트는 뺀다. 휴지통 노트는 없다.",
+      "args": [
+        {
+          "name": "since",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "until",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
     "link_preview": {
       "group": "suggestions",
       "doc": "link_suggest 와 **같은 파이프라인을 저장 없이** 돌려주는 형제 커맨드 — 펫 우클릭",
@@ -976,9 +1353,9 @@
         }
       ]
     },
-    "note_cover_image": {
-      "group": "dashboard",
-      "doc": "First image attachment (position ASC). rel_path is the *thumbnail* path",
+    "note_citations_list": {
+      "group": "notes",
+      "doc": "출처 목록(created_at, key 순). note:// 출처는 내부 링크 첨부와 한 경로로 생기고 빠진다(LinkNotes · 첨부 삭제).",
       "args": [
         {
           "name": "note_id",
@@ -987,14 +1364,13 @@
         }
       ]
     },
-    "note_cover_images": {
+    "note_cover_image": {
       "group": "dashboard",
-      "doc": "여러 노트의 커버 썸네일 경로를 한 번에 조회한다(칸반 카드용).",
+      "doc": "First image attachment (position ASC). rel_path is the *thumbnail* path",
       "args": [
         {
-          "name": "note_ids",
-          "type": "array",
-          "item": "string",
+          "name": "note_id",
+          "type": "string",
           "required": true
         }
       ]
@@ -1256,6 +1632,43 @@
         }
       ]
     },
+    "note_knowledge_get": {
+      "group": "notes",
+      "doc": "노트의 봉투 — 행이 없으면 기본값(생성자 = 섹션 ai_origin 에서 계산, 수명 = current). 신뢰 등급(trust)은",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "note_lifecycle_set": {
+      "group": "notes",
+      "doc": "수명 바꾸기(초안·현재·지난). \"지난\"일 때만 대체한 노트(최종본)를 고를 수 있다 — 같은 노트북의 살아 있는 노트.",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "lifecycle",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "superseded_by",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "stale_after",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
     "note_purge": {
       "group": "notes",
       "doc": "CASCADE로 하위 콘텐츠 삭제, FTS 행 삭제, internal 링크 정리, 첨부 파일은 커밋 후 정리",
@@ -1280,6 +1693,11 @@
           "name": "folder_ids",
           "type": "array",
           "item": "string",
+          "required": false
+        },
+        {
+          "name": "include_children",
+          "type": "boolean",
           "required": false
         },
         {
@@ -1759,6 +2177,22 @@
         }
       ]
     },
+    "note_verify": {
+      "group": "notes",
+      "doc": "사람 검토됨 찍기(true)/지우기(false). 확인 대상 해시를 함께 남긴다 — 위키 주제는 요약 섹션만, 그 밖은 전체 본문.",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "verified",
+          "type": "boolean",
+          "required": true
+        }
+      ]
+    },
     "note_year_histogram": {
       "group": "notes",
       "doc": "yearCounts 클라 평탄화의 서버 대응. soft-delete 제외, 태그/지역/상태 필터 없음",
@@ -1770,9 +2204,20 @@
         }
       ]
     },
+    "notebook_context_get": {
+      "group": "workspaces",
+      "doc": "\"AI 가 기억하는 것\" 한 화면의 재료 — 입력 섹션 셋(me·standards·ongoing, 행이 없으면 빈 본문) + 읽기 전용 모아 보기",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
     "pet_chat": {
       "group": "pet",
-      "doc": "한 번의 왕복으로 끝난다(스트리밍 없음, 도구사용 라운드트립 없음):",
+      "doc": "보통 한 번의 왕복으로 끝난다(스트리밍 없음). 읽기 도구 루프(PLAN-2026-10-30-chat-agent W3·W4):",
       "args": [
         {
           "name": "message",
@@ -1810,6 +2255,11 @@
           "required": false
         },
         {
+          "name": "context",
+          "type": "string",
+          "required": false
+        },
+        {
           "name": "allow_write",
           "type": "boolean",
           "required": false
@@ -1821,6 +2271,21 @@
         },
         {
           "name": "fail_text",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "allow_model_knowledge",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "allow_web",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "request_id",
           "type": "string",
           "required": false
         }
@@ -1902,6 +2367,17 @@
         }
       ]
     },
+    "pet_session_delete": {
+      "group": "pet",
+      "doc": "세션 기록 화면의 휴지통. 세션과 그 메시지를 지운다(복구 없음 — UI 가 확인 한 번). 라이브를 지우면 빈 라이브를",
+      "args": [
+        {
+          "name": "session_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
     "pet_session_list": {
       "group": "pet",
       "doc": "활성 노트북의 세션 목록. 라이브는 live:true. 펫 창은 미러만",
@@ -1918,6 +2394,17 @@
       "args": [
         {
           "name": "session_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "pet_session_search": {
+      "group": "pet",
+      "doc": "활성 노트북의 pet_messages 본문 LIKE 검색. 대화 기록 화면(드롭다운·모두 보기) 전용 — 사이드바 검색은 노트만 찾고",
+      "args": [
+        {
+          "name": "query",
           "type": "string",
           "required": true
         }
@@ -2374,6 +2861,17 @@
         {
           "name": "color_hue",
           "type": "integer",
+          "required": false
+        }
+      ]
+    },
+    "timeline_routine_list": {
+      "group": "timeline_routines",
+      "doc": "repo::timeline_routine::list",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
           "required": false
         }
       ]

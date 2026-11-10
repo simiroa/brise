@@ -559,6 +559,21 @@ export function xToYear(
   return viewFrom + (x / width) * span;
 }
 
+/**
+ * The calendar DAY under pixel `x` — always full y/m/d regardless of axis zoom (right-click "new
+ * note on this date"). Floors to the containing day instead of snapping to the nearest boundary,
+ * so the day shown is the one the pointer is actually over; clamped to the visible window.
+ */
+export function dayAtX(
+  x: number,
+  viewFrom: number,
+  viewTo: number,
+  width: number,
+): { year: number; month: number; day: number } {
+  const frac = xToYear(x, viewFrom, viewTo, width);
+  return fractionalYearToDate(Math.min(Math.max(frac, viewFrom), viewTo));
+}
+
 /** Sub-year + year tick steps, smallest → largest. tickStepForSpan and tickStepForView share
  *  this ladder (file header #5). Named aliases keep calendar-aligned yearTicks readable. */
 export const TICK_STEP_DAY = 1 / 365;

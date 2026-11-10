@@ -18,6 +18,8 @@ import {
 import { DEFAULT_ACCENT, contrastRatio, hexToOklch, mixHex, oklchToHex } from "./accentPalette";
 
 const THEMES: Theme[] = ["dark", "light"];
+/** 옛 기본(#9cc5a4) 시절의 테마색 — BG_SAT_MAX_CHROMA 가 이 색에서 역산됐다(appearance.ts 주석). */
+const SAGE_THEME: Record<Theme, string> = { dark: "#9cc5a4", light: "#33573a" };
 
 /** applyCssVars 가 계산하는 것과 **같은 식**으로 두 기준면을 만든다(사이드바 / 본문). */
 function surfaces(theme: Theme, opts: { bgTone?: number; bgDim?: number; bgSat?: number; contentTint?: number } = {}) {
@@ -84,7 +86,9 @@ describe("saturateCanvas", () => {
     for (const theme of THEMES) {
       let prev = -1;
       for (const sat of [0, 20, 40, 60, 80, 100]) {
-        const c = hexToOklch(saturateCanvas(CANVAS_BASE[theme], sat, THEME_COLOR[theme])).C;
+        // 옛 세이지 테마색으로 잰다 — 기본 청회색(#abb7c2/#3a444d)은 라이트 크림 캔버스와 색상각이
+        // 거의 반대라 경로 중간이 무채를 지나며 채도가 꺼진다(2026-11-09, 100 에서는 상한에 닿는다).
+        const c = hexToOklch(saturateCanvas(CANVAS_BASE[theme], sat, SAGE_THEME[theme])).C;
         // 라이트 캔버스는 시작 채도(크림, C 0.0168)가 목표 색상과 60° 어긋나 있어 경로 중간이
         // 아주 살짝 꺼질 수 있다 — 눈금 하나 분의 오차(0.002)까지만 허용한다.
         expect(c).toBeGreaterThan(prev - 0.002);
@@ -192,9 +196,9 @@ describe("applyCssVars — 배경 채도 · 글자색", () => {
   });
 
   it("채도 0 의 --app-canvas 는 오늘과 같고, 올리면 물든다", () => {
-    applyCssVars({ ...base, theme: "dark" });
+    applyCssVars({ ...base, theme: "dark", bgSat: 0, bgTone: 0 });
     expect(root().style.getPropertyValue("--app-canvas")).toBe(CANVAS_BASE.dark);
-    applyCssVars({ ...base, theme: "dark", bgSat: 100 });
+    applyCssVars({ ...base, theme: "dark", bgSat: 100, bgTone: 0 });
     const tinted = root().style.getPropertyValue("--app-canvas");
     expect(tinted).not.toBe(CANVAS_BASE.dark);
     expect(hexToOklch(tinted).C).toBeGreaterThan(hexToOklch(CANVAS_BASE.dark).C);

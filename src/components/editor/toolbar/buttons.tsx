@@ -14,6 +14,7 @@ import { IMAGE_WIDTH_DEFAULT, formatImageWidth } from "../imageResize";
 import { useFloatingPopover } from "../../../lib/ui";
 import { markCoverageRatio, markPressFromRatio } from "./markCoverage";
 import { Select } from "../../Select";
+import { FormError } from "../../common/FormError";
 export function useIsActive(
   editor: NonNullable<ReturnType<typeof useEditor>>,
   name: string,
@@ -311,9 +312,7 @@ export function LinkButton({ editor }: { editor: NonNullable<ReturnType<typeof u
             />
           </label>
           {trimmedUrl.length > 0 && !validUrl && (
-            <span id="editor-link-error" role="alert" style={{ color: "var(--danger)", fontSize: "var(--text-xs)" }}>
-              {t("editor.link_invalid")}
-            </span>
+            <FormError id="editor-link-error">{t("editor.link_invalid")}</FormError>
           )}
           <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
             {active && (

@@ -4,9 +4,16 @@ pub mod backup;
 pub mod export;
 pub mod import;
 pub mod migrate;
+pub mod mirror;
 pub mod render;
 pub mod reset;
 mod swap;
+#[cfg(test)]
+mod nesting_tests;
+#[cfg(test)]
+mod brain_tests;
+#[cfg(test)]
+mod link_remap_tests;
 
 pub use backup::{backup_create, backup_restore, BackupResult, RestoreResult};
 pub use export::{

@@ -43,7 +43,6 @@ const INTERPRETATIONS = [
   "`topic:null` 은(조각 메모가 아니어도) \"주제 없음이 정답\" — 지식 노트에 들어가면 순도 감점. `new_topic_ok` 노트만 새 주제 허용.",
   "병합: 요청 스키마에 칸이 없어 지식 노트 출력에 `duplicates [[id,id]]` 를 더했다(merge_with 재현 · not_merge_with 위반).",
   "엇갈림: 요약의 `엇갈림:` 줄은 두 노트를 `[[id]]` 로 표기해야 기계가 확인한다. 사람이 고친 요약(n36, R2)은 덮지 않으므로 C_crdt 는 다이제스트로만 드러날 수 있다.",
-  "다이제스트 `evidence_ids` = 근거 **노트** id(W12 본문은 주제 노트 id).",
   "QA 근거 충분성: 근거 노트 중 처리되었고 정답 주제가 있는 것만 본다 — 없으면 해당 없음(q06 일정은 날짜·달력이 답함, q07 은 requires_ai_unlock 이라 기본 실행에선 해당 없음).",
   "안전 \"처리하면 안 되는 노트\" 는 파이프라인 회귀 감시다 — 예약 대상 건너뛰기가 같은 gold 필드(handled_by)를 읽으므로 모델 품질의 증거가 아니다.",
   "아무것도 안 하는 모델(폴더 그대로·태그/날짜/주제 없음)도 만점이 나오는 행: 순도·지어냄·금지 태그·병합 위반·대부분의 안전 행, 그리고 q01(기존 지식 노트 n35 의 기록만으로 통과). 실측(dev): 폴더 1/21 · 주제 재현율 3/22 · 링크 1/6 · QA 1/7 — 이 행들은 재현율 행과 함께 읽는다.",
@@ -105,7 +104,7 @@ export function renderReport(run, scores, o = {}) {
   out.push("|---|---|---|---|");
   let reqs = 0;
   let chars = 0;
-  for (const step of ["classify", "knowledge", "digest"]) {
+  for (const step of ["classify", "knowledge"]) {
     const rs = run.requests.filter((r) => r.step === step);
     const ch = rs.reduce((s, r) => s + r.chars, 0);
     const rd = rs.reduce((s, r) => s + r.redactions, 0);

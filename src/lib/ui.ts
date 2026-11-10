@@ -26,7 +26,7 @@ export function formatFileSize(bytes: number | null, emptyLabel = "—"): string
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Sole consumer is WeatherVignette.tsx (its decorative scene animations have a real JS branch,
+/** Sole consumer is plugins/pet/PetSprite.tsx (its sprite animation has a real JS branch,
  *  not just a CSS transition, so — unlike AttachmentsBar's hover-frame, folded into a tokens.css
  *  media query instead — this needs the live boolean). Wave R1-b dedup: was duplicated verbatim
  *  in both files; AttachmentsBar no longer needs it at all. */
@@ -94,14 +94,17 @@ export function flipMenuPos(
   return { x: fx, y: fy };
 }
 
-/** 포털 목적지 — 열려 있는 모달 안이면 그 모달의 스크림, 아니면 body.
+/** 포털 목적지 — 떠 있는 층 안이면 그 층, 아니면 body.
+ *  2026-11-09(PLAN-2026-11-09 S6): "층"은 `data-float-layer` 표식 하나로 정한다 — ModalShell 스크림·CreatePopover·
+ *  FormPopover·드래프트 백드롭 등 떠 있는 표면은 모두 이 표식을 단다. 표식 없는 z 80 표면 안에서 연 Select 가
+ *  body(z 20)로 나가 뒤로 깔리던 사고(일정 드래그 창)의 근본 수리다. 아래 서술은 스크림 사례.
  *  2026-08-14: ModalShell 이 <dialog>.showModal() 을 버리고 일반 레이어 스크림(.modal-scrim,
  *  z-index --z-modal)으로 내려왔다. body 로 포털한 드롭다운은 --z-dropdown(20) 이라 스크림(80)
  *  뒤에 깔리고, 모달 바깥은 열려 있는 동안 inert 라 클릭도 안 먹는다. 스크림의 자식으로 넣으면
  *  같은 스택 안에서 카드보다 뒤(=위)에 그려지고 inert 밖이다. position:fixed 좌표는 그대로
  *  유효하다 — 스크림에 transform/filter 가 없어 containing block 이 되지 않는다. */
 export function popoverRoot(anchor: Element | null | undefined): HTMLElement {
-  return (anchor?.closest(".modal-scrim") as HTMLElement | null) ?? document.body;
+  return (anchor?.closest("[data-float-layer]") as HTMLElement | null) ?? document.body;
 }
 
 /**
@@ -151,11 +154,35 @@ export function useMenuPos(anchor: { x: number; y: number } | null | undefined) 
  * `onEscape` receives the raw keydown so a caller can `preventDefault()` it (WidgetConfigPopover:
  * Escape must cancel a transient config dialog without committing a half-edited value).
  */
+/**
+ * 바깥 누름 구독 한 벌(감사 2026-11-09 D8) — React 밖(TipTap 제안 메뉴 등)에서도 같은 규칙을 쓰도록 훅과 분리했다. 구독 해제 함수를 돌려준다.
+ * `inside(target)` 가 참이면 "바깥"이 아니다. `ignoreSelector` 에 맞는 대상(포털된 listbox 등)도 바깥으로 치지 않는다.
+ * `pointer` 면 pointerdown(터치가 mousedown 을 안 만드는 곳 — 지도 캔버스는 preventDefault 한다), 아니면 mousedown. `capture` 는 자식이 전파를 끊는 곳용.
+ */
+export function listenOutside(
+  inside: (target: Node | null) => boolean,
+  onClose: () => void,
+  opts?: { pointer?: boolean; capture?: boolean; ignoreSelector?: string },
+): () => void {
+  const type = opts?.pointer ? "pointerdown" : "mousedown";
+  const onDown = (e: Event) => {
+    const tgt = e.target as Node | null;
+    if (inside(tgt)) return;
+    if (opts?.ignoreSelector && tgt instanceof Element && tgt.closest(opts.ignoreSelector)) return;
+    onClose();
+  };
+  // window, not document: a handful of the original per-site effects listened on window specifically
+  // (and tests fire synthetic events straight at window); capture 는 document 에 달려 window 보다 먼저 받는다.
+  const host: Window | Document = opts?.capture ? document : window;
+  host.addEventListener(type, onDown, !!opts?.capture);
+  return () => host.removeEventListener(type, onDown, !!opts?.capture);
+}
+
 export function useDismiss(
   active: boolean,
   refs: Array<RefObject<Element | null>>,
   onClose: () => void,
-  opts?: { onEscape?: (e: KeyboardEvent) => void; escape?: boolean },
+  opts?: { onEscape?: (e: KeyboardEvent) => void; escape?: boolean; ignoreSelector?: string; pointer?: boolean },
 ) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -165,15 +192,10 @@ export function useDismiss(
 
   useEffect(() => {
     if (!active) return;
-    const onDown = (e: MouseEvent) => {
-      const tgt = e.target as Node;
-      if (refs.some((r) => r.current?.contains(tgt))) return;
-      closeRef.current();
-    };
-    // window, not document: a handful of the original per-site effects listened on window
-    // specifically (and tests fire synthetic events straight at window), and every real bubbling
-    // mousedown/keydown reaches window regardless, so this is a strict superset.
-    window.addEventListener("mousedown", onDown);
+    const stopOutside = listenOutside((tgt) => refs.some((r) => r.current?.contains(tgt)), () => closeRef.current(), {
+      pointer: opts?.pointer,
+      ignoreSelector: opts?.ignoreSelector,
+    });
 
     let removeOverlay: (() => void) | undefined;
     if (escapeEnabled) {
@@ -192,7 +214,7 @@ export function useDismiss(
     };
     if (escapeEnabled) window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("mousedown", onDown);
+      stopOutside();
       if (escapeEnabled) {
         window.removeEventListener("keydown", onKey);
         removeOverlay?.();
@@ -282,6 +304,23 @@ export function folderColorCss(hue: number): string {
 
 /** Folder / tag color-preset hues. One list so the tree popover and TagColorDialog stay in lockstep. */
 export const FOLDER_PRESET_HUES = [0, 45, 90, 140, 190, 240, 280, 320] as const;
+
+/**
+ * 습관 색 hue — 고른 색(hue)이 있으면 그것, 없으면 id 해시로 견본색 하나(GRILL-2026-11-03 H5). 목록 순서가 아니라 id 로
+ * 정하므로 순서를 바꾸거나 지워도 다른 습관 색이 안 바뀐다. 카드·펼친 격자·설정 편집기가 전부 이 한 함수를 쓴다.
+ * (해시는 여기 세 줄 — graphSimulation 것을 끌어오면 xyflow 가 가벼운 번들에 딸려 온다.)
+ */
+export function habitHue(h: { id: string; hue: number | null }): number {
+  if (h.hue != null) return h.hue;
+  let x = 0;
+  for (let i = 0; i < h.id.length; i++) x = (Math.imul(x, 31) + h.id.charCodeAt(i)) >>> 0;
+  return FOLDER_PRESET_HUES[x % FOLDER_PRESET_HUES.length];
+}
+
+/** 습관 색의 CSS 값 — 카드의 `--habit-color`·설정의 색 점이 같은 식으로 칠한다. */
+export function habitColorCss(h: { id: string; hue: number | null }): string {
+  return folderColorCss(habitHue(h));
+}
 
 /** Tiptap HTML → 평문 스니펫. GraphTab(관계도 탭)에 있었으나 그 파일이 @xyflow/react 를 정적
  *  임포트해서, HomeMapPane 같은 가벼운 소비자가 이 함수 하나 때문에 137KB xyflow 청크를 같이

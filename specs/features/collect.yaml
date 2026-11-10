@@ -425,47 +425,11 @@ features:
 
   - id: F-C09
     name: 수집 후처리 제안 소비 (카드 → organize propose)
-    status: shipped
-    commands: commands/suggestions.yaml
-    verify:
-      vitest:
-        - src/plugins/pet/bridge/petSuggestionCards.test.ts
-        - src/plugins/pet/bridge/petCollectBridge.test.ts
-    notes: collect_post_process 제안이 펫/사이드바 카드로 렌더되고, 수락 시 기존 organize 계약
-      (ai_organize_note origin="collect_post_process" → AiConfirmModal → ai_apply_organize)이
-      그 노트에 대해 실행된다. 미지의 kind 는 overlap 폴백 대신 스킵(자기병합 카드 사고의 수리).
-      Rust 쪽 origin 감사·통계 배선은 tests/invariant_ai_history_audit.rs 가 커버.
-    cases:
-      - id: collect-suggestion-parses-into-card
-        given:
-          kind: collect_post_process
-          payload: source_name + post_process_model
-        expect:
-          noteTitle: "회의록"
-          sourceName: "업무 메일함"
-        covered_by: "parses a valid collect_post_process suggestion into a 'collect' card"
-
-      - id: unknown-kind-skipped-not-overlap-fallback
-        given:
-          kinds: [some_future_kind, overlap]
-        expect:
-          skipped_kind: "some_future_kind"
-        covered_by: "skips a future/unknown kind entirely instead of falling back to overlap"
-
-      - id: accept-runs-organize-with-origin-and-model
-        given:
-          action: accept collect card
-        expect:
-          origin: "collect_post_process"
-          guidance: "GUIDANCE"
-        covered_by: "runs accept -> select note -> organize in order, with metadata guidance/silent=false/origin/model"
-
-      - id: accept-failure-still-refreshes-pet-badge
-        given:
-          accept: fails
-        expect:
-          event: "pet-suggestions-refresh"
-        covered_by: "still requests a refresh even if the underlying accept fails — badge must not go 60s stale"
+    status: removed
+    notes: |
+      W6(PLAN-2026-11-10-brain-roles)에서 폐지 — 만드는 쪽(post_process='suggest')과 받는 쪽(펫·벨 카드 렌더, petCollectBridge 수락,
+      ai_organize_note 의 origin 인자와 감사 배선, AiHistoryPanel 문구, 통계 카드의 후처리 집계)을 함께 지웠다. 같은 일을 세컨드 브레인 정돈이 맡는다.
+      V120 이 대기 카드를 지웠다. 미지의 kind 스킵(자기병합 카드 사고의 수리)은 petSuggestionCards.test.ts 에 그대로 있다.
 
   - id: F-C11
     name: 챗봇 경유 수집 소스 등록
@@ -478,7 +442,7 @@ features:
       vitest: src/lib/chatPipeline.test.ts
     notes: pet_chat의 add_collect_source 액션은 URL/kind 판정을 다시 하지 않고 collect_source_add_nl을
       그대로 재사용한다(lib/chatPipeline.ts). collect_chat_register 킬스위치(기본 OFF) + allow_write가
-      둘 다 켜져야 실제 IPC가 나간다 — repo/pet/mod.rs 쪽은 액션을 라벨링만 하고 아무것도 쓰지 않는다.
+      둘 다 켜져 있을 때 "수집 소스로 등록" 칩이 뜨고, 사용자가 칩을 눌러야(쓰기는 클릭만, GRILL 원칙 1) 사용자가 친 글만으로 실제 IPC가 나간다 — repo/pet/mod.rs 쪽은 액션을 라벨링만 하고 아무것도 쓰지 않는다.
       browser_history로 등록될 때는 local_kind_draft가 프로필을 특정하지 않으므로(항상 기본
       "Default"), collect_source_add_nl이 등록 직전에 detect::detect_candidates로 그 브라우저의
       후보를 훑어 pick_most_active_profile로 최근 방문이 가장 많은 프로필을 고른다(F-C15의 감지

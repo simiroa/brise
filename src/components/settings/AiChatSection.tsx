@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
 import { useSettingsStore } from "../../stores/settings";
 import { t } from "../../i18n/t";
-import { groupCardStyle, SETTINGS_CTRL_WIDTH } from "./shared";
-import { SubGroup } from "./SubGroup";
+import { SETTINGS_CTRL_WIDTH } from "./shared";
+import { SettingsCard } from "./SettingsCard";
+import { IconAi } from "../icons";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
 import { ChatMemorySection } from "./ChatMemorySection";
@@ -53,12 +54,28 @@ export function AiChatSection({ onNavigate }: AiChatSectionProps = {}) {
       <AiOffLink onNavigate={onNavigate} />
 
       {/* 오너 R1(2026-09-15): 최상위 블록은 fragment 형제 — 페이지 간격은 SettingsPanel 이 준다. */}
-      {/* 1. 어시스턴트 / 프로필 — SubGroup 2개 (PLAN-2026-09-15 W3). 카드 제목은 두지 않는다 —
-          페이지 아이콘은 히어로가 들고, "페르소나" 글자는 첫 SubGroup 안의 행 라벨 한 번뿐이다. */}
-      <div className="card" style={groupCardStyle} data-testid="settings-ai-chat-persona-card">
+      {/* 1. 어시스턴트 — 페르소나·기록 지우기·사용자 이름·사이드바 표시를 한 카드에(2026-11-09). 챗봇 권한은 제목 줄 'AI 권한' 단추(anchor chat_permissions). */}
+      <SettingsCard
+        title={t("settings.chat_group_assistant")}
+        icon={<IconAi size={14} strokeWidth={2} />}
+        anchor="chat_permissions"
+        testId="settings-ai-chat-persona-card"
+        actions={
+          onNavigate ? (
+            <button
+              type="button"
+              className="btn btn--sm"
+              data-testid="settings-ai-chat-permissions-link"
+              onClick={() => onNavigate("ai_permissions")}
+            >
+              {t("settings.chat_permissions_open")}
+            </button>
+          ) : undefined
+        }
+      >
         <PetPersonaSection />
 
-        <SubGroup title={t("settings.chat_group_profile")} divider data-testid="settings-ai-chat-profile">
+        <div data-testid="settings-ai-chat-profile">
           <SettingsRow
             anchor="user_name"
             label={t("settings.user_name")}
@@ -95,31 +112,10 @@ export function AiChatSection({ onNavigate }: AiChatSectionProps = {}) {
               />
             }
           />
-        </SubGroup>
-      </div>
-
-      {/* 2. 권한 링크 — 챗봇 권한 설정은 AI > 권한 페이지로 안내 */}
-      {onNavigate && (
-        <div className="card" style={groupCardStyle} data-testid="settings-ai-chat-permissions-card">
-          <SettingsRow
-            anchor="chat_permissions"
-            label={t("settings.chat_permissions")}
-            hint={t("settings.chat_permissions_hint")}
-            control={
-              <button
-                type="button"
-                className="btn"
-                data-testid="settings-ai-chat-permissions-link"
-                onClick={() => onNavigate("ai_permissions")}
-              >
-                {t("settings.chat_permissions_open")}
-              </button>
-            }
-          />
         </div>
-      )}
+      </SettingsCard>
 
-      {/* 3. 대화 기억 — 제목 행 / 컨트롤 카드 / 게이지 / 표를 스스로 fragment 로 돌려준다. */}
+      {/* 2. 대화 기억 — 제목 행 / 컨트롤 카드 / 게이지 / 표를 스스로 fragment 로 돌려준다. */}
       <ChatMemorySection />
     </>
   );

@@ -143,7 +143,7 @@ mod tests {
         let ws = workspaces::create(&mut conn, "둘째").unwrap();
         let folder: String = conn.query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap();
         let n = notes::create(&mut conn, &folder, Some("지워질 노트".into()), None).unwrap();
-        let src = collect::create(&conn, &ws.id, "rss", "Feed", "{}").unwrap();
+        let src = collect::create(&conn, &ws.id, "rss", "Feed", r#"{"url":"https://example.com/feed.xml"}"#).unwrap();
         assert!(collect::claim_seen(&conn, &src.id, "g1").unwrap());
         tombstone::record_tombstone(&conn, "notes", "gone").unwrap();
         conn.execute(
@@ -175,7 +175,7 @@ mod tests {
         put(&crate::repo::orphan_hold::hold_dir(&data_dir), "batch/a.png");
 
         let before = table_counts(&conn);
-        for t in ["collect_sources", "collect_seen", "suggestions", "ai_usage", "ai_plan_action_receipts", "deleted_rows"] {
+        for t in ["automations", "collect_seen", "suggestions", "ai_usage", "ai_plan_action_receipts", "deleted_rows"] {
             assert!(before[t] > 0, "precondition: {t} seeded");
         }
 

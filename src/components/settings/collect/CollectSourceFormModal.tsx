@@ -1,3 +1,4 @@
+import type React from "react";
 import { t } from "../../../i18n/t";
 import { useNotesStore } from "../../../stores/notes";
 import { IconSearch } from "../../icons";
@@ -9,6 +10,7 @@ import { Toggle } from "../Toggle";
 import { FormField } from "../FormField";
 import { collectIntervalOptions, sourceIntervalLabel } from "./collectSourceLabels";
 import { Spinner } from "./Spinner";
+import { RoleFormPart } from "../../brain/RoleForm";
 import type { CollectSourceForm } from "./useCollectSourceForm";
 
 type FormCategory = "web" | "chat" | "browser";
@@ -27,6 +29,9 @@ interface CollectSourceFormModalProps {
 /**
  * 소스 추가/수정 좌우 2단 모달 — 좌측 카테고리 탭, 우측 상세 폼. 상태와 저장은 useCollectSourceForm
  * 이 쥐고, 이 컴포넌트는 그리기만 한다(호출자가 `form.formOpen` 일 때만 마운트한다).
+ *
+ * W6(PLAN-2026-11-10-brain-roles, GRILL Q4): 수집 소스 = 들여오기 역할. 폼은 브레인 역할 폼과 **같은 틀**(`RoleFormPart` —
+ * 무엇을 · 언제 · 할 일 · 결과)로 그린다. 안(저장·실행 기록·되돌리기)은 하나, 화면은 기능별 — 수집은 여전히 설정 › 수집의 자기 화면이다.
  */
 export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
   const {
@@ -149,6 +154,8 @@ export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
             </div>
           )}
 
+          <RoleFormPart title={t("roles.what")}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           {/* URL (RSS / Web / YouTube / YouTube 채널) */}
           {(formState.kind === "rss" || formState.kind === "web" || formState.kind === "youtube" || formState.kind === "youtube_channel") && (
             <FormField label={t("settings.collect_url_label")}>
@@ -416,7 +423,10 @@ export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
             </>
           )}
 
-          {/* 고급 옵션 아코디언 토글 */}
+          </div>
+          </RoleFormPart>
+
+          {/* 고급 옵션 아코디언 토글 — 펼치면 역할 폼의 나머지 칸(언제 · 할 일 · 결과) */}
           {/* 기본 설정 ↔ 고급 옵션 = 카드 안 하위 그룹 경계다(DESIGN.md §설정 레이아웃 ②ⓑ). */}
           <div style={{ borderTop: "1px solid var(--divider)", paddingTop: 10, marginTop: "auto" }}>
             <button
@@ -453,12 +463,10 @@ export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
                   <span>{formState.targetFolderId ? folders.find((f) => f.id === formState.targetFolderId)?.name || formState.targetFolderId : t("settings.collect_target_folder_inbox")}</span>
                   <span>·</span>
                   <span>{formState.kind !== "youtube" ? sourceIntervalLabel(Number(formState.intervalMinutes) || 60, intervalOptions) : t("settings.collect_once")}</span>
-                  {formState.postProcess !== "none" && (
+                  {formState.postProcess === "summary" && (
                     <>
                       <span>·</span>
-                      <span style={{ color: "var(--accent)" }}>
-                        {formState.postProcess === "suggest" ? t("settings.collect_ai_post_process_badge") : t("settings.collect_post_process_summary")}
-                      </span>
+                      <span style={{ color: "var(--accent)" }}>{t("settings.collect_post_process_summary")}</span>
                     </>
                   )}
                   {formState.dryRun && (
@@ -471,153 +479,128 @@ export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
               )}
             </button>
 
-            {/* 펼쳐졌을 때의 고급 옵션들 */}
+            {/* 펼쳐졌을 때 — 언제(주기·미리보기 전용) · 할 일(가져오는 순간의 요약) · 결과(목적지 폴더·브리핑 표시) */}
             {formState.advancedOpen && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 10 }}>
-                {/* 저장 대상 폴더 & 수집 주기 (2열) */}
-                <div style={{ display: "grid", gridTemplateColumns: formState.kind === "youtube" ? "1fr" : "1fr 1fr", gap: 12 }}>
-                  <FormField as="div" label={t("settings.collect_target_folder")}>
-                    <Select
-                      value={formState.targetFolderId}
-                      onChange={(v) => setFormState((prev) => ({ ...prev, targetFolderId: v }))}
-                      ariaLabel={t("settings.collect_target_folder")}
-                      style={{ width: "100%", minWidth: 0 }}
-                      options={folderOptions}
-                    />
-                  </FormField>
-
-                  {formState.kind !== "youtube" && (
-                    <FormField as="div" label={t("settings.collect_interval")}>
-                      <Select
-                        value={formState.intervalMinutes}
-                        onChange={(v) => setFormState((prev) => ({ ...prev, intervalMinutes: v }))}
-                        ariaLabel={t("settings.collect_interval")}
-                        style={{ width: "100%", minWidth: 0 }}
-                        options={intervalOptions}
+              <div style={{ display: "flex", flexDirection: "column", marginTop: 4 }}>
+                <RoleFormPart title={t("roles.when")}>
+                  <div style={{ display: "grid", gridTemplateColumns: formState.kind === "youtube" ? "1fr" : "1fr 1fr", gap: 12, alignItems: "end" }}>
+                    {formState.kind !== "youtube" && (
+                      <FormField as="div" label={t("settings.collect_interval")}>
+                        <Select
+                          value={formState.intervalMinutes}
+                          onChange={(v) => setFormState((prev) => ({ ...prev, intervalMinutes: v }))}
+                          ariaLabel={t("settings.collect_interval")}
+                          style={{ width: "100%", minWidth: 0 }}
+                          options={intervalOptions}
+                        />
+                      </FormField>
+                    )}
+                    <ToggleBox label={t("settings.collect_dry_run_toggle")} title={t("settings.collect_dry_run_hint")}>
+                      <Toggle
+                        checked={formState.dryRun}
+                        onChange={(next) => setFormState((prev) => ({ ...prev, dryRun: next }))}
+                        aria-label={t("settings.collect_dry_run_toggle")}
                       />
-                    </FormField>
-                  )}
-                </div>
+                    </ToggleBox>
+                  </div>
+                </RoleFormPart>
 
-                {/* AI 후처리 & 가상 실행 (동작/고급 옵션 2열 배치) */}
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: 12,
-                    alignItems: "end",
-                  }}
-                >
+                <RoleFormPart title={t("roles.do")}>
                   <FormField as="div" label={t("settings.collect_ai_post_process")}>
                     <Select
                       value={formState.postProcess}
-                      onChange={(v) => setFormState((prev) => ({ ...prev, postProcess: v as any }))}
+                      onChange={(v) => setFormState((prev) => ({ ...prev, postProcess: v as "none" | "summary" }))}
                       ariaLabel={t("settings.collect_ai_post_process")}
                       style={{ width: "100%", minWidth: 0 }}
                       options={[
                         { value: "none", label: t("settings.collect_ai_post_process_none") },
-                        { value: "suggest", label: t("settings.collect_ai_post_process_suggest") },
                         { value: "summary", label: t("settings.collect_post_process_summary") },
                       ]}
                     />
                   </FormField>
-
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      padding: "0 10px",
-                      height: 32,
-                      borderRadius: "var(--radius-sm)",
-                      background: "var(--surface-sunken)",
-                      boxSizing: "border-box",
-                    }}
-                    title={t("settings.collect_dry_run_hint")}
-                  >
-                    <span style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text)" }}>
-                      {t("settings.collect_dry_run_toggle")}
-                    </span>
-                    <Toggle
-                      checked={formState.dryRun}
-                      onChange={(next) => setFormState((prev) => ({ ...prev, dryRun: next }))}
-                      aria-label={t("settings.collect_dry_run_toggle")}
-                    />
-                  </div>
-                </div>
-
-                {/* 브리핑 "최근 수집 노트"에 이 소스를 보일지(E3) */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "0 10px",
-                    height: 32,
-                    borderRadius: "var(--radius-sm)",
-                    background: "var(--surface-sunken)",
-                    boxSizing: "border-box",
-                  }}
-                  title={t("settings.collect_show_in_briefing_hint")}
-                >
-                  <span style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text)" }}>
-                    {t("settings.collect_show_in_briefing")}
-                  </span>
-                  <Toggle
-                    checked={formState.showInBriefing}
-                    onChange={(next) => setFormState((prev) => ({ ...prev, showInBriefing: next }))}
-                    aria-label={t("settings.collect_show_in_briefing")}
-                    data-testid="collect-form-show-in-briefing"
-                  />
-                </div>
-
-                {/* AI 후처리 활성화 시: 모델 오버라이드 및 커스텀 프롬프트 */}
-                {formState.postProcess !== "none" && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "8px 10px", borderRadius: "var(--radius-sm)", background: "var(--surface-sunken)" }}>
-                    {formState.postProcess === "summary" && (
+                  {/* 요약을 고르면: 모델 재정의·요약 지침 */}
+                  {formState.postProcess === "summary" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "8px 10px", marginTop: 8, borderRadius: "var(--radius-sm)", background: "var(--surface-sunken)" }}>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--accent)", lineHeight: 1.4 }}>
                         {t("settings.collect_post_process_summary_hint")}
                       </div>
-                    )}
-                    {formState.postProcess === "suggest" && (
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--accent)", lineHeight: 1.4 }}>
-                        {t("settings.collect_ai_post_process_notice")}
-                      </div>
-                    )}
+                      <FormField label={t("settings.collect_post_process_model")}>
+                        <input
+                          type="text"
+                          className="field"
+                          style={{ width: "100%" }}
+                          value={formState.postProcessModel}
+                          onChange={(e) => setFormState((prev) => ({ ...prev, postProcessModel: e.target.value }))}
+                          placeholder={t("settings.collect_models_placeholder")}
+                        />
+                      </FormField>
+                      <FormField label={t("settings.collect_post_process_prompt_label")}>
+                        <input
+                          type="text"
+                          className="field"
+                          style={{ width: "100%" }}
+                          value={formState.postProcessPrompt}
+                          onChange={(e) => setFormState((prev) => ({ ...prev, postProcessPrompt: e.target.value }))}
+                          placeholder={t("settings.collect_post_process_prompt_placeholder")}
+                        />
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--muted)", display: "block" }}>
+                          {t("settings.collect_post_process_prompt_hint")}
+                        </span>
+                      </FormField>
+                    </div>
+                  )}
+                </RoleFormPart>
 
-                    <FormField label={t("settings.collect_post_process_model")}>
-                      <input
-                        type="text"
-                        className="field"
-                        style={{ width: "100%" }}
-                        value={formState.postProcessModel}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, postProcessModel: e.target.value }))}
-                        placeholder={t("settings.collect_models_placeholder")}
+                <RoleFormPart title={t("roles.result")}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, alignItems: "end" }}>
+                    <FormField as="div" label={t("settings.collect_target_folder")}>
+                      <Select
+                        value={formState.targetFolderId}
+                        onChange={(v) => setFormState((prev) => ({ ...prev, targetFolderId: v }))}
+                        ariaLabel={t("settings.collect_target_folder")}
+                        style={{ width: "100%", minWidth: 0 }}
+                        options={folderOptions}
                       />
                     </FormField>
-
-                    <FormField label={t("settings.collect_post_process_prompt_label")}>
-                      <input
-                        type="text"
-                        className="field"
-                        style={{ width: "100%" }}
-                        value={formState.postProcessPrompt}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, postProcessPrompt: e.target.value }))}
-                        placeholder={t("settings.collect_post_process_prompt_placeholder")}
+                    {/* 브리핑 "최근 수집 노트"에 이 소스를 보일지(E3) */}
+                    <ToggleBox label={t("settings.collect_show_in_briefing")} title={t("settings.collect_show_in_briefing_hint")}>
+                      <Toggle
+                        checked={formState.showInBriefing}
+                        onChange={(next) => setFormState((prev) => ({ ...prev, showInBriefing: next }))}
+                        aria-label={t("settings.collect_show_in_briefing")}
+                        data-testid="collect-form-show-in-briefing"
                       />
-                      <span style={{ fontSize: "var(--text-xs)", color: "var(--muted)", display: "block" }}>
-                        {t("settings.collect_post_process_prompt_hint")}
-                      </span>
-                    </FormField>
+                    </ToggleBox>
                   </div>
-                )}
+                </RoleFormPart>
               </div>
             )}
           </div>
         </div>
       </div>
     </ModalShell>
+  );
+}
+
+/** 이름 + 스위치 한 줄 상자(미리보기 전용·브리핑 표시). */
+function ToggleBox({ label, title, children }: { label: string; title: string; children: React.ReactNode }) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        padding: "0 10px",
+        height: 32,
+        borderRadius: "var(--radius-sm)",
+        background: "var(--surface-sunken)",
+        boxSizing: "border-box",
+      }}
+      title={title}
+    >
+      <span style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text)" }}>{label}</span>
+      {children}
+    </div>
   );
 }

@@ -82,19 +82,52 @@ export function doRangesOverlap(
   return Math.max(minA, minB) <= Math.min(maxA, maxB);
 }
 
-/**
- * Format date triple into a human-readable string.
- */
-export function formatDateString(
-  year: number,
-  month?: number | null,
-  day?: number | null,
+// ── 로컬 날짜 관문 (감사 2026-11-09 X1) ─────────────────────────────────────────────
+// "로컬 오늘/로컬 ISO 날짜"의 유일한 구현. `toISOString().slice(0,10)` 은 UTC 라 KST 00~09시에 어제를 낸다.
+// lib/dateRange.ts 의 UTC 버킷은 히스토그램용이라 의도적으로 따로 둔다.
+
+export const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** 로컬 달력 날짜 YYYY-MM-DD. */
+export function isoLocal(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** 지금의 로컬 날짜 YYYY-MM-DD. */
+export const todayIso = (): string => isoLocal(new Date());
+
+const LOCALE_BY_UI: Record<string, string> = { ko: "ko-KR", en: "en-US", fr: "fr-FR" };
+
+/** UI 언어("ko"|"en"|"fr") → Intl 로케일. 모르는 값은 en-US. */
+export function localeForUi(uiLang: string): string {
+  return LOCALE_BY_UI[uiLang] ?? "en-US";
+}
+
+/** 절대 시각 표시 — OS 로케일이 아니라 UI 언어를 따른다. 파싱 불가면 "" (호출자가 폴백을 고른다). */
+export function formatDateTime(
+  value: string | number | Date | null | undefined,
+  uiLang: string,
+  opts: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" },
 ): string {
-  if (month == null || month <= 0) return `${year}`;
-  const mm = String(month).padStart(2, "0");
-  if (day == null || day <= 0) return `${year}-${mm}`;
-  const dd = String(day).padStart(2, "0");
-  return `${year}-${mm}-${dd}`;
+  if (value == null || value === "") return "";
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat(localeForUi(uiLang), opts).format(d);
+}
+
+/**
+ * 사용자가 친 날짜 텍스트 → "YYYY-MM-DD". 구분자 `-` `.` `/` 와 YYYYMMDD 를 받고, 없는 날(2월 30일)은 null.
+ * 구분자는 앞뒤가 같아야 한다("2026-01.05" 거부).
+ */
+export function parseDay(text: string): string | null {
+  const t = text.trim();
+  const m = /^(\d{4})([-./])(\d{1,2})\2(\d{1,2})$/.exec(t) ?? /^(\d{4})()(\d{2})(\d{2})$/.exec(t);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[3]);
+  const d = Number(m[4]);
+  if (y < 1 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) return null;
+  return `${m[1]}-${pad2(mo)}-${pad2(d)}`;
 }
 
 /**

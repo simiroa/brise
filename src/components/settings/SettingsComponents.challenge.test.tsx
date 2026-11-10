@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import { describe, it, expect, beforeEach } from "vitest";
 import { useSettingsStore } from "../../stores/settings";
 import { SwitchGrid } from "./SwitchGrid";
-import { MetricTileGroup, MetricTile, type MetricTileItem } from "./MetricTileGroup";
 import { StorageGauge } from "./StorageGauge";
 
 describe("Challenger 1 M1: Common Components Adversarial Challenge", () => {
@@ -153,123 +152,6 @@ describe("Challenger 1 M1: Common Components Adversarial Challenge", () => {
       render(<SwitchGrid items={[]} aria-label="empty" data-testid="empty-grid" />);
       const grid = screen.getByTestId("empty-grid");
       expect(grid.children.length).toBe(0);
-    });
-  });
-
-  /* ─────────────────────────────────────────────────────────────────────────
-   * 3. MetricTileGroup Stress Tests & Boundary Conditions
-   * ───────────────────────────────────────────────────────────────────────── */
-  describe("MetricTileGroup Adversarial Challenges", () => {
-    it("renders empty tiles array gracefully without throwing", () => {
-      render(<MetricTileGroup tiles={[]} testId="empty-metric-group" />);
-      const group = screen.getByTestId("empty-metric-group");
-      expect(group).toBeTruthy();
-      expect(group.children.length).toBe(0);
-    });
-
-    it("supports custom columns configurations (1, 2, 4, 5)", () => {
-      const tiles: MetricTileItem[] = [
-        { id: "t1", icon: <span>1</span>, value: 100, label: "항목 1" },
-        { id: "t2", icon: <span>2</span>, value: 200, label: "항목 2" },
-      ];
-
-      const { rerender } = render(
-        <MetricTileGroup tiles={tiles} columns={1} testId="metric-1col" />
-      );
-      expect(screen.getByTestId("metric-1col").style.gridTemplateColumns).toBe("repeat(1, minmax(0, 1fr))");
-
-      rerender(<MetricTileGroup tiles={tiles} columns={2} testId="metric-2col" />);
-      expect(screen.getByTestId("metric-2col").style.gridTemplateColumns).toBe("repeat(2, minmax(0, 1fr))");
-
-      rerender(<MetricTileGroup tiles={tiles} columns={4} testId="metric-4col" />);
-      expect(screen.getByTestId("metric-4col").style.gridTemplateColumns).toBe("repeat(4, minmax(0, 1fr))");
-
-      rerender(<MetricTileGroup tiles={tiles} columns={5} testId="metric-5col" />);
-      expect(screen.getByTestId("metric-5col").style.gridTemplateColumns).toBe("repeat(5, minmax(0, 1fr))");
-    });
-
-    it("handles missing subtext and empty string subtext cleanly without empty DOM nodes", () => {
-      const tileWithoutSubtext: MetricTileItem = {
-        id: "no-sub",
-        icon: <span>📌</span>,
-        value: 42,
-        label: "서브텍스트 없음",
-      };
-      const tileWithEmptySubtext: MetricTileItem = {
-        id: "empty-sub",
-        icon: <span>📌</span>,
-        value: 84,
-        label: "빈 서브텍스트",
-        subtext: "",
-      };
-      const tileWithSubtext: MetricTileItem = {
-        id: "has-sub",
-        icon: <span>📌</span>,
-        value: 126,
-        label: "서브텍스트 있음",
-        subtext: "상세 설명입니다.",
-      };
-
-      render(
-        <MetricTileGroup
-          tiles={[tileWithoutSubtext, tileWithEmptySubtext, tileWithSubtext]}
-          testId="subtext-test-group"
-        />
-      );
-
-      expect(screen.getByText("상세 설명입니다.")).toBeTruthy();
-
-      const noSubEl = screen.getByTestId("metric-tile-no-sub");
-      // Should only contain icon, value, and label (no 4th element for subtext)
-      const textContainerNoSub = noSubEl.children[1];
-      expect(textContainerNoSub.children.length).toBe(2);
-
-      const emptySubEl = screen.getByTestId("metric-tile-empty-sub");
-      const textContainerEmptySub = emptySubEl.children[1];
-      expect(textContainerEmptySub.children.length).toBe(2);
-
-      const hasSubEl = screen.getByTestId("metric-tile-has-sub");
-      const textContainerHasSub = hasSubEl.children[1];
-      expect(textContainerHasSub.children.length).toBe(3);
-    });
-
-    it("handles numeric vs string values (0, negative, float, string formatting)", () => {
-      const tiles: MetricTileItem[] = [
-        { id: "zero-val", icon: <span data-testid="icon-zero">#</span>, value: 0, label: "숫자 영" },
-        { id: "neg-val", icon: <span>-</span>, value: -15, label: "음수 값" },
-        { id: "float-val", icon: <span>.</span>, value: 99.98, label: "부동 소수점" },
-        { id: "str-val", icon: <span>S</span>, value: "1,024건", label: "문자열 값" },
-        { id: "empty-val", icon: <span>E</span>, value: "", label: "빈 문자열" },
-      ];
-
-      render(<MetricTileGroup tiles={tiles} columns={5} testId="values-group" />);
-
-      // Crucial test: value 0 must be rendered as text "0", not omitted as falsy
-      expect(screen.getByText("0")).toBeTruthy();
-      expect(screen.getByText("-15")).toBeTruthy();
-      expect(screen.getByText("99.98")).toBeTruthy();
-      expect(screen.getByText("1,024건")).toBeTruthy();
-      expect(screen.getByTestId("metric-tile-empty-val")).toBeTruthy();
-    });
-
-    it("renders standalone MetricTile with zero value and verifies DOM structure", () => {
-      render(
-        <MetricTile
-          tile={{
-            id: "standalone-zero",
-            icon: <span>⚡</span>,
-            value: 0,
-            label: "단독 타일 영",
-            subtext: "서브 설명",
-            testId: "custom-standalone-tile",
-          }}
-        />
-      );
-
-      expect(screen.getByTestId("custom-standalone-tile")).toBeTruthy();
-      expect(screen.getByText("0")).toBeTruthy();
-      expect(screen.getByText("단독 타일 영")).toBeTruthy();
-      expect(screen.getByText("서브 설명")).toBeTruthy();
     });
   });
 });

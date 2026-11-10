@@ -37,6 +37,14 @@ vi.mock("./MobileFilterSheet", () => ({
   ),
 }));
 
+vi.mock("./MobileBriefView", () => ({
+  MobileBriefView: ({ onOpenNote }: { onOpenNote: (id: string) => void }) => (
+    <div data-testid="mobile-brief-stub">
+      <button onClick={() => onOpenNote("brief-note")}>open-from-brief</button>
+    </div>
+  ),
+}));
+
 import { MobileHome } from "./MobileHome";
 
 function jsonResponse(body: unknown, ok = true) {
@@ -160,5 +168,21 @@ describe("MobileHome", () => {
 
     fireEvent.click(screen.getByText("close-sheet"));
     expect(screen.queryByTestId("mobile-filter-sheet-stub")).toBeNull();
+  });
+
+  it("브리프 탭: 누르면 트리 대신 브리프가 뜨고(공유 filterMode 는 그대로), 다른 보기 탭을 누르면 돌아온다 (W8)", async () => {
+    const onOpenNote = vi.fn();
+    render(<MobileHome onOpenNote={onOpenNote} onOpenSearch={() => {}} />);
+    fireEvent.click(screen.getByTestId("view-tab-brief"));
+    expect(await screen.findByTestId("mobile-brief-stub")).toBeTruthy();
+    expect(screen.queryByTestId("mobile-tree-stub")).toBeNull();
+    expect(useSearchStore.getState().filterMode).toBe("tree");
+    expect(screen.getByTestId("view-tab-brief").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("view-tab-tree").getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(screen.getByText("open-from-brief"));
+    expect(onOpenNote).toHaveBeenCalledWith("brief-note");
+    fireEvent.click(screen.getByTestId("view-tab-tree"));
+    expect(screen.getByTestId("mobile-tree-stub")).toBeTruthy();
+    expect(screen.queryByTestId("mobile-brief-stub")).toBeNull();
   });
 });

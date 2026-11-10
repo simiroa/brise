@@ -11,7 +11,6 @@ import { formatDateBadgeLabel, guardTimeTyping, parseTimeInput } from "../titleb
 import { bumpNoteQueryVersion } from "../../lib/noteQuery";
 import { ByDayButtons } from "../titlebar/ByDayButtons";
 import {
-  OFFSET_PRESETS,
   REPEAT_OPTIONS,
   parseRruleForUi,
   buildRrule,
@@ -21,6 +20,9 @@ import {
   type RepeatDraft,
 } from "../titlebar/scheduleRrule";
 import type { RowSchedulePatch } from "../titlebar/useReminderDraft";
+import { FormError } from "../common/FormError";
+import { ReminderField } from "../common/ReminderField";
+import { Stepper } from "../common/Stepper";
 
 /** PLAN-2026-09-08-dates-rebuild.md W4 §1.1: every note_dates row (position 0 or not) carries the
  *  same columns — the primary/related capability split is gone. PLAN-2026-09-10 D2 finished the
@@ -599,6 +601,7 @@ export function NoteDatesList({
                 uiLang={uiLang}
                 onNamePatch={(label) => void commitRelated(r.id, { label })}
                 onSchedulePatch={(patch) => void commitRelated(r.id, patch)}
+                onRemindToggle={(on) => void commitRelated(r.id, { remind: on })}
               />
             )}
           </div>
@@ -643,6 +646,7 @@ function RowBody({
   uiLang,
   onNamePatch,
   onSchedulePatch,
+  onRemindToggle,
 }: {
   id: string;
   labelledBy: string;
@@ -650,6 +654,8 @@ function RowBody({
   uiLang: string;
   onNamePatch: (label: string | null) => void;
   onSchedulePatch: (patch: Partial<RowSchedulePatch>) => void;
+  /** 알림 켜기/끄기 — 헤더의 종과 같은 쓰기(commitRelated). */
+  onRemindToggle: (on: boolean) => void;
 }) {
   const hasFullPrecision = row.month != null && row.day != null;
 
@@ -686,26 +692,25 @@ function RowBody({
         <RepeatFields row={row} uiLang={uiLang} onPatch={onSchedulePatch} />
       </FieldRow>
 
-      {row.remind && (
-        <FieldRow label={t("editor.remind_offset")}>
-          <Select
-            value={offsetKeyFromMinutes(row.remind_offset_min)}
-            onChange={(v) =>
-              onSchedulePatch({
-                start_time: row.start_time,
-                end_time: row.end_time,
-                remind_offset_min: offsetMinutesFromKey(v),
-                rrule: row.rrule,
-              })
-            }
-            options={OFFSET_PRESETS.map((p) => ({ value: p.key, label: t(`editor.remind_offset_${p.key}`) }))}
-            ariaLabel={t("editor.remind_offset")}
-            testid="reminder-offset-select"
-            className="chip-btn"
-            style={compactSelectStyle}
-          />
-        </FieldRow>
-      )}
+      <FieldRow label={t("editor.remind_offset")}>
+        <ReminderField
+          kind="offset"
+          on={row.remind}
+          onToggle={onRemindToggle}
+          offsetKey={offsetKeyFromMinutes(row.remind_offset_min)}
+          onOffsetChange={(v) =>
+            onSchedulePatch({
+              start_time: row.start_time,
+              end_time: row.end_time,
+              remind_offset_min: offsetMinutesFromKey(v),
+              rrule: row.rrule,
+            })
+          }
+          bellLabel={t("note.related_date_remind")}
+          valueLabel={t("editor.remind_offset")}
+          testIds={{ bell: "reminder-bell", value: "reminder-offset-select" }}
+        />
+      </FieldRow>
 
     </div>
   );
@@ -947,14 +952,7 @@ function TimeFields({ row, onPatch }: { row: UnifiedRow; onPatch: (patch: Partia
         />
       </div>
       {errMsg && (
-        <span
-          id={TIME_ERR_ID}
-          role="alert"
-          data-testid="reminder-time-error"
-          style={{ color: "var(--danger)", fontSize: "var(--text-xs)" }}
-        >
-          {errMsg}
-        </span>
+        <FormError id={TIME_ERR_ID} data-testid="reminder-time-error">{errMsg}</FormError>
       )}
     </div>
   );
@@ -998,15 +996,15 @@ function RepeatFields({
         style={compactSelectStyle}
       />
       {repeat.freq !== "none" && (
-        <input
-          type="number"
+        <Stepper
+          value={repeat.interval === "" ? NaN : Number(repeat.interval)}
           min={1}
           max={999}
-          className="field"
-          style={{ ...chipScaleField, width: 44, flex: "none", textAlign: "center" }}
-          data-testid="reminder-interval"
-          value={repeat.interval}
-          onChange={(e) => commit({ ...repeat, interval: e.target.value })}
+          ariaLabel={t("editor.repeat")}
+          decLabel={t("settings.briefing_habit_n_dec")}
+          incLabel={t("settings.briefing_habit_n_inc")}
+          testIds={{ input: "reminder-interval" }}
+          onChange={(n) => commit({ ...repeat, interval: Number.isFinite(n) ? String(n) : "" })}
         />
       )}
       {repeat.freq === "WEEKLY" && (

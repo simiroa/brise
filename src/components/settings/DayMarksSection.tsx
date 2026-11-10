@@ -8,7 +8,6 @@ import { listenDayMarksChanged, useDayMarksStore } from "../../stores/dayMarks";
 import { pickIcsFile } from "../../lib/ical";
 import { TableSection } from "./TableSection";
 import { SettingsTable, SettingsTableRow } from "./SettingsTable";
-import { SegGroup } from "./SegGroup";
 import { Badge } from "./Badge";
 import { Toggle } from "./Toggle";
 import { IconAction } from "./IconAction";
@@ -29,6 +28,8 @@ import {
   IconTrash,
 } from "../icons";
 import type { CalendarMark, CalendarSource } from "../../lib/commands.gen";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
+import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
 
 /**
  * 설정 > 달력 및 일정 > 공휴일·기념일 표(docs/PLAN-2026-09-19-calendar-schedule.md §5.2, W3·W4).
@@ -263,7 +264,7 @@ export function DayMarksSection() {
             onClick={() => setYear((y) => y + 1)}
           />
         </div>
-        <SegGroup
+        <SegmentedControl width={SETTINGS_CTRL_WIDTH}
           value={filter}
           onChange={setFilter}
           ariaLabel={t("dayMarks.filter_label")}
@@ -431,7 +432,7 @@ export function DayMarksSection() {
 
       {pendingSourceDelete && (
         <PromptDialog
-          title={t("dayMarks.source_delete_title")}
+          title={t("dayMarks.source_delete_title", { name: pendingSourceDelete.name })}
           description={t("dayMarks.source_delete_confirm", {
             name: pendingSourceDelete.name,
             n: countBySource.get(pendingSourceDelete.id) ?? 0,

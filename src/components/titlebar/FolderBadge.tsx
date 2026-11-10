@@ -2,10 +2,11 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Folder } from "../../lib/commands.gen";
 import { moveNote } from "../../lib/noteActions";
+import { folderPathLabel, nestedFolderOrder } from "../../lib/folderScope";
 import { t } from "../../i18n/t";
-import { IconFolder } from "../icons";
-import { noteIconComp } from "../../lib/noteIcons";
-import { folderColorCss, useDismiss, useMenuPos } from "../../lib/ui";
+import { folderIconComp } from "../../lib/noteIcons";
+import { folderColorOfHue } from "../../stores/notes";
+import { useDismiss, useMenuPos } from "../../lib/ui";
 import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
 
 /**
@@ -15,9 +16,10 @@ import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
  * At --fs:1.35 text grows inside a fixed budget, so long names ellipsize harder rather than
  * stealing horizontal room from TagPanStrip. Tooltip always carries the full path.
  *
- * Nesting: Folder has no parent_id today (flat list). "Leaf" name === folder.name; "full path"
- * is the same string until hierarchy lands. Dropdown lists folders by position then name —
- * no indent, since there is no tree depth to show.
+ * Nesting: one subfolder level (Folder.parent_id). The chip shows the leaf name; tooltip/aria carry
+ * "parent / child" (folderPathLabel). The menu is position-then-name sorted, nested via
+ * nestedFolderOrder, with a search box (a parent stays while a child matches and vice versa) and
+ * ArrowUp/Down/Enter driven from the search input (aria-activedescendant).
  */
 /** Fixed px budget — do not switch to em/ch (would scale with --fs and steal tag room). */
 export const FOLDER_BADGE_MAX_PX = 88;
@@ -32,8 +34,11 @@ export function FolderBadge({
   folders: Folder[];
 }) {
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [query, setQuery] = useState("");
+  const [activeId, setActiveId] = useState<string | null>(null);
   const listboxId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const { ref: listRef, x, y } = useMenuPos(anchor);
   const hover = useFluidHover(listRef, { axis: "y" });
 
@@ -42,32 +47,49 @@ export function FolderBadge({
     [folders, folderId],
   );
   const leafName = folder?.name ?? t("note.folder.unknown");
-  // Flat model: path === leaf. When parent_id appears, build ancestors → "A / B / leaf" here.
-  const fullPath = leafName;
+  const fullPath = folder ? folderPathLabel(folders, folder.id) : leafName;
 
-  const sortedFolders = useMemo(
-    () =>
-      [...folders].sort((a, b) => {
-        if (a.position !== b.position) return a.position - b.position;
-        return a.name.localeCompare(b.name);
-      }),
-    [folders],
-  );
+  const rows = useMemo(() => {
+    const sorted = [...folders].sort((a, b) => {
+      if (a.position !== b.position) return a.position - b.position;
+      return a.name.localeCompare(b.name);
+    });
+    const byId = new Map(sorted.map((f) => [f.id, f]));
+    const q = query.trim().toLowerCase();
+    const hit = (f: Folder) => f.name.toLowerCase().includes(q);
+    const nested = nestedFolderOrder(sorted).map((f) => {
+      const parent = f.parent_id ? (byId.get(f.parent_id) ?? null) : null;
+      return { f, parent, depth: parent ? 1 : 0 };
+    });
+    if (!q) return nested;
+    return nested.filter(
+      ({ f, parent }) =>
+        hit(f) || (parent ? hit(parent) : sorted.some((c) => c.parent_id === f.id && hit(c))),
+    );
+  }, [folders, query]);
 
-  useDismiss(!!anchor, [btnRef, listRef], () => setAnchor(null), {
+  const open = !!anchor;
+  useDismiss(open, [btnRef, listRef], () => setAnchor(null), {
     onEscape: () => {
       setAnchor(null);
       btnRef.current?.focus();
     },
   });
 
-  // Land initial focus on the selected row (or the first row) whenever the list opens.
+  // Opening resets the search, starts on the current folder, and focuses the search input.
   useEffect(() => {
-    if (!anchor) return;
-    const selected = listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
-    const first = listRef.current?.querySelector<HTMLElement>("button");
-    (selected ?? first)?.focus();
-  }, [anchor, listRef]);
+    if (!open) return;
+    setQuery("");
+    setActiveId(folderId);
+    searchRef.current?.focus();
+  }, [open, folderId]);
+
+  // The active row must stay inside the filtered list.
+  const activeRowId = rows.some((r) => r.f.id === activeId) ? activeId : (rows[0]?.f.id ?? null);
+  useEffect(() => {
+    if (!open || !activeRowId) return;
+    document.getElementById(`${listboxId}-${activeRowId}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeRowId, listboxId]);
 
   const tooltip = `${t("note.folder.label")}: ${fullPath}`;
   const choose = (nextId: string) => {
@@ -77,7 +99,21 @@ export function FolderBadge({
     void moveNote(noteId, nextId);
   };
 
-  const BadgeGlyph = noteIconComp(folder?.icon, IconFolder);
+  const onSearchKey = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!rows.length) return;
+      const i = rows.findIndex((r) => r.f.id === activeRowId);
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setActiveId(rows[(i + step + rows.length) % rows.length].f.id);
+    } else if (e.key === "Enter") {
+      if (e.nativeEvent.isComposing) return; // Korean IME commit, not a pick
+      e.preventDefault();
+      if (activeRowId) choose(activeRowId);
+    }
+  };
+
+  const BadgeGlyph = folderIconComp(folder);
 
   return (
     <div style={{ display: "flex", flex: "none", alignItems: "center" }} data-testid="folder-badge">
@@ -96,9 +132,10 @@ export function FolderBadge({
           }
         }}
         aria-label={tooltip}
-        aria-haspopup="listbox"
+        title={tooltip}
+        aria-haspopup="dialog"
         aria-controls={listboxId}
-        aria-expanded={!!anchor}
+        aria-expanded={open}
         style={{
           flex: "none",
           maxWidth: FOLDER_BADGE_MAX_PX,
@@ -122,7 +159,7 @@ export function FolderBadge({
           strokeWidth={1.8}
           style={{
             flex: "none",
-            color: folder?.color_hue != null ? folderColorCss(folder.color_hue) : "var(--muted)",
+            color: folderColorOfHue(folder?.color_hue),
           }}
         />
         <span
@@ -142,7 +179,7 @@ export function FolderBadge({
             ref={listRef}
             id={listboxId}
             className="overlay fh-host"
-            role="listbox"
+            role="dialog"
             aria-label={t("note.folder.move")}
             data-testid="folder-badge-menu"
             onMouseDown={(e) => e.stopPropagation()}
@@ -163,34 +200,87 @@ export function FolderBadge({
               boxShadow: "var(--shadow-lg)",
             }}
           >
-            <FluidHoverHighlight hover={hover} />
-            {sortedFolders.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                className="menu-row menu-item"
-                role="option"
-                aria-selected={f.id === folderId}
-                data-selected={f.id === folderId}
-                onClick={() => choose(f.id)}
-                style={{ overflowWrap: "anywhere" }}
-              >
-                {(() => {
-                  const RowGlyph = noteIconComp(f.icon, IconFolder);
-                  return (
+            <input
+              ref={searchRef}
+              type="text"
+              role="combobox"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onSearchKey}
+              placeholder={t("note.folder.search_placeholder")}
+              aria-label={t("note.folder.search_placeholder")}
+              aria-expanded
+              aria-controls={`${listboxId}-opts`}
+              aria-activedescendant={activeRowId ? `${listboxId}-${activeRowId}` : undefined}
+              data-testid="folder-badge-search"
+              style={{
+                flex: "none",
+                boxSizing: "border-box",
+                width: "100%",
+                marginBottom: "var(--space-1)",
+                padding: "var(--space-2) var(--space-3)",
+                border: "1px solid var(--line)",
+                borderRadius: "var(--radius-sm)",
+                background: "transparent",
+                color: "var(--text)",
+                fontFamily: "var(--font-body)",
+                fontSize: "var(--text-xs)",
+              }}
+            />
+            <div
+              id={`${listboxId}-opts`}
+              role="listbox"
+              aria-label={t("note.folder.move")}
+              style={{ display: "flex", flexDirection: "column" }}
+            >
+              <FluidHoverHighlight hover={hover} />
+              {rows.length === 0 && (
+                <div
+                  style={{
+                    padding: "var(--space-3)",
+                    color: "var(--muted)",
+                    fontSize: "var(--text-xs)",
+                  }}
+                >
+                  {t("note.folder.no_match")}
+                </div>
+              )}
+              {rows.map(({ f, depth }) => {
+                const RowGlyph = folderIconComp(f);
+                return (
+                  <button
+                    key={f.id}
+                    id={`${listboxId}-${f.id}`}
+                    type="button"
+                    tabIndex={-1}
+                    className="menu-row menu-item"
+                    role="option"
+                    aria-selected={f.id === folderId}
+                    data-selected={f.id === folderId}
+                    data-active={f.id === activeRowId}
+                    data-depth={depth}
+                    onClick={() => choose(f.id)}
+                    onMouseEnter={() => setActiveId(f.id)}
+                    style={{
+                      overflowWrap: "anywhere",
+                      // 키보드로 고른 줄 — FluidHover 는 마우스만 따라가므로 화살표 이동이 보이게.
+                      ...(f.id === activeRowId ? { background: "var(--sel)" } : null),
+                      ...(depth ? { paddingLeft: "calc(var(--space-4) + var(--space-7))" } : null),
+                    }}
+                  >
                     <RowGlyph
                       size={15}
                       strokeWidth={1.8}
                       style={{
                         flex: "none",
-                        color: f.color_hue != null ? folderColorCss(f.color_hue) : "var(--muted)",
+                        color: folderColorOfHue(f.color_hue),
                       }}
                     />
-                  );
-                })()}
-                {f.name}
-              </button>
-            ))}
+                    {f.name}
+                  </button>
+                );
+              })}
+            </div>
           </div>,
           document.body,
         )}

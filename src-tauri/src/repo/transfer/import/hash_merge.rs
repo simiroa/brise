@@ -1,6 +1,6 @@
 // repo::transfer::import::hash_merge — `hash_merge` 모드: 콘텐츠 해시(제목+섹션 본문)로 기존
 // 노트북과 비교해 동일하면 skip, 다르면 새 노트로 추가(또는 update_existing이면 제자리 갱신).
-use crate::error::{db as dberr, io, AppError, AppResult};
+use crate::error::{db as dberr, AppError, AppResult};
 use crate::repo::fts;
 use crate::util::{new_id, now_iso};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::super::bundle::{
-    AttachmentRow, Bundle, FolderRow, NoteDateRow, NoteRegionRow, NoteRow, NoteTagRow,
+    AttachmentRow, Bundle, FolderRow, NoteDateRow, NoteRegionRow, NoteRow, NoteTagRow, WorkspaceSettingRow,
     RoutineCompletionRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow, WorkspaceEraRow,
     WorkspaceRegionRow, WorkspaceStatusRow,
 };
@@ -143,7 +143,7 @@ fn update_note_in_place(
     note: &NoteRow,
     sections: &[&SectionRow],
     status_id_by_bundle: &HashMap<String, String>,
-) -> AppResult<()> {
+) -> AppResult<HashMap<String, String>> {
     let status = note.status.as_ref().map(|s| {
         status_id_by_bundle
             .get(s)
@@ -159,7 +159,8 @@ fn update_note_in_place(
     // update_note_in_place 에 도달하지 않는다.
     tx.execute(
         "UPDATE notes SET title=?1, is_favorite=?2, region=?3, status=?4,
-         icon=?5, lat=?6, lng=?7, updated_at=?8, archived_at=?9
+         icon=?5, lat=?6, lng=?7, updated_at=?8, archived_at=?9, taint=COALESCE(?11, taint),
+         status_at=CASE WHEN status IS ?4 THEN status_at ELSE COALESCE(?12, ?13) END
          WHERE id=?10",
         params![
             note.title,
@@ -171,7 +172,13 @@ fn update_note_in_place(
             note.lng,
             now_iso(),
             note.archived_at,
-            existing_id
+            existing_id,
+            // 오염 표식은 가져오기로 지워지지 않는다 — 들어오는 쪽에 있으면 얹고, 없으면 로컬 것을 둔다.
+            note.taint,
+            // status_at(V116): 상태가 그대로면 로컬 시각 유지, 바뀌면 번들 시각(구 번들은 번들 updated_at) — 트리거는
+            // status_at 을 직접 준 쓰기를 재도장하지 않는다. 가져온 시각으로 찍히면 완료 카드가 전부 '방금'이 된다.
+            note.status_at,
+            note.updated_at
         ],
     )
     .map_err(dberr)?;
@@ -202,9 +209,13 @@ fn update_note_in_place(
     )
     .map_err(dberr)?;
     crate::repo::notes::dates::project_primary(tx, existing_id)?;
-    // Replace sections wholesale (content is the hash identity).
+    // Replace sections wholesale (content is the hash identity). 섹션 역할(automation_section_roles)은 섹션에 FK 가 없어
+    // 같이 지우지 않으면 고아로 남는다 — 들어오는 역할은 돌려주는 맵으로 새 섹션에 다시 단다.
+    tx.execute("DELETE FROM automation_section_roles WHERE section_id IN (SELECT id FROM sections WHERE note_id=?1)", [existing_id])
+        .map_err(dberr)?;
     tx.execute("DELETE FROM sections WHERE note_id=?1", [existing_id])
         .map_err(dberr)?;
+    let mut section_map = HashMap::new();
     for s in sections {
         let sec = SectionRow {
             id: new_id(),
@@ -212,14 +223,18 @@ fn update_note_in_place(
             name: s.name.clone(),
             body_md: s.body_md.clone(),
             position: s.position,
+            kind: s.kind.clone(),
+            ai_origin: s.ai_origin.clone(),
         };
+        section_map.insert(s.id.clone(), sec.id.clone());
         super::insert_section(tx, &sec)?;
     }
-    Ok(())
+    Ok(section_map)
 }
 
 
-/// 번들 폴더를 대상 노트북의 폴더에 **이름으로** 맞춘다 — 같은 이름이 없으면 새로 만든다.
+/// 번들 폴더를 대상 노트북의 폴더에 **(로컬 부모, 이름)으로** 맞춘다 — 같은 자리에 같은 이름이 없으면 새로 만든다.
+/// 이름만으로 맞추면 "업무/2024" 와 "개인/2024" 가 한 폴더로 합쳐졌다.
 /// 돌려주는 것은 (번들 folder_id → 로컬 folder_id, 폴백 폴더). 폴백은 번들이 폴더를 통째로 안
 /// 실어온 부분 번들(Notes whose folder isn't in the bundle)의 노트가 떨어질 자리다.
 fn merge_folders(
@@ -227,28 +242,37 @@ fn merge_folders(
     target_workspace_id: &str,
     folders: &[FolderRow],
 ) -> AppResult<(HashMap<String, String>, String)> {
-    // Folder name → id in the target notebook (create missing).
-    let mut folder_by_name: HashMap<String, String> = {
+    // (로컬 부모, 이름) → id in the target notebook (create missing).
+    let mut folder_by_name: HashMap<(Option<String>, String), String> = {
         let mut stmt = tx
-            .prepare("SELECT id, name FROM folders WHERE workspace_id=?1")
+            .prepare("SELECT id, name, parent_id FROM folders WHERE workspace_id=?1")
             .map_err(dberr)?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([target_workspace_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        let rows: Vec<(String, String, Option<String>)> = stmt
+            .query_map([target_workspace_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(dberr)?
             .collect::<Result<_, _>>()
             .map_err(dberr)?;
-        rows.into_iter().map(|(id, name)| (name, id)).collect()
+        rows.into_iter().map(|(id, name, parent)| ((parent, name), id)).collect()
     };
     let mut folder_map: HashMap<String, String> = HashMap::new(); // bundle folder_id → local
-    for f in folders {
-        if let Some(local) = folder_by_name.get(&f.name) {
+    // 이름으로 맞춘 로컬 폴더의 역할은 건드리지 않는다. 새로 만드는 폴더만 번들의 역할을 받고, 대상 노트북에 이미 그 역할이 있으면 버린다(admit_role).
+    let roles = super::roles_before(tx)?;
+    // 부모 먼저 — 하위 폴더의 부모가 folder_map 에 있어야 로컬 id 로 옮길 수 있다.
+    for f in crate::repo::transfer::bundle::parents_first(folders) {
+        let wanted_parent = f.parent_id.as_ref().and_then(|p| folder_map.get(p)).cloned();
+        if let Some(local) = folder_by_name.get(&(wanted_parent.clone(), f.name.clone())) {
             folder_map.insert(f.id.clone(), local.clone());
         } else {
             let new_fid = new_id();
             let now = now_iso();
+            // 하위 폴더: 부모를 로컬 id 로 옮기고, 그 부모가 지금 DB 에서 하위 폴더이거나(이름이 같은 로컬 폴더에 맞춰졌을 때) 없으면
+            // 최상위로 들인다 — 가져오기는 중첩 위반으로 멈추지 않는다(resolve_parent 가 diag 에 남긴다). 끊을 땐 부모의 제외 표식을 굳힌다.
+            let (parent, (inh_search, inh_ai)) = super::resolve_parent(tx, wanted_parent.as_deref(), target_workspace_id, &new_fid, "hash_merge_nesting_dropped")?;
+            let (search_excluded, ai_excluded) = (f.search_excluded || inh_search, f.ai_excluded || inh_ai);
+            let role = super::admit_role(tx, &roles, f.auto_role.as_deref(), target_workspace_id, &new_fid, ai_excluded, parent.as_deref(), "hash_merge_role_dropped")?;
             tx.execute(
-                "INSERT INTO folders(id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                "INSERT INTO folders(id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded, parent_id, auto_role)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 params![
                     new_fid,
                     target_workspace_id,
@@ -259,12 +283,14 @@ fn merge_folders(
                     f.color_hue,
                     f.icon,
                     f.rules,
-                    f.search_excluded,
-                    f.ai_excluded
+                    search_excluded,
+                    ai_excluded,
+                    parent.clone(),
+                    role
                 ],
             )
             .map_err(dberr)?;
-            folder_by_name.insert(f.name.clone(), new_fid.clone());
+            folder_by_name.insert((parent, f.name.clone()), new_fid.clone());
             folder_map.insert(f.id.clone(), new_fid);
         }
     }
@@ -305,20 +331,10 @@ fn scan_target_notes(
             .or_insert_with(|| note_id.clone());
         let secs: Vec<SectionRow> = {
             let mut s = tx
-                .prepare(
-                    "SELECT id, note_id, name, body_md, position FROM sections WHERE note_id=?1",
-                )
+                .prepare(&format!("SELECT {} FROM sections WHERE note_id=?1", crate::repo::transfer::bundle::SECTION_COLS))
                 .map_err(dberr)?;
             let rows = s
-                .query_map([&note_id], |r| {
-                    Ok(SectionRow {
-                        id: r.get(0)?,
-                        note_id: r.get(1)?,
-                        name: r.get(2)?,
-                        body_md: r.get(3)?,
-                        position: r.get(4)?,
-                    })
-                })
+                .query_map([&note_id], SectionRow::from_row)
                 .map_err(dberr)?
                 .collect::<Result<_, _>>()
                 .map_err(dberr)?;
@@ -354,6 +370,8 @@ struct MergeCtx<'a> {
     note_remap: HashMap<String, String>,
     /// 번들 space_id → 로컬 space_id.
     space_remap: HashMap<String, String>,
+    /// 번들 section_id → 이번에 새로 심은 로컬 section_id (제자리갱신·신규 두 갈래). 섹션 역할이 이 맵을 탄다.
+    section_remap: HashMap<String, String>,
     /// (원본 rel_path, remap된 rel_path) 쌍 — 새로 발급된 note_id 로 attachments 디렉토리도 함께
     /// 옮겨야 하므로 copy_attachments_remapped 에 그대로 넘긴다.
     new_atts: Vec<(String, String)>,
@@ -376,7 +394,7 @@ struct NoteChildren<'a> {
 /// Content-hash merge into an existing notebook (workspace_id = 노트북).
 pub(super) fn import_hash_merge(
     conn: &mut Connection,
-    _data_dir: &Path,
+    data_dir: &Path,
     bundle: &Bundle,
     bundle_att: &Path,
     data_att: &Path,
@@ -412,11 +430,16 @@ pub(super) fn import_hash_merge(
         // 아래 여섯은 이 모드가 **원래부터** 옮기지 않던 표다(add_notebook/replace 는 옮긴다).
         // 이번 리팩터는 동작 변경 0 계약이라 여기서 채우지 않고 이름만 받아 둔다.
         note_related_exclusions: _note_related_exclusions,
-        workspace_settings: _workspace_settings,
+        // 노트북 설정은 옮기지 않는다 — 세컨드 브레인 포인터 세 키만 대상 노트북에 아직 없을 때 옮긴다(아래 carry_brain_pointers).
+        workspace_settings,
         timeline_routines: _timeline_routines,
         calendar_sources: _calendar_sources,
         calendar_marks: _calendar_marks,
         calendar_mark_hides: _calendar_mark_hides,
+        section_roles,
+        knowledge,
+        notebook_context,
+        habits,
     } = bundle;
 
     // Target notebook must already exist.
@@ -437,6 +460,7 @@ pub(super) fn import_hash_merge(
     // 표 사이를 흐르는 지역 상태(해시 집합·id 맵·카운터)는 전부 MergeCtx 하나에 모으고, 아래
     // merge_* 는 그 하나만 받는다. 트랜잭션 블록이 ctx 를 그대로 돌려주므로 첨부 복사처럼
     // 커밋 뒤에 필요한 값(new_atts/space_remap)도 같은 자리에서 읽는다.
+    let staged = super::StagedAttachments::new(data_dir, data_att)?;
     let ctx = {
         let tx = conn.transaction().map_err(dberr)?;
 
@@ -472,6 +496,7 @@ pub(super) fn import_hash_merge(
             tag_id_map,
             note_remap: HashMap::new(),
             space_remap: HashMap::new(),
+            section_remap: HashMap::new(),
             new_atts: Vec::new(),
             imported: 0,
             skipped: 0,
@@ -488,16 +513,34 @@ pub(super) fn import_hash_merge(
         };
         // 순서가 계약이다 — 공간 아이템의 source_id 가 note_remap 을 읽으므로 노트가 먼저다.
         merge_notes(&tx, &mut ctx, notes, &children)?;
+        rewrite_merged_section_refs(&tx, &ctx)?;
+        super::insert_section_roles(&tx, section_roles, &|id| ctx.section_remap.get(id).cloned())?;
+        super::insert_knowledge(&tx, knowledge, &|id| ctx.note_remap.get(id).cloned())?;
+        // 번들의 어느 노트북 것이든 대상 노트북 하나로 — 비어 있는 섹션만 채운다(먼저 온 것이 이긴다).
+        super::insert_notebook_context(&tx, notebook_context, &|_| Some(target_workspace_id.to_string()))?;
+        super::insert_habits(&tx, habits, &|_| Some(target_workspace_id.to_string()))?;
+        // 번들의 어느 노트북 행이든 대상 노트북 하나로 모인다 — 먼저 옮겨진 포인터가 이긴다(이미 있으면 안 덮는다).
+        let pointer_rows: Vec<WorkspaceSettingRow> = workspace_settings
+            .iter()
+            .map(|r| WorkspaceSettingRow { workspace_id: target_workspace_id.to_string(), key: r.key.clone(), value: r.value.clone() })
+            .collect();
+        super::carry_brain_pointers(
+            &tx,
+            &pointer_rows,
+            &[target_workspace_id.to_string()],
+            &|id| ctx.folder_map.get(id).cloned(),
+            &|id| ctx.note_remap.get(id).cloned(),
+            "hash_merge_brain_pointer_dropped",
+        )?;
         merge_spaces(&tx, &mut ctx, spaces, space_items)?;
 
         super::prune_dangling_internal(&tx)?;
+        staged.stage(&ctx.new_atts, bundle_att)?;
+        staged.stage(&crate::repo::canvas_page_image::remapped_copy_pairs(space_items, &ctx.space_remap), bundle_att)?;
         tx.commit().map_err(dberr)?;
         ctx
     };
-
-    std::fs::create_dir_all(data_att).map_err(io)?;
-    super::copy_attachments_remapped(&ctx.new_atts, bundle_att, data_att)?;
-    super::copy_space_images_remapped(space_items, &ctx.space_remap, bundle_att, data_att)?;
+    staged.publish()?;
 
     Ok(ImportResult {
         imported_notes: ctx.imported,
@@ -553,18 +596,43 @@ fn merge_notes(
     Ok(())
 }
 
+/// 이번 병합이 심은 섹션(ctx.section_remap 의 값)의 본문 속 노트·섹션 참조를 번들 id → 로컬 id 로 고친다.
+/// 노트를 하나씩 넣는 구조라 뒤쪽 노트를 가리키는 링크는 넣는 시점에 맵에 없다 — 전부 넣은 뒤 한 번 더 돈다.
+/// 고치는 일은 add_notebook 과 같은 관문(super::rewrite_section_refs)이 한다. 첨부 경로는 심을 때 이미 고쳤다.
+fn rewrite_merged_section_refs(tx: &rusqlite::Transaction, ctx: &MergeCtx) -> AppResult<()> {
+    let empty = HashMap::new();
+    let mut touched: HashSet<String> = HashSet::new();
+    for new_sid in ctx.section_remap.values() {
+        let (note_id, kind, body): (String, String, String) = tx
+            .query_row("SELECT note_id, kind, body_md FROM sections WHERE id=?1", [new_sid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(dberr)?;
+        let fixed = super::rewrite_section_refs(&kind, &body, &ctx.note_remap, &ctx.section_remap, &empty);
+        if fixed != body {
+            tx.execute("UPDATE sections SET body_md=?1 WHERE id=?2", params![fixed, new_sid]).map_err(dberr)?;
+            touched.insert(note_id);
+        }
+    }
+    for nid in touched {
+        fts::fts_upsert(tx, &nid)?;
+    }
+    Ok(())
+}
+
 /// Update-in-place: replace metadata + sections; leave id stable.
 /// 콘텐츠와 함께 따라다니는 자식(섹션·태그)만 갈아끼운다 — 첨부·경유지·날짜 등 나머지 자식은
 /// 제자리 갱신의 대상이 아니다(원래부터 그랬다, 동작 변경 0).
 fn update_existing_note(
     tx: &rusqlite::Transaction,
-    ctx: &MergeCtx,
+    ctx: &mut MergeCtx,
     note: &NoteRow,
     note_secs: &[&SectionRow],
     children: &NoteChildren,
     existing_id: &str,
 ) -> AppResult<()> {
-    update_note_in_place(tx, existing_id, note, note_secs, &ctx.status_id_by_bundle)?;
+    let section_map = update_note_in_place(tx, existing_id, note, note_secs, &ctx.status_id_by_bundle)?;
+    ctx.section_remap.extend(section_map);
     // Replace children that ride with content (sections already done).
     // Tags: replace set.
     tx.execute("DELETE FROM note_tags WHERE note_id=?1", [existing_id])
@@ -621,6 +689,9 @@ fn insert_new_note(
         rrule: note.rrule.clone(),
         // 새 노트로 추가되는 분기 — 번들이 실어온 아카이브 상태를 그대로 들고 간다.
         archived_at: note.archived_at.clone(),
+        taint: note.taint.clone(),
+        content_locked: note.content_locked,
+        status_at: note.status_at.clone(),
     };
     super::insert_note(tx, &inserted)?;
 
@@ -657,6 +728,7 @@ fn insert_new_note(
     merge_note_tags(tx, &ctx.tag_id_map, children.note_tags, &note.id, &new_note_id)?;
     merge_routine_completions(tx, children.routine_completions, &note.id, &new_note_id)?;
     fts::fts_upsert(tx, &new_note_id)?;
+    ctx.section_remap.extend(section_map);
     Ok(new_note_id)
 }
 
@@ -674,8 +746,11 @@ fn merge_sections(
             id: new_id(),
             note_id: new_note_id.to_string(),
             name: s.name.clone(),
-            body_md: super::rewrite_attachment_rel_paths(&s.body_md, rel_map),
+            // 노트·섹션 링크는 모든 노트가 들어간 뒤 rewrite_merged_section_refs 가 고친다(첨부 경로만 여기서).
+            body_md: super::rewrite_section_refs(&s.kind, &s.body_md, &HashMap::new(), &HashMap::new(), rel_map),
             position: s.position,
+            kind: s.kind.clone(),
+            ai_origin: s.ai_origin.clone(),
         };
         section_map.insert(s.id.clone(), sec.id.clone());
         super::insert_section(tx, &sec)?;
@@ -813,7 +888,7 @@ fn merge_note_tags(
     for nt in note_tags.iter().filter(|nt| nt.note_id == old_note_id) {
         let tag_id = tag_id_map.get(&nt.tag_id).unwrap_or(&nt.tag_id);
         tx.execute(
-            "INSERT OR IGNORE INTO note_tags(note_id, tag_id) VALUES (?1,?2)",
+            "INSERT OR IGNORE INTO note_tags(note_id, tag_id, set_by) VALUES (?1,?2,'import')",
             params![target_note_id, tag_id],
         )
         .map_err(dberr)?;
@@ -936,14 +1011,14 @@ mod tests {
             note_id: "n".into(),
             name: "Body".into(),
             body_md: "hello".into(),
-            position: 0,
+            position: 0, kind: "text".into(), ai_origin: None,
         };
         let s2 = SectionRow {
             id: "s2".into(),
             note_id: "n".into(),
             name: "More".into(),
             body_md: "world".into(),
-            position: 1,
+            position: 1, kind: "text".into(), ai_origin: None,
         };
         let a = note_content_hash("Title", &[&s1, &s2]);
         let b = note_content_hash("Title", &[&s2, &s1]); // order by position, not input order
@@ -1166,6 +1241,9 @@ mod tests {
         let archived_at: String = conn
             .query_row("SELECT archived_at FROM notes WHERE id=?1", [&src_note], |r| r.get(0))
             .unwrap();
+        // status_at(V116)도 같이 고정 — 제자리 갱신이 상태를 바꿀 때 가져온 시각으로 재도장하지 않고 번들 값을 쓴다.
+        let status_at = "2021-05-05T05:05:05.000Z";
+        conn.execute("UPDATE notes SET status='done', status_at=?2 WHERE id=?1", params![src_note, status_at]).unwrap();
 
         let data_dir = tempfile::tempdir().unwrap();
         let att_dir = db::attachments_dir(data_dir.path());
@@ -1232,6 +1310,9 @@ mod tests {
             Some(archived_at.as_str()),
             "incoming bundle's archived state must win when the local note was not archived"
         );
+        let local_status_at: Option<String> =
+            target.query_row("SELECT status_at FROM notes WHERE id=?1", [&t_note], |r| r.get(0)).unwrap();
+        assert_eq!(local_status_at.as_deref(), Some(status_at), "번들 status_at 이 이기고 가져온 시각으로 재도장되지 않는다");
     }
 
     /// 병합 규칙의 반대 방향: 로컬은 아카이브, 번들(source)은 미아카이브 — 제자리 갱신 후 로컬
@@ -1454,6 +1535,54 @@ mod tests {
     // note_id 디렉토리를 그대로 가리켰다. seed_notebook_bundle_source 의 'file.txt' 는 실제
     // attachment_add 가 절대 만들지 않는 맨 파일명이라 이 케이스를 가리지 못했으므로, 실제
     // 포맷("{note_id}/file.png")을 그대로 재현한다.
+    #[test]
+    fn hash_merge_failed_attachment_copy_rolls_back_and_leaves_no_staging() {
+        use crate::repo::transfer::export::export_workspace_bundle;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::run(&mut conn).unwrap();
+        let (ws, _folder, note) = seed_notebook_bundle_source(&mut conn);
+        let now = now_iso();
+        let rel = format!("{note}/broken.png");
+        conn.execute(
+            "INSERT INTO attachments(id, note_id, name, kind, rel_path, position, created_at)
+             VALUES (?1,?2,'broken.png','doc',?3,99,?4)",
+            params![new_id(), note, rel, now],
+        )
+        .unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let exp = export_workspace_bundle(&conn, data_dir.path(), &ws, dest.path()).unwrap();
+        // 번들의 첨부 자리에 폴더를 두면 fs::copy 가 실패한다 — 디스크 가득과 같은 "복사 중 IO 실패".
+        let bundle_path = Path::new(&exp.bundle_path);
+        std::fs::create_dir_all(bundle_path.parent().unwrap().join("attachments").join(&rel)).unwrap();
+
+        let mut target = Connection::open_in_memory().unwrap();
+        migrations::run(&mut target).unwrap();
+        let t_ws = new_id();
+        target
+            .execute("INSERT INTO workspaces(id, name, created_at) VALUES (?1,'Target',?2)", params![t_ws, now])
+            .unwrap();
+        target
+            .execute(
+                "INSERT INTO folders(id, workspace_id, name, position, is_open, created_at)
+                 VALUES (?1,?2,'Era',0,1,?3)",
+                params![new_id(), t_ws, now],
+            )
+            .unwrap();
+        let target_data = tempfile::tempdir().unwrap();
+        let result = import_bundle(&mut target, target_data.path(), bundle_path, "hash_merge", Some(&t_ws), false);
+
+        assert!(result.is_err(), "첨부 복사 실패는 가져오기 실패다");
+        let notes: i64 = target.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
+        assert_eq!(notes, 0, "행만 있고 파일은 없는 반쪽 병합을 남기면 안 된다");
+        let leftovers = std::fs::read_dir(target_data.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("attachments.incoming-"))
+            .count();
+        assert_eq!(leftovers, 0, "스테이징 폴더를 치운다");
+    }
+
     #[test]
     fn hash_merge_remaps_attachment_rel_path_for_new_note() {
         use crate::repo::transfer::export::export_workspace_bundle;

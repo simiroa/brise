@@ -163,10 +163,11 @@ describe("CalendarExpanded", () => {
   // 창(≈6시간)에서 안 보인다는 신고가 있었다 — 실은 렌더는 됐고 08:00 고정 초기 스크롤에 가려진
   // 것이었다(DayDetailPanel.test.tsx 의 회귀 테스트가 스크롤 쪽을 잡는다). 이 테스트는 F-D07
   // 카탈로그에 빠져 있던 "눈금 자체가 뜨는가"를 사이드바에서 못 박는다.
-  it("오늘 할 일 탭에 현재 시각 눈금이 뜬다", async () => {
+  it("오늘 할 일 탭에는 시간축이 없다 — 현재 시각은 한 줄 헤더에만 (W7)", async () => {
     render(<CalendarExpanded />);
-    expect(await screen.findByTestId("cal-time-now")).toBeTruthy();
-    expect(screen.getByTestId("cal-time-now-label").textContent).toBe("20:00");
+    expect((await screen.findByTestId("cal-briefing-now")).textContent).toBe("20:00");
+    expect(screen.queryByTestId("cal-time-axis")).toBeNull();
+    expect(screen.queryByTestId("cal-time-now")).toBeNull();
   });
 
   // PLAN-2026-10-10 W-E (D5) — 사이드바는 compact 변형: 날짜·날씨·현재 시각 한 줄, 구분선 없음.

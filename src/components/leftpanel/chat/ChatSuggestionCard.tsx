@@ -3,7 +3,7 @@ import type { PetSuggestionCard } from "../../../plugins/pet/PetChat";
 import { formatSuggestionCardText, suggestionActionLabel } from "../../../plugins/pet/bridge/petSuggestionCards";
 
 export interface PendingSuggestionData {
-  kind: "overlap" | "link" | "theme" | "collect";
+  kind: "overlap" | "link" | "theme";
   id: string;
   noteTitle?: string;
   relatedNoteTitle?: string;

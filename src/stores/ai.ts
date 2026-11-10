@@ -362,15 +362,13 @@ interface AiState {
    *  can organize a note that isn't the one currently open in the editor.
    *  `silent` = never toast on failure (callSilent) — for the background post-process
    *  (lib/aiPostProcess.ts), which the user never asked for and must not nag about.
-   *  `opts.model` overrides the settings-derived model (e.g. a collect source's
-   *  post_process_model); `opts.origin` is passed through to ai_organize_note as-is (e.g.
-   *  "collect_post_process" — see plugins/pet/bridge/petCollectBridge.ts). */
+   *  `opts.model` overrides the settings-derived model. */
   organizeCurrentNote: (
     noteId?: string,
     fields?: string[],
     customPrompt?: string,
     silent?: boolean,
-    opts?: { model?: string; origin?: string },
+    opts?: { model?: string },
   ) => Promise<void>;
   clearProposal: () => void;
   /**
@@ -732,7 +730,6 @@ export const useAiStore = create<AiState>((set, get) => ({
       const res = await (silent ? callSilent : call)<AiOrganizeNoteOutput>("ai_organize_note", {
         ...args,
         model: opts?.model ?? args.model,
-        ...(opts?.origin ? { origin: opts.origin } : {}),
         fields,
         custom_prompt: customPrompt?.trim() || undefined,
       });

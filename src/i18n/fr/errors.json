@@ -15,5 +15,11 @@
   "net_rate_limit": "Trop de requêtes. Veuillez réessayer dans un instant",
   "net_server_error": "Le serveur est temporairement indisponible",
   "net_connection_failed": "Impossible de se connecter",
-  "technical_fallback": "Un problème est survenu · Voir l'onglet Diagnostics pour les détails"
+  "technical_fallback": "Un problème est survenu · Voir l'onglet Diagnostics pour les détails",
+  "not_found_fallback": "Élément introuvable. Il a peut-être été supprimé",
+  "folder_nesting": "Les sous-dossiers n'ont qu'un niveau. Un dossier qui a des sous-dossiers ne peut pas aller dans un autre dossier",
+  "brain_bundle_locked": "Seuls les dossiers matériaux, journal et wiki vont dans le dossier Second Brain, et ils ne peuvent pas en sortir",
+  "folder_ai_role": "Un dossier à rôle Second Brain ne peut pas être dans (ou sous) un dossier interdit à l’IA. Retirez d’abord le rôle",
+  "folder_wiki_taken": "Ce carnet a déjà un dossier wiki. Un seul par carnet",
+  "collect_feed_invalid": "Cette adresse n'est pas un flux RSS/Atom valide (aucune entrée), elle n'a pas été enregistrée"
 }

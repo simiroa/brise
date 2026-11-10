@@ -13,6 +13,7 @@ pub fn section_create(
     name: Option<String>,
 ) -> Result<Section, AppError> {
     let mut conn = state.db.lock();
+    sections::ensure_unlocked(&conn, &note_id)?;
     let section = sections::create(&mut conn, &note_id, name)?;
     crate::events::publish(Some(&note_id), false);
     Ok(section)
@@ -28,6 +29,7 @@ pub fn section_create_with_body(
     ai_origin: Option<String>,
 ) -> Result<Section, AppError> {
     let mut conn = state.db.lock();
+    sections::ensure_unlocked(&conn, &note_id)?;
     let section =
         sections::create_with_body_and_kind_and_origin(&mut conn, &note_id, name, body_md, kind, ai_origin)?;
     crate::events::publish(Some(&note_id), false);
@@ -53,6 +55,10 @@ pub fn section_update(
 ) -> Result<SectionUpdated, AppError> {
     observe_untokened_body_write(&id, body_md.is_some(), expected_updated_at.is_some());
     let mut conn = state.db.lock();
+    // 이름만 바꾸는 쓰기(body_md 없음)는 잠가도 허용 — 데스크톱 탭 이름 바꾸기와 같은 계약.
+    if body_md.is_some() {
+        sections::ensure_section_unlocked(&conn, &id)?;
+    }
     let ai_origin_patch = if body_md.is_some() { Some(ai_origin) } else { None };
     let written = sections::update_checked(
         &mut conn,
@@ -118,6 +124,7 @@ pub fn sheet_set_cells(
     cells: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SectionUpdated, AppError> {
     let mut conn = state.db.lock();
+    sections::ensure_section_unlocked(&conn, &section_id)?;
     let written = crate::repo::sheet::set_cells(&mut conn, &section_id, &cells)?;
     if written.changed {
         if let Ok(note_id) = sections::note_id_of(&conn, &section_id) {
@@ -196,6 +203,7 @@ pub fn section_import_file(
 
     let truncated = parts.iter().any(|(_, _, _, t)| *t);
     let mut conn = state.db.lock();
+    sections::ensure_unlocked(&conn, &note_id)?;
     let mut sections = Vec::with_capacity(parts.len());
     for (name, body_md, kind, _) in parts {
         let section = sections::create_with_body_and_kind_and_origin(
@@ -268,6 +276,7 @@ pub struct SectionImportScanOutput {
 pub fn section_delete(state: State<AppState>, id: String) -> Result<Deleted, AppError> {
     let mut conn = state.db.lock();
     // 삭제 뒤엔 행이 없으므로 note_id 를 먼저 확보한다.
+    sections::ensure_section_unlocked(&conn, &id)?;
     let note_id = sections::note_id_of(&conn, &id).ok();
     let deleted = sections::delete(&mut conn, &id)?;
     crate::events::publish(note_id.as_deref(), false);
@@ -296,6 +305,9 @@ pub fn section_move(
     target_note_id: String,
 ) -> Result<Okay, AppError> {
     let mut conn = state.db.lock();
+    // 이동 = 원 노트에서 빼고 대상에 더하기 — 양쪽 다 잠금 관문.
+    sections::ensure_section_unlocked(&conn, &id)?;
+    sections::ensure_unlocked(&conn, &target_note_id)?;
     let source_note_id = sections::note_id_of(&conn, &id).ok();
     let ok = sections::move_to_note(&mut conn, &id, &target_note_id)?;
     if let Some(source) = source_note_id.filter(|s| s != &target_note_id) {
@@ -421,6 +433,40 @@ mod ai_origin_contract_tests {
         .unwrap();
 
         assert_eq!(ai_origin_of(&app, &id).as_deref(), Some("summarize"));
+    }
+
+    /// 내용 잠금 — 사람 커맨드 표면(데스크톱 IPC·폰 HTTP 공통)은 추가·삭제·이동·본문을 막고 이름 바꾸기는 허용,
+    /// repo 직접 쓰기(세컨드 브레인 위키 갱신 자리)는 그대로 통과.
+    #[test]
+    fn content_locked_note_rejects_structure_and_body_writes() {
+        let (_dir, app) = mock_app_with_state();
+        let id = seeded_section(&app);
+        let (note_id, other_note) = {
+            let state = app.state::<AppState>();
+            let mut conn = state.db.lock();
+            let note_id = sections::note_id_of(&conn, &id).unwrap();
+            let folder_id: String = conn.query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap();
+            let other = crate::repo::notes::create(&mut conn, &folder_id, None, None).unwrap();
+            conn.execute("UPDATE notes SET content_locked=1 WHERE id=?1", [&note_id]).unwrap();
+            (note_id, other)
+        };
+        let locked = |r: Result<_, AppError>| matches!(r, Err(AppError::Validation(ref m)) if m.starts_with("content_locked:"));
+        let st = || app.state::<AppState>();
+        assert!(locked(section_create(st(), note_id.clone(), None).map(|_| ())));
+        assert!(locked(section_create_with_body(st(), note_id.clone(), None, "x".into(), None, None).map(|_| ())));
+        assert!(locked(section_update(st(), id.clone(), None, Some("x".into()), None, None).map(|_| ())));
+        assert!(locked(sheet_set_cells(st(), id.clone(), Default::default()).map(|_| ())));
+        assert!(locked(section_delete(st(), id.clone()).map(|_| ())));
+        assert!(locked(section_move(st(), id.clone(), other_note.note.id.clone()).map(|_| ())));
+        // 대상이 잠긴 쪽이어도 막는다.
+        let other_sec = other_note.sections[0].id.clone();
+        assert!(locked(section_move(st(), other_sec, note_id.clone()).map(|_| ())));
+        // 이름 바꾸기는 허용.
+        section_update(st(), id.clone(), Some("renamed".into()), None, None, None).unwrap();
+        // 자동화가 쓰는 repo 경로는 잠금과 무관.
+        let state = st();
+        let mut conn = state.db.lock();
+        sections::create_with_body_and_kind_and_origin(&mut conn, &note_id, None, "wiki".into(), None, None).unwrap();
     }
 
     /// Branch 2: body_md 있음 + ai_origin 생략 → NULL로 지운다 (사용자가 편집했다 = 이제 사용자

@@ -9,10 +9,16 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub mod call_log;
+pub mod gate;
 mod history;
 mod oauth;
+pub mod plan;
+pub mod plan_apply;
+pub mod redact;
 mod prompts;
 mod transport;
+pub mod judge;
+pub mod usage;
 
 pub use history::{
     get_history, get_usage, record_history, record_usage, summarize_completion_for_history, summarize_error_for_history,
@@ -737,6 +743,65 @@ pub trait TextTransport: Send + Sync {
         let raw = self.send_text(provider, endpoint, api_key, model_opt, sys_with_schema, user_text).await?;
         parse_json_object_lenient(&raw)
     }
+
+    /// 챗 JSON 액션 경로(PLAN-2026-11-02 W5, GRILL Q12) — 응답 **원문**을 돌려준다(해석은 호출자의
+    /// `pet::parse_action` 한 곳). 기본 구현 = `send_text` 그대로(스키마 무시) — 가짜 트랜스포트는 예전과
+    /// 같은 호출을 본다. `RealTextTransport` 가 Ollama 에서만 `format: <schema>` 로 구조화 출력을 강제한다.
+    async fn send_text_schema(
+        &self,
+        provider: Provider,
+        endpoint: String,
+        api_key: Option<String>,
+        model_opt: Option<String>,
+        system_prompt: String,
+        user_text: String,
+        _schema: serde_json::Value,
+    ) -> AppResult<String> {
+        self.send_text(provider, endpoint, api_key, model_opt, system_prompt, user_text).await
+    }
+
+    /// 네이티브 도구 호출 한 왕복(W5). `Ok(None)` = 이 프로바이더/모델은 네이티브 도구를 안 한다 →
+    /// 호출자가 JSON 액션 경로로 간다. 기본 구현은 늘 None — 기존 가짜는 손대지 않아도 JSON 경로를 탄다.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_tool_turn(
+        &self,
+        _provider: Provider,
+        _endpoint: String,
+        _api_key: Option<String>,
+        _model_opt: Option<String>,
+        _system_prompt: String,
+        _messages: Vec<ToolChatMsg>,
+        _tools: Vec<ToolDef>,
+    ) -> AppResult<Option<ToolTurn>> {
+        Ok(None)
+    }
+}
+
+/// 네이티브 도구 정의 — `parameters` 는 JSON Schema(type·description·items·enum 만 — 세 계열 공통 부분집합).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolDef {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+/// 도구 루프 대화 한 줄. 프로바이더별 모양은 `transport::tool_payload` 한 곳이 만든다.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolChatMsg {
+    User(String),
+    /// 모델이 도구 호출 대신 글로 낸 응답(계약 JSON 의 use_tool 등) — 다음 User 와 짝.
+    Assistant(String),
+    /// 모델의 도구 호출 메아리. `raw` = Gemini 의 원래 part(thoughtSignature 보존용), 다른 계열은 None.
+    Call { id: String, name: String, args: serde_json::Value, raw: Option<serde_json::Value> },
+    /// 도구 결과 — `content` 는 `tools::result_block`(울타리 안) 그대로.
+    Result { id: String, name: String, content: String },
+}
+
+/// 네이티브 왕복 결과 — 도구 하나 호출 또는 최종 글.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolTurn {
+    Call { id: String, name: String, args: serde_json::Value, raw: Option<serde_json::Value> },
+    Final(String),
 }
 
 /// call_log 의 `provider` 필드용 표시 문자열. transport::provider_label 은 Minimax를 "claude"로
@@ -870,6 +935,122 @@ impl TextTransport for RealTextTransport {
         // (저비용, 기록 지점을 logged_call 하나로 모으는 편을 택했다).
         parse_json_object_lenient(&raw)
     }
+
+    /// Ollama 만 `format: <schema>`(구조화 출력 강제). 옛 Ollama 가 스키마 format 을 4xx 로 거부하면
+    /// 진단을 남기고 평문으로 한 번 더(채팅을 끊지 않는다). 다른 프로바이더는 send_text 와 같다.
+    async fn send_text_schema(
+        &self,
+        provider: Provider,
+        endpoint: String,
+        api_key: Option<String>,
+        model_opt: Option<String>,
+        system_prompt: String,
+        user_text: String,
+        schema: serde_json::Value,
+    ) -> AppResult<String> {
+        if !matches!(provider, Provider::Ollama) {
+            return self.send_text(provider, endpoint, api_key, model_opt, system_prompt, user_text).await;
+        }
+        let client = transport::build_client(30)?;
+        let structured = {
+            let (client, provider_ref, ep, key, sys, text, schema_ref) = (
+                &client,
+                &provider,
+                endpoint.as_str(),
+                api_key.as_deref().unwrap_or(""),
+                system_prompt.as_str(),
+                user_text.as_str(),
+                &schema,
+            );
+            transport::logged_call(None, &provider, model_opt.clone(), self.fallback_model.clone(), self.deadline(), text, move |model| async move {
+                transport::provider_send_schema_text(client, provider_ref, ep, key, &model, sys, text, schema_ref).await
+            })
+            .await
+        };
+        match structured {
+            // 스키마 format 거부만 강등 — 모델 없음(404)·연결 실패는 평문도 같고, 시간 초과·취소(Io)는 예산만 두 배가 된다.
+            Err(AppError::Validation(msg)) if transport::is_schema_format_rejected(&msg) => {
+                crate::diag::warn("ai", "ollama_schema_format_failed", msg.chars().take(160).collect::<String>());
+                self.send_text(provider, endpoint, api_key, model_opt, system_prompt, user_text).await
+            }
+            other => other,
+        }
+    }
+
+    async fn send_tool_turn(
+        &self,
+        provider: Provider,
+        endpoint: String,
+        api_key: Option<String>,
+        model_opt: Option<String>,
+        system_prompt: String,
+        messages: Vec<ToolChatMsg>,
+        tools: Vec<ToolDef>,
+    ) -> AppResult<Option<ToolTurn>> {
+        // Ollama = JSON 액션 + 구조화 출력(GRILL Q12). Minimax = Anthropic 호환이지만 tool_use 지원을
+        // 이 저장소에서 확인한 적이 없다.
+        // ponytail: Minimax 는 JSON 경로 — 실측(W10 실모델 층)으로 tool_use 가 되면 이 arm 에서 뺀다.
+        if matches!(provider, Provider::Ollama | Provider::Minimax) {
+            return Ok(None);
+        }
+        let head = messages
+            .last()
+            .map(|m| match m {
+                ToolChatMsg::User(t) | ToolChatMsg::Assistant(t) => t.clone(),
+                ToolChatMsg::Result { content, .. } => content.clone(),
+                ToolChatMsg::Call { name, .. } => name.clone(),
+            })
+            .unwrap_or_default();
+        let model_label = model_opt.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| transport::default_model(&provider).to_string());
+        let client = transport::build_client(30)?;
+        let (client, provider_ref, ep, key, sys, msgs, tools_ref) = (
+            &client,
+            &provider,
+            endpoint.as_str(),
+            api_key.as_deref().unwrap_or(""),
+            system_prompt.as_str(),
+            &messages,
+            &tools,
+        );
+        let raw = transport::logged_call_validated(
+            None,
+            &provider,
+            model_opt,
+            self.fallback_model.clone(),
+            self.deadline(),
+            &head,
+            move |model| async move { transport::provider_send_tool_turn(client, provider_ref, ep, key, &model, sys, msgs, tools_ref).await },
+            |raw| transport::parse_tool_turn_body(provider_ref, raw).map(|_| ()),
+        )
+        .await;
+        match raw {
+            Ok(raw) => transport::parse_tool_turn_body(&provider, &raw).map(Some),
+            // OpenRouter 등: 이 모델은 tools 를 못 받는다(4xx + tool/function 언급) → JSON 경로로.
+            Err(AppError::Validation(msg)) if transport::is_tools_unsupported(&msg) => {
+                crate::diag::warn("ai", "native_tools_unsupported", format!("{}/{model_label}", provider_log_label(&provider)));
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// W7 — 프로바이더 자체 웹 검색 1회(챗 루프와 별개). 응답 원문 — 해석은 `repo::web_search`.
+/// 다른 실 호출과 같은 `logged_call`(call_log 기록·[중단] 취소·재시도) — 폴백 모델은 쓰지 않는다
+/// (검색 도구를 받는 모델이 정해져 있어서).
+pub async fn native_web_search(
+    provider: Provider,
+    endpoint: String,
+    api_key: Option<String>,
+    model_opt: Option<String>,
+    query: String,
+) -> AppResult<String> {
+    let client = transport::build_client(30)?;
+    let (client, provider_ref, ep, key, q) = (&client, &provider, endpoint.as_str(), api_key.as_deref().unwrap_or(""), query.as_str());
+    transport::logged_call(None, &provider, model_opt, None, transport::TEXT_OPERATION_DEADLINE, q, move |model| async move {
+        transport::provider_native_search(client, provider_ref, ep, key, &model, q).await
+    })
+    .await
 }
 
 /// 프라이버시 게이트: translate_inner와 완전히 동일한 판정(중복 아님 — 한 줄짜리 판정을 각

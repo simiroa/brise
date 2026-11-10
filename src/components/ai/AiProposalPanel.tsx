@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useAiStore } from "../../stores/ai";
 import { useNotesStore } from "../../stores/notes";
 import { t } from "../../i18n/t";
+import { folderLabel } from "../../lib/folderScope";
 import {
   computeFieldDiffs,
   computeTagZones,
@@ -159,7 +160,7 @@ export function useProposalReview(isApplying: boolean, setIsApplying: (v: boolea
   const folderName = (id: string, proposedName?: string | null): string => {
     if (!id) return t("tree.inbox");
     if (inboxId && id === inboxId) return t("tree.inbox");
-    return proposedName || folders.find((f) => f.id === id)?.name || id;
+    return proposedName || folderLabel(folders, id, id);
   };
 
   const flip = <T,>(set: (fn: (prev: Set<T>) => Set<T>) => void) => (key: T) =>

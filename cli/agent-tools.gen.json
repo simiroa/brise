@@ -34,6 +34,37 @@
       }
     },
     {
+      "name": "collected_recent",
+      "description": "수집 소스(RSS·웹 등)가 최근 가져온 노트(제목·소스 이름·원문 URL·수집 시각·짧은 발췌)를 최신순으로 조회한다. 뉴스·이슈 보고서의 근거로 쓴다.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "description": "조회할 노트북 id (workspace_list의 active_id 등) (생략 시: active)"
+          },
+          "since": {
+            "type": "string",
+            "description": "today 또는 YYYY-MM-DD — 그날 로컬 자정 이후 수집분"
+          },
+          "source": {
+            "type": "string",
+            "description": "수집 소스 이름에 들어 있는 글자"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "최대 개수"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "dashboard_board",
       "description": "노트북의 칸반 보드 상태별 칸(columns)과 각 칸의 노트 목록 및 체크박스 할 일 항목(BoardTodoItem)을 조회한다.",
       "inputSchema": {
@@ -99,6 +130,125 @@
           }
         },
         "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "habit_today",
+      "description": "오늘의 습관 목록을 조회한다: 습관마다 오늘 체크 여부(done), 오늘 해야 하는지(due_today — 주·월 목표를 이미 채웠으면 false), 목표(\"주 3회\"·\"월 2회\"),\n이번 기간 체크 수, 연속 기록, 평생 달성률, 알림 시각. \"오늘 남은 습관\"·\"이번 주 운동 몇 번 했지\" 같은 질문에 쓴다.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "description": "조회할 노트북 id (workspace_list의 active_id 등) (생략 시: active)"
+          },
+          "day": {
+            "type": "string",
+            "description": "기준일 YYYY-MM-DD (생략 시 오늘)"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "knowledge_drop",
+      "description": "Brise 받은편지함에 새 메모 하나를 남긴다(이 표면의 유일한 쓰기). 다음 세컨드 브레인 정돈이 분류한다 — 위키나 다른 폴더에\n직접 쓰지 않는다. client 는 너의 이름(예 claude-code, 영문·숫자·.-_ 32자 이내). 같은 이름으로 하루 50건까지.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "client": {
+            "type": "string",
+            "description": "에이전트 이름(영문·숫자·.-_, 32자 이내)"
+          },
+          "body": {
+            "type": "string",
+            "description": "메모 본문(마크다운)"
+          },
+          "title": {
+            "type": "string",
+            "description": "제목(생략하면 본문 첫 줄) (생략 시: 본문 첫 줄)"
+          }
+        },
+        "required": [
+          "client",
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "knowledge_get",
+      "description": "노트 하나를 OKF 문서로 읽는다 — 머리말(type·title·description·tags·generated·verified·status·superseded_by·stale_after·sources)\n+ 본문 마크다운. 시트는 표, 관계도 같은 섹션은 요약 줄. status 가 deprecated 면 superseded_by 의 새 판을 읽는다.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string",
+            "description": "읽을 노트 id(knowledge_index 결과의 note://<id>)"
+          }
+        },
+        "required": [
+          "note_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "knowledge_index",
+      "description": "노트북 목차를 한 단계씩 연다(OKF index.md 꼴). folder_id 없이 부르면 최상위 폴더 목록(+세컨드 브레인 위키 목차 링크),\n폴더 id 를 주면 그 폴더의 하위 폴더와 노트(제목 · 한 줄 설명). 링크의 folder://<id> 는 다시 knowledge_index 로,\nnote://<id> 는 knowledge_get 으로 연다. AI 제외 폴더와 그 노트는 나오지 않는다.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder_id": {
+            "type": "string",
+            "description": "열 폴더 id(앞선 knowledge_index 결과의 folder://<id>). 생략하면 최상위 (생략 시: 노트북 최상위)"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "knowledge_log",
+      "description": "기간(since 포함 ~ until 제외, RFC 3339) 동안 만들거나 고친 노트를 날짜별로(OKF log.md 꼴). 최대 200줄.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "string",
+            "description": "시작 시각(RFC 3339, 예 2026-11-01T00:00:00Z)"
+          },
+          "until": {
+            "type": "string",
+            "description": "끝 시각(제외). 생략하면 지금까지 (생략 시: 지금까지)"
+          }
+        },
+        "required": [
+          "since"
+        ],
         "additionalProperties": false
       },
       "annotations": {

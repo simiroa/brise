@@ -21,6 +21,7 @@ import { t } from "../i18n/t";
 import type { MobileBodyEditor } from "./useMobileBodyEditor";
 import { clearAllSaveFailures, clearSaveFailed, markSaveFailed, noteHasSaveFailure, retryFailedSaves } from "../lib/sectionSaveFailures";
 import { putStashes, removeStash, stashesForNote, type NewUnsavedStash } from "./unsavedStash";
+import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 export function useMobileNoteSave(ed: MobileBodyEditor) {
   const { editor, sectionRef, readOnlyRef, timeoutRef, flushRef } = ed;
@@ -155,7 +156,7 @@ export function useMobileNoteSave(ed: MobileBodyEditor) {
       const bodyMd = mdSerializeEditor(editor);
       if (bodyMd.trim()) {
         // 초안은 제목이 따로 저장되지 않는다 — 가져온 글의 제목(공유한 페이지 제목 등)이 복구 섹션 이름으로 살아남게 한다.
-        const draftTitle = note.note.id === "__draft__" && note.note.title !== "Untitled Note" ? note.note.title.trim() : "";
+        const draftTitle = note.note.id === "__draft__" ? storedTitleOrEmpty(note.note.title).trim() : "";
         out.push({ noteId: note.note.id, sectionId: sec.id, sectionName: draftTitle || nameOf(sec.id), kind: "text", bodyMd });
         covered.add(sec.id);
       }

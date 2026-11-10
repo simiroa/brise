@@ -44,7 +44,7 @@ export function NotePreview({ noteId }: { noteId: string }) {
   }, [noteId]);
 
   if (noteLoading) {
-    return <div style={centeredHintStyle}>{t("attachments.preview_loading")}</div>;
+    return <div style={centeredHintStyle}>{t("common.loading")}</div>;
   }
   if (noteUnavailable || !noteData) {
     return <div style={centeredHintStyle}>{t("attachments.preview_note_unavailable")}</div>;

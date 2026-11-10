@@ -29,7 +29,11 @@ applySavedAppearanceSeed();
 // (그 창은 "존재 = 분리 중"이라 숨기면 본 창이 영원히 분리 상태로 본다).
 export function closeCurrentAuxWindow(): void {
   const win = getCurrentWindow();
-  if (closeActionForLabel(win.label) === "destroy") void win.close();
+  const action = closeActionForLabel(win.label);
+  // destroy·briefing-close 는 win.close() 한 길로 모은다 — lib/invoke.ts 의 onCloseRequested 가 flushAll 을 먼저 하고(예전 briefing-close 는 flush 를
+  // 건너뛰었다) destroy / briefing_window_close 를 맡는다. close() 거절은 기록한다(void 로 두면 미처리 rejection 이 샌다).
+  const closeViaHandler = () => win.close().catch((e) => reportFallback("aux_window", "close_failed", String(e)));
+  if (action === "destroy" || action === "briefing-close") void closeViaHandler();
   else void win.hide();
 }
 
@@ -69,11 +73,13 @@ export function AuxWindowChrome(props: {
   escapeCloses?: boolean;
   /** 제목줄 오른쪽, 닫기 버튼 앞에 렌더할 컨트롤(브리핑 창의 "편집" 토글). 안 넘기면 아무것도 추가되지 않는다. */
   actions?: ReactNode;
+  /** 제목줄 오른쪽, 닫기 버튼 앞 / actions 뒤에 렌더할 창 컨트롤(핀·최소화·최대화). 안 넘기면 아무것도 추가되지 않는다. */
+  controls?: ReactNode;
   /** 창 전체 바탕을 본문 색(tokens.css .content-surface)으로 — 섹션 분리 창. 설정·이력 창은 안 넘긴다. */
   contentSurface?: boolean;
   children: ReactNode;
 }): JSX.Element {
-  const { title, closeTestId, onReady, hideHeader, titleSlot, escapeCloses = true, actions, contentSurface, children } = props;
+  const { title, closeTestId, onReady, hideHeader, titleSlot, escapeCloses = true, actions, controls, contentSurface, children } = props;
 
   useEffect(() => {
     // 이 창들은 숨긴 채 만들어진다(src-tauri/src/aux_window.rs) — 설정을 읽고, 그 모습이 한 프레임
@@ -159,8 +165,12 @@ export function AuxWindowChrome(props: {
               {title}
             </h1>
           )}
-          <div style={{ marginLeft: "auto", ...(actions ? { display: "flex", alignItems: "center", gap: "var(--space-3)" } : null) }}>
+          <div
+            data-tauri-drag-region="false"
+            style={{ marginLeft: "auto", ...(actions || controls ? { display: "flex", alignItems: "center", gap: "var(--space-3)" } : null) }}
+          >
             {actions}
+            {controls}
             <WindowCloseButton onClose={closeCurrentAuxWindow} testId={closeTestId} />
           </div>
         </div>

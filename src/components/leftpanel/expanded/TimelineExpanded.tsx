@@ -10,7 +10,7 @@ import {
 import { List, type ListImperativeAPI } from "react-window";
 import { useNotesStore } from "../../../stores/notes";
 import { useSearchStore } from "../../../stores/search";
-import { call } from "../../../lib/invoke";
+import { createNoteWithDates } from "../../../lib/primaryDate";
 import { useUiStore } from "../../../stores/ui";
 import { IconPlus } from "../../icons";
 import { EXPANDED_BOARD_MAX_NOTES, noteQueryCollect, useNoteQueryVersion } from "../../../lib/noteQuery";
@@ -38,7 +38,6 @@ export function TimelineExpanded() {
   const selectNote = useNotesStore((s) => s.selectNote);
   const openCtx = useUiStore((s) => s.openCtx);
   const loadTree = useNotesStore((s) => s.loadTree);
-  const inboxId = useNotesStore((s) => s.inboxId);
 
   const activeId = useNotesStore((s) => s.activeNote?.note.id ?? null);
 
@@ -418,17 +417,12 @@ export function TimelineExpanded() {
               onClick={async () => {
                 const { year, month, day } = headerCtxOpen;
                 setHeaderCtxOpen(null);
-                // Dashboard convention (TimelineTab.tsx createNoteInRange): no selectNote after
-                // create — jumping into the editor breaks the "create several in a row" flow.
-                // loadTree() bumps noteQueryVersion (stores/notes.ts), which re-triggers this
-                // view's note_query effect above, so the new row just appears in place.
-                await call<{ note: NoteSummary }>("note_create", {
-                  folder_id: inboxId ?? undefined,
-                  year,
-                  month,
-                  day,
-                });
-                await loadTree();
+                // Dashboard convention (TimelineTab.tsx createNoteInRange): no open after create — jumping
+                // into the editor breaks the "create several in a row" flow. createNoteWithDates reloads the
+                // tree and bumps the note-query version, which re-triggers this view's note_query effect, so
+                // the new row just appears in place. It also resolves the inbox itself (the store's inboxId
+                // is empty until the tree has loaded).
+                await createNoteWithDates({ year, month, day }, null);
               }}
               style={{ color: "inherit", margin: 0, padding: "var(--space-1) var(--space-2)" }}
             >

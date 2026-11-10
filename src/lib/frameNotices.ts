@@ -42,13 +42,14 @@ const toastIds = new Map<string, number>();
 
 const find = (key: string) => useFrameNotices.getState().notices.find((n) => n.key === key);
 
-export function pushNotice(n: FrameNotice): void {
+/** `toast:false` — 벨 목록에만 올린다(예: 사용자가 방금 토스트를 숨긴 진행 상태, lib/progressToast.ts). */
+export function pushNotice(n: FrameNotice, opts?: { toast?: boolean }): void {
   useFrameNotices.setState((s) =>
     s.notices.some((x) => x.key === n.key)
       ? { notices: s.notices.map((x) => (x.key === n.key ? n : x)) }
       : { notices: [...s.notices, n] },
   );
-  if (toasted.has(n.key)) return;
+  if (opts?.toast === false || toasted.has(n.key)) return;
   toasted.add(n.key);
   if (n.onAction) {
     const id = showToastOnly(n.text, () => runNoticeAction(n.key), { ttlMs: 10_000, actionLabel: n.actionLabel });

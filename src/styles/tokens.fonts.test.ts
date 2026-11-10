@@ -28,9 +28,7 @@ describe("tokens.css font imports — do not block the transparent window", () =
   });
 
   it("keeps overlay acrylic fill as inline max(), not a custom-property color-mix", () => {
-    expect(tokens).toMatch(
-      /color-mix\(in srgb, var\(--surface-base\) calc\(max\(var\(--sheet-alpha\), 0\.92\) \* 100%\), transparent\)/,
-    );
+    // (옛 관계도 캔버스의 acrylic 채움 규칙이 이 정규식의 유일한 사용처였다 — 관계도 v2 재작성으로 사라졌다.)
     expect(tokens).not.toMatch(/--overlay-alpha\s*:/);
   });
 
@@ -70,11 +68,5 @@ describe("tokens.css font imports — do not block the transparent window", () =
     // 스크림은 ::backdrop 의사요소가 아니라 진짜 div 다(top layer 를 떠났으므로).
     expect(tokens).toMatch(/\.modal-scrim\{/);
     expect(tokens).not.toMatch(/::backdrop\s*\{/);
-  });
-
-  it("diagram chrome reuses that same acrylic mix (nodes/labels/controls)", () => {
-    expect(tokens).toMatch(
-      /:root\[data-surface='acrylic'\] \.diagram-flow-node/,
-    );
   });
 });

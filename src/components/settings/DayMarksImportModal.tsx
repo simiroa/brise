@@ -4,11 +4,12 @@ import { reportFallback } from "../../lib/diag";
 import { t } from "../../i18n/t";
 import { icsEventsToDayMarks, parseIcsToEvents, pickIcsFile } from "../../lib/ical";
 import { ModalShell } from "../ModalShell";
-import { SegGroup } from "./SegGroup";
 import { IconAction } from "./IconAction";
 import { FormError, FormField, FormStack, FormToggleRow } from "./FormField";
 import { IconFolderOpen } from "../icons";
 import type { CalendarFetchIcsOutput, CalendarSourceSaveOutput } from "../../lib/commands.gen";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
+import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
 
 /**
  * 공휴일·기념일 불러오기(.ics 파일 / URL → 표시일) — docs/PLAN-2026-09-19-calendar-schedule.md §4.
@@ -185,7 +186,7 @@ export function DayMarksImportModal({
     >
       <FormStack>
         <FormField as="div" label={t("dayMarks.import_from")}>
-          <SegGroup
+          <SegmentedControl width={SETTINGS_CTRL_WIDTH}
             value={from}
             onChange={(v) => {
               setFrom(v);

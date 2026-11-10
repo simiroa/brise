@@ -97,6 +97,8 @@ const hourly = (codes: number[], fromHour = 0): HourlyForecast => ({
   time: codes.map((_, i) => `2026-10-19T${String(fromHour + i).padStart(2, "0")}:00`),
   tempC: codes.map((_, i) => 10 + i),
   weatherCode: codes,
+  precipPct: codes.map(() => null),
+  precipMm: codes.map(() => null),
   fetchedAt: 0,
 });
 

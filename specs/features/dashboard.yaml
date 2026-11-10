@@ -8,22 +8,51 @@ features:
       rust: src-tauri/src/repo/dashboard
       vitest:
         - src/components/home/HomeTab.test.tsx
-        - src/components/home/HomeHeader.test.tsx
+        - src/components/leftpanel/FilterModal.test.tsx
+        - src/components/leftpanel/ActiveFilterChips.test.tsx
+        - src/components/leftpanel/folderTreeRows.test.ts
+        - src/lib/useFolderFilter.test.ts
         - src/components/settings/DashboardTabsSection.test.tsx
+        - src/lib/dashboardTabs.test.ts
+        - src/lib/settingsNormalize.test.ts
       smoke: boot
     cases:
       - id: default-inner-tab-order
         given:
           dashboardTabs: default enabled order
         expect:
-          first: "board"
+          first: "brief"
           second: "calendar"
           third: "timeline"
           fourth: "map"
-          fifth: "graph"
-          sixth: "space"
+          fifth: "board"
+          sixth: "graph"
           pane: "board"
-        covered_by: "renders header (date/time) + six inner tabs + board pane by default"
+        covered_by: "renders six inner tabs in the default order (brief first) with no header band"
+
+      - id: dashboard-tabs-brief-migration
+        given:
+          dashboardTabs: saved order without brief
+        expect:
+          first: "brief"
+          second: "calendar"
+        covered_by: "마이그레이션: brief 가 없는 저장값도 고정 정규 순서로 정규화된다"
+
+      - id: start-tab-last-viewed
+        given:
+          dashboardStartMode: "last"
+          dashboardLastTab: "calendar"
+        expect:
+          startTab: "calendar"
+        covered_by: "마지막에 본 탭이 있으면 설정이 로드된 뒤 그 탭으로 시작한다(브리프 페인은 마운트되지 않는다)"
+
+      - id: start-tab-first-mode
+        given:
+          dashboardStartMode: "first"
+          dashboardLastTab: "board"
+        expect:
+          startTab: "calendar"
+        covered_by: "시작 규칙이 first 면 마지막에 본 탭과 무관하게 켜진 탭의 첫째로 시작한다"
 
       - id: customized-dashboard-tabs-order
         given:
@@ -35,7 +64,7 @@ features:
             - calendar
             - graph
         expect:
-          first: "timeline"
+          first: "brief"
           last: "graph"
         covered_by: "renders inner tab buttons in customized dashboardTabs order (W7 §7.3)"
 
@@ -45,43 +74,53 @@ features:
           dashboardTabs: map enabled=false
         expect:
           hidden: "map"
-          fallback: "board"
+          fallback: "calendar"
         covered_by: "hides disabled dashboard tabs and falls back homeInnerTab to the first enabled (W23-a)"
 
-      - id: shared-search-survives-tab-switch
+      # W9 — 대시보드 상단 줄에는 검색창·필터 버튼·필터 칩·적중 이동이 없다. 검색·필터는 사이드바 하나(useSearchStore, 폴더 필터 포함).
+      - id: top-row-is-tabs-only
         given:
           query: "hello"
-          switch_to: timeline
+          folderFilter: f1
+          switch_to: calendar
         expect:
+          display: "flex"
+          children: 1
           query: "hello"
-        covered_by: "query and inner-tab switching don't reset each other — the store persists across tab switches"
+          folderFilter: "f1"
+        covered_by: "상단 줄은 탭 줄뿐이다 — 검색창·필터 버튼·필터 칩·적중 이동이 없다(W9, D3)"
 
-      - id: search-hits-cycle-reveal
+      - id: all-six-tabs-in-strip
         given:
-          query: "test"
-          hits: ["note-1", "note-2", "note-3"]
+          dashboardTabs: default enabled order
         expect:
-          next: "note-2"
-          wrap: "note-1"
-        covered_by: "cycles search hits with < > buttons in right column and triggers dashboardReveal"
+          ids: ["brief", "calendar", "timeline", "map", "board", "graph"]
+        covered_by: "여섯 탭이 전부 탭 줄에 있다(관계 탭 포함 — 검색 칸 때문에 잘리던 문제)"
 
       - id: folder-filter-clear-chip
         given:
-          dashboardFolderFilter: f1
-          folders: ["Folder 1", "Folder 2"]
+          folderFilter: f1
+          folders: ["Folder 1"]
+          selectedTags: ["fantasy"]
         expect:
           chip: "Folder 1"
-        covered_by: "shows clear chip when a folder filter is active and clicking it clears filter"
+          selectedTags: ["fantasy"]
+        covered_by: "폴더 필터 칩(W9) — 폴더 이름이 맨 앞에 뜨고, × 는 그 폴더 필터만 푼다"
 
-      - id: settings-arrow-right-swaps-tab-order
+      - id: filter-modal-folders-tree
         given:
-          focus: board chip
-          key: ArrowRight
+          folders: ["Work", "Life", "Project A (child of Work)"]
         expect:
-          first: "calendar"
-          command: settings_set
-          key: dashboard_tabs
-        covered_by: "ArrowRight on a chip swaps tab order and persists"
+          order: ["Work", "Project A", "Life"]
+          folderFilter: "f1"
+        covered_by: "폴더가 둘 이상이면 트리(들여쓰기)로 보이고, 고르면 folderFilter 가 켜지며 다시 누르면 풀린다"
+
+      - id: filter-reset-clears-folder
+        given:
+          folderFilter: f1
+        expect:
+          folderFilter: null
+        covered_by: "초기화는 폴더 필터도 푼다 — 활성 축 개수(사이드바 활성 표시)에는 들어간다"
 
       - id: settings-click-disables-tab
         given:
@@ -91,22 +130,14 @@ features:
           key: dashboard_tabs
         covered_by: "clicking a chip disables that tab and persists"
 
-      - id: header-clock-hierarchy
-        given:
-          header: HomeHeader
-        expect:
-          date: "var(--text-md)"
-          time: "var(--text-clock)"
-          tick: "home-clock-tick"
-        covered_by: "time is the largest, date secondary (W6-c hierarchy)"
 
-      - id: inner-tabs-three-col-grid
+      - id: inner-tabs-flex-inset
         given:
           nav: home-inner-tabs
         expect:
-          columns: "minmax(0, 1fr) minmax(0, 220px) minmax(0, 1fr)"
+          display: "flex"
           inset: "var(--content-inset)"
-        covered_by: "inner-tabs row is a 3-col grid with search in center and right controls (Wave F)"
+        covered_by: "상단 줄은 탭 줄뿐이다 — 검색창·필터 버튼·필터 칩·적중 이동이 없다(W9, D3)"
 
   - id: F-D02
     name: 달력
@@ -312,12 +343,12 @@ features:
           input_kind: point
         covered_by: "assigns kind=bar when end_year is set even if kind string is wrong"
 
-      - id: unresolvable-folder-falls-back-to-accent
+      - id: unresolvable-folder-falls-back-to-muted
         given:
           folder_id: unresolvable-folder
         expect:
-          fallback: "var(--accent)"
-        covered_by: "bars/points paint in their folder's color; an unresolvable folder falls back to accent (2026-08-09)"
+          fallback: "var(--muted)"
+        covered_by: "bars/points paint in their folder's color; an unresolvable folder falls back to muted (2026-08-09; 폴백은 FOLDER_COLOR_FALLBACK 한 값, 2026-11-09)"
 
       - id: capped-mode-merges-same-year-buckets
         given:
@@ -534,6 +565,8 @@ features:
         - src/components/titlebar/DatesPanel.test.tsx
         - src/components/titlebar/scheduleRrule.test.ts
         - src/components/home/calendar/DayDetailPanel.test.tsx
+        # 시간축 상호작용(드래그·리사이즈·확인·되돌리기 …)은 달력 상세에서 빠졌고(W7) 브리프가 같은 컴포넌트를 쓴다 — 회귀는 예전 호스트 위에 보존.
+        - src/components/home/calendar/DayAxis.interactions.test.tsx
         - src/components/home/CalendarTab.test.tsx
         # 축의 픽셀↔분 산수와 드롭 판정은 순수 함수로 나가 있다(계산을 컴포넌트에 흩뿌리지 않는다).
         - src/components/home/calendarLayout.test.ts
@@ -833,13 +866,13 @@ features:
           text: "Reminders this month"
         covered_by: "month tab lists the month's reminders and ignores the picked day"
 
-      - id: today-tab-shows-now-line
+      - id: today-tab-has-no-time-axis
         given:
-          open: "사이드바 오늘 할 일 탭, 20:00(08:00~14:00 기본 스크롤 창 밖)"
+          open: "사이드바 오늘 할 일 탭, 20:00 (W7 — 시간축은 브리프 탭에만 있다)"
         expect:
-          testid: "cal-time-now"
+          testid: "cal-briefing-now"
           label: "20:00"
-        covered_by: "오늘 할 일 탭에 현재 시각 눈금이 뜬다"
+        covered_by: "오늘 할 일 탭에는 시간축이 없다 — 현재 시각은 한 줄 헤더에만 (W7)"
 
       - id: boundary-fetch-when-today-outside-viewed-month
         given:

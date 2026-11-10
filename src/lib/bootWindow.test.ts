@@ -10,12 +10,12 @@ let minimized = false;
 let rafQueue: FrameRequestCallback[] = [];
 
 let onResizedCb: (() => void) | null = null;
-let onCloseCb: (() => void) | null = null;
+let onCloseCb: ((e: { preventDefault: () => void }) => void) | null = null;
 
 const win = {
   onResized: async (cb: () => void) => { onResizedCb = cb; return () => {}; },
   onMoved: async () => () => {},
-  onCloseRequested: async (cb: () => void) => { onCloseCb = cb; return () => {}; },
+  onCloseRequested: async (cb: (e: { preventDefault: () => void }) => void) => { onCloseCb = cb; return () => {}; },
   isMinimized: async () => minimized,
   isMaximized: async () => false,
   outerPosition: async () => ({ x: 300, y: 400 }),
@@ -133,9 +133,21 @@ describe("trackWindowGeometry", () => {
     trackWindowGeometry((g) => saved.push(g));
     await vi.advanceTimersByTimeAsync(0);
     onResizedCb!();          // 종료 직전 resize
-    onCloseCb!();            // 닫기 요청
+    onCloseCb!({ preventDefault: () => {} });            // 닫기 요청
     await vi.advanceTimersByTimeAsync(600);
     expect(saved).toHaveLength(0);
+    vi.useRealTimers();
+  });
+
+  it("never lets its own close listener destroy the window — lib/invoke.ts decides hide vs quit", async () => {
+    // Tauri JS 는 리스너마다 isPreventDefault 를 본다. 이 리스너가 안 막으면 flush·window_close_confirmed 가
+    // 끝나기 전에 창이 파괴된다(트레이 종료가 5초 뒤 시간 초과로 끝나던 원인).
+    vi.useFakeTimers();
+    trackWindowGeometry(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    const preventDefault = vi.fn();
+    onCloseCb!({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 });

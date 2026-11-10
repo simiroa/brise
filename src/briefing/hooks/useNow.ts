@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { useBriefActive } from "../openNote";
 
 // tickMs 별 단일 타이머 + 구독 공유. 탭이 숨겨지면 멈추고, 보이게 되면 즉시 한 번 갱신한다.
 interface Store {
@@ -38,6 +39,8 @@ function stop(s: Store): void {
 
 function subscribe(tickMs: number, l: () => void): () => void {
   const s = store(tickMs);
+  // 숨었다 다시 구독하는 경우 — 구독이 하나라도 남아 있었으면 snapshot() 의 낡은 값 보정이 안 돌므로 여기서 한 틱 넘은 값을 새로 잡는다.
+  if (Date.now() - s.now.getTime() >= tickMs) s.now = new Date();
   s.subs.add(l);
   if (s.subs.size === 1) {
     s.onVis = () => {
@@ -66,7 +69,8 @@ function snapshot(tickMs: number): Date {
 
 /** 분 단위로 갱신되는 "지금" — 시계·시간축 현재 시각 마커용. */
 export function useNow(tickMs = 30_000): Date {
-  const sub = useCallback((l: () => void) => subscribe(tickMs, l), [tickMs]);
+  const active = useBriefActive(); // 숨은 브리프(N1)는 구독하지 않는다 — 타이머를 붙들지 않고, 다시 보이면 새로 구독해 즉시 현재 시각을 받는다
+  const sub = useCallback((l: () => void) => (active ? subscribe(tickMs, l) : () => {}), [tickMs, active]);
   return useSyncExternalStore(sub, () => snapshot(tickMs));
 }
 

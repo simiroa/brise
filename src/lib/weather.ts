@@ -29,6 +29,7 @@ import {
   IconWeatherShowers,
   IconWeatherThunder,
 } from "../components/icons";
+import { isoLocal } from "./dateUtils";
 
 export interface WeatherLocation {
   city: string;
@@ -81,7 +82,16 @@ export interface HourlyForecast {
   time: string[];
   tempC: number[];
   weatherCode: number[];
+  /** 시간별 강수 확률(%) — met.no 응답에 없으면 그 칸이 null(전부 null 일 수 있다). `time` 과 같은 길이. */
+  precipPct: Array<number | null>;
+  /** 시간별 예상 강수량(mm) — 확률이 없을 때 막대의 대체 근거(브리프 히어로). `time` 과 같은 길이. */
+  precipMm: Array<number | null>;
   fetchedAt: number;
+  /**
+   * 오늘 이미 지나간 시간 — met.no 는 지금 시각부터의 예보만 준다. 오늘 앞서 받아 둔 예보를 기억해(localStorage, 이 기기·이 위치·오늘만)
+   * 지나간 시간만 담는다. 처음 연 시각보다 앞은 없다(만들어내지 않는다). 브리프 히어로 곡선만 쓴다 — 다른 소비자는 지금부터의 `time` 만 본다.
+   */
+  earlier?: Omit<HourlyForecast, "fetchedAt" | "earlier">;
 }
 
 const CACHE_MS = 60 * 60 * 1000; // 1 hour
@@ -249,12 +259,7 @@ function cacheKey(loc: LatLng): string {
 
 /** Local calendar-date key ("YYYY-MM-DD") from a Date's own local getters — never through
  *  toISOString (that's UTC and would misfile entries near local midnight). */
-function localDateKeyFromDate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
+const localDateKeyFromDate = isoLocal;
 
 function localDateKey(isoUtc: string): string | null {
   const d = new Date(isoUtc);
@@ -366,6 +371,8 @@ function hourlyFromEntries(entries: WeatherEntry[], fetchedAt: number): HourlyFo
   const time: string[] = [];
   const tempC: number[] = [];
   const weatherCode: number[] = [];
+  const precipPct: Array<number | null> = [];
+  const precipMm: Array<number | null> = [];
   for (const e of entries) {
     if (!e.symbol_1h) continue;
     const d = new Date(e.time);
@@ -373,8 +380,10 @@ function hourlyFromEntries(entries: WeatherEntry[], fetchedAt: number): HourlyFo
     time.push(`${todayKey}T${String(d.getHours()).padStart(2, "0")}:00`);
     tempC.push(e.temp_c);
     weatherCode.push(symbolCodeToWmo(e.symbol_1h));
+    precipPct.push(num(e.precip_prob_pct));
+    precipMm.push(round1(num(e.precip_mm)));
   }
-  return { time, tempC, weatherCode, fetchedAt };
+  return { time, tempC, weatherCode, precipPct, precipMm, fetchedAt };
 }
 
 /** Fetch current weather; uses the shared 1h cache. Returns null on any failure. */
@@ -384,7 +393,7 @@ export async function fetchWeather(loc: LatLng): Promise<WeatherSnapshot | null>
 }
 
 /** 캐시된 현재 날씨를 **fetch 없이** 읽는다(없으면 null). 헤더 하늘 그라데이션(lib/skyGradient)의
- *  날씨 보정 입력 경로 — WeatherSlot이 이미 채워둔 1시간 캐시를 그대로 재사용하므로 새 API 호출도,
+ *  날씨 보정 입력 경로 — 다른 날씨 소비자가 이미 채워둔 1시간 캐시를 그대로 재사용하므로 새 API 호출도,
  *  같은 좌표를 두 번 긁는 레이스도 없다. 아직 캐시가 비었으면(첫 렌더) null → 다음 분 틱에서 잡힌다. */
 export function cachedWeather(loc: LatLng): WeatherSnapshot | null {
   const key = cacheKey(loc);
@@ -407,7 +416,51 @@ export async function fetchDailyForecast(loc: LatLng): Promise<DailyForecast | n
  *  strip, never a blocking/error state. */
 export async function fetchHourlyForecast(loc: LatLng): Promise<HourlyForecast | null> {
   const raw = await fetchRaw(loc);
-  return raw ? hourlyFromEntries(raw.entries, raw.fetchedAt) : null;
+  if (!raw) return null;
+  const hourly = hourlyFromEntries(raw.entries, raw.fetchedAt);
+  return { ...hourly, earlier: rememberTodayHours(cacheKey(loc), hourly) };
+}
+
+const DAY_HOURS_KEY = "brise.weather.dayHours.v1";
+type DayHours = { day: string; loc: string; hours: Record<string, { t: number; c: number; p: number | null; m: number | null }> };
+
+/**
+ * 오늘 받은 시간별 예보를 이 기기에 적어 두고, 지금 응답에 없는(= 이미 지나간) 오늘 시간만 돌려준다.
+ * 날이나 위치가 바뀌면 새로 시작한다. 저장이 막혀도(사생활 모드 등) 지나간 시간이 없을 뿐 — 예보 자체는 그대로.
+ */
+export function rememberTodayHours(loc: string, h: HourlyForecast, store: Pick<Storage, "getItem" | "setItem"> | null = safeLocalStorage()): HourlyForecast["earlier"] {
+  const day = localDateKeyFromDate(new Date());
+  let rec: DayHours = { day, loc, hours: {} };
+  try {
+    const prev = store ? (JSON.parse(store.getItem(DAY_HOURS_KEY) ?? "null") as DayHours | null) : null;
+    if (prev && prev.day === day && prev.loc === loc && prev.hours) rec = prev;
+  } catch {
+    // silent-ok: 깨진 기록 — 오늘 기록을 새로 시작한다(지나간 시간이 비어 보일 뿐)
+  }
+  for (let i = 0; i < h.time.length; i++) rec.hours[h.time[i]] = { t: h.tempC[i], c: h.weatherCode[i], p: h.precipPct[i], m: h.precipMm[i] };
+  try {
+    store?.setItem(DAY_HOURS_KEY, JSON.stringify(rec));
+  } catch {
+    // silent-ok: 저장 실패 — 다음 열기에 지나간 시간이 없을 뿐
+  }
+  const first = h.time[0] ?? "~";
+  const past = Object.keys(rec.hours).filter((k) => k < first).sort();
+  if (past.length === 0) return undefined;
+  return {
+    time: past,
+    tempC: past.map((k) => rec.hours[k].t),
+    weatherCode: past.map((k) => rec.hours[k].c),
+    precipPct: past.map((k) => rec.hours[k].p),
+    precipMm: past.map((k) => rec.hours[k].m),
+  };
+}
+
+function safeLocalStorage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null; // silent-ok: 저장소 접근 자체가 막힌 환경
+  }
 }
 
 /** 현재 상세 지표 — met.no 응답에 **실제로 있는 값만**(없으면 null, 만들어내지 않는다). 체감온도만 기온·풍속·습도로 계산. */

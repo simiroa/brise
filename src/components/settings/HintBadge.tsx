@@ -18,7 +18,7 @@ import { clamp, popoverRoot } from "../../lib/ui";
  * 키보드 포커스: `title` 툴팁은 마우스 hover 에서만 뜬다 — Tab 으로 닿아도 눈에는 아무것도
  * 안 보였다. 그래서 포커스 동안만 같은 문구의 말풍선을 따로 그린다(마우스 hover 는 지금처럼
  * `title` 이 맡아 툴팁이 두 개 겹치지 않는다). 설정 본문은 스크롤 컨테이너라 자식으로 두면
- * 잘리므로 FolderDotFilter 툴팁처럼 popoverRoot 에 fixed 로 띄운다. Escape 로 걷을 수 있다.
+ * 잘리므로 다른 전역 툴팁처럼 popoverRoot 에 fixed 로 띄운다. Escape 로 걷을 수 있다.
  */
 export function HintBadge({ hint, glyph = "ⓘ" }: { hint: string; glyph?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -98,7 +98,7 @@ function HintTip({ hint, rect }: { hint: string; rect: DOMRect }) {
       ref={ref}
       aria-hidden="true"
       data-testid="hint-badge-tip"
-      // 모양은 전역 .tip(tokens.css) — FolderDotFilter 툴팁·title= 위임 툴팁과 한 벌이다.
+      // 모양은 전역 .tip(tokens.css) — title= 위임 툴팁과 한 벌이다.
       className="overlay tip"
       style={{ left: pos.left, top: pos.top }}
     >

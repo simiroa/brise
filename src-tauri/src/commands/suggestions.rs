@@ -68,8 +68,8 @@ pub fn suggestion_set_status(
     id: String,
     status: String,
 ) -> Result<OkResult, AppError> {
-    let conn = state.db.lock();
-    suggestions::set_status(&conn, &id, &status)?;
+    let mut conn = state.db.lock();
+    suggestions::set_status_applying(&mut conn, &id, &status)?;
     Ok(OkResult { ok: true })
 }
 
@@ -281,7 +281,8 @@ async fn link_proposal(
         "Page URL: {url}\nPage title (may be missing): {}\n\nPage text:\n{page_text}",
         reader.title.as_deref().unwrap_or("")
     );
-    let raw = transport.send_text(p, ep, creds.api_key, model, system_prompt, user_text).await?;
+    let call_ctx = crate::repo::ai::call_log::CallCtx { op: Some("link:summary".into()), caller: None, note_id: None, request_id: None };
+    let raw = crate::repo::ai::call_log::with_call_ctx(call_ctx, transport.send_text(p, ep, creds.api_key, model, system_prompt, user_text)).await?;
     let (title, summary) = parse_title_summary(&raw, reader.title.as_deref(), &page_text);
 
     // 다시 락: 대상 노트 후보(FTS 검색, 제외 노트가 있으면 건너뛴다).

@@ -3,7 +3,10 @@ use std::collections::{HashMap, HashSet};
 
 /// export 본문에 넣을 섹션 텍스트 — sheet 섹션은 JSON 이 아니라 마크다운 표로 나간다
 /// (specs/features/sheet.md: "마크다운 export 는 표(전체)"). 파싱 실패 시 raw body 폴백.
-fn section_body(s: &Section) -> String {
+fn section_body(note_id: &str, s: &Section) -> String {
+    if s.kind == "diagram" {
+        return diagram_section_md(note_id, &s.body_md);
+    }
     if s.kind == crate::repo::sheet::KIND {
         if let Some(table) = crate::repo::sheet::sheet_to_markdown_table(&s.body_md) {
             return table;
@@ -12,12 +15,144 @@ fn section_body(s: &Section) -> String {
     s.body_md.clone()
 }
 
+/// 관계도 섹션을 마크다운에 싣는 **유일한 자리** — 노트 .md 내보내기(`render_md`)와 미러·OKF·MCP(`render_okf`)가 같이 부른다.
+/// body_md 는 관계도 JSON 이라 그대로 쓰면 `{"v":2,"nodes":[…` 덩어리가 본문에 박힌다. 지금은 자리표시 한 줄;
+/// 텍스트 투영(```diagram 블록, docs/research/obsidian-vs-brise-2026-11-09.md §2)은 이 함수만 바꾸면 두 경로에 함께 닿는다.
+pub(crate) fn diagram_section_md(note_id: &str, _body_md: &str) -> String {
+    format!("(diagram 섹션 — 앱에서 열기: note://{note_id})")
+}
+
 /// 마크다운이 파일 첨부를 가리킬 곳 — **쓰는 쪽(export.rs `write_note_md`)이 정해서 넘긴다**: 실제로 만든 첨부 폴더 이름
 /// (`{고른 파일 stem}_files`)과 실제로 복사한 첨부(id → 그 폴더 안 파일 이름). 예전엔 렌더러가 `slugify(title)` 로 폴더 이름을
 /// 따로 계산해서, 저장 대화상자가 고른 파일 이름으로 쓰는 순간(W6) 링크가 다른 폴더를 가리켰다.
 pub(crate) struct AttachmentLinks<'a> {
     pub dir: &'a str,
     pub names: &'a HashMap<String, String>,
+}
+
+/// 출처 인용 섬 → `[^key]` + 끝 정의 줄(지식 봉투 K4, 내보내기·OKF·knowledge_get 에서만 — body_md 는 섬 그대로).
+/// 열쇠가 출처 목록에 없으면 섬만 지운다(가리킬 곳이 없는 각주를 만들지 않는다). 정의 = `[^key]: 제목 — 자원`, 쓰인 순서·중복 없이.
+pub(crate) fn cites_to_footnotes(md: &str, cites: &[crate::repo::knowledge::NoteCitation]) -> String {
+    const OPEN: &str = "<span data-cite=\"";
+    const CLOSE: &str = "\"></span>";
+    if !md.contains(OPEN) {
+        return md.to_string();
+    }
+    let mut out = String::with_capacity(md.len());
+    let mut used: Vec<&crate::repo::knowledge::NoteCitation> = vec![];
+    let mut rest = md;
+    while let Some(i) = rest.find(OPEN) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + OPEN.len()..];
+        let Some(end) = after.find(CLOSE) else {
+            out.push_str(&rest[i..]);
+            rest = "";
+            break;
+        };
+        let key = after[..end].replace("&quot;", "\"").replace("&amp;", "&");
+        if let Some(c) = cites.iter().find(|c| c.key == key) {
+            out.push_str(&format!("[^{}]", c.key));
+            if !used.iter().any(|u| u.key == c.key) {
+                used.push(c);
+            }
+        }
+        rest = &after[end + CLOSE.len()..];
+    }
+    out.push_str(rest);
+    if !used.is_empty() {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+        for c in used {
+            match c.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                Some(t) => out.push_str(&format!("[^{}]: {t} — {}\n", c.key, c.resource)),
+                // 제목이 없으면 자원만(TS exportFootnotes.ts loadCitationBodies 와 같다)
+                None => out.push_str(&format!("[^{}]: {}\n", c.key, c.resource)),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod cite_tests {
+    use super::*;
+    use crate::repo::knowledge::NoteCitation;
+
+    fn c(key: &str, resource: &str, title: Option<&str>) -> NoteCitation {
+        NoteCitation { id: "i".into(), key: key.into(), resource: resource.into(), title: title.map(str::to_string), author: None, last_modified: None, created_at: "t".into() }
+    }
+
+    /// K4 — 섬 → `[^key]` + 끝 정의 줄(쓰인 순서·중복 없이). 출처 목록에 없는 열쇠는 섬만 지운다. 섬이 없으면 바이트 그대로.
+    #[test]
+    fn islands_become_footnotes_with_definitions_and_unknown_keys_vanish() {
+        let cites = vec![c("a", "note://a", Some("옛 메모")), c("b", "https://e.com/x", None)];
+        let md = "앞<span data-cite=\"b\"></span> 중간<span data-cite=\"a\"></span> 또<span data-cite=\"b\"></span> 모름<span data-cite=\"zz\"></span> 끝";
+        let out = cites_to_footnotes(md, &cites);
+        assert_eq!(out, "앞[^b] 중간[^a] 또[^b] 모름 끝\n\n[^b]: https://e.com/x\n[^a]: 옛 메모 — note://a\n");
+        assert_eq!(cites_to_footnotes("그냥 [^사용자] 글", &cites), "그냥 [^사용자] 글");
+    }
+}
+
+/// OKF v0.2 노트 렌더(지식 봉투 K3 `knowledge_get` · K5 내보내기·미러 공용 — 렌더러 하나). 머리말 = type·title·description·tags·
+/// generated·verified·status(수명: draft·active·deprecated)·superseded_by·stale_after·sources, 본문 = `render_md` 와 같은 섹션 렌더.
+/// 시트는 표, 마크다운으로 못 그리는 섹션(관계도 등)은 요약 줄 + 앱 링크. 값은 JSON 문자열로 써서 YAML 이 그대로 읽는다.
+pub(crate) fn render_okf(conn: &rusqlite::Connection, detail: &NoteDetail) -> crate::error::AppResult<String> {
+    use crate::repo::knowledge;
+    let id = &detail.note.id;
+    let k = knowledge::get(conn, id)?;
+    let q = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+    let mut fm = String::from("---\n");
+    fm.push_str(&format!("type: {}\n", q(&k.kind)));
+    fm.push_str(&format!("title: {}\n", q(&detail.note.title)));
+    if let Some(d) = &k.description {
+        fm.push_str(&format!("description: {}\n", q(d)));
+    }
+    fm.push_str(&format!("tags: [{}]\n", detail.note.tag_names.iter().map(|t| q(t)).collect::<Vec<_>>().join(", ")));
+    fm.push_str(&format!("generated: {{ by: {}, at: {} }}\n", q(&k.generated_by), q(k.generated_at.as_deref().unwrap_or(&detail.note.created_at))));
+    let mut stmt = conn.prepare("SELECT verified_by, at FROM note_verifications WHERE note_id=?1 ORDER BY at, id").map_err(crate::error::db)?;
+    let ver: Vec<(String, String)> = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(crate::error::db)?.collect::<Result<_, _>>().map_err(crate::error::db)?;
+    if !ver.is_empty() {
+        fm.push_str("verified:\n");
+        for (by, at) in &ver {
+            fm.push_str(&format!("  - {{ by: {}, at: {} }}\n", q(by), q(at)));
+        }
+    }
+    let status = match k.lifecycle.as_str() {
+        "draft" => "draft",
+        "past" => "deprecated",
+        _ => "active",
+    };
+    fm.push_str(&format!("status: {status}\n"));
+    if let Some(s) = &k.superseded_by {
+        fm.push_str(&format!("superseded_by: {}\n", q(&format!("note://{s}"))));
+    }
+    if let Some(s) = &k.stale_after {
+        fm.push_str(&format!("stale_after: {}\n", q(s)));
+    }
+    let cites = knowledge::citations(conn, id)?;
+    if !cites.is_empty() {
+        fm.push_str("sources:\n");
+        for c in &cites {
+            fm.push_str(&format!("  - {{ key: {}, resource: {}", q(&c.key), q(&c.resource)));
+            if let Some(t) = &c.title {
+                fm.push_str(&format!(", title: {}", q(t)));
+            }
+            fm.push_str(" }\n");
+        }
+    }
+    fm.push_str("---\n\n");
+    // 마크다운으로 못 그리는 섹션은 요약 줄로 바꾼 사본을 렌더한다(시트는 render_md 가 표로).
+    let mut d = detail.clone();
+    for s in d.sections.iter_mut().filter(|s| s.kind != "text" && s.kind != "diagram" && s.kind != crate::repo::sheet::KIND) {
+        s.body_md = format!("({} 섹션 — 앱에서 열기: note://{id})", s.kind);
+    }
+    let names = HashMap::new();
+    let md = render_md(&d, "", &[], &AttachmentLinks { dir: "", names: &names });
+    // render_md 의 사람용 머리말(title·year·tags·exported)은 떼고 OKF 머리말로.
+    let body = md.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n\n")).map(|(_, b)| b.to_string()).unwrap_or(md);
+    Ok(format!("{fm}{}", cites_to_footnotes(&body, &cites)))
 }
 
 /// Human-facing note export (Markdown). `footnote_bodies` is `(attachment_id, body_text)` for
@@ -52,7 +187,7 @@ pub(crate) fn render_md(
         if i > 0 {
             body.push_str(&format!("## {}\n\n", s.name));
         }
-        let text = section_body(s);
+        let text = section_body(&detail.note.id, s);
         body.push_str(&text);
         if !text.ends_with('\n') {
             body.push('\n');
@@ -472,6 +607,7 @@ mod tests {
                 year: 1900,
                 is_favorite: false,
                 content_locked: false,
+                past: false,
                 exported_at: None,
                 has_image: false,
                 tag_names: vec![],
@@ -542,6 +678,25 @@ mod tests {
         // Image kind embeds; other kinds link. Both point at <쓰는 쪽이 넘긴 폴더>/<sanitized name>.
         assert!(md.contains("![photo.png](My Note_files/photo.png)"));
         assert!(md.contains("[notes.pdf](My Note_files/notes.pdf)"));
+    }
+
+    /// B2 — 노트 .md 도 관계도 JSON 덩어리를 본문에 싣지 않고, 미러·OKF 와 같은 함수(diagram_section_md)를 지난다.
+    #[test]
+    fn render_md_replaces_diagram_json_with_the_shared_placeholder() {
+        let mut detail = detail_with(vec![]);
+        detail.sections.push(Section {
+            id: "s2".to_string(),
+            name: "Map".to_string(),
+            body_md: r#"{"v":2,"nodes":[{"id":"n1","label":"A"}]}"#.to_string(),
+            position: 1,
+            kind: "diagram".to_string(),
+            ai_origin: None,
+            updated_at: None,
+        });
+        let md = md(&detail, &[]);
+        assert!(!md.contains("{\"v\":2"), "관계도 JSON 이 .md 에 들어가면 안 된다:
+{md}");
+        assert!(md.contains(&diagram_section_md("n1", "")));
     }
 
     #[test]

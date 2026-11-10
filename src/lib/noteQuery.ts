@@ -59,6 +59,8 @@ export type NoteQueryFilterAxes = {
   limit?: number;
   workspaceId?: string;
   folderIds?: string[];
+  /** `folderIds` 를 하위 폴더까지 펼친다(서버 `folders::with_children`). 사용자가 고른 폴더 범위를 보는 화면(지도 폴더 필터)만 켠다 — 트리 적재는 켜지 않는다. */
+  includeChildren?: boolean;
 };
 
 export function regionFilterToQuery(
@@ -73,6 +75,7 @@ export function buildNoteQueryInput(axes: NoteQueryFilterAxes): NoteQueryInput {
   const input: NoteQueryInput = {};
   if (axes.workspaceId) input.workspace_id = axes.workspaceId;
   if (axes.folderIds) input.folder_ids = axes.folderIds;
+  if (axes.includeChildren) input.include_children = true;
   if (axes.yearFrom !== undefined) input.year_from = axes.yearFrom;
   if (axes.yearTo !== undefined) input.year_to = axes.yearTo;
   if (axes.updatedFrom || axes.updatedTo) {

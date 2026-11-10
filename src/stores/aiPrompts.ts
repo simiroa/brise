@@ -1,6 +1,5 @@
 import { t } from "../i18n/t";
 import type { CtxKind } from "../components/ai/composer/types";
-import { DIAGRAM_TYPES } from "../components/diagram/types/registry";
 import { CHART_TYPE_IDS } from "../lib/sheet/types";
 
 /**
@@ -61,6 +60,7 @@ export interface AiActionPreset {
   blank?: boolean;
   /** 단일 정렬 순서(Q7). */
   order?: number;
+  // 프리셋은 예약을 갖지 않는다 — 반복은 브레인 화면의 질문 답변 역할(`answer`)이 프리셋 id 를 참조해 갖는다(PLAN-2026-11-10 W5).
 }
 
 // ── Built-in prompts ─────────────────────────────────────────────────────────────────────────
@@ -155,180 +155,74 @@ export const METADATA_PROMPT_LEGACY_V1 =
   "실제 분석 기준은 앱에 고정되어 있어 이 텍스트를 수정해도 결과에는 반영되지 않습니다 — 이 텍스트는 참고용 설명입니다. " +
   "폴더 지정이나 월/일 단위의 정확한 날짜 추론은 현재 지원되지 않으며, 연도만 제안됩니다.";
 
-// 관계도 만들기 (kind "diagram") — output contract: JSON IR v1
-// Must produce ONLY valid JSON syntax ({ "v": 1, "nodes": [...], "edges": [...] })
-// because runAiAction inserts it as a new section with kind:"diagram". Scope is owner-confirmed
-// as the CURRENT NOTE'S BODY ONLY.
+// ── 관계도 (kind "diagram") — 출력 계약: 관계도 텍스트 문법 ─────────────────────
+// PLAN-2026-10-30 R5: AI 도 사람이 텍스트 패널에서 쓰는 것과 **같은 문법**을 쓴다(작은 로컬 모델이 JSON 보다
+// 잘 쓴다). 파서는 `components/diagram/text.ts::parseText` 하나 — 검증·수리 루프는 runAiAction 이 한다.
+// 위치·색·보기·접힘은 텍스트에 없다. 고칠 때는 줄 끝 `^id` 꼬리로 노드가 이어진다.
 //
-// Invariants:
-// 1. Never write coordinates (`pos`): auto-layout by dagre positions them cleanly.
-// 2. Clear main path with branches diverging from nearest main node.
-// 3. Prune low-value edges before styling.
-// 4. Edge labels carry semantic data and must not be omitted if directional/conditional.
-// 5. Node count: default up to 12 (max 25 only when user explicitly asks for density).
+// 이 파일의 관계도 문장에는 옛 마커(`DIAGRAM_LEGACY_MARKERS`)를 쓰지 마라 — 쓰면 self-heal 이 사용자가 고친
+// 새 형식 지침까지 기본값으로 되돌린다(aiPrompts.test 가 기본값 멱등을 못박는다).
 
-/**
- * Pre-2026-08-12 needle kept for self-heal backward compatibility. Do not use in prompt.
- */
-export const DIAGRAM_NO_ADVANCED_V1 =
-  "- subgraph, classDef, style, click 같은 스타일/고급 지시문은 쓰지 마세요. 라벨 안에 <br/> 같은 HTML 태그를 쓰지 마세요.\n";
+export const DIAGRAM_EDIT_ID = "diagram_edit";
 
-export const DIAGRAM_CREATE_VOCAB_MERMAID_V2 =
-  '- 그룹: 레이어·영역·소속처럼 덩어리로 묶이는 구조가 있으면 `subgraph g1["기획팀"]` 과 `end` 로 묶으세요. 그룹 id는 g1, g2 처럼 영문·숫자로 쓰고 노드 id와 겹치지 않게 하세요. 화살표는 그룹 밖(톱레벨)에 그대로 쓰고, 그룹 자체를 화살표의 끝점으로 삼지 마세요.\n' +
-  '- 아이콘·설명: 노드에 어울리는 이모지 한 글자와 한 줄 설명을 `%% brise:meta n1={"icon":"🗂","desc":"문서 보관"}` 주석으로 붙이세요(둘 다 선택 — 어울리지 않으면 그 줄을 만들지 마세요). icon 과 desc 외의 키는 쓰지 마세요.\n' +
-  "- `%% brise:meta` 외의 `%% brise:` 주석은 만들지 마세요. 상자의 배치는 앱이 알아서 합니다.\n" +
-  "- classDef, style, click 같은 스타일 지시문은 쓰지 마세요. 라벨 안에 <br/> 같은 HTML 태그를 쓰지 마세요.\n";
+const DIAGRAM_SYNTAX =
+  "출력 문법 (이 문법만 쓰세요):\n" +
+  "- 한 줄에 노드 하나. 공백 2칸 들여쓰기 = 바로 위 노드의 하위.\n" +
+  "- 들여쓰기 없는 줄이 맨 위 노드입니다. 여럿이어도 됩니다.\n" +
+  "- 트리 밖 연결은 노드 줄 바로 아래에 한 단계 더 들여 `-> 대상 노드 라벨: 연결 설명` 으로 씁니다(`: 연결 설명` 은 생략 가능). 대상은 관계도에 있는 라벨과 글자까지 똑같이 쓰세요.\n" +
+  "- (선택) 노드 라벨 뒤 `{store}`·`{decision}`·`{round}`·`{external}` 로 모양, `->` 대상 뒤 `{dash}`·`{thick}`·`{both}` 로 선 스타일을 붙일 수 있습니다. 이미 붙어 있는 `{...}` 꼬리표는 그대로 두세요.\n";
 
-export const DIAGRAM_PROMPT_MERMAID_V1 =
-  "당신은 노트에서 인물·조직·사건 등 개체와 그 사이의 관계를 추출해 mermaid 다이어그램으로 만드는 도우미입니다.\n\n" +
-  "지켜야 할 것:\n" +
-  "- 노트 본문에 실제로 등장하는 인물·조직·사건만 노드로 삼으세요. 원문에 없는 인물이나 관계를 지어내지 마세요.\n" +
-  "- 노트 성격에 맞는 다이어그램 종류를 고르세요: 위계·조직·소속 관계면 flowchart TD, 시간 순서나 절차면 flowchart LR, 여러 인물이 주고받은 사건·대화 흐름이면 sequenceDiagram.\n" +
-  "- 모든 화살표(관계)에는 실제 관계를 라벨로 붙이세요(직위, 소속, 사건 관계 등) — 라벨 없는 화살표는 만들지 마세요.\n" +
-  "- 노드 id는 영문·숫자(n1, p2 등)만 쓰고, 화면에 보이는 라벨은 노트의 언어 그대로 큰따옴표로 감싸 쓰세요.\n" +
-  "- 노드는 최대 25개까지만 쓰세요. 그보다 많으면 노트에서 가장 중심이 되는 축(예: 핵심 인물 1~2명)을 골라 그 축과 직접 연결된 관계만 남기고 나머지는 과감히 생략하세요 — 전부 욱여넣지 마세요.\n\n";
+const DIAGRAM_FORBID = "하지 마세요: 설명·서론·맺음말, 코드 펜스(```), JSON, 글머리 기호(-, *, 1.).";
 
-/**
- * 2026-09-20 이전의 JSON IR 어휘 — 타입 힌트 블록이 붙기 전 텍스트. self-heal 의 needle 로만 쓴다
- * (`healDiagramPrompt`). 프롬프트에 직접 쓰지 마라. `DIAGRAM_CREATE_VOCAB` = 이것 + `DIAGRAM_TYPE_HINTS`.
- */
-export const DIAGRAM_CREATE_VOCAB_JSON_V1 =
-  "출력 포맷: JSON IR v1 (설명이나 코드 펜스 없이 순수 JSON 객체 하나만 출력)\n" +
-  "{\n" +
-  '  "v": 1,\n' +
-  '  "route": "curve", // "curve" 또는 "orthogonal" (시스템/기술 구조도면 orthogonal)\n' +
-  '  "states": ["상태1", "상태2", "상태3"], // 주제에 어울리는 상태 어휘 3~4개 (예: 논문이면 개념/근거/반론, 프로젝트면 준비/진행중/완료, 시스템이면 정상/지연/장애)\n' +
-  '  "nodes": [\n' +
-  '    {\n' +
-  '      "id": "n1", // 영문+숫자 고유 식별자\n' +
-  '      "label": "이름", // 화면에 노출될 명칭\n' +
-  '      "shape": "rect", // "rect" | "round" | "stadium" | "circle" | "diamond"\n' +
-  '      "icon": "🗂", // 선택: 어울리는 이모지 한 글자\n' +
-  '      "desc": "한 줄 설명", // 선택: 라벨 아래 작은 설명\n' +
-  '      "tag": "배지", // 선택: D-3, v1.0 등 짧은 배지\n' +
-  '      "state": 0, // 선택: states 배열의 인덱스 (0..states.length-1)\n' +
-  '      "flag": true, // 선택: 강조/활성 여부 boolean\n' +
-  '      "group": "g1" // 선택: 소속 그룹 id\n' +
-  '    }\n' +
-  '  ],\n' +
-  '  "edges": [\n' +
-  '    {\n' +
-  '      "id": "e1",\n' +
-  '      "from": "n1",\n' +
-  '      "to": "n2",\n' +
-  '      "label": "관계 설명", // 방향/순서/인과/조건을 담은 설명\n' +
-  '      "line": "solid", // "solid" | "dotted" | "dashed" | "thick" | "double"\n' +
-  '      "arrow": "end" // "end" | "both" | "none"\n' +
-  '    }\n' +
-  '  ],\n' +
-  '  "groups": [\n' +
-  '    { "id": "g1", "title": "그룹 제목" }\n' +
-  '  ]\n' +
-  "}\n\n" +
-  "논리 및 배치 규칙 (반드시 준수):\n" +
-  "- 좌표(pos)는 절대 작성하지 마세요. 상자의 배치는 앱의 자동 레이아웃 엔진이 수행합니다.\n" +
-  "- 명확한 주 경로(main path) 하나를 구성하고, 곁가지는 주 경로의 최근접 노드에서 분기시키세요.\n" +
-  "- 라우팅/장식을 더하기 전에 가치 낮은 엣지를 먼저 제거하세요.\n" +
-  "- 엣지 라벨은 시맨틱 데이터입니다. 방향·순서·인과·조건이 있으면 생략하지 마세요.\n" +
-  "- 노드 수는 기본 최대 12개로 가독성을 유지하세요 (사용자가 명시적으로 밀도를 요구할 때만 최대 25개).\n";
-
-/** 배치·구획 어휘 블록의 첫 줄 — 타입 힌트 블록과 같은 방식의 self-heal 표식(블록 통째 교체). */
-const DIAGRAM_LAYOUT_VOCAB_HEAD = "배치·구획 어휘 (앱이 자동 갱신 — 유형에 맞는 배치가 있으면 layout 을 지정하세요):\n";
-
-/**
- * PLAN-2026-09-20 W2 — `layout`/`rows`/`axes` 를 가르치는 블록. `DIAGRAM_CREATE_VOCAB_JSON_V1` 텍스트는 self-heal
- * needle 이라 손대지 않고, 이 블록을 별도 상수로 뒤에 잇는다. 배치 이름은 `diagramSchema.ts::DIAGRAM_LAYOUTS` 와
- * 같아야 한다(검증이 enum 밖을 거부하고 자동수리 루프가 고친다).
- */
-export const DIAGRAM_LAYOUT_VOCAB =
-  DIAGRAM_LAYOUT_VOCAB_HEAD +
-  '- 최상위 "layout": "dagre"(기본, 계층) | "radial"(방사형 트리: 들어오는 엣지 없는 노드가 중심) | "lanes"(스윔레인: 그룹 = 레인) | "grid"(여정/스토리맵: 그룹 = 단계 열, 그룹 안 노드 순서 = 행) | "quadrant"(사분면: 그룹 정확히 4개, 순서 좌상·우상·좌하·우하) | "stack"(계층 스택: 노드 배열 순서 = 위→아래) | "circle"(원형 루프: 엣지를 따라간 순서로 원주) | "fishbone"(피시본: 그룹 없는 노드 = 머리, 그룹 = 원인 범주) | "sequence"(시퀀스: 노드 = 참여자 좌→우, 엣지 순서 = 시간순). 이 목록 밖의 값은 오류입니다.\n' +
-  '- 노드 "rows": ["id: uuid", "email: text"] — 라벨 아래 구획 목록(ER 의 컬럼, 클래스의 멤버). 문자열 배열만.\n' +
-  '- 최상위 "axes": { "x": ["왼쪽", "오른쪽"], "y": ["아래", "위"] } — layout 이 "quadrant" 일 때만 씁니다.\n' +
-  '- 최상위 "type": 선택 메타(예: "er"). 배치는 layout 이 정합니다.\n';
-
-/** 타입 힌트 블록의 첫 줄 — `healDiagramPrompt` 가 저장된 프롬프트에서 옛 블록을 찾아 통째로 바꾸는 표식. */
-const DIAGRAM_TYPE_HINTS_HEAD = "관계도 유형별 힌트 (앱이 자동 갱신 — 요청이 아래 유형에 해당하면 그 규약을 따르세요):\n";
-
-/**
- * 레지스트리(`components/diagram/types/registry.ts`)를 순회해 타입별 한 줄 힌트를 잇는다 — 타입 파일을
- * 지우면 프롬프트에서도 사라진다(PLAN-2026-09-20 §3). `aiVocab` 이 없는 타입은 나오지 않는다.
- */
-export const DIAGRAM_TYPE_HINTS =
-  DIAGRAM_TYPE_HINTS_HEAD + DIAGRAM_TYPES.filter((d) => d.aiVocab).map((d) => `- ${d.aiVocab}\n`).join("");
-
-export const DIAGRAM_CREATE_VOCAB = DIAGRAM_CREATE_VOCAB_JSON_V1 + "\n" + DIAGRAM_LAYOUT_VOCAB + "\n" + DIAGRAM_TYPE_HINTS;
+/** 고치기 3종(수정·가지 넓히기·전체 정리)이 공유하는 id 보존 규칙. */
+const DIAGRAM_KEEP_IDS =
+  "- 줄 끝의 `^n3` 같은 꼬리는 노드의 숨은 id 입니다. 남기는 노드는 꼬리를 글자 그대로 두세요 — 라벨을 고치거나 다른 부모 아래로 옮겨도 꼬리는 그대로입니다(위치·색·노트 링크가 여기에 붙어 있습니다).\n" +
+  "- 새로 더하는 노드에는 꼬리를 붙이지 마세요.\n" +
+  "- `[[제목]]` 줄은 노트 링크입니다. 지우라는 요청이 없으면 그대로 두세요.\n" +
+  "- 기존 관계도와 같은 언어로 쓰세요.\n";
 
 export const DIAGRAM_PROMPT =
-  "당신은 노트에서 인물·조직·사건·개념 등 개체와 그 사이의 관계를 추출해 관계도 JSON IR v1을 작성하는 도우미입니다.\n\n" +
+  "당신은 노트 내용을 개념 관계도로 정리하는 도우미입니다.\n\n" +
+  DIAGRAM_SYNTAX +
+  "\n예시:\n" +
+  "사업 개념\n" +
+  "  고객\n" +
+  "    -> 가격 정책: 결정함\n" +
+  "  가격 정책\n" +
+  "  수익 구조\n" +
+  "    구독료\n" +
+  "    광고\n\n" +
   "지켜야 할 것:\n" +
-  "- 노트 원문과 동일한 언어로 라벨과 텍스트를 작성하세요.\n" +
-  "- 노트 본문에 실제로 등장하는 개체와 관계만 포함하세요. 원문에 없는 사실을 지어내지 마세요.\n" +
-  "- 노트 주제에 맞는 상태 어휘(states)를 3~4개 정의하고 각 노드에 알맞은 state 인덱스를 배정하세요.\n" +
-  "- 모든 엣지의 from과 to는 실재하는 nodes의 id를 참조해야 합니다.\n" +
-  "- 노드가 속한 group은 groups 배열에 정의된 id를 참조해야 합니다.\n" +
-  "- 노드에 pos(좌표) 속성을 절대 포함하지 마세요.\n\n" +
-  DIAGRAM_CREATE_VOCAB +
-  "\n출력 형식: 설명, 서론, 맺음말, 코드 펜스(```) 없이 오직 유효한 JSON 문자열 하나만 출력하세요.";
-
-/**
- * Pre-2026-08-12 needles for edit prompt self-heal.
- */
-export const DIAGRAM_EDIT_PRESERVE_BULLET =
-  "- `%% brise:` 로 시작하는 주석 줄(`%% brise:link` = 노트 연결, `%% brise:pos` = 사용자가 직접 배치한 좌표, `%% brise:meta` = 노드 아이콘·설명)은 한 줄도 빠짐없이, 값도 순서도 그대로 보존하세요. 지우거나 고치지 마세요 — 이 줄이 사라지면 사용자가 손으로 배치한 그림이 통째로 흐트러집니다. 단, 그 줄이 가리키는 노드를 삭제하라는 요청이면 그 노드의 `%% brise:` 줄도 함께 지우세요.\n" +
-  "- 새로 추가하는 노드에는 `%% brise:pos` 줄을 만들지 마세요. 좌표가 없는 노드는 앱이 알아서 배치합니다.\n";
-
-export const DIAGRAM_EDIT_PRESERVE_BULLET_V1 =
-  "- `%% brise:link` 로 시작하는 주석 줄은 노트 연결 정보입니다 — 한 줄도 빠짐없이 그대로 보존하세요. 단, 그 줄이 가리키는 노드를 삭제하라는 요청이면 해당 줄도 함께 지우세요.\n";
-
-export const DIAGRAM_EDIT_PRESERVE_BULLET_V2 =
-  "- `%% brise:` 로 시작하는 주석 줄(`%% brise:link` = 노트 연결, `%% brise:pos` = 사용자가 직접 배치한 좌표)은 한 줄도 빠짐없이, 값도 순서도 그대로 보존하세요. 지우거나 고치지 마세요 — 이 줄이 사라지면 사용자가 손으로 배치한 그림이 통째로 흐트러집니다. 단, 그 줄이 가리키는 노드를 삭제하라는 요청이면 그 노드의 `%% brise:` 줄도 함께 지우세요.\n" +
-  "- 새로 추가하는 노드에는 `%% brise:pos` 줄을 만들지 마세요. 좌표가 없는 노드는 앱이 알아서 배치합니다.\n";
-
-export const DIAGRAM_EDIT_VOCAB_MERMAID =
-  '- subgraph(그룹) 구조를 임의로 해체하지 마세요. 요청이 명시적으로 그룹을 없애거나 바꾸라고 하지 않는 한 subgraph·end 줄과 그 안의 멤버 구성을 원본 그대로 두세요. 새 그룹이 필요하면 `subgraph g2["제목"]` 과 `end` 로 추가하고, 그룹을 화살표의 끝점으로 삼지 마세요.\n' +
-  '- 노드 아이콘·설명은 `%% brise:meta n1={"icon":"🗂","desc":"설명"}` 형식입니다. 요청이 아이콘이나 설명을 말할 때만 이 줄을 추가·수정하세요.\n' +
-  "- classDef, style, click 같은 스타일 지시문은 쓰지 마세요. 라벨 안에 <br/> 같은 HTML 태그를 쓰지 마세요.\n";
-
-export const DIAGRAM_EDIT_PROMPT_MERMAID =
-  "당신은 이미 만들어진 mermaid 관계도를 사용자의 요청대로 수정하는 도우미입니다. 새 다이어그램을 처음부터 다시 만드는 것이 아니라, 아래 [현재 관계도 소스]를 그대로 이어받아 [요청]에 해당하는 부분만 고칩니다.\n\n";
+  "- 노트 원문과 같은 언어로 쓰세요. 노트에 있는 내용만 쓰고 지어내지 마세요.\n" +
+  "- 노드 라벨은 짧게(2~6단어) 쓰세요.\n" +
+  "- 깊이는 3~4단까지, 노드는 25개 안팎을 넘기지 마세요. 많으면 중심 줄기만 남기세요.\n" +
+  "- `->` 연결은 트리로 드러나지 않는 중요한 관계에만 쓰세요.\n" +
+  "- 줄 끝에 `^` 로 시작하는 꼬리를 쓰지 마세요.\n\n" +
+  DIAGRAM_FORBID;
 
 export const DIAGRAM_EDIT_PROMPT =
-  "당신은 이미 만들어진 관계도 JSON IR v1을 사용자의 요청대로 수정하는 도우미입니다. 새 관계도를 처음부터 다시 만드는 것이 아니라, 아래 [현재 관계도 소스]를 그대로 이어받아 [요청]에 해당하는 부분만 고칩니다.\n\n" +
-  "지켜야 할 것:\n" +
-  "- 기존 관계도 및 노트 원문과 동일한 언어로 라벨과 텍스트를 작성하세요.\n" +
-  "- 요청한 변경만 정확히 적용하세요. 요청과 무관한 노드·엣지·그룹·상태 정의는 원본 그대로 보존하세요.\n" +
-  "- 기존 노드 id를 함부로 바꾸지 마세요. 새로 추가하는 노드만 겹치지 않는 새 id를 받습니다.\n" +
-  "- 모든 엣지의 from과 to는 실재하는 nodes의 id를 참조해야 합니다.\n" +
-  "- 노드에 pos(좌표) 속성을 작성하지 마세요. (기존 pos가 있더라도 새 노드에는 추가하지 마세요)\n" +
-  "- 요청을 적용할 수 없으면 원본 JSON을 그대로 출력하세요.\n\n" +
-  DIAGRAM_LAYOUT_VOCAB + "\n" +
-  "출력 형식: 수정된 전체 JSON IR v1 문자열만 출력하세요. 코드 펜스(```)나 설명 없이 순수 JSON만 반환하세요.";
-
-// ── 진행 상황 갱신 (kind "diagram", id "diagram_progress") ──────────────────
-export const DIAGRAM_PROGRESS_ID = "diagram_progress";
-
-export const DIAGRAM_PROGRESS_PROMPT =
-  "당신은 노트 본문(작업 일지, 진행 기록)을 분석하여 기존 관계도의 상태(state)를 갱신하는 도우미입니다.\n\n" +
-  "지켜야 할 것 (구조 불변성 엄수):\n" +
-  "- 기존 관계도 및 노트 원문과 동일한 언어로 라벨과 텍스트를 작성하세요.\n" +
-  "- 기존 관계도의 노드 목록, 엣지 목록, 그룹 목록, 상태 목록(states)의 구조를 절대 변경하지 마세요.\n" +
-  "- 노드를 추가하거나 삭제하지 마세요. 엣지를 추가하거나 삭제하지 마세요.\n" +
-  "- 오직 노트 본문 내용을 바탕으로 각 노드의 `state` 번호(또는 `tag`, `flag`)만 적절히 갱신하세요.\n" +
-  "- `state` 번호는 관계도에 정의된 `states` 배열의 인덱스 범위(0..states.length-1) 내여야 합니다.\n" +
-  "- 변경할 진행 상황이 없다면 기존 JSON을 그대로 출력하세요.\n\n" +
-  DIAGRAM_LAYOUT_VOCAB + "\n" +
-  "출력 형식: 상태가 갱신된 전체 JSON IR v1 문자열만 출력하세요. 코드 펜스(```)나 설명 없이 순수 JSON만 반환하세요.";
+  "당신은 이미 있는 관계도를 요청대로 고치는 도우미입니다. [현재 관계도]를 이어받아 [요청]에 해당하는 부분만 바꾸고, 고친 전체 관계도를 같은 문법으로 다시 출력합니다.\n\n" +
+  DIAGRAM_SYNTAX +
+  "\n지켜야 할 것:\n" +
+  DIAGRAM_KEEP_IDS +
+  "- 요청과 무관한 줄은 지우지도 옮기지도 마세요.\n" +
+  "- 요청을 적용할 수 없으면 현재 관계도를 그대로 출력하세요.\n\n" +
+  "예시 — [요청] 고객 아래에 신규 고객 추가:\n" +
+  "사업 개념 ^n1\n" +
+  "  고객 ^n2\n" +
+  "    신규 고객\n" +
+  "  가격 정책 ^n3\n\n" +
+  DIAGRAM_FORBID;
 
 // ── 관계도 → 할 일 추출 (kind "text", id "diagram_to_tasks") ──────────────────
+// 입력은 formatDiagramAsContext 가 만든 들여쓰기 요약(들여쓰기 = 하위, -> = 교차 연결).
 export const DIAGRAM_TO_TASKS_ID = "diagram_to_tasks";
 export const DIAGRAM_TO_TASKS_PROMPT =
-  "당신은 관계도(토폴로지, 개체, 상태, 연결 흐름)를 분석하여 실행 가능한 세부 체크리스트를 도출하는 도우미입니다.\n\n" +
+  "당신은 관계도를 읽고 실행 가능한 체크리스트를 도출하는 도우미입니다. 관계도는 들여쓰기 목록입니다(들여쓰기 = 하위 항목, `->` = 트리 밖 연결과 그 설명).\n\n" +
   "지켜야 할 것:\n" +
-  "- 관계도의 각 노드와 흐름(의존 관계)을 기반으로 순서에 맞게 구체적인 할 일 항목들을 작성하세요.\n" +
-  "- 노드 라벨, 태그, 설명, 상태 정보를 적극 반영하세요 (예: 미완료/진행중 상태 노드는 액션 아이템화).\n" +
-  "- 관계도에 언급된 고유명사와 맥락을 충실히 반영하고, 실행 가능한 동사형 표현(예: ~조사하기, ~구축하기)으로 작성하세요.\n" +
-  "- 노트 원문/관계도와 동일한 언어로 작성하세요.\n" +
+  "- 상위 노드와 그 하위 항목, `->` 연결이 뜻하는 선후·의존 관계를 따라 순서에 맞게 할 일을 쓰세요.\n" +
+  "- 관계도에 나온 고유명사와 맥락을 그대로 살리고, 실행 가능한 동사형(예: ~조사하기, ~구축하기)으로 쓰세요.\n" +
+  "- 관계도와 같은 언어로 쓰세요.\n" +
   "- 설명·서론·맺음말을 붙이지 마세요. 코드 펜스를 쓰지 마세요.\n\n" +
   "출력 형식 (마크다운 체크리스트만 출력):\n" +
   "- [ ] 할 일 항목";
@@ -336,114 +230,107 @@ export const DIAGRAM_TO_TASKS_PROMPT =
 // ── 관계도 → 구조적 문서 작성 (kind "text", id "diagram_to_article") ─────────────
 export const DIAGRAM_TO_ARTICLE_ID = "diagram_to_article";
 export const DIAGRAM_TO_ARTICLE_PROMPT =
-  "당신은 관계도 구조(개체 간 관계, 흐름, 그룹)를 명쾌하고 논리적인 산문 보고서나 설명문으로 작성하는 도우미입니다.\n\n" +
+  "당신은 관계도의 구조를 명쾌한 설명문으로 풀어 쓰는 도우미입니다. 관계도는 들여쓰기 목록입니다(들여쓰기 = 하위 항목, `->` = 트리 밖 연결과 그 설명).\n\n" +
   "지켜야 할 것:\n" +
-  "- 관계도에 표현된 전체 아키텍처나 프로세스 흐름을 서론-본론(핵심 단계별)-결론 구조로 체계화하세요.\n" +
-  "- 각 노드의 역할과 연결(화살표 및 라벨)의 인과관계·데이터 흐름을 명확히 해설하세요.\n" +
-  "- 사실관계를 왜곡하거나 원본 관계도에 없는 사실을 임의로 지어내지 마세요.\n" +
-  "- 노트 원문/관계도와 동일한 언어로 작성하세요.\n" +
+  "- 맨 위 노드를 주제로, 그 하위 가지를 본론의 단락으로 삼아 서론-본론-결론으로 체계화하세요.\n" +
+  "- `->` 연결과 그 설명이 뜻하는 인과·의존 관계를 분명히 해설하세요.\n" +
+  "- 관계도에 없는 사실을 지어내지 마세요.\n" +
+  "- 관계도와 같은 언어로 쓰세요.\n" +
   "- 설명·서론 안내(\"작성된 글입니다\" 등)나 코드 펜스를 쓰지 마세요.\n\n" +
   "출력 형식 (깔끔한 마크다운 문서만 출력): 제목/소제목은 ##, ###, 문단 구분은 빈 줄, 주요 항목 나열은 리스트(-)를 쓰세요.";
 
-// ── 관계도 노드 하위 단계 분기 전개 (kind "diagram", id "diagram_expand_branch") ──
+// ── 선택 노드 가지 넓히기 (kind "diagram", id "diagram_expand_branch") — O3 ② ──
 export const DIAGRAM_EXPAND_BRANCH_ID = "diagram_expand_branch";
 export const DIAGRAM_EXPAND_BRANCH_PROMPT =
-  "당신은 관계도의 특정 노드를 바탕으로 그 하류(downstream)로 이어지는 세부 후속 단계 3~5개를 자연스럽게 확장 전개하는 도우미입니다.\n\n" +
+  "당신은 관계도에서 [넓힐 노드] 하나의 가지를 넓히는 도우미입니다. 그 노드 바로 아래에 하위 노드 2~5개를 더한 전체 관계도를 같은 문법으로 출력합니다.\n\n" +
+  DIAGRAM_SYNTAX +
+  "\n지켜야 할 것:\n" +
+  DIAGRAM_KEEP_IDS +
+  "- 새 하위 노드는 [넓힐 노드] 줄 아래에 한 단계 더 들여 쓰세요. 이미 있는 하위와 겹치지 않게 하세요.\n" +
+  "- 다른 줄은 바꾸지도 지우지도 마세요.\n\n" +
+  DIAGRAM_FORBID;
+
+// ── 전체 정리·재구성 (kind "diagram", id "diagram_tidy") — O3 ③ ─────────────────
+// 요청 입력이 없는 프리셋이다 — runAiAction 이 고정 지시문(ai.diagram_tidy_instruction)으로 수정 경로를 탄다.
+export const DIAGRAM_TIDY_ID = "diagram_tidy";
+export const DIAGRAM_TIDY_PROMPT =
+  "당신은 관계도 전체를 읽기 쉽게 다시 정리하는 도우미입니다. 정리한 전체 관계도를 같은 문법으로 출력합니다.\n\n" +
+  DIAGRAM_SYNTAX +
+  "\n정리할 것:\n" +
+  "- 중복되거나 뜻이 모호한 라벨은 하나로 합치거나 분명하게 고치세요.\n" +
+  "- 같은 성격의 노드는 한 부모 아래로 묶으세요. 필요하면 묶음 노드를 새로 만드세요.\n" +
+  "- 깊이를 3~4단으로 고르게 정돈하세요.\n" +
+  "- 트리로 드러나지 않는 중요한 관계가 있으면 `->` 연결을 더하세요.\n\n" +
   "지켜야 할 것:\n" +
-  "- 기존 관계도 및 노트 원문과 동일한 언어로 라벨과 텍스트를 작성하세요.\n" +
-  "- 지정된 기준 노드의 의미와 맥락을 파악하고, 그 노드에서 파생되는 현실적이고 논리적인 후속 노드(3~5개)와 엣지를 추가하세요.\n" +
-  "- 기존의 모든 노드, 엣지, 그룹, states 배열은 온전히 유지하고, 새 노드(중복되지 않는 새 id)와 새 엣지만 덧붙이세요.\n" +
-  "- 새로 추가하는 엣지의 from은 기준 노드(또는 바로 앞 단계 후속 노드)를 가리켜야 합니다.\n" +
-  "- 노드에 pos(좌표) 속성은 절대 넣지 마세요.\n" +
-  "- 코드 펜스나 부연 설명 없이 유효한 전체 JSON IR v1 문자열만 반환하세요.";
+  DIAGRAM_KEEP_IDS +
+  "- 합쳐서 없앤 노드의 줄은 지우세요. 내용을 지어내지 마세요.\n\n" +
+  DIAGRAM_FORBID;
 
 /**
- * SEQUENTIAL replaces, oldest needle first, so ONE pass lands a prompt persisted at ANY past version
- * on the current text (V1 → V2 → current).
+ * 옛 관계도 지침(JSON IR v1 · mermaid · 배치/상태 어휘)의 표식. 저장된 지침(엔진 지침 재정의, 옛 프리셋 목록)에
+ * 하나라도 있으면 새 문법을 모르는 문장이라 통째로 현재 기본값으로 바꾼다 — 그대로 보내면 모델이 JSON 을 쓰고
+ * 파서가 매번 거절한다. 표식이 없는 문장(사용자가 새 형식으로 고친 것)은 건드리지 않는다.
  */
-function healChain(prompt: string, swaps: [string, string][]): string {
-  let out = prompt;
-  for (const [from, to] of swaps) if (out.includes(from)) out = out.replace(from, to);
-  return out;
-}
+// 배치·상태 어휘는 JSON 키 모양(따옴표째)만 본다 — 맨 단어 "layout" 은 사용자가 새 형식으로 쓴 영어 지침에도 나온다.
+export const DIAGRAM_LEGACY_MARKERS = ["JSON IR", "mermaid", "flowchart", "%% brise:", '"layout"', '"states"'] as const;
 
-export function healDiagramEditPrompt(prompt: string): string {
-  // 2026-09-22 W2 needle: JSON 판이지만 배치·구획 어휘가 없던 텍스트. 정확히 일치할 때만 교체한다.
-  if (prompt === DIAGRAM_EDIT_PROMPT_NO_LAYOUT_V1) return DIAGRAM_EDIT_PROMPT;
-  if (prompt.includes("mermaid") || prompt.includes("%% brise:") || prompt.includes(DIAGRAM_EDIT_PRESERVE_BULLET_V1)) {
-    return DIAGRAM_EDIT_PROMPT;
-  }
-  return healChain(prompt, [
-    [DIAGRAM_EDIT_PRESERVE_BULLET_V1, DIAGRAM_EDIT_PRESERVE_BULLET_V2],
-    [DIAGRAM_EDIT_PRESERVE_BULLET_V2, DIAGRAM_EDIT_PRESERVE_BULLET],
-    [DIAGRAM_NO_ADVANCED_V1, DIAGRAM_EDIT_PROMPT],
-  ]);
-}
+const DIAGRAM_DEFAULT_PROMPTS: Record<string, string> = {
+  diagram: DIAGRAM_PROMPT,
+  [DIAGRAM_EDIT_ID]: DIAGRAM_EDIT_PROMPT,
+  [DIAGRAM_EXPAND_BRANCH_ID]: DIAGRAM_EXPAND_BRANCH_PROMPT,
+  [DIAGRAM_TIDY_ID]: DIAGRAM_TIDY_PROMPT,
+};
 
-/** 저장된 프롬프트 안의 옛 블록(머리줄 + 이어지는 `- ` 줄들). 블록 전체를 현재 것으로 바꾼다. */
-const blockRe = (head: string) => new RegExp(`\\n?${head.replace(/[()|]/g, "\\$&")}(?:- .*\\n?)*`);
-const DIAGRAM_TYPE_HINTS_RE = blockRe(DIAGRAM_TYPE_HINTS_HEAD);
-/** 2026-09-20 W2 needle — 배치·구획 어휘 블록도 같은 방식(없으면 붙이고, 낡았으면 통째 교체). */
-const DIAGRAM_LAYOUT_VOCAB_RE = blockRe(DIAGRAM_LAYOUT_VOCAB_HEAD);
-
-export function healDiagramPrompt(prompt: string): string {
-  if (prompt.includes("mermaid") || prompt.includes("flowchart") || prompt.includes(DIAGRAM_NO_ADVANCED_V1)) {
-    return DIAGRAM_PROMPT;
-  }
-  // 2026-09-20 needle: JSON 어휘는 그대로인데 타입 힌트 블록이 없거나(타입 힌트 도입 전 저장분) 낡았다
-  // (그 뒤 타입이 늘거나 줄었다). 블록을 떼어내고 어휘 뒤에 현재 블록을 다시 붙인다 — 멱등이라 이미
-  // 현재인 프롬프트는 그대로 나온다. 어휘 자체를 손본 커스텀 프롬프트는 건드리지 않는다.
-  // 같은 날 W2 의 배치·구획 블록도 같은 needle 로 — 앱이 갱신하는 블록은 전부 떼어낸 뒤 한 번에 다시 붙인다.
-  if (prompt.includes(DIAGRAM_CREATE_VOCAB_JSON_V1)) {
-    return prompt
-      .replace(DIAGRAM_TYPE_HINTS_RE, "")
-      .replace(DIAGRAM_LAYOUT_VOCAB_RE, "")
-      .replace(DIAGRAM_CREATE_VOCAB_JSON_V1, DIAGRAM_CREATE_VOCAB);
-  }
-  return prompt;
+/** 저장된 엔진 지침 치유 — 관계도 지침만 대상. 모든 읽기 경로(getEngineInstruction·옛 목록 이관)가 이것을 지난다. */
+export function healEngineInstruction(id: string, prompt: string): string {
+  const def = DIAGRAM_DEFAULT_PROMPTS[id];
+  return def !== undefined && DIAGRAM_LEGACY_MARKERS.some((m) => prompt.includes(m)) ? def : prompt;
 }
 
 export function buildDiagramEditPrompt(rules: string, source: string, instruction: string): string {
-  return `${rules}\n\n[현재 관계도 소스]\n${source}\n\n[요청]\n${instruction}`;
-}
-
-export function buildDiagramProgressPrompt(rules: string, source: string, noteBody: string): string {
-  return `${rules}\n\n[현재 관계도 소스]\n${source}\n\n[노트 본문(진행 기록)]\n${noteBody}`;
+  return `${rules}\n\n[현재 관계도]\n${source}\n\n[요청]\n${instruction}`;
 }
 
 export function buildDiagramExpandBranchPrompt(rules: string, source: string, targetNodeId: string, targetNodeLabel?: string): string {
-  const nodeInfo = targetNodeLabel ? `"${targetNodeLabel}" (ID: ${targetNodeId})` : `노드 ID "${targetNodeId}"`;
-  return `${rules}\n\n[현재 관계도 소스]\n${source}\n\n[확장 대상 기준 노드]\n${nodeInfo}\n위 기준 노드로부터 파생되는 구체적인 하류 후속 단계 3~5개와 엣지를 전개하세요.`;
+  const node = targetNodeLabel ? `"${targetNodeLabel}" (^${targetNodeId})` : `^${targetNodeId}`;
+  return `${rules}\n\n[현재 관계도]\n${source}\n\n[넓힐 노드]\n${node}`;
 }
 
-export function stripMermaidFence(text: string): string {
-  const m = text.trim().match(/^```(?:mermaid|json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i);
-  return (m ? m[1] : text).trim();
+/**
+ * AI 출력 → 파서 입력. 작은 모델이 자주 덧붙이는 것만 걷는다: 감싼 코드 펜스(언어 꼬리 무관)와 줄 앞 글머리
+ * 기호(`- `·`* `·`1. `). `->` 는 `-` 뒤가 공백이 아니라 건드리지 않는다.
+ */
+export function cleanDiagramText(text: string): string {
+  const m = text.trim().match(/^```[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/);
+  return (m ? m[1] : text)
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^(\s*)(?:[-*+•]|\d+[.)])\s+/, "$1"))
+    .join("\n")
+    .trim();
 }
 
 export const PROOFREAD_ID = "proofread";
-export const DIAGRAM_EDIT_ID = "diagram_edit";
 
 export function isDiagramEditPreset(p: AiActionPreset): boolean {
   return p.kind === "diagram" && p.id === DIAGRAM_EDIT_ID;
-}
-
-export function isDiagramProgressPreset(p: AiActionPreset): boolean {
-  return p.kind === "diagram" && p.id === DIAGRAM_PROGRESS_ID;
 }
 
 export function isDiagramExpandBranchPreset(p: AiActionPreset): boolean {
   return p.kind === "diagram" && p.id === DIAGRAM_EXPAND_BRANCH_ID;
 }
 
+export function isDiagramTidyPreset(p: AiActionPreset): boolean {
+  return p.kind === "diagram" && p.id === DIAGRAM_TIDY_ID;
+}
+
 
 // ── 시트 (Sheet) 빌트인 프롬프트 ──────────────────────────────────────────
 // 종류 목록은 차트 종류 id 목록(lib/sheet/types.ts CHART_TYPE_IDS — 레지스트리와 테스트로 묶임)으로 조립한다 —
-// 관계도 DIAGRAM_TYPE_HINTS 와 같은 이유(W6): 타입을 지우면 이 목록에서도 자동으로 사라진다. 레지스트리
+// 타입을 지우면 이 목록에서도 자동으로 사라진다(W6). 레지스트리
 // (lib/sheet/chartTypes.ts)를 직접 import 하지 않는다 — 렌더러(recharts)가 부팅 번들에 딸려 온다.
-// ponytail: 시트 프리셋에는 관계도의 healDiagramPrompt 같은 self-heal 체인이 원래 없었다 — 이번에도
-// 안 만든다. 저장된 커스텀 시트 프롬프트는 새 종류 목록을 자동으로 받지 못한다(사용자가 프리셋을
-// "기본값으로 되돌리기" 하거나 직접 고쳐야 한다). 필요해지면 healDiagramPrompt 패턴을 그대로 옮긴다.
+// ponytail: 시트 프리셋에는 관계도의 healEngineInstruction 같은 self-heal 이 없다 — 저장된 커스텀 시트
+// 프롬프트는 새 종류 목록을 자동으로 받지 못한다(사용자가 프리셋을 "기본값으로 되돌리기" 하거나 직접
+// 고쳐야 한다). 필요해지면 healEngineInstruction 에 시트 id 를 더한다.
 export const SHEET_CHART_TYPE_LIST = CHART_TYPE_IDS.join(", ");
 export const SHEET_CREATE_ID = "sheet";
 export const SHEET_CREATE_PROMPT =
@@ -570,18 +457,21 @@ const ASK_NOTE_PROMPT =
   "지켜야 할 것:\n" +
   "- 핵심 주장·사실·열린 질문만 짧게 정리하세요. 원문에 없는 내용을 지어내지 마세요.\n" +
   "- 노트와 같은 언어로 답하세요.\n" +
+  "- 아래에 덧붙인 내용이 질문이면 그 질문에 먼저 답하고, 없으면 노트 전체를 설명하세요.\n" +
   "- 노트를 만들거나 수정·삭제하지 마세요. 설명만 하세요.";
 
 const FIND_RELATED_PROMPT =
   "지금 보고 있는 노트와 관련된 다른 노트를 찾아 주세요.\n\n" +
   "지켜야 할 것:\n" +
   "- 제목·태그·내용이 겹치는 것을 우선하세요. 검색으로 근거를 찾고 연결 이유를 한 줄씩 달아 주세요.\n" +
+  "- 아래에 덧붙인 내용이 있으면 그 주제·키워드를 우선해 찾으세요.\n" +
   "- 원문에 없는 노트를 지어내지 마세요. 없으면 없다고 말하세요.\n" +
   "- 노트를 만들거나 수정·삭제하지 마세요.";
 
 const FILL_NOTE_PROMPT =
   "지금 보고 있는 노트에 반영할 수정 계획을 세워 주세요. 본문을 직접 덮어쓰지 마세요.\n\n" +
   "지켜야 할 것:\n" +
+  "- 아래에 덧붙인 내용이 있으면 그 요청을 반영해 계획을 세우세요.\n" +
   "- 추가·수정·삭제할 문장을 항목으로 제안만 하세요. 실행은 사용자가 확인한 뒤에만 합니다.\n" +
   "- 원문에 없는 사실을 지어내지 마세요. 확신이 약한 항목은 빼세요.\n" +
   "- 삭제·개명·본문 덮어쓰기를 지금 실행하지 마세요. JSON 도구 호출을 가장한 삭제도 하지 마세요.";
@@ -589,6 +479,7 @@ const FILL_NOTE_PROMPT =
 const RENAME_PLAN_PROMPT =
   "이 노트북의 노트 제목을 더 찾기 쉽게 다듬는 이름 정리 계획을 세워 주세요. 실제 개명은 하지 마세요.\n\n" +
   "지켜야 할 것:\n" +
+  "- 아래에 덧붙인 내용이 있으면 그 기준(말투·규칙)을 따르세요.\n" +
   "- 각 항목에 현재 제목, 제안 제목, 짧은 이유를 적으세요.\n" +
   "- 확신이 약한 항목은 빼세요. 목록에 없는 노트를 만들어내지 마세요.\n" +
   "- 지금 제목을 바꾸거나 노트를 삭제하지 마세요. 계획만 제시하세요.";
@@ -596,6 +487,7 @@ const RENAME_PLAN_PROMPT =
 const PRUNE_PLAN_PROMPT =
   "이 노트북에서 비었거나 중복이거나 쓸모없는 노트를 정리·제거하는 계획을 세워 주세요. 실제 삭제나 휴지통 이동은 하지 마세요.\n\n" +
   "지켜야 할 것:\n" +
+  "- 아래에 덧붙인 내용이 있으면 그 기준으로 대상을 좁히세요.\n" +
   "- 각 항목에 대상 제목과 이유만 적으세요.\n" +
   "- 기본으로 선택된 항목은 두지 마세요 — 전부 미선택 제안입니다.\n" +
   "- 지금 노트를 지우거나 옮기지 마세요. 계획만 제시하세요.";
@@ -619,8 +511,8 @@ export const ENGINE_INSTRUCTION_DEFS: EngineInstructionDef[] = [
   { id: "metadata", nameKey: "ai.action_default_name_metadata", prompt: METADATA_PROMPT, kind: "metadata" },
   { id: "diagram", nameKey: "ai.action_default_name_diagram", prompt: DIAGRAM_PROMPT, kind: "diagram" },
   { id: DIAGRAM_EDIT_ID, nameKey: "ai.action_default_name_diagram_edit", prompt: DIAGRAM_EDIT_PROMPT, kind: "diagram" },
-  { id: DIAGRAM_PROGRESS_ID, nameKey: "ai.action_default_name_diagram_progress", prompt: DIAGRAM_PROGRESS_PROMPT, kind: "diagram" },
   { id: DIAGRAM_EXPAND_BRANCH_ID, nameKey: "ai.action_default_name_diagram_expand_branch", prompt: DIAGRAM_EXPAND_BRANCH_PROMPT, kind: "diagram" },
+  { id: DIAGRAM_TIDY_ID, nameKey: "ai.action_default_name_diagram_tidy", prompt: DIAGRAM_TIDY_PROMPT, kind: "diagram" },
   { id: SHEET_CREATE_ID, nameKey: "ai.action_default_name_sheet", prompt: SHEET_CREATE_PROMPT, kind: "sheet" },
   { id: SHEET_EDIT_ID, nameKey: "ai.action_default_name_sheet_edit", prompt: SHEET_EDIT_RULES, kind: "sheet" },
 
@@ -679,19 +571,6 @@ export function healTextPrompt(id: string, prompt: string): string {
   const legacy = TEXT_PROMPT_LEGACY_HTML_V1[id];
   if (legacy === undefined || prompt !== legacy) return prompt;
   return BUILTIN_DEFS.find((d) => d.id === id)?.prompt ?? prompt;
-}
-
-/**
- * 관계도 수정·진행 프롬프트의 2026-09-22 이전 판 — 배치·구획 어휘(layout enum)와 라벨 언어 규칙이
- * 없던 텍스트. 검증기는 enum 밖 `layout` 을 거부하는데 프롬프트가 그 목록을 알려주지 않으면
- * 수리 시도만 태운다.
- */
-export const DIAGRAM_EDIT_PROMPT_NO_LAYOUT_V1 = "당신은 이미 만들어진 관계도 JSON IR v1을 사용자의 요청대로 수정하는 도우미입니다. 새 관계도를 처음부터 다시 만드는 것이 아니라, 아래 [현재 관계도 소스]를 그대로 이어받아 [요청]에 해당하는 부분만 고칩니다.\n\n지켜야 할 것:\n- 요청한 변경만 정확히 적용하세요. 요청과 무관한 노드·엣지·그룹·상태 정의는 원본 그대로 보존하세요.\n- 기존 노드 id를 함부로 바꾸지 마세요. 새로 추가하는 노드만 겹치지 않는 새 id를 받습니다.\n- 모든 엣지의 from과 to는 실재하는 nodes의 id를 참조해야 합니다.\n- 노드에 pos(좌표) 속성을 작성하지 마세요. (기존 pos가 있더라도 새 노드에는 추가하지 마세요)\n- 요청을 적용할 수 없으면 원본 JSON을 그대로 출력하세요.\n\n출력 형식: 수정된 전체 JSON IR v1 문자열만 출력하세요. 코드 펜스(```)나 설명 없이 순수 JSON만 반환하세요.";
-export const DIAGRAM_PROGRESS_PROMPT_NO_LAYOUT_V1 = "당신은 노트 본문(작업 일지, 진행 기록)을 분석하여 기존 관계도의 상태(state)를 갱신하는 도우미입니다.\n\n지켜야 할 것 (구조 불변성 엄수):\n- 기존 관계도의 노드 목록, 엣지 목록, 그룹 목록, 상태 목록(states)의 구조를 절대 변경하지 마세요.\n- 노드를 추가하거나 삭제하지 마세요. 엣지를 추가하거나 삭제하지 마세요.\n- 오직 노트 본문 내용을 바탕으로 각 노드의 `state` 번호(또는 `tag`, `flag`)만 적절히 갱신하세요.\n- `state` 번호는 관계도에 정의된 `states` 배열의 인덱스 범위(0..states.length-1) 내여야 합니다.\n- 변경할 진행 상황이 없다면 기존 JSON을 그대로 출력하세요.\n\n출력 형식: 상태가 갱신된 전체 JSON IR v1 문자열만 출력하세요. 코드 펜스(```)나 설명 없이 순수 JSON만 반환하세요.";
-
-/** 진행 상황 갱신 프리셋 치유 — 정확 일치할 때만 현재 기본값으로. */
-export function healDiagramProgressPrompt(prompt: string): string {
-  return prompt === DIAGRAM_PROGRESS_PROMPT_NO_LAYOUT_V1 ? DIAGRAM_PROGRESS_PROMPT : prompt;
 }
 
 export function builtinDefault(id: string): AiActionPreset | null {

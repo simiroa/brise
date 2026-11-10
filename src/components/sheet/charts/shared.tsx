@@ -6,7 +6,7 @@ import { CartesianGrid, Legend, Tooltip, XAxis, YAxis } from "recharts";
 // PLAN-2026-09-20 D7: 단색 + 투명도 톤(amicro mono-charts 참고). tokens.css 에 새 색 토큰을 만들지 않고
 // accent 하나에서 5단을 뽑는다 — hex 리터럴 0개(check:colors 래칫).
 //
-// 대비 실측(2026-09-20, tokens.css 의 :root/라이트 오버라이드 hex 로 직접 계산, sRGB 선형 채널 가중
+// 대비 실측(2026-09-20, **옛 기본 accent #9cc5a4 기준** — 2026-11-09 기본은 #aabbcb, 다시 재지 않았다. tokens.css 의 :root/라이트 오버라이드 hex 로 직접 계산, sRGB 선형 채널 가중
 // 휘도 0.2126R+0.7152G+0.0722B, color-mix(in srgb, accent N%, transparent)는 캔버스 위에서
 // accent·bg 를 N:100-N 으로 섞은 것과 같다):
 //   다크  accent #9cc5a4 / bg #171b1a → 휘도 100%=186 · 75%=146 · 55%=114 · 40%=90  · 28%=71  (bg=26)

@@ -1,4 +1,5 @@
 {
+  "brief_tab": "브리프",
   "back": "뒤로",
   "search_hint": "노트 제목이나 내용을 검색해보세요.",
   "search_no_results": "검색 결과가 없습니다.",
@@ -101,9 +102,7 @@
   "save_conflict_overwrite": "상대 기기 변경을 지우고 내 글로 덮어쓰기",
   "media_loading": "원본을 불러오는 중…",
   "media_load_failed": "원본을 불러오지 못했어요. 연결을 확인하고 다시 열어 주세요.",
-  "timeline_loading": "불러오는 중…",
   "timeline_load_failed": "노트를 불러오지 못했어요. 연결을 확인해 주세요.",
-  "calendar_loading": "불러오는 중…",
   "calendar_load_failed": "불러오지 못했어요 — 다시 시도",
   "calendar_schedule_group": "그날 일정",
   "calendar_allday": "종일"

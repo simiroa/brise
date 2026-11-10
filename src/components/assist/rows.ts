@@ -50,7 +50,7 @@ export const LEGACY_TEST_IDS: Record<string, string> = {
   diagram_add_node: "assist-ai-diagram-add-node",
   diagram_simplify: "assist-ai-diagram-simplify",
   diagram_align: "assist-ai-diagram-layout",
-  diagram_progress: "assist-ai-diagram-progress",
+  diagram_tidy: "assist-ai-diagram-tidy",
 };
 
 export function assistTestId(id: string): string {

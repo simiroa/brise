@@ -129,6 +129,16 @@ describe("TreeListRow — note inline rename (double-click / F2)", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
+  // 장기 유지 L8 — 지난 노트(수명 지난·만료)는 행에 data-past(흐림은 treeRow.css). 아닌 노트엔 없다.
+  it("지난 노트 행만 data-past 를 단다", () => {
+    const past: TreeRow[] = [{ kind: "note", note: makeNote({ id: "n2", title: "Old plan", past: true }), indented: false }];
+    const { unmount } = render(<TreeListRow index={0} style={{}} ariaAttributes={{ role: "listitem", "aria-posinset": 1, "aria-setsize": 1 }} {...baseProps(past)} />);
+    expect(screen.getByText("Old plan").closest("button")!.hasAttribute("data-past")).toBe(true);
+    unmount();
+    render(<TreeListRow index={0} style={{}} ariaAttributes={{ role: "listitem", "aria-posinset": 1, "aria-setsize": 1 }} {...baseProps(rows)} />);
+    expect(screen.getByText("Trip to Kyoto").closest("button")!.hasAttribute("data-past")).toBe(false);
+  });
+
   // W3(PLAN-2026-09-10): 섹션 탭을 노트 행에 놓아 옮기는 경로. 행은 대상 표시만 하고 처리는
   // 에디터의 useSectionActions 핸들러가 한다 — 여기서 계약은 이 속성 하나다.
   it("노트 행이 note:<id> 드롭 대상이다", () => {
@@ -390,6 +400,23 @@ describe("TreeListRow — folder long-press opens folder settings", () => {
     expect(onToggleFolder).not.toHaveBeenCalled();
   });
 
+  it("dragging past the threshold cancels the long-press and swallows the click after the drop", () => {
+    (document as unknown as { elementFromPoint: unknown }).elementFromPoint = () => null;
+    const onToggleFolder = vi.fn();
+    const row = renderRow({ onToggleFolder });
+    expect(row.hasAttribute("data-folder-row")).toBe(true);
+
+    fireEvent.pointerDown(row, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 10, clientY: 40 });
+    expect(row.className).not.toContain("folder-longpress");
+    act(() => void vi.advanceTimersByTime(500));
+    expect(useUiStore.getState().folderFilesOpen).toBeNull();
+
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 40 });
+    fireEvent.click(row);
+    expect(onToggleFolder).not.toHaveBeenCalled();
+  });
+
   it("releasing early cancels — the folder just toggles", () => {
     const onToggleFolder = vi.fn();
     const row = renderRow({ onToggleFolder });
@@ -631,5 +658,59 @@ describe("TreeListRow — folder count stays alongside the in-row \"+\" button",
   it("the folder row carries the treerow class (treeRow.css needs it to out-specify tokens.css)", () => {
     const row = renderFolderRow();
     expect(row.className).toContain("treerow");
+  });
+});
+
+describe("TreeListRow — 세컨드 브레인 역할 폴더 (WB1)", () => {
+  const attrs = { role: "listitem", "aria-posinset": 1, "aria-setsize": 1 } as const;
+
+  it("AI 가 채우는 역할 폴더는 이름이 연하고 배지가 없다 — 받은편지함·일반 폴더는 그대로", () => {
+    const nameOf = (auto_role: string | null) => {
+      const f = makeFolder({ id: `f-${auto_role}`, name: `폴더-${auto_role}`, auto_role });
+      const { unmount } = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f }])} />);
+      const el = screen.getByText(`폴더-${auto_role}`);
+      const out = { managed: el.dataset.aiManaged === "true", weight: el.style.fontWeight };
+      unmount();
+      return out;
+    };
+    expect(nameOf("wiki")).toEqual({ managed: true, weight: "400" });
+    expect(nameOf("material")).toEqual({ managed: true, weight: "400" });
+    expect(nameOf("source")).toEqual({ managed: false, weight: "600" });
+    expect(nameOf(null)).toEqual({ managed: false, weight: "600" });
+    expect(screen.queryByText(t("brain.role_wiki"))).toBeNull();
+  });
+});
+
+describe("TreeListRow — 하위 폴더 (S4)", () => {
+  const attrs = { role: "listitem", "aria-posinset": 1, "aria-setsize": 1 } as const;
+  const padOf = (container: HTMLElement) => (container.querySelector(".treerow") as HTMLElement).style.padding;
+
+  it("하위 폴더 행은 최상위 폴더 행보다 안쪽으로 들여쓴다", () => {
+    const f = makeFolder({ id: "c", name: "자식", parent_id: "p" });
+    const top = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f }])} />);
+    const topPad = padOf(top.container);
+    top.unmount();
+    const sub = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f, sub: true }])} />);
+    expect(padOf(sub.container)).not.toBe(topPad);
+    expect(padOf(sub.container)).toContain("24px");
+  });
+
+  it("접힌 부모는 row.count(자기 + 하위 폴더)를 보이고, 없으면 note_count 를 보인다", () => {
+    const f = makeFolder({ id: "p", name: "부모", note_count: 2 });
+    const a = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f, count: 9 }])} />);
+    expect(a.container.querySelector(".folder-count")?.textContent).toBe("9");
+    a.unmount();
+    const b = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f }])} />);
+    expect(b.container.querySelector(".folder-count")?.textContent).toBe("2");
+  });
+
+  it("하위 폴더 안의 노트(deep)는 하위 폴더 행보다 한 칸 더 들여쓴다", () => {
+    const n = makeNote({ id: "n1" });
+    const shallow = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: true }])} />);
+    const sp = padOf(shallow.container);
+    shallow.unmount();
+    const deep = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: true, deep: true }])} />);
+    expect(sp).toContain("24px");
+    expect(padOf(deep.container)).toContain("40px");
   });
 });

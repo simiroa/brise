@@ -285,6 +285,10 @@ pub fn bootstrap(data_dir: &Path) -> AppResult<Connection> {
     // 여기서 실패하면 그대로 올려보낸다. 스키마를 못 올린 건 파일이 깨진 게 아니라 코드/데이터
     // 문제이므로, 백업으로 되돌려 봐야 같은 자리에서 다시 넘어질 뿐이고 데이터만 잃는다.
     // 부팅은 실패하지만 DB 는 마지막으로 성공한 버전 그대로 남는다(마이그레이션은 건당 트랜잭션).
+    // 다만 **성공했는데 틀린** 마이그레이션(선례 V69)은 하루 1개·3개 회전 스냅샷이 금방 밀어내므로, 올리기 전 사본을 따로 둔다.
+    if backups_reachable {
+        premigration_snapshot(&conn, &backups_dir(data_dir));
+    }
     prepare(&mut conn)?;
 
     // 공간(Space)→캔버스(Canvas) 개명(V66) 첨부 디렉토리 1회 이관 — 마이그레이션(스키마/행)
@@ -480,6 +484,46 @@ mod tests {
     // 거부하게 만든다(Windows CreateDirectoryW/Unix mkdir 둘 다 ERROR_INVALID_NAME 급으로 실패).
     fn always_invalid_path() -> PathBuf {
         PathBuf::from("brise-test-unreachable-9f3c2e\0attachments")
+    }
+
+    #[test]
+    fn premigration_snapshot_only_for_existing_db_that_will_migrate() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+
+        // 신규 설치: 사본 없음.
+        let fresh = Connection::open_in_memory().unwrap();
+        assert!(premigration_snapshot(&fresh, &backups).is_none());
+
+        // 옛 스키마: 올리기 전 버전을 담은 사본이 남는다.
+        let mut old = Connection::open_in_memory().unwrap();
+        migrations::apply(&mut old, &migrations::migrations()[..5]).unwrap();
+        let old_version = migrations::current_version(&old).unwrap();
+        let snapshot = premigration_snapshot(&old, &backups).expect("올릴 게 있으면 사본");
+        let copied = Connection::open(&snapshot).unwrap();
+        assert_eq!(migrations::current_version(&copied).unwrap(), old_version);
+        drop(copied);
+
+        // 하루 스냅샷 회전·자동 복구 후보에 섞이지 않는다.
+        assert!(newest_backup(&backups).is_none());
+
+        // 최신 스키마: 사본 없음.
+        migrations::run(&mut old).unwrap();
+        assert!(premigration_snapshot(&old, &backups).is_none());
+    }
+
+    #[test]
+    fn rotate_prefixed_keeps_each_family_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["premig-1.db", "premig-2.db", "premig-3.db", "premig-4.db", "brise-1.db"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        rotate_prefixed(dir.path(), "premig-", KEEP_PREMIG_BACKUPS).unwrap();
+        assert!(!dir.path().join("premig-1.db").exists());
+        assert!(dir.path().join("premig-4.db").exists());
+        rotate_backups(dir.path(), 0).unwrap();
+        assert!(!dir.path().join("brise-1.db").exists());
+        assert!(dir.path().join("premig-2.db").exists(), "하루 스냅샷 회전이 premig 를 지우면 안 된다");
     }
 
     #[test]
@@ -1002,15 +1046,45 @@ pub fn snapshot_backup(conn: &Connection, backups: &Path) -> AppResult<PathBuf> 
     Ok(dest)
 }
 
+/// 스키마를 올리기 전 사본(`premig-…`) 보관 개수. 하루 스냅샷과 접두사가 달라 그 회전·손상 자동 복구 후보에
+/// 섞이지 않는다 — 옛 스키마 사본은 수동 복구용이다.
+const KEEP_PREMIG_BACKUPS: usize = 3;
+
+/// 올릴 마이그레이션이 있는 기존 DB 면 사본을 뜬다(신규 설치·최신 DB 는 None). 사본을 못 떠도 부팅은 막지 않는다 —
+/// 버전마다 트랜잭션이라 실패한 마이그레이션 자체는 안전하고, 디스크 부족으로 앱이 안 뜨는 쪽이 더 나쁘다.
+fn premigration_snapshot(conn: &Connection, backups: &Path) -> Option<PathBuf> {
+    let try_snapshot = || -> AppResult<Option<PathBuf>> {
+        let current = migrations::current_version(conn)?;
+        let latest = migrations::migrations().last().map_or(0, |(v, _)| *v);
+        if current == 0 || current >= latest {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(backups).map_err(io)?;
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%6f");
+        let dest = backups.join(format!("premig-{stamp}-v{current}.db"));
+        conn.backup(MAIN_DB, &dest, None).map_err(db)?;
+        rotate_prefixed(backups, "premig-", KEEP_PREMIG_BACKUPS)?;
+        Ok(Some(dest))
+    };
+    try_snapshot().unwrap_or_else(|e| {
+        crate::diag::warn("db", "premigration_snapshot_failed", format!("{e}"));
+        None
+    })
+}
+
 /// backups/ 의 brise-*.db 파일을 이름 오름차순 정렬 후 최신 `keep`개만 남기고 삭제.
 pub fn rotate_backups(backups: &Path, keep: usize) -> AppResult<()> {
+    rotate_prefixed(backups, "brise-", keep)
+}
+
+fn rotate_prefixed(backups: &Path, prefix: &str, keep: usize) -> AppResult<()> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(backups)
         .map_err(io)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("brise-") && n.ends_with(".db"))
+                .map(|n| n.starts_with(prefix) && n.ends_with(".db"))
                 .unwrap_or(false)
         })
         .collect();

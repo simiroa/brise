@@ -189,6 +189,12 @@ pub async fn close_and_wait<R: Runtime>(app: &AppHandle<R>, ids: Vec<String>, wh
     }
     if !left.is_empty() {
         crate::diag::warn("section_window", "close_timeout", &format!("{why}: {} window(s) destroyed unsaved", left.len()));
+        // 종료 경로는 곧 프로세스가 끝나 메모리 대기열이 사라진다 — 다음 부팅으로 넘긴다.
+        if why == "exit" {
+            crate::diag::notify_next_boot("section_window", "unsaved_edits_lost");
+        } else {
+            crate::diag::notify_user("section_window", "unsaved_edits_lost", &[]);
+        }
         for id in &left {
             if let Some(win) = label_for(id).and_then(|l| app.get_webview_window(&l)) {
                 let _ = win.destroy();

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useSettingsStore } from "../stores/settings";
-import { folderColorCss, FOLDER_PRESET_HUES } from "../lib/ui";
+import { folderColorCss } from "../lib/ui";
+import { FolderColorPresets } from "./leftpanel/FolderColorPresets";
 import { t } from "../i18n/t";
 import { ModalShell } from "./ModalShell";
 
@@ -105,32 +106,15 @@ export function FolderColorDialog({
           <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)", marginBottom: 6, fontWeight: 600 }}>
             {t("ctx.color_presets")}
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {FOLDER_PRESET_HUES.map((pHue) => {
-              const isSelected = hasColor && hue === pHue;
-              return (
-                <button
-                  key={pHue}
-                  type="button"
-                  title={`Hue ${pHue}°`}
-                  onClick={() => {
-                    setHasColor(true);
-                    setHue(pHue);
-                  }}
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: "var(--radius-sm)",
-                    border: isSelected ? "2px solid var(--accent)" : "1px solid var(--divider)",
-                    background: folderColorCss(pHue),
-                    cursor: "pointer",
-                    outline: isSelected ? "1px solid var(--accent)" : "none",
-                    outlineOffset: 1,
-                  }}
-                />
-              );
-            })}
-          </div>
+          <FolderColorPresets
+            value={hasColor ? hue : null}
+            withReset={false}
+            onPick={(h) => {
+              if (h == null) return;
+              setHasColor(true);
+              setHue(h);
+            }}
+          />
         </div>
 
         {/* Recently Used Swatches */}
@@ -139,32 +123,17 @@ export function FolderColorDialog({
             <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)", marginBottom: 6, fontWeight: 600 }}>
               {t("ctx.color_recents")}
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {recentColorHues.slice(0, 6).map((rHue) => {
-                const isSelected = hasColor && hue === rHue;
-                return (
-                  <button
-                    key={rHue}
-                    type="button"
-                    title={`Hue ${rHue}°`}
-                    onClick={() => {
-                      setHasColor(true);
-                      setHue(rHue);
-                    }}
-                    style={{
-                      width: 28,
-                      height: 28,
-                      borderRadius: "var(--radius-sm)",
-                      border: isSelected ? "2px solid var(--accent)" : "1px solid var(--divider)",
-                      background: folderColorCss(rHue),
-                      cursor: "pointer",
-                      outline: isSelected ? "1px solid var(--accent)" : "none",
-                      outlineOffset: 1,
-                    }}
-                  />
-                );
-              })}
-            </div>
+            <FolderColorPresets
+              value={hasColor ? hue : null}
+              hues={recentColorHues.slice(0, 6)}
+              withReset={false}
+              ariaLabel={t("ctx.color_recents")}
+              onPick={(h) => {
+                if (h == null) return;
+                setHasColor(true);
+                setHue(h);
+              }}
+            />
           </div>
         )}
 

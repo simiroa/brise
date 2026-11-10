@@ -1,63 +1,50 @@
 import { useCallback, useEffect, useState } from "react";
-import { SegmentedControl } from "../common/SegmentedControl";
-import { groupCardStyle } from "./shared";
+import { createPortal } from "react-dom";
 import { listenMany } from "../../lib/tauriListen";
 import { call, callSilent } from "../../lib/invoke";
 import { useSettingsStore } from "../../stores/settings";
 import { t } from "../../i18n/t";
-import { SettingsRow } from "./SettingsRow";
-import { PageLead } from "./PageLead";
 import { Badge } from "./Badge";
-import { SegGroup } from "./SegGroup";
 import { Banner } from "./Banner";
 import { Toggle } from "./Toggle";
-import { PetSprite, type PetMood } from "../../plugins/pet/PetSprite";
-import type { PetSnapshot } from "../../plugins/pet/petBehavior";
+import { SettingsCard } from "./SettingsCard";
+import { PetSprite } from "../../plugins/pet/PetSprite";
 import type { PetPackage, PetPackagesListOutput } from "../../lib/commands.gen";
 import { PetReactionSection } from "./pet/PetReactionSection";
 import { PetPackageGallery } from "./pet/PetPackageGallery";
 import { PetPositionPicker, type PetPos } from "./pet/PetPositionPicker";
-import { PetPersonaSection } from "./PetPersonaSection";
+import { popoverRoot, useFloatingPopover } from "../../lib/ui";
 
-/** 펫 페이지의 서브탭(2026-10-28, PLAN-2026-10-27 W6): 위쪽 라이브 미리보기는 탭과 무관하게 늘 보인다. */
-type PetTab = "character" | "behavior" | "persona";
-
-/**
- * 설정 > 펫 (PET.md §0.4 경계 · §0.6 재설계, 2026-10-16).
- *
- * 마스터 토글(첫 줄 설정 행) → 꺼져 있으면 한 줄 안내만. 켜져 있으면 트레이 경고(필요할 때) + 그룹 셋:
- * 캐릭터(큰 미리보기 + 갤러리 + 추가 메뉴) · 동작(더블클릭 + 페르소나 링크) · 화면 위치(미니맵).
- * 무드별 파일 표(PetAssetGrid)는 걷었다 — 저장된 `pet_assets` 는 펫 창이 계속 읽는다(휴면, §0.6-4).
- */
-
-const MOODS: PetMood[] = ["idle", "happy", "alert"];
-
-/** 미리보기는 상태 머신 없이 무드만 고른다 — 펫 창과 같은 애니메이션이 나오도록 정적 스냅샷. */
-const PREVIEW_SNAPSHOT: Record<PetMood, PetSnapshot> = {
-  idle: { activity: "resting", animation: "idle" },
-  happy: { activity: "succeeded", animation: "jumping" },
-  alert: { activity: "needs-attention", animation: "waiting" },
-};
+export interface PetSectionProps {
+  onNavigate?: (page: string) => void;
+}
 
 function readPos(settings: Record<string, unknown>): PetPos | null {
-  // 부재는 "아직 옮긴 적 없음"(기본 위치) — Number(undefined) 는 NaN 이라 걸러진다.
   if (settings.pet_pos_x == null || settings.pet_pos_y == null) return null;
   const x = Number(settings.pet_pos_x);
   const y = Number(settings.pet_pos_y);
   return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
 }
 
-export function PetSection() {
+/**
+ * 설정 > 펫 (Milestone 3, Wave 6+W7: 펫 설정 재구성 및 페르소나 단일화).
+ *
+ * 서브탭을 해체하고 단일 페이지로 재구성:
+ * 1. "캐릭터" SettingsCard: 켜기 스위치(actions) · 첫 행 96px 미리보기 · 캐릭터 이름 · [변경] 버튼(팝오버 갤러리)
+ * 2. 화면 위치(PetPositionPicker): 9개 구역 드롭다운 + 기본 위치로 버튼
+ * 3. 동작(PetReactionSection): 더블클릭 동작 드롭다운 + AI 채팅 페르소나 링크 행
+ * 페르소나는 AI > 채팅에서 단일 관리한다.
+ */
+export function PetSection({ onNavigate }: PetSectionProps = {}) {
   const closeToTray = useSettingsStore((s) => s.closeToTray);
   const setCloseToTray = useSettingsStore((s) => s.setCloseToTray);
   const [enabled, setEnabled] = useState(false);
   const [pos, setPos] = useState<PetPos | null>(null);
-  const [mood, setMood] = useState<PetMood>("idle");
   const [packages, setPackages] = useState<PetPackage[]>([]);
-  const [tab, setTab] = useState<PetTab>("character");
+  const [galleryOpen, setGalleryOpen] = useState(false);
 
-  // settings_get_all 은 여기서 한 번 읽어 내려준다. 펫을 드래그해 옮기는 사건은 이 창에 오지 않으므로
-  // 창 포커스가 돌아올 때 다시 읽어 미니맵의 현재 위치를 맞춘다. callSilent 가 실패를 진단 로그에 남긴다.
+  const galleryPop = useFloatingPopover<HTMLButtonElement>(galleryOpen, () => setGalleryOpen(false));
+
   const loadSettings = useCallback(() => {
     void callSilent<{ settings: Record<string, unknown> }>("settings_get_all")
       .then((r) => {
@@ -101,7 +88,6 @@ export function PetSection() {
     }
   };
 
-  // 사용자가 누른 토글 — 실패하면 토스트가 필요하다(CLAUDE.md 함정 8) + 롤백(함정 9).
   const toggle = async () => {
     const next = !enabled;
     setEnabled(next);
@@ -112,57 +98,110 @@ export function PetSection() {
     }
   };
 
-  const preview = (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-3)" }}>
-      {/* 실제 펫 창과 같은 컴포넌트 — 선택 패키지 > 휴면 무드 에셋 > 기본 SVG 순서도 그대로다. */}
-      <div
-        data-testid="settings-pet-preview-frame"
-        style={{
-          width: 184,
-          height: 184,
-          border: "1px solid var(--divider)",
-          borderRadius: "var(--radius-md)",
-          display: "grid",
-          placeItems: "center",
-          userSelect: "none",
-          overflow: "hidden",
-        }}
-      >
-        <PetSprite snapshot={PREVIEW_SNAPSHOT[mood]} />
-      </div>
-      {/* 표시 전용 — 무엇이 저장되지 않는다. */}
-      <SegGroup
-        value={mood}
-        onChange={setMood}
-        ariaLabel={t("settings.pet_mood_preview")}
-        options={MOODS.map((m) => ({ value: m, label: t(`settings.pet_motion_${m}`) }))}
-      />
-    </div>
-  );
+  const selectedPkg = packages.find((p) => p.selected);
+  const characterName = selectedPkg?.display_name || t("settings.pet_package_default");
 
   return (
     <>
-      {/* 마스터 스위치는 페이지 첫 줄 설정 행(PLAN-2026-10-24 D4) — 꺼진 상태에서도 항상 보인다. */}
-      <PageLead testId="settings-pet-master-card">
-        <SettingsRow
-          anchor="pet_enable"
-          label={
-            <>
-              {t("settings.pet_enable")} <Badge>{t("settings.sync_beta_badge")}</Badge>
-            </>
-          }
-          control={
+      {/* 1. "캐릭터" 카드: 마스터 스위치는 제목 줄 actions, 첫 행 = 미리보기 96px · 이름 · [변경] 버튼(팝오버) */}
+      <SettingsCard
+        title={t("settings.pet_character_section")}
+        anchor="pet_enable"
+        testId="settings-pet-master-card"
+        actions={
+          <span data-testid="settings-pet-toggle">
             <Toggle
               checked={enabled}
               onChange={() => void toggle()}
               aria-label={t("settings.pet_enable")}
-              data-testid="settings-pet-toggle"
+              data-testid="settings-pet-enabled-switch"
             />
-          }
-        />
-      </PageLead>
+          </span>
+        }
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-5)" }}>
+          <div
+            data-testid="pet-preview-96"
+            style={{
+              width: 96,
+              height: 96,
+              border: "1px solid var(--divider)",
+              borderRadius: "var(--radius-md)",
+              display: "grid",
+              placeItems: "center",
+              userSelect: "none",
+              overflow: "hidden",
+              flexShrink: 0,
+              background: "var(--surface-sunken)",
+            }}
+          >
+            <div
+              data-testid="settings-pet-preview-frame"
+              style={{ width: "100%", height: "100%", display: "grid", placeItems: "center" }}
+            >
+              <PetSprite snapshot={{ activity: "resting", animation: "idle" }} />
+            </div>
+          </div>
+          <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+            <span style={{ fontSize: "var(--text-lg)", fontWeight: 600 }}>{characterName}</span>
+            <Badge>{t("settings.sync_beta_badge")}</Badge>
+          </div>
+          <button
+            ref={galleryPop.anchorRef}
+            type="button"
+            className="btn btn--sm"
+            data-testid="settings-pet-gallery-btn"
+            onClick={() => setGalleryOpen((prev) => !prev)}
+            aria-haspopup="dialog"
+            aria-expanded={galleryOpen}
+          >
+            {t("settings.pet_package_change")}
+          </button>
+        </div>
+      </SettingsCard>
+
+      {/* 캐릭터 갤러리 팝오버 그리드 */}
+      {galleryOpen &&
+        createPortal(
+          <div
+            ref={galleryPop.popRef}
+            className="overlay"
+            role="dialog"
+            aria-label={t("settings.pet_character_section")}
+            data-testid="settings-pet-gallery-popover"
+            style={{
+              position: "fixed",
+              left: galleryPop.x,
+              top: galleryPop.y,
+              zIndex: "var(--z-dropdown)",
+              width: 360,
+              maxHeight: 460,
+              overflowY: "auto",
+              border: "1px solid var(--divider)",
+              borderRadius: "var(--radius-md)",
+              boxShadow: "var(--shadow-lg)",
+              padding: "var(--space-4)",
+              boxSizing: "border-box",
+            }}
+          >
+            <PetPackageGallery
+              packages={packages}
+              onSelect={(id) => {
+                void selectPackage(id);
+                setGalleryOpen(false);
+              }}
+              onChanged={loadPackages}
+              onClose={() => setGalleryOpen(false)}
+            />
+          </div>,
+          popoverRoot(galleryPop.anchorRef.current),
+        )}
+
       {!enabled ? (
-        <p data-testid="settings-pet-off-hint" style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)" }}>
+        <p
+          data-testid="settings-pet-off-hint"
+          style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)" }}
+        >
           {t("settings.pet_off_hint")}
         </p>
       ) : (
@@ -172,7 +211,6 @@ export function PetSection() {
               tone="danger"
               testId="settings-pet-needs-tray"
               actions={
-                // setSimplePref 가 실패를 토스트·롤백한다 — 여기서 붙잡을 rejection 이 없다.
                 <button
                   type="button"
                   className="btn"
@@ -186,35 +224,14 @@ export function PetSection() {
               {t("settings.pet_needs_tray")}
             </Banner>
           )}
-          {/* 라이브 미리보기 — 서브탭 위에 고정. 캐릭터를 고르거나 위치·말투를 만지는 동안 계속 보인다. */}
-          <div data-testid="settings-pet-preview-strip" className="settings-strip" style={{ padding: "var(--space-5)", display: "flex", justifyContent: "center" }}>
-            {preview}
+
+          {/* 2. 화면 위치: 9개 구역 드롭다운 + 기본 위치로 버튼 */}
+          <PetPositionPicker current={pos} onCurrentChange={setPos} />
+
+          {/* 3. 더블클릭 동작 & 4. AI 채팅 페르소나 링크 행 */}
+          <div data-testid="settings-pet-dblclick-select">
+            <PetReactionSection onNavigate={onNavigate} />
           </div>
-          <SegmentedControl<PetTab>
-            fill
-            value={tab}
-            onChange={setTab}
-            ariaLabel={t("settings.pet_tabs_label")}
-            options={[
-              { value: "character", label: t("settings.pet_tab_character") },
-              { value: "behavior", label: t("settings.pet_tab_behavior") },
-              { value: "persona", label: t("settings.pet_tab_persona") },
-            ]}
-          />
-          {tab === "character" && (
-            <PetPackageGallery packages={packages} onSelect={selectPackage} onChanged={loadPackages} />
-          )}
-          {tab === "behavior" && (
-            <>
-              <PetReactionSection />
-              <PetPositionPicker current={pos} onCurrentChange={setPos} />
-            </>
-          )}
-          {tab === "persona" && (
-            <div className="card" style={groupCardStyle} data-testid="settings-pet-persona-card">
-              <PetPersonaSection />
-            </div>
-          )}
         </>
       )}
     </>

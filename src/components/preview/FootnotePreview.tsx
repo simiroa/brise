@@ -167,7 +167,7 @@ export function FootnotePreview({
       <div className="scroll" style={{ flex: 1, overflow: "auto", padding: "var(--space-5) var(--space-6)" }}>
         {loading && Object.keys(bodies).length === 0 ? (
           <div data-testid="footnote-preview-loading" style={centeredHintStyle}>
-            {t("attachments.preview_loading")}
+            {t("common.loading")}
           </div>
         ) : (
           <ul

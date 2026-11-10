@@ -1,0 +1,28 @@
+/* 세컨드 브레인 숫자 칩 — BrainSummaryChips.tsx. 줄이 좁으면 칩째 다음 줄로 접힌다. */
+.bsc {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+.bsc__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.bsc__chip b {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.bsc--compact .bsc__chip {
+  padding: 0 var(--space-1);
+  border-color: transparent;
+}

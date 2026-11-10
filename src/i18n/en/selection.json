@@ -13,5 +13,6 @@
   "delete_attachments_title": "Delete {{n}} attachments?",
   "delete_attachments_body": "They are removed from disk and cannot be recovered.",
   "batch_done": "{{n}} done",
-  "batch_partial": "{{ok}} done, {{failed}} failed — the failed ones stay selected"
+  "batch_partial": "{{ok}} done, {{failed}} failed — the failed ones stay selected",
+  "status_moved": "{{n}} notes → {{to}}"
 }

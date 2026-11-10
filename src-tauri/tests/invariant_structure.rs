@@ -17,7 +17,7 @@ fn last_section_undeletable() {
 #[test]
 fn folder_delete_cascades() {
     let mut ctx = common::setup();
-    let f = folders::create(&mut ctx.conn, "Temp", None, None, None, None).unwrap();
+    let f = folders::create(&mut ctx.conn, "Temp", None, None, None, None, None).unwrap();
     for i in 0..2 {
         let d = notes::create(&mut ctx.conn, &f.id, Some(format!("N{i}")), None).unwrap();
         sections::create(&mut ctx.conn, &d.note.id, Some("Extra".into())).unwrap();

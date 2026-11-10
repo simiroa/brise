@@ -26,27 +26,40 @@ export interface WeatherVisual {
   Icon: ComponentType<IconProps>;
   colorVar: string;
   labelKey: string;
+  kind: WeatherKind;
+}
+
+export type WeatherKind = "clear" | "partly" | "overcast" | "rain" | "heavy" | "snow" | "thunder" | "fog" | "unknown";
+
+/** WMO 코드 → 큰 분류 한 곳 — 정적 아이콘(iconFor)·히어로 애니메이션 글리프·분위기 레이어가 함께 쓴다. heavy = 65·80~82(굵은 비·소나기). */
+export function weatherKind(code: number): WeatherKind {
+  if (code === 0) return "clear";
+  if (code === 1 || code === 2) return "partly";
+  if (code === 3) return "overcast";
+  if (code === 45 || code === 48) return "fog";
+  if (code === 65 || (code >= 80 && code <= 82)) return "heavy";
+  if ((code >= 51 && code <= 57) || (code >= 61 && code <= 64) || code === 66 || code === 67) return "rain";
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "snow";
+  if (code >= 95 && code <= 99) return "thunder";
+  return "unknown";
 }
 
 function iconFor(code: number, night: boolean): ComponentType<IconProps> {
-  if (code === 0) return night ? Moon : Sun;
-  if (code === 1 || code === 2) return night ? CloudMoon : CloudSun;
-  if (code === 45 || code === 48) return CloudFog;
-  if (code >= 51 && code <= 57) return CloudDrizzle;
-  if (code === 65) return CloudRainWind;
-  if (code === 66 || code === 67) return CloudHail;
-  if (code >= 61 && code <= 64) return CloudRain;
-  if (code === 73 || code === 75 || code === 77) return Snowflake;
-  if (code >= 71 && code <= 77) return CloudSnow;
-  if (code >= 80 && code <= 82) return night ? CloudMoonRain : CloudSunRain;
-  if (code === 85 || code === 86) return CloudSnow;
-  if (code >= 95 && code <= 99) return CloudLightning;
-  return Cloud; // 3(흐림)·미지 코드
+  switch (weatherKind(code)) {
+    case "clear": return night ? Moon : Sun;
+    case "partly": return night ? CloudMoon : CloudSun;
+    case "fog": return CloudFog;
+    case "heavy": return code === 65 ? CloudRainWind : night ? CloudMoonRain : CloudSunRain;
+    case "rain": return code >= 51 && code <= 57 ? CloudDrizzle : code >= 61 && code <= 64 ? CloudRain : CloudHail;
+    case "snow": return code === 73 || code === 75 || code === 77 ? Snowflake : CloudSnow;
+    case "thunder": return CloudLightning;
+    default: return Cloud; // 3(흐림)·미지 코드
+  }
 }
 
 /** WMO 코드 × 낮/밤 → 아이콘·색(기존 weatherCodeToVisual 규칙 재사용)·라벨 키. */
 export function weatherVisual(code: number, isNight = false, tempMaxC?: number): WeatherVisual {
-  return { Icon: iconFor(code, isNight), colorVar: weatherCodeToVisual(code, tempMaxC).colorVar, labelKey: weatherLabelKey(code) };
+  return { Icon: iconFor(code, isNight), colorVar: weatherCodeToVisual(code, tempMaxC).colorVar, labelKey: weatherLabelKey(code), kind: weatherKind(code) };
 }
 
 /** 분(0..1439) 기준 밤 여부. 일출/일몰(분)이 없으면 6~18시를 낮으로 가정. */

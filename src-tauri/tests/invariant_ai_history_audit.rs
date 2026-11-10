@@ -153,7 +153,6 @@ async fn every_ai_operation_uses_a_terminal_event_and_keeps_content_out_of_histo
         None,
         None,
         None,
-        None,
         &state,
         &common::mock_provider(0.9, "private proposed title", 2026, vec!["private-tag"], false),
     )
@@ -200,7 +199,6 @@ async fn organize_failure_is_recorded_as_a_failed_proposal() {
         None,
         None,
         None,
-        None,
         &state,
         &common::mock_provider(0.9, "unused", 2026, vec![], true),
     )
@@ -212,78 +210,4 @@ async fn organize_failure_is_recorded_as_a_failed_proposal() {
     let history = ai::get_history(&conn, &workspace_id, None).unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].action_type, "organize.failed");
-}
-
-// ── origin (collect 후처리 카드 감사 배선) ──────────────────────────────────────────────────
-
-#[tokio::test]
-async fn organize_rejects_an_unknown_origin_before_touching_the_provider() {
-    let ctx = common::setup();
-    let state = AppState::new(ctx.conn, ctx.data_dir);
-
-    let err = ai_organize_note_inner(
-        "not-a-real-note-id".to_string(),
-        None,
-        "ollama".to_string(),
-        None,
-        None,
-        None,
-        None,
-        Some("something_else".to_string()),
-        &state,
-        &FixedTextTransport { reply: Ok("{}".to_string()) },
-    )
-    .await
-    .unwrap_err();
-
-    assert!(matches!(err, AppError::Validation(_)));
-}
-
-#[tokio::test]
-async fn origin_collect_post_process_is_audited_under_one_flat_action_type_on_success() {
-    let ctx = common::setup();
-    let folder_id = ctx.folder_id.clone();
-    let state = AppState::new(ctx.conn, ctx.data_dir);
-    let workspace_id = active_workspace_id(&state);
-    let note_id = {
-        let mut conn = state.db.lock();
-        brise_lib::repo::notes::create(&mut conn, &folder_id, Some("title".to_string()), None)
-            .unwrap()
-            .note
-            .id
-    };
-
-    ai_organize_note_inner(
-        note_id,
-        None,
-        "ollama".to_string(),
-        None,
-        None,
-        None,
-        None,
-        Some("collect_post_process".to_string()),
-        &state,
-        &common::mock_provider(0.9, "New", 2026, vec!["y"], false),
-    )
-    .await
-    .unwrap();
-
-    let conn = state.db.lock();
-    // ai_history: collect_get_stats::COLLECT_ACTION_TYPES와 AiHistoryPanel의 라벨 맵 둘 다 정확히
-    // 이 리터럴("collect_post_process", 점 없음)을 전제한다 — organize.proposed처럼 점 붙은
-    // outcome 접미사를 쓰면 두 소비자 모두에서 조용히 집계가 빠진다.
-    let history = ai::get_history(&conn, &workspace_id, None).unwrap();
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].action_type, "collect_post_process");
-
-    // ai_usage: record_history가 같은 자리에서 UPSERT하는 누적 카운트 — collect_get_stats 카드가
-    // 이 테이블을 직접 읽는다.
-    let usage_calls: i64 = conn
-        .query_row(
-            "SELECT COALESCE(SUM(calls),0) FROM ai_usage WHERE workspace_id=?1 AND action_type='collect_post_process'",
-            [&workspace_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(usage_calls, 1);
 }

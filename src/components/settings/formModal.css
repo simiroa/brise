@@ -1,0 +1,15 @@
+/* 폼 모달 계약(PLAN-2026-11-09 S4) — FormField.tsx 의 FormGrid/FormRow/FormSpan/FormFooter. 토큰만 쓴다. */
+.form-grid { display: grid; grid-template-columns: 72px minmax(0, 1fr); column-gap: var(--space-5); row-gap: var(--space-4); align-items: center; min-width: 0; }
+.form-row { display: contents; }
+.form-row__label { font-size: var(--text-sm); color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.form-row__ctl { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.form-row__ctl > * { min-width: 0; }
+.form-span { grid-column: 1 / -1; min-width: 0; }
+
+/* 컨트롤 높이 한 값(32px) — 입력·선택·버튼이 같은 줄에서 어긋나지 않는다. */
+.form-grid .field, .form-grid .field-select { height: 32px; min-height: 32px; box-sizing: border-box; border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.form-grid .field { padding-top: 0; padding-bottom: 0; }
+.form-grid .btn { min-height: 32px; border-radius: var(--radius-sm); font-size: var(--text-sm); }
+
+.form-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; }
+.form-foot__start, .form-foot__end { display: flex; align-items: center; gap: var(--space-2); }

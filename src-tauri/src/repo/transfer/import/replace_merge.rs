@@ -5,7 +5,7 @@ use crate::db;
 use crate::error::{db as dberr, io, AppResult};
 use crate::repo::fts;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::super::swap::{discard_old_tree, sibling_of, swap_tree};
@@ -53,31 +53,60 @@ pub(super) fn import_replace(
 
         let tx = conn.transaction().map_err(dberr)?;
         let secrets = super::read_secret_settings(&tx)?;
-        // 수집 소스는 번들에 안 실린다(extras.rs 헤더) — 비밀 설정처럼 이 설치본 쪽 상태다. V96 부터
-        // wipe 의 `DELETE FROM workspaces` 가 collect_sources/collect_seen 까지 CASCADE 로 지우므로,
-        // 미리 떠 두었다가 번들에 같은 id 의 노트북이 돌아온 소스만 되살린다(나머지는 정당한 고아).
-        // FK PRAGMA 가 꺼진 연결이어도 결과가 같도록 명시적으로 비운 뒤 다시 넣는다.
-        tx.execute_batch(
-            "DROP TABLE IF EXISTS temp._replace_keep_cs;
-             DROP TABLE IF EXISTS temp._replace_keep_seen;
-             CREATE TEMP TABLE _replace_keep_cs AS SELECT * FROM collect_sources;
-             CREATE TEMP TABLE _replace_keep_seen AS SELECT * FROM collect_seen;",
-        )
-        .map_err(dberr)?;
+        // 역할(automations 일가 — 세컨드 브레인 기본·사용자·질문 답변 역할, 수집 소스 = 들여오기 역할)은 번들에 안 실린다(extras.rs 헤더) —
+        // 비밀 설정처럼 이 설치본 쪽 상태다. wipe 의 `DELETE FROM workspaces` 가 이 일가를 CASCADE 로 지우므로, 미리 떠 두었다가 번들에 같은 id 의
+        // 노트북이 돌아온 행만 되살린다(부모가 되살아난 자식만). 돌아오지 않은 노트북의 역할은 진단에 센다(함정 11). 가져오기 자신이 이미 심은 행
+        // (섹션 역할을 실어 온 번들이면 받는 쪽 정돈 정의 — `ensure_definitions`)과 겹치는 기본 역할은 가져오기 쪽을 두고 켜짐만 옮긴다(OR IGNORE).
+        // FK PRAGMA 가 꺼진 연결이어도 결과가 같도록 사라진 노트북의 일가는 명시적으로 지운다. 되돌리기 저널은 노트북에 묶이지 않아 wipe 가 건드리지 않는다.
+        const FAMILY: [&str; 7] = ["automations", "automation_state", "automation_runs", "automation_ledger", "automation_section_roles", "automation_seeds", "collect_seen"];
+        for t in FAMILY {
+            tx.execute_batch(&format!("DROP TABLE IF EXISTS temp._replace_keep_{t}; CREATE TEMP TABLE _replace_keep_{t} AS SELECT * FROM main.{t};")).map_err(dberr)?;
+        }
         super::wipe(&tx)?;
         super::insert_all(&tx, &bundle)?;
         tx.execute_batch(
-            "DELETE FROM collect_seen;
-             DELETE FROM collect_sources;
-             INSERT INTO collect_sources SELECT * FROM temp._replace_keep_cs
-               WHERE workspace_id IN (SELECT id FROM workspaces);
-             INSERT INTO collect_seen SELECT * FROM temp._replace_keep_seen
-               WHERE source_id IN (SELECT id FROM collect_sources);
-             DROP TABLE temp._replace_keep_cs;
-             DROP TABLE temp._replace_keep_seen;",
+            "DELETE FROM main.collect_seen WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
+             DELETE FROM main.automation_seeds WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
+             DELETE FROM main.automation_section_roles WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
+             DELETE FROM main.automation_ledger WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
+             DELETE FROM main.automation_runs WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
+             DELETE FROM main.automation_state WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
+             DELETE FROM main.automations WHERE workspace_id NOT IN (SELECT id FROM main.workspaces);
+             INSERT OR IGNORE INTO main.automations SELECT * FROM temp._replace_keep_automations WHERE workspace_id IN (SELECT id FROM main.workspaces);
+             UPDATE main.automation_state SET enabled = (
+                 SELECT ks.enabled FROM temp._replace_keep_automations ka JOIN temp._replace_keep_automation_state ks ON ks.automation_id=ka.id
+                 JOIN main.automations a2 ON a2.workspace_id=ka.workspace_id AND a2.builtin_key=ka.builtin_key
+                 WHERE a2.id=main.automation_state.automation_id AND ka.id<>a2.id)
+               WHERE automation_id IN (SELECT a2.id FROM main.automations a2 JOIN temp._replace_keep_automations ka
+                                         ON a2.workspace_id=ka.workspace_id AND a2.builtin_key=ka.builtin_key AND ka.id<>a2.id);
+             INSERT OR IGNORE INTO main.automation_state SELECT * FROM temp._replace_keep_automation_state WHERE automation_id IN (SELECT id FROM main.automations);
+             INSERT OR IGNORE INTO main.automation_runs SELECT * FROM temp._replace_keep_automation_runs WHERE automation_id IN (SELECT id FROM main.automations);
+             INSERT OR IGNORE INTO main.automation_ledger SELECT * FROM temp._replace_keep_automation_ledger WHERE automation_id IN (SELECT id FROM main.automations);
+             INSERT OR IGNORE INTO main.automation_section_roles SELECT * FROM temp._replace_keep_automation_section_roles WHERE automation_id IN (SELECT id FROM main.automations);
+             INSERT OR IGNORE INTO main.automation_seeds SELECT * FROM temp._replace_keep_automation_seeds WHERE automation_id IN (SELECT id FROM main.automations);
+             INSERT OR IGNORE INTO main.collect_seen SELECT * FROM temp._replace_keep_collect_seen WHERE automation_id IN (SELECT id FROM main.automations);",
         )
         .map_err(dberr)?;
+        let dropped: i64 = tx
+            .query_row("SELECT COUNT(*) FROM temp._replace_keep_automations WHERE workspace_id NOT IN (SELECT id FROM main.workspaces)", [], |r| r.get(0))
+            .map_err(dberr)?;
+        for t in FAMILY {
+            tx.execute_batch(&format!("DROP TABLE temp._replace_keep_{t};")).map_err(dberr)?;
+        }
+        if dropped > 0 {
+            crate::diag::warn("transfer", "replace_roles_dropped", format!("{dropped} role(s) belonged to notebooks not in the bundle and were not restored"));
+        }
         super::restore_secret_settings(&tx, &secrets)?;
+        // 되살린 질문 답변 역할이 가리키는 프리셋이 없으면(설정은 번들이 아니라 이 설치본 것이지만 손으로 지웠을 수 있다) 행은 두고 진단에 센다 —
+        // 실행 때 `preset_missing` 으로 실패 기록이 남고 사용자가 고치거나 지운다.
+        let presets = crate::repo::settings::get_all(&tx)?;
+        let orphan_answers = crate::automation::answer::referenced_preset_ids(&tx)?
+            .iter()
+            .filter(|id| !crate::automation::answer::preset_usable(presets.get(crate::automation::answer::PRESETS_KEY), id.as_str()))
+            .count();
+        if orphan_answers > 0 {
+            crate::diag::warn("transfer", "replace_answer_preset_missing", format!("{orphan_answers} restored answer role preset(s) are missing"));
+        }
         for n in &bundle.notes {
             fts::fts_upsert(&tx, &n.id)?;
         }
@@ -150,13 +179,11 @@ pub(super) fn import_merge(
                 )
                 .map_err(dberr)?;
             }
-            for f in &bundle.folders {
-                tx.execute(
-                    "INSERT OR IGNORE INTO folders(id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                    params![f.id, f.workspace_id, f.name, f.position, f.is_open, f.created_at, f.color_hue, f.icon, f.rules, f.search_excluded, f.ai_excluded],
-                )
-                .map_err(dberr)?;
+            // 부모 먼저 — 하위 폴더는 로컬 폴더와 충돌해도(부모가 이미 하위 폴더 등) 멈추지 않고 최상위로 들어온다(insert_folder).
+            // 역할은 가져오기 전 상태를 기준으로 — 이미 그 역할이 있는 노트북에 들어오는 역할 폴더는 역할 없이 들어온다(admit_role).
+            let roles = super::roles_before(&tx)?;
+            for f in crate::repo::transfer::bundle::parents_first(&bundle.folders) {
+                super::insert_folder(&tx, f, true, &roles)?;
             }
             // 태그 이름 병합(vocabulary hygiene): tags.name 은 COLLATE NOCASE UNIQUE(schema, tag
             // 생성 시 repo::notes::replace_note_tags 가 재사용하는 것과 동일 규칙) — 번들의 태그
@@ -222,7 +249,7 @@ pub(super) fn import_merge(
                     // 스킵한다(이전과 동일한 fail-safe, 정상 번들에서는 도달하지 않는다).
                     let tag_id = tag_id_map.get(&nt.tag_id).unwrap_or(&nt.tag_id);
                     tx.execute(
-                        "INSERT OR IGNORE INTO note_tags(note_id, tag_id) VALUES (?1,?2)",
+                        "INSERT OR IGNORE INTO note_tags(note_id, tag_id, set_by) VALUES (?1,?2,'import')",
                         params![nt.note_id, tag_id],
                     )
                     .map_err(dberr)?;
@@ -244,6 +271,27 @@ pub(super) fn import_merge(
             for x in &bundle.note_related_exclusions {
                 super::insert_note_related_exclusion(&tx, x)?;
             }
+            // 섹션 역할은 이번에 새로 들어간 노트의 섹션에만 — 이미 있던(건너뛴) 노트의 역할은 로컬 것이 진실이다.
+            let new_notes: HashSet<&str> = imported_ids.iter().map(String::as_str).collect();
+            let fresh: HashSet<&str> = bundle.sections.iter().filter(|s| new_notes.contains(s.note_id.as_str())).map(|s| s.id.as_str()).collect();
+            super::insert_section_roles(&tx, &bundle.section_roles, &|id| fresh.contains(id).then(|| id.to_string()))?;
+            // 지식 봉투도 같은 규칙 — 새로 들어간 노트의 것만(대상 노트 id 는 그대로라 이미 있던 노트를 가리켜도 된다).
+            let k = &bundle.knowledge;
+            let fresh_knowledge = super::KnowledgeRows {
+                notes: k.notes.iter().filter(|r| new_notes.contains(r.note_id.as_str())).cloned().collect(),
+                verifications: k.verifications.iter().filter(|r| new_notes.contains(r.note_id.as_str())).cloned().collect(),
+                citations: k.citations.iter().filter(|r| new_notes.contains(r.note_id.as_str())).cloned().collect(),
+                aliases: k.aliases.iter().filter(|r| new_notes.contains(r.topic_note_id.as_str())).cloned().collect(),
+            };
+            super::insert_knowledge(&tx, &fresh_knowledge, &|id| Some(id.to_string()))?;
+            // 노트북 맥락 — id 그대로, 받는 쪽 섹션이 비어 있을 때만(사람 글은 로컬이 이긴다).
+            super::insert_notebook_context(&tx, &bundle.notebook_context, &|id| Some(id.to_string()))?;
+            super::insert_habits(&tx, &bundle.habits, &|id| Some(id.to_string()))?;
+            // 병합은 노트북 설정을 옮기지 않지만 세컨드 브레인 포인터만은 — 대상 노트북에 아직 없을 때 — 옮긴다. 안 옮기면 역할을 갖고 들어온
+            // 묶음 폴더가 묶음으로 인식되지 않는다. id 는 그대로라 값도 그대로이고, 대상이 그 노트북에 실제로 있는지는 carry_brain_pointers 가 본다.
+            let ws_ids: Vec<String> = bundle.workspaces.iter().map(|w| w.id.clone()).collect();
+            let same = |id: &str| Some(id.to_string());
+            super::carry_brain_pointers(&tx, &bundle.workspace_settings, &ws_ids, &same, &same, "merge_brain_pointer_dropped")?;
             for s in &bundle.spaces {
                 tx.execute(
                     "INSERT OR IGNORE INTO spaces(id, workspace_id, title, position, is_home, is_favorite, archived_at, default_style, last_viewport_x, last_viewport_y, last_viewport_zoom, home_viewport_x, home_viewport_y, home_viewport_zoom, layout_locked, created_at, updated_at)
@@ -332,7 +380,7 @@ mod tests {
                     end_time: None,
                     remind_offset_min: None,
                     rrule: None,
-                    archived_at: None,
+                    archived_at: None, taint: None, content_locked: 0, status_at: None,
                 },
                 NoteRow {
                     id: "noteB".to_string(),
@@ -358,7 +406,7 @@ mod tests {
                     end_time: None,
                     remind_offset_min: None,
                     rrule: None,
-                    archived_at: None,
+                    archived_at: None, taint: None, content_locked: 0, status_at: None,
                 },
             ],
             sections: vec![],
@@ -405,7 +453,7 @@ mod tests {
             timeline_routines: vec![],
         calendar_sources: vec![],
         calendar_marks: vec![],
-        calendar_mark_hides: vec![],
+        calendar_mark_hides: vec![], section_roles: vec![], knowledge: Default::default(), notebook_context: vec![], habits: Default::default(),
         }
     }
 
@@ -551,6 +599,8 @@ mod tests {
                 rules: None,
                 search_excluded: false,
                 ai_excluded: false,
+                parent_id: None,
+                auto_role: None,
             }],
             notes: vec![NoteRow {
                 id: "noteX".to_string(),
@@ -576,7 +626,7 @@ mod tests {
                 end_time: None,
                 remind_offset_min: None,
                 rrule: None,
-                archived_at: None,
+                archived_at: None, taint: None, content_locked: 0, status_at: None,
             }],
             sections: vec![],
             sources: vec![],
@@ -607,7 +657,7 @@ mod tests {
             timeline_routines: Vec::new(),
         calendar_sources: vec![],
         calendar_marks: vec![],
-        calendar_mark_hides: vec![],
+        calendar_mark_hides: vec![], section_roles: vec![], knowledge: Default::default(), notebook_context: vec![], habits: Default::default(),
         };
 
         let bundle_dir = tempfile::tempdir().unwrap();
@@ -691,6 +741,8 @@ mod tests {
             rules: None,
             search_excluded: false,
             ai_excluded: false,
+            parent_id: None,
+            auto_role: None,
         });
         bundle.attachments.push(AttachmentRow {
             id: "att-file".to_string(),
@@ -756,6 +808,8 @@ mod tests {
             rules: None,
             search_excluded: false,
             ai_excluded: false,
+            parent_id: None,
+            auto_role: None,
         });
         let bundle_dir = tempfile::tempdir().unwrap();
         let bundle_path = write_bundle(bundle_dir.path(), &bundle);
@@ -788,7 +842,7 @@ mod tests {
         assert_eq!(remaining, vec![("att-valid".to_string(), "noteB".to_string())]);
     }
 
-    /// V96 CASCADE 회귀 — 교체 가져오기가 번들에 돌아온 노트북의 수집 소스(+seen)는 지키고,
+    /// V96 CASCADE 회귀 — 교체 가져오기가 번들에 돌아온 노트북의 수집 소스(들여오기 역할 + state + seen, W6)는 지키고,
     /// 번들에 없는 노트북의 소스만 고아로 지운다.
     #[test]
     fn replace_import_keeps_collect_sources_of_notebooks_in_the_bundle() {
@@ -797,13 +851,20 @@ mod tests {
         migrations::run(&mut conn).unwrap();
         let now = now_iso();
         let version = migrations::current_version(&conn).unwrap();
+        crate::automation::registry::sync_kinds(&conn).unwrap(); // meta 유형(부팅 동기화)
         conn.execute_batch(&format!(
             "DELETE FROM workspaces;
              INSERT INTO workspaces(id, name, created_at) VALUES ('ws1','W','{now}'), ('ws_gone','G','{now}');
-             INSERT INTO collect_sources(id, workspace_id, kind, name, config, created_at, updated_at, post_process_model)
-               VALUES ('src1','ws1','rss','A','{{}}','{now}','{now}','m1'),
-                      ('src2','ws_gone','rss','B','{{}}','{now}','{now}',NULL);
-             INSERT INTO collect_seen(source_id, guid) VALUES ('src1','g1'), ('src2','g2');"
+             INSERT INTO automations(id, workspace_id, kind, name, trigger_kind, config_json, created_at, updated_at, model)
+               VALUES ('src1','ws1','fetch_rss','A','repeat','{{}}','{now}','{now}','m1'),
+                      ('src2','ws_gone','fetch_rss','B','repeat','{{}}','{now}','{now}',NULL);
+             INSERT INTO automations(id, workspace_id, kind, builtin_key, name, trigger_kind, created_at, updated_at)
+               VALUES ('tidy1','ws1','tidy','tidy','정돈','repeat','{now}','{now}'),
+                      ('meta1','ws1','meta',NULL,'메타','arrive','{now}','{now}'),
+                      ('meta2','ws_gone','meta',NULL,'메타','arrive','{now}','{now}');
+             INSERT INTO automation_state(automation_id, enabled) VALUES ('src1', 1), ('src2', 1), ('tidy1', 1), ('meta1', 1), ('meta2', 1);
+             INSERT INTO automation_ledger(automation_id, note_id, def_hash, at) VALUES ('meta1','n1','h','{now}');
+             INSERT INTO collect_seen(automation_id, guid) VALUES ('src1','g1'), ('src2','g2');"
         ))
         .unwrap();
 
@@ -821,6 +882,8 @@ mod tests {
             rules: None,
             search_excluded: false,
             ai_excluded: false,
+            parent_id: None,
+            auto_role: None,
         });
         let bundle_dir = tempfile::tempdir().unwrap();
         let bundle_path = write_bundle(bundle_dir.path(), &bundle);
@@ -828,7 +891,7 @@ mod tests {
         import_bundle(&mut conn, data_dir.path(), &bundle_path, "replace", None, false).unwrap();
 
         let sources: Vec<(String, Option<String>)> = conn
-            .prepare("SELECT id, post_process_model FROM collect_sources ORDER BY id")
+            .prepare("SELECT a.id, a.model FROM automations a JOIN automation_state s ON s.automation_id=a.id WHERE a.kind LIKE 'fetch%' ORDER BY a.id")
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
@@ -836,13 +899,24 @@ mod tests {
             .unwrap();
         assert_eq!(sources, vec![("src1".to_string(), Some("m1".to_string()))]);
         let seen: Vec<String> = conn
-            .prepare("SELECT source_id || ':' || guid FROM collect_seen ORDER BY 1")
+            .prepare("SELECT automation_id || ':' || guid FROM collect_seen ORDER BY 1")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(seen, vec!["src1:g1".to_string()]);
+        // 브레인 역할(기본·사용자)도 돌아온 노트북 것은 켜짐·원장째 되살아난다 — 돌아오지 않은 노트북 것만 빠진다(진단에 센다).
+        let brain: Vec<(String, i64)> = conn
+            .prepare("SELECT a.id, s.enabled FROM automations a JOIN automation_state s ON s.automation_id=a.id WHERE a.kind IN ('tidy','meta') ORDER BY a.id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(brain, vec![("meta1".to_string(), 1), ("tidy1".to_string(), 1)]);
+        let ledger: i64 = conn.query_row("SELECT COUNT(*) FROM automation_ledger WHERE automation_id='meta1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(ledger, 1);
     }
 
     // --- Bundle version gate ---------------------------------------------------------------
@@ -906,6 +980,8 @@ mod tests {
             rules: None,
             search_excluded: false,
             ai_excluded: false,
+            parent_id: None,
+            auto_role: None,
         });
         let bundle_dir = tempfile::tempdir().unwrap();
         let bundle_path = write_bundle(bundle_dir.path(), &bundle);
@@ -1016,7 +1092,7 @@ mod tests {
                 end_time: None,
                 remind_offset_min: None,
                 rrule: None,
-                archived_at: None,
+                archived_at: None, taint: None, content_locked: 0, status_at: None,
             }],
             sections: vec![],
             sources: vec![],
@@ -1045,7 +1121,7 @@ mod tests {
             timeline_routines: Vec::new(),
         calendar_sources: vec![],
         calendar_marks: vec![],
-        calendar_mark_hides: vec![],
+        calendar_mark_hides: vec![], section_roles: vec![], knowledge: Default::default(), notebook_context: vec![], habits: Default::default(),
         };
 
         let bundle_dir = tempfile::tempdir().unwrap();
@@ -1220,6 +1296,8 @@ mod tests {
             rules: None,
             search_excluded: false,
             ai_excluded: false,
+            parent_id: None,
+            auto_role: None,
         });
         // noteA 는 아카이브 상태로, noteB 는 미아카이브 상태로 실어 보낸다(양쪽 다 검증).
         bundle.notes[0].archived_at = Some(now.clone());

@@ -1,0 +1,352 @@
+# 커맨드 계약: automation (규약·공용 타입: _conventions.yaml)
+#
+# 세컨드 브레인 M1 W3 (docs/PLAN-2026-10-28-second-brain-M1.md §2) — 역할 폴더·켜기/끄기·상태. 거의 전부 http:false:
+# 이 기기에서 백그라운드로 AI 를 돌리는 스위치라 원격(sync-HTTP)에 노출하지 않는다. 예외: brain_note_role·brain_summary_resume
+# (노트 화면의 목차 띠·[AI에게 다시 맡기기] — 폰 노트 화면도 같은 것을 보인다, 장기 유지 L2). SSOT 표: specs/db/schemas/automation_v2.sql (V118).
+commands:
+  folder_set_auto_role:
+    http: false
+    input:
+      folder_id: uuid
+      role: "string|omit"            # 'source'|'material'|'record'|'wiki'. 생략 = 역할 해제
+    output: Folder
+    errors: [VALIDATION, NOT_FOUND]
+    notes: |
+      역할 칸만 바꾼다(`rules` 템플릿은 brain_enable 이 채운다). VALIDATION: 모르는 역할 · 위키가 이미 있는 노트북에서 위키
+      (`folder_wiki_taken:`) · AI 제외 폴더(부모 상속 포함)에 역할(`folder_ai_role:`). 접두는 errorText.ts 가 현지화한다. 역할 폴더는 folder_delete 가 거부한다 — 지우려면 먼저 여기서 역할을 푼다.
+
+  brain_status:
+    http: false
+    input:
+      workspace_id: uuid
+    output: BrainStatus
+    errors: []
+    notes: 설정 카드의 상태 줄 — 켜짐·마지막 정돈·대기 N·주제 N·오늘 호출 n/상한.
+
+  brain_enable:
+    http: false
+    input:
+      workspace_id: uuid
+    output: BrainEnableResult
+    errors: [NOT_FOUND]
+    notes: |
+      한 트랜잭션: 원천(받은편지함)·자료·기록·위키 역할 폴더(없는 것만 만든다) + rules 템플릿 + 위키 포인터와 목차 노트 +
+      정의 두 개(정돈·보고서). 멱등이다 — 두 번 켜도 폴더는 한 벌, 끈 뒤 켜면 기존 폴더를 쓴다.
+      자료·기록·위키는 일반 폴더 "세컨드 브레인"(노트북 설정 포인터 brain_folder_id) 아래 하위 폴더로 모인다 — 최상위·자식 없음·수집 폴더 아님인 그 역할 폴더만
+      옮기고(원천·수집 폴더는 제자리), 이미 켜 둔 노트북도 다시 켜면 맞춰진다. 묶음 폴더는 created_folder_ids 에 싣지 않는다(역할 폴더 목록).
+      기기 설정 `brain_enabled` 는 쓰지 않는다 — 호출한 화면이 성공 뒤 낙관적 갱신으로 쓴다.
+      처음 켜기 카드 둘(GRILL Q6, W3): [기본 세트] = 이 커맨드(정돈·보고서 + 필요한 폴더) · [빈 채로 시작] = 이 커맨드를 부르지 않고 기기 브레인
+      스위치만 켠다(폴더·역할 0 — brain_status.roles=0 이면 화면이 빈 상태 + [기본 세트 넣기]를 보인다). 폴더는 역할을 넣을 때 그 역할이 만든다.
+
+  brain_disable:
+    http: false
+    input:
+      workspace_id: uuid
+    output: { ok: boolean }
+    errors: []
+    notes: 정의의 켜짐 칸만 내린다. 폴더·노트·원장·실행 기록은 그대로.
+
+  automation_save:
+    http: false
+    input:
+      workspace_id: uuid
+      id: "string|omit"                   # 생략 = 새 사용자 역할(꺼진 채, 시험 운행 3회)
+      kind: string                        # automation_kinds.id (레지스트리 automation/registry.rs)
+      name: string
+      instruction: "string|omit=''"       # 지침 글
+      condition: "string|omit=''"         # 조건 글
+      trigger_kind: string                # 'arrive'|'repeat'|'after'|'manual' 중 그 유형이 허용하는 것
+      trigger: "json|omit={}"             # after → { after_id }
+      scope: "json|omit={}"               # { roles?, folders?, tags?, status?, period?, source? } 중 유형의 scope_fields
+      result: "json|omit={}"              # { where?, notify?('chat'|'report'|'silent'), move_to?:{roles?,folders?}, into? }
+      config: "json|omit={}"              # 유형별 — meta { fields:[tags|status|date|region] } · answer { preset_id, allow_web? }
+      grade_overrides: "json|omit={}"     # { <유형의 graded 키>: 'auto'|'approve'|'review'|'forbid' } — 더 엄격하게만
+      rank: "integer|omit=새 역할 0(맨 아래로 놓임) · 고칠 때 지금 순위 그대로"
+      model: "string|omit"
+    output: "{ id: string }"
+    errors: [VALIDATION, NOT_FOUND]       # 레지스트리 밖 값·느슨해지는 등급·순환·기본 역할의 코드 소유 칸 편집·원격 호출 / 없는 노트북·역할
+    notes: |
+      역할 저장 관문(PLAN-2026-11-10-brain-roles W1, 0-B6·0-B7). 순서: 레지스트리 검증(트리거·결과·범위 키·동작) → 등급 조이기만(policy::grade 천장) →
+      기본 역할(builtin_key 있음)이면 코드 소유 칸(kind·name·trigger·scope·result·config) 불변 확인 → 노트북 전체 역할 그래프 순환 검사
+      (옮기는 유형의 범위 폴더 → 허용 목적지 전부, 역할 이름은 지금 폴더로 풀어서 · after 화살표) → 쓰기. 원격 호출은 거부. 화면은 W4.
+      질문 답변(`answer`, W5): config.preset_id 가 실재하는 텍스트형 AI 프리셋이어야 하고(지침 글은 프리셋에 — 역할의 instruction·condition 은 비어야 한다),
+      trigger 는 repeat {rrule,time,start} 또는 manual. 사람 없이 AI 를 돌리는 스위치라 원격은 만들 수 없다(0-B7, http:false).
+
+  automation_list:
+    http: false
+    input:
+      workspace_id: uuid
+    output: "{ roles: RoleRow[], paused: boolean }"   # paused = 기본 정돈이 꺼짐·없음 → 옮기기·메타 역할은 켜짐과 무관하게 멈춤(질문 답변은 정돈과 무관해 안 멈춘다)
+    errors: []
+    notes: |
+      브레인 화면 역할 목록(PLAN-2026-11-10-brain-roles W4) — 이 노트북의 사용자 역할(옮기기·메타), 순위순. 기본 역할(정돈·보고서)은 빠진다.
+      rides_tidy = 범위가 전부 정돈 원천 → 정돈 분류 호출에 실려 돈다(따로 부르지 않음).
+
+  brain_ensure_source:
+    http: false
+    input:
+      workspace_id: uuid
+    output: "{ folder_id: string|null }"
+    errors: [VALIDATION, NOT_FOUND]       # 원격 호출 / 없는 노트북
+    notes: |
+      원천 폴더 보장(brain-roles W4 후속) — 이미 있으면 그 id, 없으면 받은편지함을 원천으로(brain_enable 과 같은 한 걸음 `brain::ensure_source_folder`).
+      받은편지함이 AI 제외거나 이미 다른 역할이면 null. 빈 채로 시작한 노트북의 역할 폼이 부른다.
+
+  automation_set_enabled:
+    http: false
+    input:
+      id: uuid
+      enabled: boolean
+    output: { ok: boolean }
+    errors: [VALIDATION, NOT_FOUND]       # 기본 역할(브레인 스위치로만) · 원격 호출 / 없는 역할
+    notes: 사용자 역할 하나의 켜짐(automation_state.enabled — 0-B4 의 유일한 저장 스위치).
+
+  automation_delete:
+    http: false
+    input:
+      id: uuid
+    output: { ok: boolean }
+    errors: [VALIDATION, NOT_FOUND]       # 기본 역할 · 다른 역할이 이 역할 뒤에 달림 · 원격 호출 / 없는 역할
+    notes: 사용자 역할 지우기. 실행 기록·원장은 FK 로 함께, 대기 중인 시험 운행 제안은 dismissed. 저널(되돌리기)은 run_id 로 남는다.
+
+  automation_reorder:
+    http: false
+    input:
+      workspace_id: uuid
+      ids: "string[]"                     # 위에서부터 순위 순서
+    output: { ok: boolean }
+    errors: [VALIDATION]                  # 원격 호출
+    notes: 끌어서 순위 바꾸기 — 받은 순서대로 rank 0, 1, 2…(이 노트북의 사용자 역할만). 같은 범위의 역할은 이 순서로 정돈 분류 후보에 실린다(GRILL Q7).
+
+  automation_scope_preview:
+    http: false
+    input:
+      workspace_id: uuid
+      scope: json                         # automation_save 의 scope 와 같은 모양 { roles?, folders?, tags? }
+    output: ScopePreview
+    errors: []
+    notes: |
+      역할 저장 전 미리보기(W4) — 범위 안 지금 노트 수(휴지통·보관·AI 제외 빼고, 범위 태그 반영)와 [지금 한 번 돌리기]의 예상 모델 호출 수.
+      정돈에 실리는 역할(rides_tidy)은 calls=0(정돈 분류 호출에 실린다 — 프롬프트만 길어진다), 따로 도는 역할은 30개당 1회.
+
+  brain_run_now:
+    http: false
+    input:
+      workspace_id: uuid
+      dry_run: "boolean|omit=false"     # true 면 모델은 부르되 노트·원장은 건드리지 않고 계획(plan)만 실행 기록에 남긴다
+      limit: "integer(1..30)|omit=평소 묶음"   # 노트 수 상한 — 주면 한 묶음만(세컨드 브레인 온보딩의 "지금 10개", 장기 유지 L5)
+      automation_id: "string|omit"      # 사용자 역할의 [지금 실행](W4) — 정돈에 실리는 역할이면 정돈 한 번, 따로 도는 역할이면 그 역할 한 번(run_id 는 그 역할의 실행)
+      include_existing: "boolean|omit=false"   # automation_id 와 함께 — 범위 안 기존 노트도(저장 때 쓴 기준선을 지운다, [지금 한 번 돌리기])
+    output: { run_id: string }
+    errors: [VALIDATION, NOT_FOUND]       # automation_id: 역할 꺼짐 · 노트북 정돈 꺼짐(역할 멈춤) · 질문 답변 역할이 활성 노트북 것이 아님 / 없는 역할
+    notes: |
+      "지금 정돈". 요청을 큐에 넣고 워커를 깨운 뒤 **바로 돌아온다**(R13 — 실행은 언제나 워커 스레드 하나). 결과는
+      `brain-run-finished` 이벤트와 brain_run_get 으로. VALIDATION: 이 노트북의 세컨드 브레인이 꺼져 있음.
+
+  brain_runs_list:
+    http: true   # 읽기 전용 — 폰 보고서 카드(L10 ⑤)
+    input:
+      workspace_id: uuid
+      limit: "integer|omit=20"          # 1..=200
+      surface: "string|omit=brain"      # brain | collect — 화면별 실행 기록(W6: 수집 화면은 들여오기 역할의 실행만)
+    output: { runs: "BrainRun[]" }
+    errors: [VALIDATION]
+    notes: 최근 실행부터. 계획 본문(plan)은 싣지 않는다 — brain_run_get 으로. surface 로 갈린다(GRILL Q4 — 저장·기록은 하나, 화면은 기능별).
+
+  brain_run_get:
+    http: true   # 읽기 전용 — 폰 보고서 카드(L10 ⑤). 합치기·되돌리기·지침 추가는 데스크톱 전용(http:false)
+    input:
+      run_id: string
+    output: BrainRun
+    errors: [NOT_FOUND]
+    notes: |
+      실행 하나 — 보고(report)와 dry_run 계획(plan)까지. 보고서 실행(automation_kind=report)의 report =
+      `{kind:"report", note_id, date:"YYYY-MM-DD", counts:{material, record, topics, links, needs_review}, tidy_run_ids:[…]}`,
+      보고할 게 없었으면 `{note:"nothing_to_report"}`.
+
+  brain_review_done:
+    input:
+      note_id: uuid
+    output: "{ ok: boolean }"
+    errors: [NOT_FOUND, VALIDATION]   # 없는 노트 · 그 노트북의 세컨드 브레인이 꺼짐
+    notes: |
+      보고서의 [확인](장기 유지 L10 ③, 승인 등급 사람 행동) — 그 노트의 "확인 필요"를 푼다. 이벤트 `review_done` 하나(본문 없음).
+      다른 풀림 = 사람이 노트를 옮김(override_move). 둘 다 없으면 180일 뒤 목록에서 빠진다(REVIEW_KEEP_DAYS).
+      http:true — 폰 보고서 카드의 [확인]도 같은 커맨드다(⑤).
+
+  brain_topic_merge:
+    http: false
+    input:
+      keep_id: uuid
+      drop_id: uuid
+    output: "{ run_id: string }"
+    errors: [NOT_FOUND, VALIDATION]   # 없는 주제 · 같은 주제 · 다른 노트북 · 위키 주제가 아님
+    notes: |
+      보고서 모달의 [합치기] 칩(승인, 장기 유지 L7) — 사람이 고른 병합. 자동 병합과 같은 관문(automation/merge.rs merge_topics):
+      drop 의 기록·지난 기록 줄을 원래 날짜 그대로 keep 기록에 합쳐 날짜순 · 내부 링크·별명을 keep 으로 · drop 의 제목은 별명 ·
+      drop 은 휴지통. 저널은 새 실행 id(돌려준다) 아래 — 되돌리기는 brain_run_undo(run_id).
+
+  brain_run_undo:
+    http: false
+    input:
+      run_id: string
+      note_ids: "string[]|omit"           # 있으면 그 노트의 줄만 되돌린다(부분 되돌리기)
+    output: UndoReport
+    errors: [NOT_FOUND]
+    notes: |
+      저널 **역순**으로 되돌린다(R14). 항목마다 현재 상태가 쓴 직후와 같을 때만 — 그 사이 사람이 고쳤으면 건너뛰고(`conflicts`) 보고한다.
+      영구 삭제돼 없는 것은 `unrestorable`. 되돌린 줄은 저널에서 지워 두 번 되돌릴 수 없고, 남은 줄이 없으면 실행 상태가 `undone` 이 된다.
+      되돌린 노트는 원장에 그대로 남는다(다시 처리하지 않는다). NOT_FOUND: 저널에 그 실행의 줄이 없음(만료 30일 포함).
+      보고서 규칙(W6): 보고서 노트의 저널은 **보고서 실행 id** 아래 있다 — 정돈 실행을 되돌려도 보고서 노트는 남고(그때 일어난 일의
+      기록), 보고서 실행을 되돌리면 보고서 노트만 지워진다. 보고서 모달의 "이 정돈 되돌리기"는 보고서의 `report.tidy_run_ids` 를 하나씩
+      되돌린다(보고서 run_id 가 아니다).
+
+  automation_run_changes:
+    http: false
+    input:
+      run_id: "string|omit"               # 이 실행의 노트별 변경
+      note_id: "string|omit"              # 이 노트의 변경(모든 실행) — run_id 와 함께 주면 둘 다 맞는 것만
+      since: "string|omit"                # RFC 3339 — 이 시각 이후 줄만(에디터 띠: 최근 7일)
+    output: "{ changes: NoteChange[] }"
+    errors: [VALIDATION]                  # run_id·note_id 둘 다 없음
+    notes: |
+      저널(automation_journal)을 노트 단위로 접는다(W2, 감사 F5). 노트마다 옮겨진 폴더 이름·더해진 태그·날짜·지역·상태(지금 값)·쓴 섹션 수·
+      새로 만듦·휴지통. 실행 필터는 저널 순서, 아니면 최근 것 먼저. 되돌려 저널에서 지워진 줄은 나오지 않는다. 노트별 되돌리기는
+      brain_run_undo(run_id, note_ids:[note_id]).
+
+  brain_digest:
+    http: true   # 읽기 전용 집계 — 폰 브리프의 "어젯밤 정돈" 한 줄(W11).
+    input:
+      workspace_id: uuid
+      since: string                        # RFC 3339 — 이 시각 이후의 일만
+    output: BrainSummary
+    errors: [VALIDATION]
+    notes: |
+      세컨드 브레인이 한 일의 숫자 한 구조(BrainSummary) — 자료·기록·주제·연결은 since 이후 저널에서, 대기·확인 필요·미확인은 지금 값. 보고서 report.counts 도 같은 구조. 본문·제목 없음.
+
+  brain_proposals:
+    http: true   # 읽기 전용 — 브리프 제안 덱. 쓰는 동작(합치기·지침 추가)은 http:false 라 폰은 확인 필요 카드만 처리한다(W8).
+    input:
+      workspace_id: uuid
+    output: BrainProposals
+    errors: []
+    notes: |
+      브리프 제안 덱(PLAN-2026-11-08-brief-tab D10) — 세컨드 브레인이 사람의 승인·확인을 기다리는 것 세 종류를 **현재 상태로** 읽는다
+      (보고서 JSON 은 쓴 날의 스냅샷이라 그대로 믿으면 처리한 것이 되살아난다): ① review = 확인 필요(`pending_review` — [확인]·사람 이동·180일로 빠진다),
+      ② merge = 최근 정돈 14회의 합치기 제안 중 두 주제가 아직 살아 있는 것(쌍 중복 제거, 제목은 지금 노트에서), ③ rule = 가장 최근 보고서의 지침 제안 중
+      폴더 지침에 그 줄이 없고 보고서 뒤에 수락·무시 기록이 없는 것. 세컨드 브레인이 꺼진 노트북은 `enabled:false` + 빈 목록.
+      처리는 기존 명령 — review: brain_review_done · merge: brain_topic_merge(+brain_run_undo) · rule: chat_rule_add / chat_signal_log(rule_dismiss).
+      ④ trial = 사용자 역할의 시험 운행 결과(W4, suggestions kind='role_trial') — [확인] = suggestion_set_status accepted(적용 + trial_left−1), [건너뛰기] = dismissed.
+
+  brain_note_role:
+    http: true
+    input:
+      note_id: uuid
+    output: { index: boolean, stalled: boolean }
+    errors: []
+    notes: |
+      장기 유지 L2 — 세컨드 브레인 위키에서 이 노트의 자리. index = 목차 노트(wiki_index_note_id, 코드가 다시 쓴다 → 에디터 머리 띠·
+      내용 잠금 토글 비활성, ⓓ). stalled = 사람이 고쳐 요약 갱신이 멈춘 주제(요약 역할 섹션 ai_origin 비었고 꺼내 가지 않음 → 더보기
+      [AI에게 다시 맡기기], ⓑⓒ). 위키와 무관하거나 없는 노트는 둘 다 false. http:true — 폰 노트 화면(MobileNote)도 같은 띠를 보인다.
+
+  brain_summary_resume:
+    http: true
+    input:
+      note_id: uuid
+    output: { resumed: number }
+    errors: []
+    notes: |
+      장기 유지 L2 ⓒ [AI에게 다시 맡기기] — 사람이 누르는 승인 등급 동작. 멈춘 요약 섹션의 ai_origin 을 그 섹션을 만든 정의의
+      표식(`automation:<tidy_id>`)으로 되돌린다. 본문은 그대로이고 다음 정돈부터 요약을 다시 쓴다. resumed = 바뀐 섹션 수(멈춘 게 없으면 0).
+
+  note_mark_collected:
+    http: false
+    input:
+      note_id: uuid
+    output: { ok: boolean }
+    errors: [NOT_FOUND]
+    notes: |
+      오염 표식(R4)을 찍는다 — 이 노트는 바깥에서 들어온 글(클립보드·화면 저장)이라 세컨드 브레인이 원문을 판단 프롬프트에 넣지 않는다.
+      올리기만 한다(이미 collected 면 그대로, derived 는 collected 로 올림). 수집 관문·가계부는 Rust 가 직접 찍으므로 이 커맨드는 프런트 저장 경로 전용.
+
+  chat_decision_save:
+    http: false
+    input:
+      title: string
+      body_md: string
+      year: integer
+      month: integer
+      day: integer
+      evidence_note_ids: "string[]|omit"   # 근거 노트 — 결정 노트에서 내부 링크 첨부(백링크·관계도 선)
+    output: { note_id: string }
+    errors: [VALIDATION, NOT_FOUND]
+    notes: |
+      챗 "결정으로 남기기"(PLAN-2026-10-30 W5, GRILL Q5) — 한 번 누르면 저장. 지금 노트북의 기록 폴더(auto_role='record')에 새 노트:
+      대표 날짜 = 대화 날짜, 태그 `결정`, 섹션 ai_origin `chat_decision`, 근거 노트마다 LinkNotes. 쓰기는 plan_apply 한 관문(AI 제외
+      폴더·범위 검증)을 지난다. VALIDATION: 세컨드 브레인이 꺼져 기록 폴더가 없음 · 제목/본문 비어 있음.
+      위키 반영은 다음 정돈 때(씨앗 규칙) — 여기서 하지 않는다.
+
+  chat_decision_undo:
+    http: false
+    input:
+      note_id: uuid
+    output: { ok: boolean }
+    errors: [VALIDATION, NOT_FOUND]
+    notes: |
+      되돌리기 토스트 — 위 노트를 **영구 삭제**한다(본문·태그·날짜·링크 첨부·이 노트를 가리키던 링크 모두 원상). chat_decision 이 만든
+      노트(섹션 ai_origin)만 받는다 — 다른 노트 id 면 VALIDATION.
+
+  chat_signal_log:
+    http: false
+    input:
+      kind: string                         # chat_down|chat_regen|decision_undo|loop_cap|tool_fail|rule_add|rule_dismiss|rule_suggest
+      reason: "string|omit"                # chat_down 만 필수: wrong|no_evidence|long|offtopic
+      note_ids: "string[]|omit"            # 근거 노트 — 노트마다 한 행(반복 판정이 서로 다른 노트를 센다)
+      key: "string|omit"                   # rule_dismiss/rule_add 의 제안 열쇠(folder_id:reason)
+    output: { ok: boolean }
+    errors: [VALIDATION]
+    notes: |
+      챗 교정 신호(PLAN-2026-10-30 W7). 개선 로그(automation_events)에 종류·이유·id 만 — 본문·제목 금지. 반복 판정(서로 다른 3일·3노트·7일 창)은
+      보고서 쓰기 때 repo::automation::chat_signals::suggest 가 한다. 프롬프트 자기 수정 경로 없음.
+
+  chat_rule_add:
+    http: false
+    input:
+      folder_id: uuid
+      reason: string                       # wrong|no_evidence|long|offtopic — 이유별 고정 지침 한 줄
+      key: string
+    output: { added: boolean }
+    errors: [VALIDATION, NOT_FOUND]
+    notes: 보고서 지침 제안의 [지침에 추가] — 폴더 rules 끝에 한 줄(이미 있으면 added=false). 되돌리기는 chat_rule_remove.
+
+  chat_rule_remove:
+    http: false
+    input:
+      folder_id: uuid
+      reason: string
+    output: { ok: boolean }
+    errors: [VALIDATION, NOT_FOUND]
+    notes: 위 추가의 되돌리기 — 그 줄만 뺀다(그 사이 사람이 고친 나머지는 그대로).
+
+  chat_metrics:
+    http: false
+    input:
+      days: "integer|omit=30"
+    output: ChatMetrics
+    errors: []
+    notes: 오너 지표 — 최근 days 일의 AI 응답 수(분모), 👎·재생성·상한 도달·결정 되돌림, 근거가 붙은 응답 수(인용).
+
+shared_types:
+  BrainStatus: "{ enabled: boolean, wiki_folder_id: string|null, wiki_index_note_id: string|null, last_tidy_at: string|null, pending: number, topics: number, calls_today: number, call_cap: number, wiki_per_note: number|null, roles: number }"
+  BrainEnableResult: "{ wiki_folder_id: string, wiki_index_note_id: string, created_folder_ids: string[] }"
+  BrainRun: "{ id: string, automation_kind: string, trigger: 'schedule'|'manual'|'arrive'|'after', dry_run: boolean, started_at: string, finished_at: string|null, status: 'running'|'ok'|'partial'|'failed'|'undone', notes_scanned: number, applied_count: number, skipped_count: number, ai_calls: number, model_used: string|null, redactions: number, error_code: string|null, report: any, plan: any, pending_undo: number }"
+  UndoReport: "{ undone: number, conflicts: number, unrestorable: number, skipped: { note_id: string|null, kind: string, reason: string }[] }"
+  NoteChange: "{ run_id: string, at: string, note_id: string, title: string, moved_to_folder_name: string|null, tags_added: string[], date: string|null, region: string|null, status: string|null, sections_written: number, links_added: number, created: boolean, trashed: boolean }"
+  ChatMetrics: "{ answers: number, down: number, regen: number, loop_cap: number, cited: number, decision_undo: number, days: number }"
+  BrainSummary: "{ material: number, record: number, topics: number, links: number, pending: number, needs_review: number, unverified: number }"
+  BrainProposal: "{ kind: 'review'|'merge'|'rule'|'trial', id: string, title: string, note_id: string|null, keep_id: string|null, keep_title: string|null, drop_id: string|null, drop_title: string|null, folder_id: string|null, reason: string|null, line: string|null, key: string|null, flag?: 'unsure'|'suspicious'|null, meta_overwrite?: MetaOverwriteItem[], trial?: TrialItem }"
+  TrialItem: "{ suggestion_id: string, role_name: string, move_to: string|null, fields: string[] }"
+  RoleRow: "{ id: string, kind: 'move'|'meta'|'answer', name: string, instruction: string, condition: string, trigger_kind: 'arrive'|'repeat'|'after'|'manual', trigger: any, scope: any, result: any, config: any, grade_overrides: any, trial_left: number, rank: number, enabled: boolean, rides_tidy: boolean }"
+  ScopePreview: "{ notes: number, calls: number, rides_tidy: boolean }"
+  MetaOverwriteItem: "{ suggestion_id: string, field: 'date'|'region', current: string, proposed: string }"
+  BrainProposals: "{ enabled: boolean, items: BrainProposal[] }"

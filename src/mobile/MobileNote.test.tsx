@@ -1,5 +1,4 @@
 import { createRef, useState } from "react";
-import { readFileSync, readdirSync } from "node:fs";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { t } from "../i18n/t";
@@ -184,7 +183,7 @@ import { uploadAttachment as uploadAttachmentMock } from "./mobileApi";
 import { resolveCurrentLocation as resolveLocationMock, isLocationDenied as isDeniedMock } from "./useCurrentLocationApply";
 import { showToastOnly as showToastMock } from "../lib/undo";
 import { setLocMode } from "./mobilePrefs";
-import { parseDiagram } from "../components/diagram/diagramModel";
+import { parseMap } from "../components/diagram/model";
 import { listStashes, putStash, stashesForNote } from "./unsavedStash";
 
 function draftActiveNote(sections: { id: string; body_md: string; kind?: string }[] = [{ id: "draft_sec", body_md: "" }]) {
@@ -419,20 +418,6 @@ describe("MobileNote — kind:'diagram' sections (owner brief: first-class kind,
     fireEvent.click(screen.getByLabelText("Quick input", { selector: "button" }));
     expect(screen.getByLabelText("Attach file")).toBeTruthy();
   });
-
-  // The picture's 폭 맞춤/확대/축소 row stays MOUNTED (DiagramSection is src/components/**, not ours
-  // to edit) and is removed from the mobile surface by stylesheet instead — jsdom applies none of
-  // our CSS, so the rule itself is what this asserts. Losing it strands a zoomed-out user: `zoom`
-  // starts null (=fit) and the ± buttons only ever set a number, so only 폭 맞춤 returns to fit.
-  it("the diagram view-tools row (폭 맞춤/확대/축소) is removed from the mobile surface by mobile.css", () => {
-    // 진입 배럴(mobile.css)과 styles/mobile/ 부분 파일 전부 — 규칙이 어느 부분에 있든 본다(vitest cwd = repo root).
-    const css = ["src/styles/mobile.css", ...readdirSync("src/styles/mobile").filter((f) => f.endsWith(".css")).map((f) => `src/styles/mobile/${f}`)]
-      .map((f) => readFileSync(f, "utf8"))
-      .join("\n");
-    expect(css).toMatch(
-      /\.mobile-diagram-host \[data-testid="diagram-view-tools"\]\s*\{[^}]*display:\s*none/
-    );
-  });
 });
 
 describe("MobileNote — creating a diagram from a template (mobile had no entry point at all before)", () => {
@@ -472,7 +457,7 @@ describe("MobileNote — creating a diagram from a template (mobile had no entry
 
     // Template gallery (the SHARED diagramStarter one), not a blank raw-source box.
     // ids: people/process/decision/comparison/system/timeline (retired family/blank).
-    fireEvent.click(screen.getByTestId("mobile-diagram-tpl-people"));
+    fireEvent.click(screen.getByTestId("mobile-diagram-tpl-mind"));
 
     await waitFor(() => {
       const created = callMock.mock.calls.find((c) => c[0] === "section_create_with_body");
@@ -481,25 +466,22 @@ describe("MobileNote — creating a diagram from a template (mobile had no entry
       expect(created![1].kind).toBe("diagram");
       // TD everywhere and unchangeable (owner, 2026-07-30): vertical fills the tall section area,
       // and the ↓/→ toggle is gone, so the seed's direction is the diagram's direction.
-      expect(created![1].body_md).toContain('"v": 1');
-      // A filled-in, structured-editable seed from diagramStarter's people template — user starts
-      // by EDITING, not authoring (label + edge text, not bare node ids).
-      expect(created![1].body_md).toContain("팀장 김민준");
-      expect(created![1].body_md).toContain("선임 레포트");
+      expect(created![1].body_md).toContain('"v": 2');
+      // A filled-in seed from starters.ts's mind template — user starts by EDITING, not authoring.
+      expect(parseMap(created![1].body_md)!.nodes.length).toBeGreaterThan(1);
     });
 
     // ...and the seeded source is on screen immediately (diagram renderer, not the prose editor).
     const source = await screen.findByTestId("diagram-source");
-    expect(source.textContent).toContain('"v": 1');
+    expect(source.textContent).toContain('"v": 2');
     expect(screen.queryByTestId("editor-content")).toBeNull();
   });
 });
 
 // Live defect 2026-07-30: a kind:'diagram' section with an EMPTY body rendered as a blank canvas
-// under "구조 편집을 지원하지 않습니다". runAiAction rejects an empty MODEL ANSWER but strips the
-// ```mermaid/```json fence afterwards (stripMermaidFence, aiPrompts.ts), so an answer that is
-// nothing but an empty fence reaches the inserter as "". Mobile has its own inserter, so the
-// never-born-empty guard has to hold on this side too.
+// under "구조 편집을 지원하지 않습니다". runAiAction now parses the model's text-grammar answer
+// (cleanDiagramText + parseText, PLAN-2026-10-30 R5) and only ever hands over v2 JSON with ≥1 node,
+// but mobile has its own inserter, so the never-born-empty guard has to hold on this side too.
 describe("MobileNote — AI 관계도 만들기 never creates an empty diagram section", () => {
   beforeEach(() => {
     (vi.mocked(callFromInvoke) as unknown as ReturnType<typeof vi.fn>).mockClear();
@@ -521,18 +503,12 @@ describe("MobileNote — AI 관계도 만들기 never creates an empty diagram s
         return { id: "new_diag", name: args.name, body_md: args.body_md, position: 1, kind: args.kind };
       return {};
     });
-    const validJson = JSON.stringify({
-      v: 1,
-      nodes: [
-        { id: "n1", label: "세종" },
-        { id: "n2", label: "장영실" },
-      ],
-      edges: [{ id: "e1", from: "n1", to: "n2", label: "신하" }],
-    });
+    // AI 는 텍스트 문법으로 답한다(R5) — 섹션에는 v2 JSON 이 들어간다.
+    const answer = "세종\n  장영실\n    -> 세종: 신하";
     useAiStore.setState({
       aiReachable: true,
       ensureAiReachable: vi.fn().mockResolvedValue(undefined),
-      generateFromPrompt: vi.fn(async () => validJson),
+      generateFromPrompt: vi.fn(async () => answer),
       promptPending: false,
     } as any);
     const activeNote = draftActiveNote([{ id: "sec_1", body_md: "세종과 장영실 이야기" }]);
@@ -552,10 +528,9 @@ describe("MobileNote — AI 관계도 만들기 never creates an empty diagram s
       const created = callMock.mock.calls.find((c) => c[0] === "section_create_with_body");
       expect(created).toBeTruthy();
       expect(created![1].kind).toBe("diagram");
-      const model = parseDiagram(created![1].body_md);
-      expect(model.empty).toBe(false);
-      expect(model.structured).toBe(true);
-      expect(model.nodes.length).toBeGreaterThan(0);
+      const model = parseMap(created![1].body_md)!;
+      expect(model.nodes.map((n) => n.label)).toEqual(["세종", "장영실"]);
+      expect(model.edges).toHaveLength(1);
     });
   });
 });
@@ -583,29 +558,17 @@ describe("MobileNote — AI 관계도 수정하기 replaces the open diagram's b
   });
 
   it("runs the real preset store's diagram_edit action, writes the returned source through updateSectionBody, and the rendered diagram shows it", async () => {
-    const BEFORE_OBJ = {
-      v: 1,
+    // 모바일 섹션 본문은 v2 JSON — 모델에는 텍스트 투영(^id 꼬리)이 보이고, 답도 같은 문법이다.
+    const BEFORE = JSON.stringify({
+      v: 2,
       nodes: [
-        { id: "n1", label: "세종", link: "note-abc" },
-        { id: "n2", label: "장영실" },
+        { id: "n1", label: "세종", link: { noteId: "note-abc" } },
+        { id: "n2", label: "장영실", parent: "n1" },
       ],
-      edges: [{ id: "e1", from: "n1", to: "n2", label: "신하" }],
-    };
-    const AFTER_OBJ = {
-      v: 1,
-      nodes: [
-        { id: "n1", label: "세종", link: "note-abc" },
-        { id: "n2", label: "장영실" },
-        { id: "n3", label: "아무개" },
-      ],
-      edges: [
-        { id: "e1", from: "n1", to: "n2", label: "신하" },
-        { id: "e2", from: "n1", to: "n3", label: "신하" },
-      ],
-    };
-    const BEFORE = JSON.stringify(BEFORE_OBJ, null, 2);
-    const AFTER = JSON.stringify(AFTER_OBJ, null, 2);
-    const generateFromPrompt = vi.fn(async () => AFTER);
+      edges: [],
+    }, null, 2);
+    const AFTER_TEXT = "[[세종]] ^n1\n  장영실 ^n2\n  아무개";
+    const generateFromPrompt = vi.fn(async () => AFTER_TEXT);
     useAiStore.setState({
       aiReachable: true,
       ensureAiReachable: vi.fn().mockResolvedValue(undefined),
@@ -626,15 +589,18 @@ describe("MobileNote — AI 관계도 수정하기 replaces the open diagram's b
     });
     fireEvent.click(screen.getByText("Apply"));
 
-    // The model saw the CURRENT source verbatim, in the prompt half (context stays null).
+    // The model saw the CURRENT source as text, in the prompt half (context stays null).
     await waitFor(() => expect(generateFromPrompt).toHaveBeenCalled());
     const [prompt, context] = generateFromPrompt.mock.calls[0] as unknown as [string, string | null];
-    expect(prompt).toContain(BEFORE);
+    expect(prompt).toContain("[[세종]] ^n1\n  장영실 ^n2");
     expect(prompt).toContain("아무개 추가하고 세종과 연결해줘");
     expect(context).toBeNull();
 
-    // Replaced the SAME section's body — no new section was created.
-    await waitFor(() => expect(updateSectionBody).toHaveBeenCalledWith("diag_sec", AFTER));
+    // Replaced the SAME section's body — no new section was created — and the link survived by ^id.
+    await waitFor(() => expect(updateSectionBody).toHaveBeenCalledWith("diag_sec", expect.any(String)));
+    const after = parseMap((updateSectionBody.mock.calls[0] as unknown as [string, string])[1])!;
+    expect(after.nodes.find((n) => n.id === "n1")?.link).toEqual({ noteId: "note-abc" });
+    expect(after.nodes.find((n) => n.label === "아무개")?.parent).toBe("n1");
     expect(createCalls().length).toBe(0);
 
     // Remount contract: DiagramSection seeds its draft from body_md on mount only, so the AI's
@@ -651,18 +617,8 @@ describe("MobileNote — AI 관계도 수정하기 replaces the open diagram's b
   // diagram_edit hung forever (the failure this test proves is fixed).
   it("with the AI result gate armed (MobileAiResultSheet mounted), diagram_edit waits for [Insert] in the sheet before writing anything", async () => {
     useSettingsStore.setState({ aiConfirmBeforeApply: true } as any);
-    const BEFORE_OBJ = { v: 1, nodes: [{ id: "n1", label: "세종" }], edges: [] };
-    const AFTER_OBJ = {
-      v: 1,
-      nodes: [
-        { id: "n1", label: "세종" },
-        { id: "n2", label: "장영실" },
-      ],
-      edges: [{ id: "e1", from: "n1", to: "n2", label: "신하" }],
-    };
-    const BEFORE = JSON.stringify(BEFORE_OBJ, null, 2);
-    const AFTER = JSON.stringify(AFTER_OBJ, null, 2);
-    const generateFromPrompt = vi.fn(async () => AFTER);
+    const BEFORE = JSON.stringify({ v: 2, nodes: [{ id: "n1", label: "세종" }], edges: [] }, null, 2);
+    const generateFromPrompt = vi.fn(async () => "세종 ^n1\n  장영실");
     useAiStore.setState({
       aiReachable: true,
       ensureAiReachable: vi.fn().mockResolvedValue(undefined),
@@ -696,7 +652,7 @@ describe("MobileNote — AI 관계도 수정하기 replaces the open diagram's b
 
     fireEvent.click(screen.getByTestId("ai-result-insert"));
 
-    await waitFor(() => expect(updateSectionBody).toHaveBeenCalledWith("diag_sec", AFTER));
+    await waitFor(() => expect(updateSectionBody).toHaveBeenCalledWith("diag_sec", expect.stringContaining('"장영실"')));
   });
 });
 
@@ -1238,6 +1194,63 @@ describe("MobileNote — 편집 불가 서식 노트는 열람·이탈만으로 
     });
 
     expect(updateSectionBody).not.toHaveBeenCalled();
+  });
+});
+
+describe("MobileNote — 내용 잠금 노트는 폰에서도 읽기 전용 (장기 유지 L2 ⓓ, 목차 노트)", () => {
+  function plainNote(locked: boolean) {
+    const n = draftActiveNote([{ id: "lk_sec", body_md: "plain index text" }]);
+    n.note.id = "note-locked";
+    n.note.content_locked = locked;
+    return n;
+  }
+
+  beforeEach(() => {
+    useSettingsStore.setState({ aiEnabled: true, uiLang: "en" } as any);
+    useAiStore.setState({ aiReachable: true, ensureAiReachable: vi.fn().mockResolvedValue(undefined) } as any);
+    usePresetsStore.setState({ customPresets: [], loaded: true, load: vi.fn() } as any);
+  });
+
+  it("잠긴 노트: 잠금 띠가 뜨고 flush 가 본문을 쓰지 않는다", async () => {
+    const updateSectionBody = vi.fn(async () => {});
+    useNotesStore.setState({ activeNote: plainNote(true), activeBodyEmpty: false, updateSectionBody } as any);
+    const ref = createRef<MobileNoteHandle>();
+    render(<MobileNote ref={ref} onBack={() => {}} onOpenNote={() => {}} />);
+    await screen.findByText(/locked/i);
+    expect(screen.queryByText(/can't edit/i)).toBeNull();
+    await act(async () => {
+      await ref.current!.flushAndMeasure();
+    });
+    expect(updateSectionBody).not.toHaveBeenCalled();
+  });
+
+  it("세컨드 브레인 목차 노트: brain_note_role(http) 이 index 면 잠금 문구 대신 목차 띠", async () => {
+    vi.mocked(callSilentMock).mockImplementation((async (cmd: string) =>
+      cmd === "brain_note_role" ? { index: true, stalled: false } : cmd === "workspace_status_list" ? { statuses: [] } : {}) as any);
+    useNotesStore.setState({ activeNote: plainNote(true), activeBodyEmpty: false, updateSectionBody: vi.fn(async () => {}) } as any);
+    render(<MobileNote onBack={() => {}} onOpenNote={() => {}} />);
+    expect(await screen.findByText(t("brain.index_band"))).toBeTruthy();
+    expect(callSilentMock).toHaveBeenCalledWith("brain_note_role", { note_id: "note-locked" });
+    vi.mocked(callSilentMock).mockImplementation((async (cmd: string) => (cmd === "workspace_status_list" ? { statuses: [] } : {})) as any);
+  });
+
+  it("멈춘 위키 주제(stalled): [AI에게 다시 맡기기] → brain_summary_resume 후 숨는다", async () => {
+    vi.mocked(callSilentMock).mockImplementation((async (cmd: string) =>
+      cmd === "brain_note_role" ? { index: false, stalled: true } : cmd === "workspace_status_list" ? { statuses: [] } : {}) as any);
+    useNotesStore.setState({ activeNote: plainNote(false), activeBodyEmpty: false, updateSectionBody: vi.fn(async () => {}) } as any);
+    render(<MobileNote onBack={() => {}} onOpenNote={() => {}} />);
+    fireEvent.click(await screen.findByText(t("brain.summary_resume")));
+    await waitFor(() => expect(vi.mocked(callFromInvoke)).toHaveBeenCalledWith("brain_summary_resume", { note_id: "note-locked" }));
+    await waitFor(() => expect(screen.queryByText(t("brain.summary_resume"))).toBeNull());
+    vi.mocked(callSilentMock).mockImplementation((async (cmd: string) => (cmd === "workspace_status_list" ? { statuses: [] } : {})) as any);
+  });
+
+  it("음성: 같은 본문이 잠기지 않았으면 읽기 전용 띠가 없다", async () => {
+    useNotesStore.setState({ activeNote: plainNote(false), activeBodyEmpty: false, updateSectionBody: vi.fn(async () => {}) } as any);
+    render(<MobileNote onBack={() => {}} onOpenNote={() => {}} />);
+    await act(async () => {});
+    expect(screen.queryByText(/locked/i)).toBeNull();
+    expect(document.querySelector(".mobile-readonly-banner")).toBeNull();
   });
 });
 

@@ -46,14 +46,6 @@ describe("mobile.css entry", () => {
 // jsdom applies none of our CSS, so the rule text itself is what a behaviour test can pin. These two
 // used to be asserted against the monolithic mobile.css (MobileNote.test.tsx / MobileNoteTree.test.tsx).
 describe("rules other tests depend on", () => {
-  it("the diagram view-tools row (폭 맞춤/확대/축소) is removed from the mobile surface", () => {
-    // Losing it strands a zoomed-out user: `zoom` starts null (=fit) and the ± buttons only ever set
-    // a number, so only 폭 맞춤 returns to fit.
-    expect(part("editor-touch")).toMatch(
-      /\.mobile-diagram-host \[data-testid="diagram-view-tools"\]\s*\{[^}]*display:\s*none/
-    );
-  });
-
   it("overrides .treeact's hover-only opacity so the row badges are visible without :hover (Δ3 fix)", () => {
     expect(part("notes-tab-filters")).toMatch(/\.mobile-app\s+\.treeact\s*\{\s*opacity:\s*1\s*;?\s*\}/);
   });

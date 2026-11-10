@@ -19,6 +19,11 @@ pub const ACTIVITY_RETENTION_DAYS: i64 = 7;
 /// Max rows kept per workspace. Insert-time prune drops oldest beyond this. Named const so the
 /// ceiling is greppable — bump here only (pair with ACTIVITY_RETENTION_DAYS).
 pub const ACTIVITY_MAX_ROWS: i64 = 2000;
+/// 자동화(`actor LIKE 'automation:%'`)가 남긴 행의 상한 — 사람 행과 **따로** 센다(A7). 자동화가 한 번에 수십 줄을 써도 사람 활동이
+/// 2000 행 안에서 밀려나지 않는다. 기간(7일)은 같다.
+pub const AUTOMATION_ACTIVITY_MAX_ROWS: i64 = 500;
+/// 활동 목록·브리핑 "최근 작업"이 사람 행만 보게 하는 조건(`activity_log` 별칭 `a`).
+pub(crate) const HUMAN_ONLY_SQL: &str = "(a.actor IS NULL OR a.actor NOT LIKE 'automation:%')";
 
 pub const KIND_CREATE: &str = "create";
 pub const KIND_DELETE: &str = "delete";
@@ -78,6 +83,25 @@ pub fn note_title(conn: &Connection, note_id: &str) -> AppResult<Option<String>>
         .map_err(dberr)
 }
 
+/// 개수 상한 — 사람 행과 자동화 행을 **따로** 센다(A7).
+fn prune_counts(tx: &Transaction<'_>, workspace_id: &str) -> AppResult<()> {
+    tx.execute(
+        "DELETE FROM activity_log WHERE workspace_id = ?1 AND (actor IS NULL OR actor NOT LIKE 'automation:%') AND id NOT IN (
+           SELECT id FROM activity_log WHERE workspace_id = ?1 AND (actor IS NULL OR actor NOT LIKE 'automation:%') ORDER BY created_at DESC LIMIT ?2
+         )",
+        params![workspace_id, ACTIVITY_MAX_ROWS],
+    )
+    .map_err(dberr)?;
+    tx.execute(
+        "DELETE FROM activity_log WHERE workspace_id = ?1 AND actor LIKE 'automation:%' AND id NOT IN (
+           SELECT id FROM activity_log WHERE workspace_id = ?1 AND actor LIKE 'automation:%' ORDER BY created_at DESC LIMIT ?2
+         )",
+        params![workspace_id, AUTOMATION_ACTIVITY_MAX_ROWS],
+    )
+    .map_err(dberr)?;
+    Ok(())
+}
+
 /// Insert one activity row and prune age + count ceilings in the same transaction. Best-effort
 /// callers (create/delete/edit paths) should ignore Err so a log failure never blocks the main
 /// write — but tests call this directly and assert Ok.
@@ -105,13 +129,7 @@ pub fn record(
         params![workspace_id, cutoff_iso(ACTIVITY_RETENTION_DAYS)],
     )
     .map_err(dberr)?;
-    tx.execute(
-        "DELETE FROM activity_log WHERE workspace_id = ?1 AND id NOT IN (
-           SELECT id FROM activity_log WHERE workspace_id = ?1 ORDER BY created_at DESC LIMIT ?2
-         )",
-        params![workspace_id, ACTIVITY_MAX_ROWS],
-    )
-    .map_err(dberr)?;
+    prune_counts(&tx, workspace_id)?;
 
     tx.commit().map_err(dberr)?;
 
@@ -161,12 +179,25 @@ pub(crate) fn record_tx(
     summary: &str,
     payload: Option<&str>,
 ) -> AppResult<()> {
+    record_tx_as(tx, workspace_id, note_id, kind, summary, payload, None)
+}
+
+/// `record_tx` + 쓴 주체(`actor`): `None` = 사람, `Some("automation:<id>")` = 자동화. 보관 상한이 둘을 따로 센다.
+pub(crate) fn record_tx_as(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    note_id: Option<&str>,
+    kind: &str,
+    summary: &str,
+    payload: Option<&str>,
+    actor: Option<&str>,
+) -> AppResult<()> {
     let id = new_id();
     let created_at = now_iso();
     tx.execute(
-        "INSERT INTO activity_log (id, workspace_id, note_id, kind, summary, payload, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, workspace_id, note_id, kind, summary, payload, created_at],
+        "INSERT INTO activity_log (id, workspace_id, note_id, kind, summary, payload, created_at, actor)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, workspace_id, note_id, kind, summary, payload, created_at, actor],
     )
     .map_err(dberr)?;
     tx.execute(
@@ -174,14 +205,27 @@ pub(crate) fn record_tx(
         params![workspace_id, cutoff_iso(ACTIVITY_RETENTION_DAYS)],
     )
     .map_err(dberr)?;
-    tx.execute(
-        "DELETE FROM activity_log WHERE workspace_id = ?1 AND id NOT IN (
-           SELECT id FROM activity_log WHERE workspace_id = ?1 ORDER BY created_at DESC LIMIT ?2
-         )",
-        params![workspace_id, ACTIVITY_MAX_ROWS],
-    )
-    .map_err(dberr)?;
+    prune_counts(&tx, workspace_id)?;
     Ok(())
+}
+
+/// `record_for_note` + 쓴 주체(`actor`): `None` = 사람, `Some("automation:<id>")` = 자동화 — 자동화 행은 사람 활동 목록에서 빠지고
+/// 보관 상한도 따로 센다(`record_tx_as`). 자동 휴지통(빈 노트·자동 병합)의 삭제 행이 사람이 지운 것처럼 보이지 않게(장기 유지 잔여).
+pub fn record_for_note_as(
+    conn: &mut Connection,
+    note_id: &str,
+    kind: &str,
+    summary: &str,
+    payload: Option<&str>,
+    actor: Option<&str>,
+) {
+    let Ok(Some(ws)) = workspace_id_for_note(conn, note_id) else {
+        return;
+    };
+    let Ok(tx) = conn.transaction() else { return };
+    if record_tx_as(&tx, &ws, Some(note_id), kind, summary, payload, actor).is_ok() {
+        let _ = tx.commit();
+    }
 }
 
 /// Convenience: resolve workspace from note, record, ignore missing note/ws. Never fails the
@@ -213,6 +257,7 @@ pub fn list(
              FROM activity_log a
              LEFT JOIN notes n ON n.id = a.note_id
              WHERE a.workspace_id = ?1
+               AND {HUMAN_ONLY_SQL}
                -- 제목·본문이 모두 빈 노트의 줄은 소음이라 숨긴다(휴지통 여부 무관 — 조회 시점 판정이라
                -- 내용이 생기면 줄이 그대로 다시 보인다).
                -- 조회 한 곳에서 거른다: 기록 경로가 여럿(create/edit/delete/AI)이라 쓰기 쪽 가드는 새기 쉽다.
@@ -268,6 +313,30 @@ mod tests {
             .query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0))
             .unwrap();
         (conn, ws_id, folder_id)
+    }
+
+
+    /// A7 — 자동화 행(`actor = automation:<id>`)은 사람 행과 **따로** 센다: 자동화가 한꺼번에 수백 줄을 써도 사람 활동이 밀려나지 않고,
+    /// 자동화 행은 자기 상한(500)에서 잘린다. 활동 목록은 사람 행만 보여 준다.
+    #[test]
+    fn automation_rows_have_their_own_ceiling_and_never_push_out_human_rows() {
+        let (mut conn, ws, _folder) = setup();
+        for i in 0..5 {
+            record(&mut conn, &ws, None, KIND_CREATE, &format!("human {i}"), None).unwrap();
+        }
+        {
+            let tx = conn.transaction().unwrap();
+            for i in 0..(AUTOMATION_ACTIVITY_MAX_ROWS + 30) {
+                record_tx_as(&tx, &ws, None, KIND_EDIT, &format!("auto {i}"), None, Some("automation:a1")).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [&ws], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM activity_log WHERE workspace_id=?1 AND actor LIKE 'automation:%'"), AUTOMATION_ACTIVITY_MAX_ROWS);
+        assert_eq!(count("SELECT COUNT(*) FROM activity_log WHERE workspace_id=?1 AND actor IS NULL"), 5, "사람 행은 그대로");
+        let shown = list(&conn, &ws, Some(500)).unwrap();
+        assert!(shown.iter().all(|i| i.summary.starts_with("human")), "활동 목록은 사람 행만");
+        assert_eq!(shown.len(), 5);
     }
 
     #[test]

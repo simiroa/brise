@@ -1,9 +1,10 @@
 import { useSettingsStore, type Theme, type SurfaceStyle } from "../../stores/settings";
-import { SegGroup } from "../settings/SegGroup";
 import { AccentRow } from "../settings/AppearanceSection";
 import { SpaceArt } from "./OnboardingArt";
 import { isBrowser } from "../../lib/env";
 import { t } from "../../i18n/t";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
+import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
 
 /**
  * 설정 1쪽 — 테마·재질·강조색. 스토어 값은 여기서 직접 구독한다(wizard 는 요약 화면용 값을 따로 안 든다).
@@ -37,7 +38,7 @@ export function OnboardingThemePage({ active }: { active: boolean }) {
           <div className="ob-theme-split">
             <div className="ob-group ob-seg">
               <span className="ob-hint">{t("onboarding.setup_brightness_label")}</span>
-              <SegGroup<Theme>
+              <SegmentedControl<Theme> width={SETTINGS_CTRL_WIDTH}
                 value={theme}
                 onChange={(v) => void setTheme(v)}
                 ariaLabel={t("settings.theme")}
@@ -52,7 +53,7 @@ export function OnboardingThemePage({ active }: { active: boolean }) {
                 <span className="ob-vr" aria-hidden="true" />
                 <div className="ob-group ob-seg">
                   <span className="ob-hint">{t("settings.surface_style")}</span>
-                  <SegGroup<SurfaceStyle>
+                  <SegmentedControl<SurfaceStyle> width={SETTINGS_CTRL_WIDTH}
                     value={surfaceStyle}
                     onChange={(v) => void setSurfaceStyle(v)}
                     ariaLabel={t("settings.surface_style")}

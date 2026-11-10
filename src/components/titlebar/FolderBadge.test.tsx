@@ -19,6 +19,7 @@ vi.mock("../../stores/notes", () => ({
   // lib/noteActions.ts::moveNote (exercised for real by "clicking a folder" below) now calls
   // this — always false here (this note is never locked in this file's fixtures).
   isNoteContentLocked: () => false,
+  folderColorOfHue: (h: number | null | undefined) => (h == null ? "var(--muted)" : `hsl(${h} 50% 50%)`),
   useNotesStore: Object.assign(
     (sel: (s: Record<string, unknown>) => unknown) =>
       sel({
@@ -101,5 +102,62 @@ describe("FolderBadge", () => {
   it("shows the leaf folder name on the badge", () => {
     render(<FolderBadge noteId="n1" folderId="f1" folders={folders} />);
     expect(screen.getByTestId("folder-badge").textContent).toContain("Inbox");
+  });
+
+  describe("subfolder menu", () => {
+    const mk = (id: string, name: string, position: number, parent_id: string | null = null): Folder => ({
+      ...folders[0],
+      id,
+      name,
+      position,
+      parent_id,
+    });
+    const tree: Folder[] = [
+      mk("a", "Work", 0),
+      mk("b", "Personal", 1),
+      mk("a1", "Reports", 0, "a"),
+      mk("b1", "Taxes", 0, "b"),
+    ];
+    const openMenu = (current = "a1") => {
+      render(<FolderBadge noteId="n1" folderId={current} folders={tree} />);
+      fireEvent.click(screen.getByTestId("folder-badge").querySelector("button")!);
+    };
+    const names = () => screen.queryAllByRole("option").map((o) => o.textContent);
+
+    it("orders parents before their children with a depth marker, tooltip shows the path", () => {
+      openMenu();
+      expect(names()).toEqual(["Work", "Reports", "Personal", "Taxes"]);
+      const depths = screen.getAllByRole("option").map((o) => o.getAttribute("data-depth"));
+      expect(depths).toEqual(["0", "1", "0", "1"]);
+      expect(screen.getByTestId("folder-badge").querySelector("button")!.getAttribute("aria-label")).toContain(
+        "Work / Reports",
+      );
+    });
+
+    it("search keeps a parent when a child matches and shows children of a matching parent", () => {
+      openMenu();
+      const input = screen.getByTestId("folder-badge-search");
+      fireEvent.change(input, { target: { value: "tax" } });
+      expect(names()).toEqual(["Personal", "Taxes"]);
+      fireEvent.change(input, { target: { value: "WORK" } });
+      expect(names()).toEqual(["Work", "Reports"]);
+      fireEvent.change(input, { target: { value: "zzz" } });
+      expect(names()).toEqual([]);
+      expect(screen.getByTestId("folder-badge-menu").textContent).toContain("No matching folders");
+    });
+
+    it("arrow keys + Enter pick a row, but Enter during IME composition does not", async () => {
+      openMenu("a");
+      const input = screen.getByTestId("folder-badge-search");
+      expect(document.activeElement).toBe(input);
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+      expect(callMock).not.toHaveBeenCalled();
+      expect(screen.getByTestId("folder-badge-menu")).toBeTruthy();
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => {
+        expect(callMock).toHaveBeenCalledWith("note_update", { id: "n1", folder_id: "a1" });
+      });
+    });
   });
 });

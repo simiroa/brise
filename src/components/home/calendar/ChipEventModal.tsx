@@ -19,11 +19,18 @@ import { t } from "../../../i18n/t";
 import { ModalShell } from "../../ModalShell";
 import { Select, type SelectOption } from "../../Select";
 import { Toggle } from "../../settings/Toggle";
+import { FormError } from "../../common/FormError";
+import { FORM_MODAL_WIDTH, FormFooter, FormGrid, FormRow, FormSpan } from "../../settings/FormField";
 import { IconTrash } from "../../icons";
 import { renameNote } from "../../../lib/noteActions";
-import { formatEventDate, parseEventDateInput, parseTimeInput, toDateInputValue } from "../../titlebar/eventDate";
+import { parseTimeInput } from "../../titlebar/eventDate";
+import { DateField } from "../../common/DateField";
+import { ReminderField } from "../../common/ReminderField";
+import { Stepper } from "../../common/Stepper";
 import {
   buildRrule,
+  offsetKeyFromMinutes,
+  offsetMinutesFromKey,
   parseRruleForUi,
   REPEAT_OPTIONS,
   type RepeatDraft,
@@ -43,9 +50,6 @@ export interface ChipEventModalProps {
   onDelete: () => void;
 }
 
-const row: React.CSSProperties = { display: "flex", alignItems: "center", gap: "var(--space-3)" };
-const labelStyle: React.CSSProperties = { fontSize: "var(--text-sm)", color: "var(--muted)" };
-
 export function ChipEventModal({ item, uiLang, onClose, onRepeatApply, onDelete }: ChipEventModalProps) {
   // 하루짜리가 아니면 종료 시각·날짜를 고치지 않는다 — 여러 날 span 의 end_time 은 마지막 날의 것이다(§1.3 I3).
   const sameDay = rowIsSameDay(item);
@@ -53,10 +57,10 @@ export function ChipEventModal({ item, uiLang, onClose, onRepeatApply, onDelete 
   const [title, setTitle] = useState(item.title);
   // 행의 **진짜 시작일** — span_start 는 월 경계에서 매달 1일로 잘린 값이라 시작일로 쓰면 안 된다(calendarLayout::rawStartIso).
   const startIso = rawStartIso(item) ?? item.span_start;
-  const [dateText, setDateText] = useState(() => {
-    const [y, m, d] = startIso.split("-").map(Number);
-    return formatEventDate(y, m, d);
-  });
+  const [dateIso, setDateIso] = useState(startIso);
+  // 알림 — 날짜 행의 remind / remind_offset_min(NoteDatesList 와 같은 note_date_update 경로, commitDateRow 한 번에 실린다).
+  const [remindOn, setRemindOn] = useState(item.remind ?? false);
+  const [remindKey, setRemindKey] = useState(offsetKeyFromMinutes(item.remind_offset_min));
   const [allDay, setAllDay] = useState(item.start_time === null);
   const [startText, setStartText] = useState(item.start_time ?? "");
   const [endText, setEndText] = useState(item.end_time ?? "");
@@ -65,8 +69,7 @@ export function ChipEventModal({ item, uiLang, onClose, onRepeatApply, onDelete 
 
   const start = allDay ? null : parseTimeInput(startText);
   const end = allDay || !sameDay || endText.trim() === "" ? null : parseTimeInput(endText);
-  const date = parseEventDateInput(dateText);
-  const dateOk = !canMoveDay || (date !== null && date.month !== null && date.day !== null);
+  const dateOk = !canMoveDay || /^\d{4}-\d{2}-\d{2}$/.test(dateIso);
   const startOk = allDay || start !== null;
   const endBad = !allDay && sameDay && endText.trim() !== "" && end === null;
   // 종료 <= 시작 — 레퍼런스의 "End time must be after the start time." 규칙. 자정을 넘기는 끝은 저장 쪽(I3)이 따로 다룬다.
@@ -97,12 +100,14 @@ export function ChipEventModal({ item, uiLang, onClose, onRepeatApply, onDelete 
     try {
       const trimmed = title.trim();
       if (trimmed && trimmed !== item.title) await renameNote(item.note_id, trimmed);
-      const iso = canMoveDay && date ? toDateInputValue(date.year, date.month, date.day) || null : null;
+      const iso = canMoveDay && dateOk ? dateIso : null;
       const nextStart = allDay ? null : start;
       const nextEnd = allDay ? null : end;
       const moveDay = iso !== null && iso !== startIso;
+      const remindChanged = remindOn !== (item.remind ?? false) || (remindOn && offsetMinutesFromKey(remindKey) !== (item.remind_offset_min ?? null));
       const changed =
         moveDay ||
+        remindChanged ||
         nextStart !== item.start_time ||
         (sameDay && nextEnd !== (item.end_time ?? null));
       if (changed) {
@@ -115,13 +120,16 @@ export function ChipEventModal({ item, uiLang, onClose, onRepeatApply, onDelete 
             // 끝은 하루짜리 DB 행에만 쓴다(화면 항목이 아니라 행이 판정 — 함정 ⓑ).
             ...(rowIsSameDay(r) ? { end_time: nextEnd } : {}),
             ...(moveDay && iso ? (moveRowToDay(r, iso) ?? {}) : {}),
+            ...(remindChanged ? { remind: remindOn, ...(remindOn ? { remind_offset_min: offsetMinutesFromKey(remindKey) } : {}) } : {}),
           }),
           // W15 ③ — 시각이 바뀌었으면 토스트에 이전 → 이후가 들어간다(날짜만 옮겼으면 고정 문구).
           nextStart !== item.start_time
             ? timeChangeLabel(item.start_time, nextStart)
             : sameDay && nextEnd !== (item.end_time ?? null)
               ? timeChangeLabel(item.end_time, nextEnd)
-              : t("home.cal_time_changed"),
+              : moveDay
+                ? t("home.cal_time_changed")
+                : undefined, // 알림만 바뀐 저장은 되돌리기 토스트가 없다
         );
         if (!ok) {
           // 저장 실패·행 없음 — 열어 둔다(입력을 잃지 않는다). 쓰기 실패 토스트는 commitDateRow 안의 call() 이 이미 띄웠다.
@@ -145,121 +153,129 @@ export function ChipEventModal({ item, uiLang, onClose, onRepeatApply, onDelete 
     <div style={{ display: "contents" }} onPointerDown={stop} onClick={stop} onDoubleClick={stop} onContextMenu={stop}>
     <ModalShell
       title={t("home.cal_event_edit")}
-      width={440}
+      width={FORM_MODAL_WIDTH}
       busy={busy}
       onClose={onClose}
       footer={
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-          <button
-            type="button"
-            className="btn btn-icon"
-            data-testid="cal-event-delete"
-            aria-label={t("common.delete")}
-            title={t("common.delete")}
-            disabled={busy}
-            onClick={() => {
-              onClose();
-              onDelete();
-            }}
-            style={{ color: "var(--danger)" }}
-          >
-            <IconTrash size={15} />
-          </button>
-          <div style={{ display: "flex", gap: "var(--space-2)" }}>
-            <button type="button" className="btn" data-testid="cal-event-cancel" disabled={busy} onClick={onClose}>
-              {t("common.cancel")}
-            </button>
+        <FormFooter
+          start={
             <button
               type="button"
-              className="btn btn-primary"
-              data-testid="cal-event-save"
-              disabled={busy || error !== null}
-              onClick={() => void save()}
+              className="btn btn-icon"
+              data-testid="cal-event-delete"
+              aria-label={t("common.delete")}
+              title={t("common.delete")}
+              disabled={busy}
+              onClick={() => {
+                onClose();
+                onDelete();
+              }}
+              style={{ color: "var(--danger)" }}
             >
-              {t("common.save")}
+              <IconTrash size={15} />
             </button>
-          </div>
-        </div>
+          }
+          end={
+            <>
+              <button type="button" className="btn" data-testid="cal-event-cancel" disabled={busy} onClick={onClose}>
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="cal-event-save"
+                disabled={busy || error !== null}
+                onClick={() => void save()}
+              >
+                {t("common.save")}
+              </button>
+            </>
+          }
+        />
       }
     >
       <form
         data-testid="cal-event-modal"
-        style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}
         onSubmit={(ev) => {
           ev.preventDefault();
           void save();
         }}
       >
-        <label style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-          <span style={labelStyle}>{t("home.cal_event_title")}</span>
-          <input
-            className="field"
-            data-testid="cal-event-title"
-            autoFocus
-            value={title}
-            placeholder={t("note.untitled_note")}
-            onChange={(ev) => setTitle(ev.target.value)}
-          />
-        </label>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr", gap: "var(--space-3)" }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-            <span style={labelStyle}>{t("home.cal_event_date")}</span>
+        <FormGrid>
+          <FormRow as="label" label={t("home.cal_event_title")}>
             <input
               className="field"
-              data-testid="cal-event-date"
-              inputMode="numeric"
-              placeholder="YYYY.MM.DD"
-              disabled={!canMoveDay}
-              value={dateText}
-              onChange={(ev) => setDateText(ev.target.value)}
+              data-testid="cal-event-title"
+              autoFocus
+              value={title}
+              placeholder={t("note.untitled_note")}
+              onChange={(ev) => setTitle(ev.target.value)}
+              style={{ flex: 1 }}
             />
-          </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-            <span style={labelStyle}>{t("editor.time_start")}</span>
+          </FormRow>
+
+          <FormRow label={t("home.cal_event_date")}>
+            <DateField value={dateIso} onChange={setDateIso} disabled={!canMoveDay} ariaLabel={t("home.cal_event_date")} testId="cal-event-date" />
+          </FormRow>
+
+          <FormRow label={t("editor.time_start")}>
             <input
               className="field"
               data-testid="cal-event-start"
               inputMode="numeric"
               placeholder="00:00"
+              aria-label={t("editor.time_start")}
               disabled={allDay}
               value={startText}
               onChange={(ev) => changeStart(ev.target.value)}
+              style={{ flex: 1 }}
             />
-          </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-            <span style={labelStyle}>{t("editor.time_end")}</span>
+            <span aria-hidden style={{ color: "var(--muted)" }}>~</span>
             <input
               className="field"
               data-testid="cal-event-end"
               inputMode="numeric"
               placeholder="00:00"
+              aria-label={t("editor.time_end")}
               disabled={allDay || !sameDay}
               value={endText}
               onChange={(ev) => setEndText(ev.target.value)}
+              style={{ flex: 1 }}
             />
-          </label>
-        </div>
-        {error && (
-          <p role="alert" data-testid="cal-event-error" style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--danger)" }}>
-            {error}
-          </p>
-        )}
+          </FormRow>
+          {error && (
+            <FormSpan>
+              <FormError data-testid="cal-event-error">{error}</FormError>
+            </FormSpan>
+          )}
 
-        <div style={row}>
-          <Toggle
-            checked={allDay}
-            aria-label={t("home.cal_event_all_day")}
-            data-testid="cal-event-all-day"
-            onChange={(next) => {
-              setAllDay(next);
-              // 종일을 풀면 비어 있는 시작에 자리표시용 시각을 넣지 않는다 — 사용자가 직접 적는다.
-            }}
-          />
-          <span style={{ fontSize: "var(--text-md)" }}>{t("home.cal_event_all_day")}</span>
-        </div>
+          <FormRow label={t("home.cal_event_all_day")}>
+            <Toggle
+              checked={allDay}
+              aria-label={t("home.cal_event_all_day")}
+              data-testid="cal-event-all-day"
+              onChange={(next) => {
+                setAllDay(next);
+                // 종일을 풀면 비어 있는 시작에 자리표시용 시각을 넣지 않는다 — 사용자가 직접 적는다.
+              }}
+            />
+          </FormRow>
+
+          <FormRow label={t("briefing.draft_remind")}>
+            <ReminderField
+              kind="offset"
+              on={remindOn}
+              onToggle={setRemindOn}
+              offsetKey={remindKey}
+              onOffsetChange={setRemindKey}
+              bellLabel={t("briefing.draft_remind")}
+              valueLabel={t("briefing.draft_remind")}
+              testIds={{ bell: "cal-event-remind-bell", value: "cal-event-remind" }}
+            />
+          </FormRow>
 
         <RepeatFields value={repeat} onChange={setRepeat} uiLang={uiLang} />
+        </FormGrid>
       </form>
     </ModalShell>
     </div>
@@ -279,8 +295,7 @@ function RepeatFields({
 }) {
   const options: SelectOption[] = REPEAT_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }));
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-      <span style={labelStyle}>{t("editor.repeat")}</span>
+    <FormRow label={t("editor.repeat")}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" }}>
         <Select
           value={value.freq}
@@ -290,15 +305,15 @@ function RepeatFields({
           testid="cal-event-repeat"
         />
         {value.freq !== "none" && (
-          <input
-            type="number"
+          <Stepper
+            value={value.interval === "" ? NaN : Number(value.interval)}
             min={1}
             max={999}
-            className="field"
-            data-testid="cal-event-interval"
-            value={value.interval}
-            onChange={(ev) => onChange({ ...value, interval: ev.target.value })}
-            style={{ width: "6ch", flex: "none" }}
+            ariaLabel={t("editor.repeat")}
+            decLabel={t("settings.briefing_habit_n_dec")}
+            incLabel={t("settings.briefing_habit_n_inc")}
+            testIds={{ input: "cal-event-interval" }}
+            onChange={(n) => onChange({ ...value, interval: Number.isFinite(n) ? String(n) : "" })}
           />
         )}
         {value.freq === "WEEKLY" && (
@@ -310,6 +325,6 @@ function RepeatFields({
           />
         )}
       </div>
-    </div>
+    </FormRow>
   );
 }

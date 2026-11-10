@@ -4,14 +4,18 @@ import { useSettingsStore } from "../../stores/settings";
 import { useAiStore } from "../../stores/ai";
 import { call, callSilent } from "../../lib/invoke";
 import { switchAiProvider } from "../../lib/aiProviderSwitch";
+import { useOnboardingSession } from "../../stores/onboardingSession";
+import { AI_RESTORE_KEYS } from "./onboardingFlow";
 import type { AiTestConnectionOutput } from "../../lib/commands.gen";
 import { t } from "../../i18n/t";
+import { BRAIN_DEFAULTS } from "../settings/useBrain";
 import { openExternalUrl } from "../../lib/urls";
 import { Select } from "../Select";
-import { SegGroup } from "../settings/SegGroup";
 import { PROVIDERS } from "../settings/shared";
 import { PROVIDER_POLICY_URL } from "../settings/AiProviderSection";
 import { IconCheckMark } from "../icons";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
+import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
 
 // Key-issuance links per cloud provider — onboarding-only convenience, not duplicated from
 // AiProviderSection.tsx (which has no such map; it only holds a *policy* link per provider).
@@ -45,6 +49,11 @@ type TestStatus = "idle" | "testing" | "success" | "error";
  * 셸이 헤더/이전/다음 을 갖고, 이 컴포넌트는 본문 전체(선택·제공자·테스트·채택·건너뛰기)를 그린다.
  * 핵심 계약: 키 입력은 아무것도 저장하지 않는다. "연결 테스트"를 눌러야 설정이 적용되고 검사되며,
  * 성공 뒤 "이 연결 사용하기"를 명시적으로 눌러야만 AI가 켜진다. 실패해도 건너뛰기는 항상 가능하다.
+ *
+ * 테스트는 ai_* 설정을 **실제로 바꾼다**(ai_test_connection_before_enable 이 저장된 값을 읽는다). 그래서 첫 테스트 직전에
+ * 원본을 세션 스토어(aiRestore)에 한 번 찍어 두고, 채택하지 않은 채 떠나면(건너뛰기·X·마무리) 셸이
+ * onboardingFlow.settleAi 로 되돌린다. 이 폼의 입력(선택·제공자·키)과 테스트 상태는 일부러 쪽 안의 일시 상태다 —
+ * 테스트 성공이 "지금 이 입력" 에 대한 것이어야 하므로 되살리지 않는다.
  */
 /**
  * onAdoptReady: 테스트가 성공해 켤 수 있게 되면 "켜기" 함수를, 아니면 null 을 올린다 — 셸의 하단 주 버튼이
@@ -52,7 +61,6 @@ type TestStatus = "idle" | "testing" | "success" | "error";
  * 꺼진 채 넘어가던 함정). 켜기는 여전히 사용자가 누르는 명시적 행동이다(§2 3/4).
  */
 export function OnboardingAiStep(props: {
-  onAdopted: (info: { provider: string; model: string | null }) => void;
   onAdoptReady?: (adopt: (() => Promise<boolean>) | null) => void;
 }) {
   const [choice, setChoice] = useState<Choice>("cloud");
@@ -65,12 +73,21 @@ export function OnboardingAiStep(props: {
   // 바꿔도 이 배너는 "저장된 상태"를 계속 가리킨다(선택 변경과 뒤섞여 거짓을 말하지 않도록).
   const [alreadyConnected, setAlreadyConnected] = useState<string | null>(null);
   const [modelCount, setModelCount] = useState(0);
+  const [dailyCap, setDailyCap] = useState(BRAIN_DEFAULTS.brain_daily_call_cap);
   // 로컬(Ollama) 테스트 성공 시 목록·선택. 저장된 ai_model 은 프리필 기본값으로만 쓰고 진짜
   // 선택은 사용자가 드롭다운으로 바꿀 수 있다(§ TASK).
   const [models, setModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
   const savedModelRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
+  // 입력(선택·제공자·키)이 바뀌거나 새 테스트가 시작되면 올린다 — 늦게 도착한 이전 테스트 결과가
+  // 지금 입력의 결과인 척 "성공"을 띄우거나 채택을 열지 못하게(제공자를 바꾼 뒤 이전 제공자로 켜지던 문제).
+  const testSeqRef = useRef(0);
+  const invalidateTest = () => {
+    testSeqRef.current += 1;
+    setTestStatus("idle");
+    setTestError(null);
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -93,6 +110,8 @@ export function OnboardingAiStep(props: {
           setAlreadyConnected(stored === "ollama" ? "Ollama" : (r.settings.ai_provider as string) || "");
         }
         savedModelRef.current = (r.settings.ai_model as string) || null;
+        const cap = r.settings.brain_daily_call_cap;
+        if (typeof cap === "number") setDailyCap(cap);
       })
       // silent-ok: callSilent() already logs; a failed boot-time prefill just leaves the form's defaults.
       .catch(() => {});
@@ -103,18 +122,26 @@ export function OnboardingAiStep(props: {
 
   const changeChoice = (next: Choice) => {
     setChoice(next);
-    setTestStatus("idle");
-    setTestError(null);
+    invalidateTest();
     setModels([]);
     setSelectedModel("");
   };
 
-  const handleTest = async () => {
+  const runTest = async () => {
+    const seq = ++testSeqRef.current;
+    setAdopted(false); // 채택 뒤 다시 테스트하면 새 연결을 다시 채택해야 한다
     setTestStatus("testing");
     setTestError(null);
     const providerId = choice === "local" ? "ollama" : provider.toLowerCase();
     const key = apiKey.trim();
     try {
+      // 원본 스냅샷은 첫 테스트 직전에 한 번 — 읽기가 실패하면 쓰지 않는다(되돌릴 수 없는 변경을 만들지 않는다).
+      if (!useOnboardingSession.getState().aiRestore) {
+        const r = await call<{ settings: Record<string, unknown> }>("settings_get_all");
+        const snap: Record<string, unknown> = {};
+        for (const k of AI_RESTORE_KEYS) if (r.settings[k] !== undefined) snap[k] = r.settings[k];
+        useOnboardingSession.getState().patch({ aiRestore: snap });
+      }
       // 프로바이더 전환은 lib/aiProviderSwitch 한 곳을 지난다 — 이전 프로바이더의 키·엔드포인트는
       // 보관함에 들어가고, 새 쪽 엔드포인트는 그 프로바이더의 보관값(없으면 기본)으로 바뀐다. 클라우드면
       // 방금 친 키를 같은 배치에 쓴다. 로컬이면 Ollama 의 보관값을 되살린다.
@@ -126,7 +153,7 @@ export function OnboardingAiStep(props: {
         api_key: choice === "local" ? undefined : key,
       });
       if (!res.ok) throw new Error("connection_failed");
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== testSeqRef.current) return;
       const modelList = Array.isArray(res.models) ? res.models : [];
       setModelCount(modelList.length);
       if (choice === "local") {
@@ -136,11 +163,21 @@ export function OnboardingAiStep(props: {
       }
       setTestStatus("success");
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== testSeqRef.current) return;
       const msg = e instanceof Error ? e.message : "";
       setTestStatus("error");
       setTestError(!msg || msg === "connection_failed" ? t("settings.connection_failed") : msg);
     }
+  };
+
+  // 테스트는 설정을 쓰므로 진행 중인 약속을 세션에 올려 둔다 — 건너뛰기·X 의 settleAi 가 이게 끝난 뒤 되돌린다.
+  // runTest 는 모든 실패를 스스로 삼키니 이 약속은 reject 하지 않는다.
+  const handleTest = () => {
+    const p = runTest();
+    useOnboardingSession.getState().patch({ aiTestInFlight: p });
+    void p.finally(() => {
+      if (useOnboardingSession.getState().aiTestInFlight === p) useOnboardingSession.getState().patch({ aiTestInFlight: null });
+    });
   };
 
   const handleAdopt = async (): Promise<boolean> => {
@@ -151,14 +188,28 @@ export function OnboardingAiStep(props: {
       }
       await useSettingsStore.getState().setAiEnabled(true);
     } catch {
-      // setAiEnabled/settings_set 의 call() 이 이미 토스트했다 — 켜지지 않았으니 채택도 없다.
+      // settings_set 의 call() 이 이미 토스트했다 — 켜지지 않았으니 채택도 없다.
       return false;
     }
+    // setAiEnabled 는 setSimplePref 라 실패를 삼키고 롤백한다 — 던지지 않으므로 저장 뒤 값을 다시 읽어 성패를 본다.
+    if (!useSettingsStore.getState().aiEnabled) return false;
     await useAiStore.getState().ensureAiReachable();
     setAdopted(true);
-    props.onAdopted({ provider: choice === "local" ? "Ollama" : provider, model: choice === "local" ? selectedModel : null });
+    // 채택이 확정 시점이다 — 스냅샷을 비워, 이후 다시 테스트하면 이 시점의 설정이 새 원본이 되게 한다.
+    useOnboardingSession.getState().patch({
+      aiRestore: null,
+      aiAdopted: { provider: choice === "local" ? "Ollama" : provider, model: choice === "local" ? selectedModel : null },
+    });
     return true;
   };
+
+  // 건너뛰기·떠남으로 settleAi 가 설정을 되돌리면(스냅샷이 비워지면) 화면에 남은 "성공"은 더는 사실이 아니다 —
+  // 그대로 두면 이전으로 돌아왔을 때 "켜고 다음"이 되돌려진 원본 설정으로 AI 를 켠다.
+  const aiRestore = useOnboardingSession((st) => st.aiRestore);
+  useEffect(() => {
+    if (!aiRestore && !adopted && testStatus !== "idle" && testStatus !== "testing") invalidateTest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiRestore]);
 
   const canTest = testStatus !== "testing" && (choice === "local" || apiKey.trim() !== "");
   const canAdopt = !adopted && testStatus === "success" && (choice === "cloud" || modelCount > 0);
@@ -191,7 +242,7 @@ export function OnboardingAiStep(props: {
       </div>
 
       <div className="ob-seg">
-        <SegGroup<Choice>
+        <SegmentedControl<Choice> width={SETTINGS_CTRL_WIDTH}
           value={choice}
           onChange={changeChoice}
           ariaLabel={t("onboarding.aistep_heading")}
@@ -210,8 +261,7 @@ export function OnboardingAiStep(props: {
               value={provider}
               onChange={(v) => {
                 setProvider(v);
-                setTestStatus("idle");
-                setTestError(null);
+                invalidateTest();
               }}
               ariaLabel={t("settings.ai_provider")}
               options={CLOUD_PROVIDER_OPTIONS}
@@ -229,7 +279,10 @@ export function OnboardingAiStep(props: {
               className="field"
               type="password"
               value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
+              onChange={(e) => {
+                setApiKey(e.target.value);
+                if (testStatus !== "idle") invalidateTest(); // 키를 고치면 앞선 성공은 이 키의 것이 아니다
+              }}
               placeholder={t("onboarding.aistep_api_key_placeholder")}
               aria-label={t("settings.api_key_label")}
               data-testid="onboarding-ai-key-input"
@@ -272,6 +325,12 @@ export function OnboardingAiStep(props: {
         </button>
       </div>
 
+      {choice === "cloud" && (
+        // 온보딩엔 아직 대기 노트가 없다 — 세컨드 브레인을 켜면 하루에 최대 이만큼(기기 합계 상한)만 부른다.
+        <p className="ob-hint" data-testid="onboarding-ai-daily-cap">
+          {t("onboarding.aistep_daily_cap", { cap: dailyCap })}
+        </p>
+      )}
       {choice === "cloud" && (
         <p className="ob-hint">
           {t("onboarding.aistep_cloud_notice")}{" "}

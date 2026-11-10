@@ -1,22 +1,41 @@
 import { call, emitNotice, flushAll } from "../../../lib/invoke";
-import { insertAiSection } from "../../../lib/aiSectionBridge";
+import { insertAiSection, withSourceLine, type SectionSource } from "../../../lib/aiSectionBridge";
 import { t } from "../../../i18n/t";
+import { reportFallback } from "../../../lib/diag";
 import { useNotesStore } from "../../../stores/notes";
 import { useAiStore, AI_GLOW_KEYS } from "../../../stores/ai";
 import type { NoteDetail } from "../../../lib/commands.gen";
 
 import { PET_EVENT } from "./petEvents";
+import { chatSectionDoneOf, markChatSectionDone } from "./petChatHistory";
 
 export const PET_APPLY_CHAT_SECTION_EVENT = PET_EVENT.applyChatSection;
+export const PET_APPLY_CHAT_SECTION_RESULT_EVENT = PET_EVENT.applyChatSectionResult;
 
 export interface PetChatSectionRequest {
   title?: string;
   body: string;
   note_id?: string;
-  /** W5 section provenance — forwarded to insertAiSection's opts.aiOrigin. Omitted for the raw
-   *  secretary chat write (no BUILTIN_DEFS id fits "펫/사이드바 비서" as its own action); set to
-   *  "fill_note" by generateAndInsertFillSection below, which IS a BUILTIN_DEFS id. */
+  /** 펫 창이 보낼 때만 — 결과 이벤트 짝짓기와 메인 창 세션 캐시 기록용. */
+  request_id?: string;
+  created_at?: string;
+  /** W5 section provenance — insertAiSection 의 opts.aiOrigin 으로 간다. 값은 자유 문자열(Rust 검증 없음, 탭 점 툴팁이
+   *  `ai.action_default_name_<값>` 을 찾고 없으면 원문). 챗 칩은 "chat", fill_note 는 BUILTIN_DEFS id "fill_note". */
   aiOrigin?: string;
+  /** 이 섹션의 근거(그 턴의 RAG·도구 근거 노트). 배열이면 출처 줄이 붙는다 — 비어 있으면 "근거 없음(모델 지식)". 생략하면 줄 없음. */
+  sources?: { note_id: string; title: string }[];
+  /** 웹 근거(W7) — 출처 줄에 URL 링크로 함께 붙는다. 둘 다 비면 "근거 없음(모델 지식)". */
+  web_sources?: { title: string; url: string }[];
+}
+
+/** 근거 노트 → 출처 줄 재료. 링크는 위키링크와 같은 `note://<id>`(에디터가 앱 안 이동으로 처리). */
+function sourcesOf(req: PetChatSectionRequest): SectionSource[] | undefined {
+  if (!req.sources && !req.web_sources?.length) return undefined;
+  const out: SectionSource[] = [
+    ...(req.sources ?? []).map((s) => ({ label: s.title || s.note_id, url: `note://${s.note_id}` })),
+    ...(req.web_sources ?? []).map((w) => ({ label: w.title || w.url, url: w.url })),
+  ];
+  return out.length ? out : [{ label: t("search.chat_src_model_knowledge") }];
 }
 
 function sectionTitleFrom(body: string, fallback?: string): string {
@@ -28,18 +47,60 @@ function sectionTitleFrom(body: string, fallback?: string): string {
 
 /** Immediate secretary write: new section on the open note. Never overwrites a body. */
 export async function applyChatSection(req: PetChatSectionRequest): Promise<boolean> {
-  const body = req.body.trim();
-  if (!body) return false;
+  return (await applyChatSectionDetailed(req)) !== null;
+}
+
+/** 위와 같되 만들어진 곳(노트·섹션 id)을 돌려준다 — 칩이 "추가함 · 열기 · 되돌리기"를 남기는 데 쓴다. */
+export async function applyChatSectionDetailed(req: PetChatSectionRequest): Promise<{ noteId: string; sectionId: string; newNote?: boolean } | null> {
+  const trimmed = req.body.trim();
+  if (!trimmed) return null;
+  const src = sourcesOf(req);
+  const body = src ? withSourceLine(trimmed, src) : trimmed;
   const noteId = req.note_id || useNotesStore.getState().activeNote?.note.id;
   if (!noteId) {
-    emitNotice(t("search.chat_no_active_note"));
-    return false;
+    // 열린 노트가 없으면 받은편지함 메모로 — 챗 create_note 가 즉시 저장 대신 이 칩을 거친다(Rust execute_action_prepared).
+    // 동적 import — 펫 창이 이 파일의 이벤트 상수를 가져가므로 noteActions(docImport·탭 스토어…)를 거기까지 끌고 가지 않는다.
+    const { createInboxMemo } = await import("../../../lib/noteActions");
+    const created = await createInboxMemo(body, req.title);
+    emitNotice(t("search.chat_saved"));
+    return { noteId: created.note_id, sectionId: "", newNote: true };
   }
-  const title = sectionTitleFrom(body, req.title);
+  const title = sectionTitleFrom(trimmed, req.title);
   const section = await insertAiSection(title, body, noteId, undefined, { aiOrigin: req.aiOrigin });
-  if (!section) return false;
+  if (!section) return null;
   emitNotice(t("search.chat_section_inserted"));
-  return true;
+  return { noteId, sectionId: section.id };
+}
+
+export interface PetChatSectionResult {
+  request_id?: string;
+  done: { noteId: string; sectionId: string } | null;
+}
+
+const pendingFromPet = new Set<string>();
+
+/**
+ * 펫 창의 "섹션 넣기" 요청을 받는 메인 창 쪽 관문 — 사이드바 칩과 같은 applyChatSectionDetailed 를 지나고,
+ * 결과는 세션 캐시(markChatSectionDone)에 남겨 어느 창에서 넣었든 완료 상태가 하나다. 이미 넣었거나 진행 중이면 다시 넣지 않는다.
+ */
+export async function applyChatSectionFromPet(req: PetChatSectionRequest): Promise<PetChatSectionResult> {
+  const { request_id, created_at } = req;
+  const existing = created_at ? chatSectionDoneOf(created_at) : undefined;
+  if (existing) return { request_id, done: existing };
+  if (created_at) {
+    if (pendingFromPet.has(created_at)) return { request_id, done: null };
+    pendingFromPet.add(created_at);
+  }
+  try {
+    const done = await applyChatSectionDetailed(req);
+    if (done && created_at) markChatSectionDone(created_at, done);
+    return { request_id, done };
+  } catch (e) {
+    reportFallback("chat", "pet_section_failed", String((e as { message?: string })?.message ?? e).slice(0, 80));
+    return { request_id, done: null };
+  } finally {
+    if (created_at) pendingFromPet.delete(created_at);
+  }
 }
 
 /** Legacy fill_note chip: generate a draft and insert it as a new section. */

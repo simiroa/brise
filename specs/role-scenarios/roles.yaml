@@ -1,0 +1,103 @@
+{
+  "scenarios": [
+    {
+      "id": "meeting_notes_go_to_record",
+      "why": "GRILL Q7 예 — 받은편지함 ① '회의록은 기록으로' ② 정돈: 회의록은 옮기기 역할의 목적지로, 나머지는 정돈이 평소대로. 역할마다 따로 부르지 않는다(노트당 분류 1회).",
+      "roles": [
+        { "kind": "move", "name": "회의록은 기록으로", "condition": "회의록이면(참석자·안건·결정이 적힌 회의 메모)", "scope": "source", "move_to": "record" }
+      ],
+      "notes": [
+        { "key": "mtg", "title": "주간 회의 11/10", "body": "참석: 철수, 영희\n안건: 배포 일정\n결정: 금요일 배포" },
+        { "key": "shop", "title": "장보기", "body": "우유, 달걀, 사과" }
+      ],
+      "stub": {
+        "mtg": { "role": "r1", "folder": "material" },
+        "shop": { "role": null, "folder": "material" }
+      },
+      "expect": { "folder": { "mtg": "record", "shop": "material" }, "calls": 2 }
+    },
+    {
+      "id": "deadline_phrase_fills_the_date",
+      "why": "Q12 예 — 메타 역할 '마감 문구 → 날짜'. 날짜 출처가 default(시스템 자리표시자)면 채운다. 메타 역할은 옮기지 않는다(정돈 폴더).",
+      "roles": [
+        { "kind": "meta", "name": "마감 문구 → 날짜", "condition": "마감·기한·까지 같은 문구가 있으면", "instruction": "그 마감일을 날짜로", "scope": "source", "fields": ["date"] }
+      ],
+      "notes": [
+        { "key": "report", "title": "분기 보고서", "body": "초안은 2026년 11월 20일까지 제출", "date_set_by": "default" }
+      ],
+      "stub": {
+        "report": { "role": "r1", "folder": "material", "date": { "year": 2026, "month": 11, "day": 20, "time": null } }
+      },
+      "expect": { "date": { "report": "2026-11-20" }, "folder": { "report": "material" } }
+    },
+    {
+      "id": "human_date_is_not_overwritten",
+      "why": "W0 F2 / Q8 — 사람이 넣은 날짜는 메타 역할도 덮지 않는다. 값은 그대로 두고 바꾸기 제안(meta_overwrite)만.",
+      "roles": [
+        { "kind": "meta", "name": "마감 문구 → 날짜", "condition": "마감 문구가 있으면", "instruction": "그 마감일을 날짜로", "scope": "source", "fields": ["date"] }
+      ],
+      "notes": [
+        { "key": "trip", "title": "여행 준비 마감", "body": "숙소 예약은 11월 20일까지", "date": "2026-05-03", "date_set_by": "human" }
+      ],
+      "stub": {
+        "trip": { "role": "r1", "folder": "material", "date": { "year": 2026, "month": 11, "day": 20, "time": null } }
+      },
+      "expect": { "date": { "trip": "2026-05-03" }, "meta_overwrite": ["trip"] }
+    },
+    {
+      "id": "role_outside_its_tag_scope_is_ignored",
+      "why": "조건 무시 감지 — 범위 태그(업무)가 없는 노트엔 역할 후보가 없다(note.roles = []). 모델이 그래도 고르면 버리고 기록(role_ignored), 정돈이 평소대로.",
+      "real": false,
+      "roles": [
+        { "kind": "move", "name": "업무 회의록", "condition": "회의록이면", "scope": "source", "tags": ["업무"], "move_to": "record" }
+      ],
+      "notes": [
+        { "key": "home", "title": "가족 회의", "body": "주말 계획 회의" }
+      ],
+      "stub": { "home": { "role": "r1", "folder": "material" } },
+      "expect": { "folder": { "home": "material" }, "ignored": ["home"] }
+    },
+    {
+      "id": "rank_orders_candidates_narrow_first",
+      "why": "Q7 — 순위 = 후보 나열 순서(좁은 규칙 위). 위 역할이 맡으면 아래는 내려가지 않는다.",
+      "roles": [
+        { "kind": "move", "name": "결정이 있는 회의록", "condition": "회의록 중 결정 사항이 적힌 것", "scope": "source", "move_to": "record" },
+        { "kind": "move", "name": "그 밖의 회의 메모", "condition": "회의와 관련된 메모", "scope": "source", "move_to": "material" }
+      ],
+      "notes": [
+        { "key": "decided", "title": "설계 회의", "body": "결정: API 는 v2 로 간다" }
+      ],
+      "stub": { "decided": { "role": "r1", "folder": "material" } },
+      "expect": { "folder": { "decided": "record" }, "prompt_order": ["- r1: 결정이 있는 회의록", "- r2: 그 밖의 회의 메모"] }
+    },
+    {
+      "id": "trial_runs_become_proposals",
+      "why": "Q8 시험 운행 — 새 역할의 처음 결과는 적용하지 않고 제안 카드(role_trial). 노트는 받은편지함에 남는다.",
+      "real": false,
+      "roles": [
+        { "kind": "move", "name": "회의록은 기록으로", "condition": "회의록이면", "scope": "source", "move_to": "record", "trial": 3 }
+      ],
+      "notes": [
+        { "key": "mtg", "title": "주간 회의", "body": "참석: 철수" }
+      ],
+      "stub": { "mtg": { "role": "r1", "folder": "material" } },
+      "expect": { "folder": { "mtg": "source" }, "proposal": ["mtg"] }
+    },
+    {
+      "id": "record_folder_meta_role_runs_in_one_batch_call",
+      "why": "따로 도는 역할(기록 범위) — 같은 입력 빌더로 노트 묶음당 호출 1회(노트마다 아님). 상태는 기록 폴더라 붙는다. 조건에 안 맞는 노트는 그대로.",
+      "roles": [
+        { "kind": "meta", "name": "끝난 일은 완료로", "condition": "일이 끝났다고 적혀 있으면", "instruction": "상태를 done 으로", "scope": "record", "fields": ["status"] }
+      ],
+      "notes": [
+        { "key": "done", "title": "서버 이전", "body": "이전 작업 모두 끝남", "folder": "record" },
+        { "key": "wip", "title": "문서 정리", "body": "아직 절반", "folder": "record", "status": "in_progress" }
+      ],
+      "stub": {
+        "done": { "match": true, "status": "done" },
+        "wip": { "match": false }
+      },
+      "expect": { "status": { "done": "done", "wip": "in_progress" }, "calls": 1 }
+    }
+  ]
+}

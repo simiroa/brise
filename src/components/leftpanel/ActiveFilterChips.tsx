@@ -1,9 +1,11 @@
 import { useSearchStore } from "../../stores/search";
 import { useTaxonomyStore } from "../../stores/taxonomy";
 import { useUiStore } from "../../stores/ui";
+import { useNotesStore } from "../../stores/notes";
 import { RemovableChip } from "./yearfilter/shared";
 import { buildActiveFilterChips } from "./buildActiveFilterChips";
 import { t } from "../../i18n/t";
+import { useStatusStyle } from "../../lib/status";
 
 /**
  * Sidebar summary of the active FilterModal state — status → tags → region → date range → year.
@@ -11,8 +13,7 @@ import { t } from "../../i18n/t";
  * with zero active axes. Clicking a chip's label (not its ×) reopens the modal for editing.
  * Chip list comes from buildActiveFilterChips (shared with the phone home).
  */
-export function ActiveFilterChips() {
-  const filterMode = useSearchStore((s) => s.filterMode);
+export function useActiveFilterChips() {
   const statusFilter = useSearchStore((s) => s.statusFilter);
   const toggleStatusFilter = useSearchStore((s) => s.toggleStatusFilter);
   const selectedTags = useSearchStore((s) => s.selectedTags);
@@ -26,14 +27,26 @@ export function ActiveFilterChips() {
   const yearBounds = useSearchStore((s) => s.yearBounds);
   const setYearRange = useSearchStore((s) => s.setYearRange);
   const customStatuses = useTaxonomyStore((s) => s.statuses);
-  const openFilters = useUiStore((s) => s.openFilters);
-
-  if (filterMode === "chat") return null;
-
+  useStatusStyle(); // 이름을 바꾸면 칩도 다시 그린다
+  const folderFilter = useSearchStore((s) => s.folderFilter);
+  const toggleFolderFilter = useSearchStore((s) => s.toggleFolderFilter);
+  const folder = useNotesStore((s) => (folderFilter ? s.folders.find((f) => f.id === folderFilter) : undefined));
   const chips = buildActiveFilterChips({
     statusFilter, toggleStatusFilter, selectedTags, selectTag, regionFilter, setRegionFilter,
     dateRange, setDateRangeFilter, yearFrom, yearTo, yearBounds, setYearRange, customStatuses,
   });
+  // 폴더 필터 칩(W9) — 대시보드 탭들이 읽는 필터라 폰 칩 줄(buildActiveFilterChips 공유)에는 없고 데스크톱 훅에서만 앞에 붙는다.
+  return folder
+    ? [{ key: `folder:${folder.id}`, label: folder.name, onRemove: () => toggleFolderFilter(folder.id) }, ...chips]
+    : chips;
+}
+
+export function ActiveFilterChips() {
+  const filterMode = useSearchStore((s) => s.filterMode);
+  const openFilters = useUiStore((s) => s.openFilters);
+    const chips = useActiveFilterChips();
+
+  if (filterMode === "chat") return null;
 
   if (chips.length === 0) return null;
 

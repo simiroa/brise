@@ -87,7 +87,9 @@ export function useMobileSectionView() {
   const showText = (editor: Editor | null, body: string, clearUneditable: boolean) => {
     setDiagramSection(null);
     setSheetSection(null);
-    const editable = canEditBodyOnMobile(body);
+    // 내용 잠금(목차 노트는 켤 때 잠긴다 — 장기 유지 L2 ⓓ)도 같은 읽기 전용 관문 — 데스크톱 에디터와 같은 규칙.
+    const locked = useNotesStore.getState().activeNote?.note.content_locked ?? false;
+    const editable = !locked && canEditBodyOnMobile(body);
     markReadOnly(!editable);
     if (editor) {
       editor.setEditable(editable);

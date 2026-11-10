@@ -4,6 +4,7 @@ import { flushPendingDeletes, scheduleUndoableDelete } from "../lib/undo";
 import type { Workspace } from "../lib/commands.gen";
 import { t } from "../i18n/t";
 import { useNotesStore } from "./notes";
+import { useSearchStore } from "./search";
 import { useSettingsStore } from "./settings";
 import { HOME_TAB_ID, useTabsStore } from "./tabs";
 import { useTaxonomyStore } from "./taxonomy";
@@ -61,6 +62,8 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
     useSettingsStore.setState({ activeWorkspaceId: id });
     useNotesStore.setState({ activeNote: null });
     useNotesStore.getState().discardDraft();
+    // 폴더 필터는 노트북 소속이다 — 다른 노트북의 폴더 id 가 새 노트북의 대시보드를 비우지 않게(W11).
+    useSearchStore.setState({ folderFilter: null });
     // 노트북별 설정(PLAN-2026-09-19-notebook-settings §4): 모양·언어·달력이 노트북을 따라 통째로
     // 바뀐다. settings-changed 메아리의 load() 는 OS 창 효과(아크릴)를 다시 걸지 않으므로, 전환한
     // 이 창이 한 번 다시 읽고 효과를 한 번 건다(Rust 가 보이는 모든 창으로 퍼뜨린다). 언어가 바뀌면

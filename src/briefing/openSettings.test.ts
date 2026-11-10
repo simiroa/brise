@@ -21,10 +21,12 @@ describe("openBriefingSettings", () => {
 
   it("키를 page/anchor 인자로 매핑한다", async () => {
     await openBriefingSettings("habits");
-    expect(calls.args[0]).toEqual(["settings_window_open", { page: "briefing", anchor: "habits_add" }]);
+    expect(calls.args[0]).toEqual(["settings_window_open", { page: "dashboard", anchor: "habits_add" }]);
     await openBriefingSettings("ai");
-    expect(calls.args[1]).toEqual(["settings_window_open", { page: "ai", anchor: undefined }]);
-    expect(SETTINGS_TARGETS.weather).toEqual({ page: "view", anchor: "weather" });
+    expect(calls.args[1]).toEqual(["settings_window_open", { page: "ai" }]);
+    expect(SETTINGS_TARGETS.weather).toBe("weather");
+    await openBriefingSettings("weather");
+    expect(calls.args[2]).toEqual(["settings_window_open", { page: "view", anchor: "weather" }]);
   });
 
   it("call 실패는 삼킨다(토스트는 call 이 이미 띄움)", async () => {

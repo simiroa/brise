@@ -2,7 +2,7 @@
  * 포인터 제스처 계약 상수 — 앱 전역에서 "누름이 드래그가 되는" 이동 임계값은 이 모듈의
  * 한 값만 쓴다. 계약 문서: docs/SPACE.md (클릭·드래그·더블클릭 계약).
  *
- * 값의 유래: lib/noteDrag.ts 가 처음 정의한 4px 가 ReorderList(settings)·useListReorder·
+ * 값의 유래: lib/noteDrag.ts 가 처음 정의한 4px 가 useListReorder·
  * widgetDrag(패널→캔버스)·attachmentImageDrag 로 퍼지고, DiagramCanvas 와 PetApp 은 같은
  * 값을 복사해 들고 있었다. 2026-08-26(W7-2 통일 항목)부터 여기가 유일한 출처다 — 새 드래그
  * 게이트는 DRAG_THRESHOLD_PX 를 가져다 쓰고 자체 상수를 만들지 마라.

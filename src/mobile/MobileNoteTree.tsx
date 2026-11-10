@@ -21,6 +21,8 @@ import { MobileTreeRow } from "./MobileTreeRow";
 import { MobileActionSheet } from "./MobileActionSheet";
 import { MobileBulkSelection } from "./MobileBulkSelection";
 import { MobileFolderNameModal } from "./MobileFolderNameModal";
+import { MobileFolderPicker } from "./MobileFolderPicker";
+import { isBrainLocked, parentCandidates, pickableFolders } from "../lib/folderScope";
 import { MobileTrashArchiveOverlay } from "./MobileTrashArchiveOverlay";
 import { MobileTreeFab } from "./MobileTreeFab";
 import { MobileFolderAiSheet } from "./MobileFolderAiSheet";
@@ -178,7 +180,7 @@ export function MobileNoteTree({ onOpenNote, onNewNote }: MobileNoteTreeProps) {
     for (const f of folders) m[f.id] = notesByFolder[f.id] ?? [];
     return m;
   }, [folders, notesByFolder]);
-  const treeFolders = useMemo(() => (inboxId ? folders.filter((f) => f.id !== inboxId) : folders), [folders, inboxId]);
+  const treeFolders = useMemo(() => pickableFolders(folders, inboxId), [folders, inboxId]);
   const inboxNotes = useMemo(() => (inboxId ? (filteredByFolder[inboxId] ?? []) : []), [inboxId, filteredByFolder]);
   const visibleTreeCount = useMemo(() => {
     const inFolders = treeFolders.reduce((acc, f) => acc + (filteredByFolder[f.id]?.length ?? 0), 0);
@@ -312,6 +314,24 @@ export function MobileNoteTree({ onOpenNote, onNewNote }: MobileNoteTreeProps) {
     }
   };
 
+  // ---- 하위 폴더(1단): 이름 변경 시트에서 "다른 폴더 안으로…/밖으로 빼기". 후보는 다른 최상위 폴더뿐(미분류 제외), 하위 폴더를 가진 폴더는 후보가 없다.
+  // 폴더 이동은 데스크톱 tree 와 달리 loadTree() 가 아니라 folder_list_meta 로 다시 읽는다(F-MO02). 실패는 call() 이 토스트 — 시트는 열어 둔다.
+  const [intoPickerFor, setIntoPickerFor] = useState<string | null>(null);
+  const moveFolderTo = async (id: string, parentId: string | null) => {
+    try {
+      await call("folder_set_parent", { id, parent_id: parentId });
+      setIntoPickerFor(null);
+      setRenameFolder(null);
+      await loadFolders();
+    } catch {
+      // call() already toasted
+    }
+  };
+  const renameTarget = renameFolder ? treeFolders.find((f) => f.id === renameFolder.id) ?? null : null;
+  const intoCandidates = renameTarget
+    ? parentCandidates(treeFolders, { folderId: renameTarget.id }).filter((f) => f.id !== renameTarget.parent_id)
+    : [];
+
   return (
     <>
       {/* 새 폴더 버튼은 오른쪽 아래 ＋(MobileTreeFab → 폴더 추가)로 옮겼다(오너 2026-10-10). */}
@@ -410,6 +430,43 @@ export function MobileNoteTree({ onOpenNote, onNewNote }: MobileNoteTreeProps) {
           onClose={() => setRenameFolder(null)}
           inputTestId="mobile-folder-rename-input"
           submitTestId="mobile-folder-rename-submit"
+        >
+          {/* 세컨드 브레인 묶음 안의 자료·기록·위키는 밖으로 못 나간다(잠금 0-10) — 묶음 폴더 자신은 자식이 있어 후보가 원래 없다. */}
+          {(intoCandidates.length > 0 || (renameTarget?.parent_id && !isBrainLocked(treeFolders, renameTarget.id))) && (
+            <div className="mobile-ai-actions mobile-modal-options">
+              {intoCandidates.length > 0 && (
+                <button
+                  type="button"
+                  className="menu-row mobile-ai-action"
+                  data-testid="mobile-folder-move-into"
+                  onClick={() => setIntoPickerFor(renameFolder.id)}
+                >
+                  {t("ctx.move_into_folder")}
+                </button>
+              )}
+              {renameTarget?.parent_id && !isBrainLocked(treeFolders, renameTarget.id) && (
+                <button
+                  type="button"
+                  className="menu-row mobile-ai-action"
+                  data-testid="mobile-folder-move-out"
+                  onClick={() => void moveFolderTo(renameFolder.id, null)}
+                >
+                  {t("ctx.move_out_of_folder")}
+                </button>
+              )}
+            </div>
+          )}
+        </MobileFolderNameModal>
+      )}
+
+      {intoPickerFor && (
+        <MobileFolderPicker
+          title={t("ctx.move_into_title")}
+          folders={parentCandidates(treeFolders, { folderId: intoPickerFor }).filter(
+            (f) => f.id !== treeFolders.find((x) => x.id === intoPickerFor)?.parent_id,
+          )}
+          onPick={(parentId) => void moveFolderTo(intoPickerFor, parentId)}
+          onClose={() => setIntoPickerFor(null)}
         />
       )}
 

@@ -4,7 +4,10 @@
  * 좁은 자리의 가로 스크롤을 갖는다. 접근성은 radiogroup — 활성 칸만 탭 정지점(roving tabindex),
  * ←→↑↓·Home·End 가 이동과 선택을 같이 한다.
  *
- * 라벨은 호출자가 i18n 으로 넘긴다(이 파일에 사용자 문구 없음). 설정의 `SegGroup`(18곳)과 펫 설정이 쓴다.
+ * **앱의 유일한 세그먼트**(DESIGN.md "폼 모달 — 선택 UI 규칙" ①) — 예전의 `settings/SegGroup`(설정 행 고정 폭)·`briefing/Segmented`(습관 폼 32px·다중 토글)를
+ * 흡수했다. `width` = 설정 행의 고정 폭 자리, `compact` = 폼 모달의 32px, `multiple` = 여러 칸이 켜지는 토글 띠(요일 — 표시판 없이 칸이 직접 켜진다).
+ *
+ * 라벨은 호출자가 i18n 으로 넘긴다(이 파일에 사용자 문구 없음).
  * ponytail: 표시를 끌어 고르기(드래그 스크럽)는 뺐다 — 쓸 자리가 생기면 pointer 핸들러만 더하면 된다.
  */
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -20,6 +23,7 @@ export type SegmentOption<T extends string = string> = {
   title?: string;
   /** 아이콘만 있는 칸의 접근 가능한 이름. */
   ariaLabel?: string;
+  testId?: string;
 };
 
 export function SegmentedControl<T extends string>({
@@ -29,6 +33,11 @@ export function SegmentedControl<T extends string>({
   ariaLabel,
   variant = "tray",
   fill = false,
+  compact = false,
+  width,
+  multiple,
+  testId,
+  className,
 }: {
   value: T;
   onChange: (v: T) => void;
@@ -38,10 +47,18 @@ export function SegmentedControl<T extends string>({
   variant?: "tray" | "underline";
   /** 부모 폭을 채우고 칸을 균등 분할한다(설정 행의 고정 폭 컨트롤 자리). 기본은 글자 폭대로. */
   fill?: boolean;
+  /** 폼 모달 높이(32px). */
+  compact?: boolean;
+  /** 고정 폭(설정 행의 컨트롤 자리) — 주면 `fill` 처럼 균등 분할한다. */
+  width?: number | string;
+  /** 다중 토글 — 어느 칸이 켜져 있는지 `isOn` 으로 묻고, 칸을 누르면 `onChange(그 칸)` 이 온다(호출자가 집합을 바꾼다). aria-pressed 의 group 이다. */
+  multiple?: { isOn: (v: T) => boolean };
+  testId?: string;
+  className?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const optRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const activeIdx = options.findIndex((o) => o.value === value);
+  const activeIdx = multiple ? -1 : options.findIndex((o) => o.value === value);
   const [box, setBox] = useState<{ x: number; w: number } | null>(null);
 
   // 활성 칸의 실제 자리를 잰다. 폰트 로딩·창 크기·라벨 변경으로 폭이 바뀌면 ResizeObserver 가 다시 잰다.
@@ -75,6 +92,7 @@ export function SegmentedControl<T extends string>({
   }, [activeIdx, options.length, variant]);
 
   const move = (from: number, step: 1 | -1) => {
+    if (multiple) return;
     for (let n = 1; n <= options.length; n++) {
       const idx = (((from + step * n) % options.length) + options.length) % options.length;
       if (!options[idx].disabled) {
@@ -87,15 +105,22 @@ export function SegmentedControl<T extends string>({
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     if (e.key === "ArrowRight" || e.key === "ArrowDown") move(idx, 1);
     else if (e.key === "ArrowLeft" || e.key === "ArrowUp") move(idx, -1);
+    else if (multiple) return;
     else if (e.key === "Home") move(-1, 1);
     else if (e.key === "End") move(options.length, -1);
     else return;
     e.preventDefault();
   };
 
-  return (
-    <div ref={rootRef} role="radiogroup" aria-label={ariaLabel} className={`seg seg--${variant}${fill ? " seg--fill" : ""}`}>
-      {box && box.w > 0 && (
+  const seg = (
+    <div
+      ref={rootRef}
+      role={multiple ? "group" : "radiogroup"}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className={`seg seg--${variant}${fill || width !== undefined ? " seg--fill" : ""}${compact ? " seg--compact" : ""}${multiple ? " seg--multi" : ""}${className ? ` ${className}` : ""}`}
+    >
+      {!multiple && box && box.w > 0 && (
         <span
           aria-hidden
           data-testid="seg-indicator"
@@ -104,7 +129,7 @@ export function SegmentedControl<T extends string>({
         />
       )}
       {options.map((opt, idx) => {
-        const on = idx === activeIdx;
+        const on = multiple ? multiple.isOn(opt.value) : idx === activeIdx;
         return (
           <button
             key={opt.value}
@@ -112,13 +137,15 @@ export function SegmentedControl<T extends string>({
               optRefs.current[idx] = el;
             }}
             type="button"
-            role="radio"
-            aria-checked={on}
+            role={multiple ? undefined : "radio"}
+            aria-checked={multiple ? undefined : on}
+            aria-pressed={multiple ? on : undefined}
+            data-testid={opt.testId}
             aria-disabled={opt.disabled || undefined}
             aria-label={opt.ariaLabel}
             title={opt.title}
             // 활성 칸이 없으면(값이 목록 밖) 첫 칸이 탭 정지점이다.
-            tabIndex={on || (activeIdx < 0 && idx === 0) ? 0 : -1}
+            tabIndex={multiple || on || (activeIdx < 0 && idx === 0) ? 0 : -1}
             className="seg__opt"
             onClick={() => {
               if (!opt.disabled) onChange(opt.value);
@@ -133,4 +160,5 @@ export function SegmentedControl<T extends string>({
       })}
     </div>
   );
+  return width === undefined ? seg : <div style={{ width, minWidth: width }}>{seg}</div>;
 }

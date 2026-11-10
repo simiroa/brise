@@ -175,6 +175,19 @@ claude mcp add --scope user --transport stdio brise -- node <저장소-절대경
 3. 노트를 생성할 때는 `folder_list_meta`로 `folder_id`를 얻은 뒤 `note_create` → `section_create_with_body` 순서로 본문을 작성합니다.
 4. 모든 쓰기 작업은 데스크톱 앱에 `origin: "remote"`로 실시간 반영되어 사용자가 즉시 화면에서 확인할 수 있습니다.
 
+### 7.3½ 지식 도구 — OKF 모양으로 한 단계씩 (2026-11-03, PLAN-2026-11-02-knowledge-envelope K3)
+
+| 도구 | 종류 | 하는 일 |
+|---|---|---|
+| `knowledge_index` | 읽기 | 목차 한 단계 — 인자 없으면 최상위 폴더(+위키 목차), `folder_id` 를 주면 그 폴더의 하위 폴더·노트(제목 · 한 줄 설명) |
+| `knowledge_get` | 읽기 | 노트 하나 = OKF 머리말(type·title·description·generated·verified·status·superseded_by·stale_after·sources) + 본문 md |
+| `knowledge_log` | 읽기 | 기간(`since`~`until`) 날짜별 만든·고친 노트 |
+| `knowledge_drop` | 쓰기 | 받은편지함(원천)에 메모 하나 — `client`(에이전트 이름) 필수, 이름별 하루 50건, 다음 정돈이 분류 |
+
+현재 노트북만 · AI 제외 폴더(부모 상속 포함)와 그 노트는 응답에 없다 · 대체된 노트는 목록에서 숨고 새 판이 나온다.
+`knowledge_drop` 노트의 생성자는 `agent:<client>`(지식 봉투), 바깥 글이라 오염 표식이 붙어 정돈이 격리 경로로 읽는다. 보고서에 에이전트별 건수.
+렌더러(`repo/transfer/render.rs` `render_okf`)는 내보내기·디스크 미러(K5)와 하나다.
+
 ### 7.4 설정 > 연결에서 설치하기
 
 **설정 > 연결**의 "AI 에이전트 연결 (MCP)" 카드(동기화 서버가 켜져 있을 때만 보임)에서 "스킬 설치하기"를 누르면

@@ -1,5 +1,6 @@
 import { anchorId } from "./settingsAnchor";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useDismiss } from "../../lib/ui";
 import {
   useSettingsStore,
   type ThemePref,
@@ -29,7 +30,6 @@ import { isBrowser } from "../../lib/env";
 import { SETTINGS_CTRL_WIDTH } from "./shared";
 import { SettingsRow } from "./SettingsRow";
 import { SubGroup } from "./SubGroup";
-import { SegGroup } from "./SegGroup";
 import { Badge } from "./Badge";
 import { AppearancePreview } from "./AppearancePreview";
 import { FontPickerRow } from "./FontPickerRow";
@@ -42,6 +42,7 @@ import {
   restoreAppearance,
 } from "../../lib/themeTransfer";
 import { SettingsCard } from "./SettingsCard";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
 
 /** 배경 밝기 슬라이더 음수 끝(-100%)이 싣는 bg_dim 값 — Rust settings_schema.rs 의 bg_dim arm
  *  상한(0..=40)과 같아야 한다(넘기면 저장이 거부된다). */
@@ -213,6 +214,7 @@ export function AppearanceSection() {
         actions={
           browser ? undefined : (
             <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", flexWrap: "wrap" }}>
+              {/* 초기화·불러오기 직후에만 나타나는 되돌리기 */}
               {undoSnapshot && (
                 <IconAction
                   icon={<IconUndo size={16} />}
@@ -261,7 +263,7 @@ export function AppearanceSection() {
           anchor="theme"
           label={t("settings.theme")}
           control={
-            <SegGroup
+            <SegmentedControl width={SETTINGS_CTRL_WIDTH}
               value={themePref}
               onChange={(v) => void setTheme(v)}
               ariaLabel={t("settings.theme")}
@@ -283,7 +285,7 @@ export function AppearanceSection() {
             label={t("settings.surface_style")}
             control={
               <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-                <SegGroup
+                <SegmentedControl width={SETTINGS_CTRL_WIDTH}
                   value={surfaceStyle}
                   onChange={(v) => void setSurfaceStyle(v)}
                   ariaLabel={t("settings.surface_style")}
@@ -434,28 +436,18 @@ export function AccentRow({ bare = false }: { bare?: boolean } = {}) {
   // 움직인 뒤에만 확정 저장(토스트·롤백 경로)을 한 번 탄다.
   const hueDirtyRef = useRef(false);
 
-  // 바깥 클릭/Escape 로 닫는다. 열려 있을 때만 리스너를 단다 — 설정 창은 오래 떠 있는 화면이라
-  // 닫힌 팝오버가 document 리스너를 계속 붙들고 있을 이유가 없다. 열리면 포커스를 슬라이더로
-  // 옮기고, Escape 로 닫으면 여는 칩으로 돌려준다(키보드 사용자가 길을 잃지 않게).
+  // 바깥 누름/Escape 는 공용 useDismiss(pointer: 터치 포함, Esc 는 overlayStack 경유). 열려 있을 때만 구독한다.
+  // 열리면 포커스를 슬라이더로 옮기고, Escape 로 닫으면 여는 칩으로 돌려준다(키보드 사용자가 길을 잃지 않게).
   useEffect(() => {
-    if (!hueOpen) return;
-    hueSliderRef.current?.focus();
-    const onPointerDown = (e: PointerEvent) => {
-      if (!hueWrapRef.current?.contains(e.target as Node)) setHueOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setHueOpen(false);
-        hueChipRef.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
+    if (hueOpen) hueSliderRef.current?.focus();
   }, [hueOpen]);
+  useDismiss(hueOpen, [hueWrapRef], () => setHueOpen(false), {
+    pointer: true,
+    onEscape: () => {
+      setHueOpen(false);
+      hueChipRef.current?.focus();
+    },
+  });
 
   const palette = accentPalette(hue, theme);
   // 팝오버의 색상 띠 — 지금 고른 채도 그대로 한 바퀴 돌려 보인다. 무채(0)에서는 띠가 회색 한

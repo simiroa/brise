@@ -1,125 +1,63 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+// 관계도 섹션(kind='diagram') — 문서 상태(useDiagramDoc) + 도구줄 + 캔버스(MapCanvas)를 잇는 얇은 조립부.
+import "./diagram.css";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Section } from "../../lib/commands.gen";
 import { useNotesStore } from "../../stores/notes";
-import { patchSectionBodyCache } from "../../lib/sectionBodyCache";
-import { isSectionGated } from "../../lib/sectionTokens";
-import { clearSaveFailed, markSaveFailed } from "../../lib/sectionSaveFailures";
-import { BodyCollapseToggle } from "../BodyCollapseToggle";
-import { registerFlush, emitNotice } from "../../lib/invoke";
 import { registerDiagramTarget } from "../../lib/aiSectionBridge";
-import { useDiagramFocus } from "../../stores/diagramFocus";
-import { serializeDiagram } from "./diagramSchema";
+import { emitNotice } from "../../lib/invoke";
 import { useAiGlow, AI_GLOW_KEYS } from "../../stores/ai";
 import { fetchNoteSummary } from "../../lib/noteSummaries";
 import { t } from "../../i18n/t";
-import {
-  IconGrab,
-  IconMouseDoubleClick,
-  IconMousePointerClick,
-} from "../icons";
-import { parseDiagram, setNodeLink, type DiagramModel, type EdgeStyle, type NodeShape } from "./diagramModel";
-import { makeDiagramActions, type Selection, type AddFromTextResult } from "./diagramActions";
-import { DiagramInlineInput } from "./DiagramInlineInput";
-import { DiagramControls } from "./DiagramControls";
-import { canFlowRender } from "./flowLayout";
-
-import { DiagramToolbar } from "./DiagramToolbar";
-import type { DiagramCanvasApi } from "./diagramCanvasApi";
-import { EditorGhostOverlay } from "../editor/EditorGhostOverlay";
-import { InternalNotePicker } from "../attachments/InternalNotePicker";
+import { BodyCollapseToggle } from "../BodyCollapseToggle";
 import { ErrorBoundary } from "../common/ErrorBoundary";
+import { ToolbarButton, ToolbarDivider } from "../common/toolbar";
+import { useToolbarRovingFocus } from "../common/useToolbarRovingFocus";
 import { CheatsheetPopover, Gesture, Key, Sep, type CheatsheetItem } from "../common/CheatsheetPopover";
-import { FlowCanvas } from "../../lazySurfaces";
+import {
+  IconCode, IconCopy, IconGrab, IconImageExport, IconLink, IconMouseDoubleClick, IconNote, IconPaperclip, IconRedo,
+  IconSearch, IconTree, IconUndo,
+} from "../icons";
+import { InternalNotePicker } from "../attachments/InternalNotePicker";
+import { MapCanvas } from "../../lazySurfaces";
+import type { MapCanvasApi, NoteDropInfo } from "./MapCanvas";
+import { byId, parseMap, clearPos, DIRS, setDir, type Dir } from "./model";
+import { TextPanel } from "./TextPanel";
+import { SearchStepper } from "../common/SearchStepper";
+import { createNoteForLabel, dropImageOnDiagram, dropNoteOnDiagram, linkNode, unlinkNode } from "./noteLinks";
+import { serializeText, parseText } from "./text";
+import { toMermaid } from "./mermaid";
+import { buildProposal, isNoop, type Proposal } from "./proposal";
+import { useDiagramDoc } from "./useDiagramDoc";
 
-const RENDER_DEBOUNCE_MS = 300;
-const SAVE_DEBOUNCE_MS = 700;
+const DIR_GLYPH: Record<Dir, string> = { right: "→", down: "↓", both: "↔" };
 
-const DIAGRAM_GESTURES = (): CheatsheetItem[] => [
-  { heading: t("editor.diagram_heading_canvas") },
-  { rule: [Gesture(IconGrab, t("common.gesture_drag"))], desc: t("editor.diagram_cheat1_desc") },
-  { rule: [Gesture(IconGrab, t("editor.diagram_cheat2_key"))], desc: t("editor.diagram_cheat2_desc") },
-  { rule: [Gesture(IconGrab, t("editor.diagram_cheat3_key"))], desc: t("editor.diagram_cheat3_desc") },
-  {
-    rule: [Key(t("common.key_shift")), Sep("+"), Gesture(IconGrab, t("common.gesture_drag"))],
-    desc: t("editor.diagram_cheat5_desc"),
-  },
-  {
-    rule: [Key(t("common.key_ctrl")), Sep("+"), Gesture(IconMousePointerClick, t("common.gesture_click"))],
-    desc: t("editor.diagram_cheat6_desc"),
-  },
-  { rule: [Gesture(IconMousePointerClick, t("editor.diagram_cheat7_key"))], desc: t("editor.diagram_cheat7_desc") },
-  { rule: [Gesture(IconGrab, t("editor.diagram_cheat8_key"))], desc: t("editor.diagram_cheat8_desc") },
+/** 되돌리기 버튼을 눌러도 편집 중인 입력의 blur(=확정)가 먼저 일어나지 않게 — 안 막으면 취소+되돌리기가 두 번 먹는다. */
+const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
-  { heading: t("editor.diagram_heading_edit") },
-  { rule: [Gesture(IconMouseDoubleClick, t("common.gesture_dbl_click"))], desc: t("editor.diagram_cheat4_desc") },
-  { rule: [Gesture(IconMouseDoubleClick, t("editor.diagram_cheat_edge_dbl_key"))], desc: t("editor.diagram_cheat_edge_dbl_desc") },
-  { rule: [Key(t("common.key_delete"))], desc: t("editor.diagram_cheat9_desc") },
-
-  { heading: t("editor.diagram_heading_history") },
-  { rule: [Key(t("common.key_ctrl")), Sep("+"), Key("Z")], desc: t("editor.diagram_cheat10_desc") },
+const cheats = (): CheatsheetItem[] => [
+  { heading: t("diagram.cheat_keys") },
+  { rule: [Key("Tab")], desc: t("diagram.cheat_tab") },
+  { rule: [Key("Enter")], desc: t("diagram.cheat_enter") },
+  { rule: [Key(t("common.key_shift")), Sep("+"), Key("Tab")], desc: t("diagram.cheat_shift_tab") },
+  { rule: [Key("F2")], desc: t("diagram.cheat_f2") },
+  { rule: [Key("Space")], desc: t("diagram.cheat_space") },
+  { rule: [Key(t("common.key_delete"))], desc: t("diagram.cheat_delete") },
+  { rule: [Key("←↑↓→")], desc: t("diagram.cheat_arrows") },
+  { rule: [Key(t("common.key_ctrl")), Sep("+"), Key("F")], desc: t("diagram.cheat_search") },
+  { rule: [Key(t("diagram.cheat_bubble"))], desc: t("diagram.cheat_bubble_desc") },
+  { rule: [Key(t("common.key_ctrl")), Sep("+"), Key("Z")], desc: t("diagram.cheat_undo") },
+  { rule: [Key(t("common.key_ctrl")), Sep("+"), Key("A")], desc: t("diagram.cheat_select_all") },
+  { rule: [Key(t("common.key_ctrl")), Sep("+"), Key("C / V / D")], desc: t("diagram.cheat_copy") },
+  { heading: t("diagram.cheat_mouse") },
+  { rule: [Gesture(IconMouseDoubleClick, t("common.gesture_dbl_click"))], desc: t("diagram.cheat_dbl") },
+  { rule: [Gesture(IconMouseDoubleClick, t("common.gesture_dbl_click"))], desc: t("diagram.cheat_blank_dbl") },
+  { rule: [Gesture(IconGrab, t("diagram.cheat_plus"))], desc: t("diagram.cheat_plus_desc") },
+  { rule: [Gesture(IconGrab, t("diagram.cheat_drag"))], desc: t("diagram.cheat_drag_desc") },
+  { rule: [Gesture(IconMouseDoubleClick, t("diagram.cheat_edge_dbl"))], desc: t("diagram.cheat_edge_desc") },
+  { rule: [Gesture(IconGrab, t("diagram.cheat_multi"))], desc: t("diagram.cheat_multi_desc") },
+  { rule: [Gesture(IconGrab, t("diagram.cheat_box"))], desc: t("diagram.cheat_box_desc") },
+  { rule: [Gesture(IconGrab, t("diagram.cheat_ctx"))], desc: t("diagram.cheat_ctx_desc") },
 ];
-
-/**
- * DiagramTextForm — 텍스트 문법(D4) 입력 하나를 두 곳이 함께 쓴다: 빈 상태의 "텍스트로 시작"과
- * 캔버스 동사 "텍스트로 추가"(DiagramToolbar). 파싱은 호출자가 넘기는 `onSubmit`(보통
- * `actions.addFromText`)이 전부 맡는다 — 이 컴포넌트는 문법을 모른다, 텍스트를 받아 넘기고
- * {ok:false, error, line} 이 오면 그 줄만 보여줄 뿐이다.
- */
-export function DiagramTextForm({
-  onSubmit,
-  onDone,
-}: {
-  onSubmit: (text: string) => AddFromTextResult;
-  /** 성공적으로 반영된 뒤 호출자가 폼을 접고 싶을 때(캔버스 동사의 팝오버 닫기). 빈 상태는 안 넘긴다 —
-   *  본문이 채워지면 showEmpty 자체가 꺼져 폼이 함께 사라진다. */
-  onDone?: () => void;
-}) {
-  const [text, setText] = useState("");
-  const [err, setErr] = useState<{ line: number; error: string } | null>(null);
-
-  const submit = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed) return;
-    const res = onSubmit(trimmed);
-    if (res.ok) {
-      setErr(null);
-      setText("");
-      onDone?.();
-    } else if (res.error) {
-      setErr({ line: res.line ?? 0, error: res.error });
-    }
-  };
-
-  return (
-    <div className="diagram-text-form" data-testid="diagram-text-form">
-      <DiagramInlineInput
-        multiline
-        className="field"
-        testId="diagram-text-input"
-        value={text}
-        onChange={setText}
-        placeholder={t("editor.diagram_text_placeholder")}
-        onCommit={submit}
-        style={{ width: "100%", minHeight: 72, padding: "var(--space-2)", fontFamily: "var(--font-mono)" }}
-      />
-      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--space-2)" }}>
-        <button type="button" className="btn btn--sm" data-testid="diagram-text-apply" onClick={() => submit(text)}>
-          {t("editor.diagram_text_apply")}
-        </button>
-      </div>
-      {err && (
-        <div
-          className="diagram-text-error"
-          data-testid="diagram-text-error"
-          role="alert"
-          style={{ color: "var(--danger)", fontSize: "var(--text-xs)", marginTop: "var(--space-1)" }}
-        >
-          {t("editor.diagram_text_error", { line: err.line, error: t(`editor.diagram_text_err_${err.error}`) })}
-        </div>
-      )}
-    </div>
-  );
-}
 
 export function DiagramSection(props: { section: Section; touch?: boolean }) {
   return (
@@ -130,178 +68,93 @@ export function DiagramSection(props: { section: Section; touch?: boolean }) {
 }
 
 function DiagramSectionInner({ section, touch = false }: { section: Section; touch?: boolean }) {
-  // 내용잠금 — 캔버스의 자체 pan/edit `locked` 토글(아래, 이름이 겹친다)과는 무관한 노트 단위
-  // 잠금이다. 리액티브 구독은 JSX 표시(textarea readOnly)에만 쓴다 — 실제 쓰기 가드는
-  // applyMutation/onTextChange/step/replaceSection에서 매번 getState()로 fresh하게 읽는다
-  // (useSheetState의 isContentLocked와 같은 이유: 클로저에 갇힌 값이 아니라 항상 최신값).
   const contentLocked = useNotesStore((s) => s.activeNote?.note?.content_locked ?? false);
-  const [draft, setDraft] = useState(section.body_md);
-  const [editing, setEditing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [zoom, setZoom] = useState<number | null>(null);
-  const [selection, setSelection] = useState<Selection>(null);
-  const [pickingFor, setPickingFor] = useState<string | null>(null);
-  const [shape, setShape] = useState<NodeShape>("rect");
-  const [style, setStyle] = useState<EdgeStyle>("solid");
-  const [locked, setLocked] = useState(false);
-  const [pngBusy] = useState(false);
-  const [selectedBoxIds, setSelectedBoxIds] = useState<string[]>([]);
-  const [textFormOpen, setTextFormOpen] = useState(false);
-  const apiRef = useRef<DiagramCanvasApi | null>(null);
+  const doc = useDiagramDoc(section);
+  const apiRef = useRef<MapCanvasApi | null>(null);
+  const roving = useToolbarRovingFocus<HTMLDivElement>();
+  const glowClass = useAiGlow(AI_GLOW_KEYS.section(section.id));
+  const { d, apply } = doc;
+  const [sel, setSel] = useState<string | null>(null);
+  const [textOpen, setTextOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const selNode = sel ? byId(d).get(sel) : undefined;
+  /** 화면 맞춤 — 방향·정리·펴기 뒤처럼 배치가 바뀐 다음 프레임에 맞춘다(호출 한 곳). */
+  const fitSoon = () => requestAnimationFrame(() => apiRef.current?.fitView());
 
-  const renderTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const draftRef = useRef(draft);
-  const savedRef = useRef(section.body_md);
-  draftRef.current = draft;
-
-  const [undoStack, setUndoStack] = useState<string[]>([]);
-  const [redoStack, setRedoStack] = useState<string[]>([]);
-  const undoDepth = undoStack.length;
-  const redoDepth = redoStack.length;
-
-  useEffect(() => {
-    if (section.body_md !== draftRef.current) {
-      setDraft(section.body_md);
-      savedRef.current = section.body_md;
-      setUndoStack([]);
-      setRedoStack([]);
-      setSelection(null);
-      setPickingFor(null);
-      doRender(section.body_md);
-    }
-  }, [section.body_md]);
-
-  const modelRef = useRef<DiagramModel | null>(null);
-  const model = useMemo(() => {
-    if (editing && modelRef.current) return modelRef.current;
-    const m = parseDiagram(draft);
-    modelRef.current = m;
-    return m;
-  }, [draft, editing]);
-
-  const showEmpty = model.empty && !editing;
-  const useFlow = canFlowRender(model);
-
-  const doRender = (text: string) => {
-    const m = parseDiagram(text);
-    setError(m.error ? m.error : null);
+  // 노드 검색 — 이름(label)만, 접힌 가지 안 노드 포함 전체. 입력은 흐림만 바꾸고 이동·펼침은 Enter/◀▶ 가 한다.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [hit, setHit] = useState(-1);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const needle = query.trim().toLowerCase();
+  const matches = useMemo(() => (needle ? d.nodes.filter((n) => n.label.toLowerCase().includes(needle)).map((n) => n.id) : []), [d.nodes, needle]);
+  const matchSet = useMemo(() => (needle ? new Set(matches) : null), [needle, matches]);
+  const stepSearch = (dir: 1 | -1) => {
+    if (!matches.length) return;
+    const i = hit < 0 || hit >= matches.length ? (dir > 0 ? 0 : matches.length - 1) : (hit + dir + matches.length) % matches.length;
+    setHit(i);
+    apiRef.current?.goTo(matches[i]);
   };
-
-  // 저장 프로미스를 돌려준다 — registerFlush 가 그걸 기다려야 창 닫기(섹션 분리 창의 destroy 포함)가
-  // 저장 IPC 완료 뒤에 일어난다. updateSectionBody 는 reject 하지 않는다(실패는 savedState 로).
-  const saveNow = async (text: string): Promise<void> => {
-    const prevSaved = savedRef.current;
-    savedRef.current = text;
-    const saved = useNotesStore.getState().updateSectionBody(section.id, text);
-    patchSectionBodyCache(section.id, text);
-    let rejected = false;
-    try {
-      await saved;
-    } catch {
-      // 초안 노트의 ensureMaterialized 거절 — call() 이 토스트했다. 아래에서 일반 실패로 같이 처리한다.
-      rejected = true;
-    }
-    // M-11: 일반 실패면 보낸 표시를 되돌려 다음 flush 가 다시 보내게 한다(충돌·사라진 섹션은 게이트가 본문을 쥔다 — 그대로).
-    // 그 사이 더 새 본문을 보냈다면(savedRef 가 달라짐) 건드리지 않는다.
-    if (isSectionGated(section.id)) return;
-    if (rejected || useNotesStore.getState().savedState === "failed") {
-      if (savedRef.current === text) savedRef.current = prevSaved;
-      markSaveFailed(section.id);
-    } else {
-      clearSaveFailed(section.id);
-    }
-  };
-
-  const flushSave = (): Promise<void> | undefined => {
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
-    if (draftRef.current !== savedRef.current) {
-      return saveNow(draftRef.current);
-    }
-    return undefined;
-  };
-
-  useEffect(() => {
-    doRender(draftRef.current);
-    const unregister = registerFlush(async () => {
-      await flushSave();
-    });
-    return () => {
-      unregister();
-      void flushSave();
-    };
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    requestAnimationFrame(() => searchRef.current?.focus());
   }, []);
-
-  const scheduleRender = (text: string) => {
-    if (renderTimer.current) clearTimeout(renderTimer.current);
-    renderTimer.current = setTimeout(() => {
-      doRender(text);
-      renderTimer.current = null;
-    }, RENDER_DEBOUNCE_MS);
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setQuery("");
+    setHit(-1);
+    apiRef.current?.focus();
   };
+  const onSelect = useCallback((id: string | null) => setSel(id), []);
 
-  const scheduleSave = (text: string) => {
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
-      saveNow(text);
-      saveTimer.current = null;
-    }, SAVE_DEBOUNCE_MS);
-  };
+  // AI 가 이 섹션을 읽고 고치는 통로 — 원본은 텍스트 투영이고, 돌려받는 값은 텍스트(또는 v2 JSON)다(R5).
+  const dRef = useRef(d);
+  dRef.current = d;
+  // AI 결과는 바로 적용하지 않고 유령 제안으로 겹쳐 보인다 — 수락/거절만 고른다(O3 ②③).
+  const [proposal, setProposal] = useState<(Proposal & { base: typeof d }) | null>(null);
+  useEffect(() => {
+    // 제안을 받은 문서가 바깥에서 바뀌었다(동기화 등) — 낡은 제안은 버린다.
+    if (proposal && proposal.base !== d) setProposal(null);
+  }, [d, proposal]);
+  const selRef = useRef<string | null>(null);
+  selRef.current = sel;
 
-  // 내용잠금: makeDiagramActions의 모든 액션(add/delete node·edge, group, style, ...) +
-  // InternalNotePicker onPick(노드 링크)이 전부 apply 하나로 모인다(diagramActions.ts 전수
-  // 확인) — 여기 하나만 막으면 구조 편집 전부가 막힌다. 조용히 무시(useSheetState의 setCells와
-  // 같은 원칙 — 툴바 클릭/드래그는 알림이 필요 없다).
-  const applyMutation = (next: string) => {
-    if (useNotesStore.getState().activeNote?.note?.content_locked) return;
-    if (next === draftRef.current) return;
-    const prev = draftRef.current;
-    setUndoStack((s) => [...s, prev]);
-    setRedoStack([]);
-    draftRef.current = next;
-    setDraft(next);
-    scheduleRender(next);
-    scheduleSave(next);
-  };
+  useEffect(
+    () =>
+      registerDiagramTarget(() => {
+        const selected = selRef.current ? dRef.current.nodes.find((n) => n.id === selRef.current) : undefined;
+        return {
+          sectionId: section.id,
+          source: serializeText(dRef.current),
+          selectedNodeId: selected?.id,
+          selectedNodeLabel: selected?.label,
+          replaceSection: async (body: string) => {
+            if (useNotesStore.getState().activeNote?.note?.content_locked) {
+              emitNotice(t("editor.content_locked_tooltip"));
+              return;
+            }
+            const parsed = parseMap(body);
+            const incoming = parsed ?? (() => {
+              const r = parseText(body, dRef.current);
+              return r.ok ? r.diagram : null;
+            })();
+            if (!incoming) {
+              emitNotice(t("diagram.proposal_invalid"));
+              return;
+            }
+            const p = buildProposal(dRef.current, incoming);
+            if (isNoop(p)) {
+              emitNotice(t("diagram.proposal_noop"));
+              return;
+            }
+            setProposal({ ...p, base: dRef.current });
+          },
+        };
+      }),
+    [section.id],
+  );
 
-  const step = (to: string, pushTo: (s: string[]) => void) => {
-    // 잠금 전에 쌓인 undo/redo 스택이 남아 있을 수 있다 — sheet의 undo/redo와 같은 이유로 막는다.
-    if (useNotesStore.getState().activeNote?.note?.content_locked) return;
-    if (renderTimer.current) {
-      clearTimeout(renderTimer.current);
-      renderTimer.current = null;
-    }
-    pushTo(undoStack);
-    draftRef.current = to;
-    setDraft(to);
-    doRender(to);
-    scheduleSave(to);
-  };
-
-  const undo = () => {
-    if (!undoStack.length) return;
-    const prev = undoStack[undoStack.length - 1];
-    const current = draftRef.current;
-    setUndoStack((s) => s.slice(0, -1));
-    step(prev, () => {
-      setRedoStack((r) => [...r, current]);
-    });
-  };
-
-  const redo = () => {
-    if (!redoStack.length) return;
-    const next = redoStack[redoStack.length - 1];
-    const current = draftRef.current;
-    setRedoStack((r) => r.slice(0, -1));
-    step(next, () => {
-      setUndoStack((u) => [...u, current]);
-    });
-  };
-
-  const openLinkedNote = async (noteId: string) => {
+  const openLink = async (noteId: string) => {
     const summary = await fetchNoteSummary(noteId);
     if (!summary) {
       emitNotice(t("editor.diagram_link_target_missing"));
@@ -310,277 +163,224 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
     void useNotesStore.getState().selectNote(noteId);
   };
 
-  const actions = useMemo(
-    () =>
-      makeDiagramActions({
-        source: () => draftRef.current,
-        apply: applyMutation,
-        select: setSelection,
-        shape,
-        style,
-        setShapeDefault: setShape,
-        setStyleDefault: setStyle,
-        pickNote: (id) => setPickingFor(id),
-        openNote: (noteId) => void openLinkedNote(noteId),
-      }),
-    [shape, style],
-  );
-
-  const startEditing = () => setEditing(true);
-
-  const stopEditing = () => {
-    flushSave();
-    setEditing(false);
-    doRender(draftRef.current);
+  const dropNote = async (info: NoteDropInfo) => {
+    if (info.image) {
+      const rel = info.image.sourceId;
+      const title = info.image.title || rel.split("/").pop() || rel;
+      apply(dropImageOnDiagram(dRef.current, { noteId: info.noteId, rel, title }, info.overNodeId, info.flow).d);
+      return;
+    }
+    const summary = await fetchNoteSummary(info.noteId);
+    if (!summary) {
+      emitNotice(t("editor.diagram_link_target_missing"));
+      return;
+    }
+    // 비동기 사이에 문서가 바뀌었을 수 있다 — 최신 문서 위에 얹는다.
+    const r = dropNoteOnDiagram(dRef.current, { id: info.noteId, title: summary.title }, info.overNodeId, info.flow);
+    apply(r.d);
   };
 
-  const onTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    // 원본 텍스트(JSON) 편집 모드는 applyMutation을 거치지 않고 draftRef/scheduleSave를 직접
-    // 부른다 — 별도 가드가 필요한 두 번째 쓰기 경로. textarea에도 readOnly를 걸어 두지만(아래
-    // JSX) 방어적으로 여기도 막는다.
-    if (useNotesStore.getState().activeNote?.note?.content_locked) return;
-    const next = e.target.value;
-    draftRef.current = next;
-    setDraft(next);
-    // 손 타이핑은 구조 편집 이력을 양방향 모두 무효화한다. 되돌리기가 살아 있으면 사용자가 방금
-    // 친 텍스트를 조용히 삼키고 편집 전 상태로 되돌아가고(실제로 났던 증상), 앞으로는 타이핑
-    // 이후의 텍스트 위에 옛 변이를 다시 얹는다. 되돌리면 새는 것: 이 두 줄이 없으면 소스 편집이
-    // 되돌리기 한 번에 사라진다 — JSON IR 전환(88195857) 때 옛 setHistory 헬퍼와 함께 유실됐다가
-    // 복구된 계약이다.
-    setUndoStack([]);
-    setRedoStack([]);
-    scheduleRender(next);
-    scheduleSave(next);
+  const promote = async () => {
+    if (!selNode || selNode.link) return;
+    const noteId = await createNoteForLabel(selNode.label);
+    if (noteId) apply(linkNode(dRef.current, selNode.id, noteId));
   };
 
-  useEffect(() => {
-    return registerDiagramTarget(() => ({
-      sectionId: section.id,
-      source: draftRef.current,
-      replaceSection: async (body_md: string) => {
-        // 사용자가 명시적으로 "적용"을 눌러 도달하는 지점이라(sheet의 같은 경로와 동일 원칙)
-        // applyMutation의 조용한 무시와 달리 여기서는 알림을 띄운다.
-        if (useNotesStore.getState().activeNote?.note?.content_locked) {
-          emitNotice(t("editor.content_locked_tooltip"));
-          return;
-        }
-        applyMutation(body_md);
-      },
-    }));
-  }, [section.id]);
-
-  // 배치 바꾸기(베타, PLAN-2026-09-21 W4/D4) — 어시스트는 이 컴포넌트 밖이라 actions 를 못 잡는다.
-  // sheetFocus 와 같은 원칙(위 registerDiagramTarget 선례): 열린 섹션이 자기 model.layout·
-  // actions.setLayout 을 게시하고, 언마운트에 비운다.
-  useEffect(() => {
-    useDiagramFocus.getState().setFocus({
-      sectionId: section.id,
-      layout: model.layout,
-      source: model.structured ? serializeDiagram(model) : "",
-      setLayout: actions.setLayout,
-    });
-    return () => useDiagramFocus.getState().setFocus(null);
-  }, [section.id, model, actions]);
-
-  const glowClass = useAiGlow(AI_GLOW_KEYS.section(section.id));
+  /** 선택 버블에 얹는 노드 동사 — 노트 링크 열기/해제, 새 노트로 승격(노트 선택기를 이 조립부가 쥐고 있다). */
+  const nodeExtras = (id: string) => {
+    const n = byId(d).get(id);
+    if (!n) return null;
+    return (
+      <>
+        <ToolbarButton
+          testId="diagram-node-link"
+          title={n.link ? t("editor.diagram_unlink_note") : t("editor.diagram_link_note")}
+          active={!!n.link}
+          onClick={() => (n.link ? apply(unlinkNode(d, n.id)) : setPicking(true))}
+        >
+          <IconLink size={15} strokeWidth={2} />
+        </ToolbarButton>
+        {!n.link && (
+          <ToolbarButton testId="diagram-node-promote" title={t("diagram.promote_note")} onClick={() => void promote()}>
+            <IconNote size={15} strokeWidth={2} />
+          </ToolbarButton>
+        )}
+      </>
+    );
+  };
 
   return (
-    <div
-      className={`diagram-section-container ${glowClass}`.trim()}
-      data-testid="diagram-section"
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        flex: 1,
-        minHeight: 0,
-        height: "100%",
-        position: "relative",
-      }}
-    >
-      {!editing && !showEmpty && !touch && (
-        <DiagramToolbar
-          model={model}
-          useFlow={useFlow}
-          selection={selection}
-          selectedBoxIds={selectedBoxIds}
-          actions={actions}
-          apiRef={apiRef}
-          canUndo={undoDepth > 0}
-          onUndo={undo}
-          canRedo={redoDepth > 0}
-          onRedo={redo}
-          onEditSource={startEditing}
-          zoom={zoom}
-          onZoom={setZoom}
-          pngBusy={pngBusy}
-          locked={locked}
-          onToggleLock={() => setLocked((l) => !l)}
-        />
-      )}
+    <div className={`map-section ${glowClass}`.trim()} data-testid="diagram-section">
       <div
-        className="diagram-stage"
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          flex: 1,
-          minHeight: 0,
-          position: "relative",
-          overflow: "hidden",
-        }}
+        className="section-toolbar"
+        data-testid="diagram-view-tools"
+        role="toolbar"
+        aria-label={t("diagram.tools")}
+        ref={roving.ref}
+        onKeyDown={roving.onKeyDown}
+        style={{ gap: "var(--space-2)" }}
       >
-        {editing ? (
-          <div
-            className="diagram-source-panel"
-            data-testid="diagram-source-panel"
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              flex: 1,
-              minHeight: 0,
-              padding: "var(--space-2) var(--space-4)",
-              gap: "var(--space-2)",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>
-                {t("editor.diagram_source_hint")}
-              </span>
-              <button
-                type="button"
-                className="btn btn--sm"
-                data-testid="diagram-source-done"
-                onClick={stopEditing}
+        {!touch && (
+          <>
+            <ToolbarButton testId="diagram-undo" disabled={!doc.canUndo} title={t("diagram.undo")} onMouseDown={keepFocus} onClick={doc.undo}>
+              <IconUndo size={15} strokeWidth={2} />
+            </ToolbarButton>
+            <ToolbarButton testId="diagram-redo" disabled={!doc.canRedo} title={t("diagram.redo")} onMouseDown={keepFocus} onClick={doc.redo}>
+              <IconRedo size={15} strokeWidth={2} />
+            </ToolbarButton>
+            <ToolbarDivider />
+          </>
+        )}
+        <div className="map-toolbar-spacer" />
+        {!touch && (
+          <>
+            <ToolbarButton testId="diagram-export-png" title={t("editor.diagram_export_png")} onClick={() => void apiRef.current?.exportPng("file")}>
+              <IconImageExport size={15} strokeWidth={2} />
+            </ToolbarButton>
+            <ToolbarButton testId="diagram-export-png-attach" title={t("editor.diagram_export_png_attach")} onClick={() => void apiRef.current?.exportPng("attach")}>
+              <IconPaperclip size={15} strokeWidth={2} />
+            </ToolbarButton>
+            <ToolbarButton
+              testId="diagram-copy-mermaid"
+              title={t("diagram.copy_mermaid")}
+              onClick={() => {
+                void navigator.clipboard
+                  .writeText(toMermaid(d))
+                  .then(() => emitNotice(t("diagram.mermaid_copied")))
+                  .catch(() => emitNotice(t("diagram.mermaid_copy_failed")));
+              }}
+            >
+              <IconCopy size={15} strokeWidth={2} />
+            </ToolbarButton>
+            <ToolbarDivider />
+          </>
+        )}
+        {!touch && !contentLocked && (
+          <span className="map-dir-btns" role="group" aria-label={t("diagram.dir_label")} data-testid="map-dir-btns">
+            {DIRS.map((dr: Dir) => (
+              <ToolbarButton
+                key={dr}
+                testId={`diagram-dir-${dr}`}
+                title={t(`diagram.dir_${dr}`)}
+                active={(d.dir ?? "right") === dr}
+                onClick={() => {
+                  apply(setDir(d, dr));
+                  fitSoon();
+                }}
               >
-                {t("editor.diagram_source_done")}
-              </button>
-            </div>
-            <textarea
-              className="diagram-source-textarea"
-              data-testid="diagram-source-textarea"
-              value={draft}
-              onChange={onTextChange}
-              readOnly={contentLocked}
-              title={contentLocked ? t("editor.content_locked_tooltip") : undefined}
-              spellCheck={false}
-              style={{
-                flex: 1,
-                minHeight: 180,
-                width: "100%",
-                fontFamily: "var(--font-mono)",
-                fontSize: "var(--text-sm)",
-                lineHeight: 1.5,
-                padding: "var(--space-3)",
-                background: "var(--app-canvas)",
-                color: "var(--text)",
-                border: "1px solid var(--divider)",
-                borderRadius: "var(--radius-sm)",
-                resize: "none",
-                boxSizing: "border-box",
+                <span aria-hidden>{DIR_GLYPH[dr]}</span>
+              </ToolbarButton>
+            ))}
+          </span>
+        )}
+        <ToolbarButton
+          testId="diagram-arrange"
+          title={t("diagram.arrange")}
+          disabled={!d.pos || contentLocked}
+          onClick={() => {
+            apply(clearPos(d));
+            fitSoon();
+          }}
+        >
+          <IconTree size={15} strokeWidth={2} />
+        </ToolbarButton>
+        {searchOpen ? (
+          <span className="map-search" data-testid="map-search">
+            <input
+              ref={searchRef}
+              className="map-search__input"
+              data-testid="map-search-input"
+              value={query}
+              placeholder={t("diagram.search_placeholder")}
+              aria-label={t("diagram.search")}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setHit(-1);
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation(); // 도구줄 로빙·캔버스 키 동사로 번지지 않게
+                if (e.nativeEvent.isComposing) return; // 한글 조합 중 Enter 는 글자 확정이다 — 이동 금지
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  stepSearch(e.shiftKey ? -1 : 1);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  closeSearch();
+                }
               }}
             />
-          </div>
-        ) : showEmpty ? (
-          <div
-            className="diagram-empty-state"
-            data-testid="diagram-empty-state"
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              flex: 1,
-              minHeight: 240,
-              gap: "var(--space-3)",
-              padding: "var(--space-6)",
-            }}
-          >
-            <div style={{ fontWeight: 600, fontSize: "var(--text-md)" }}>
-              {t("editor.diagram_empty_title")}
-            </div>
-            <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)", maxWidth: 420, textAlign: "center" }}>
-              {t("editor.diagram_empty_body")}
-            </div>
-            <button
-              type="button"
-              className="icon-btn icon-btn--sm"
-              style={{ fontSize: "var(--text-xs)", color: "var(--muted)", textDecoration: "underline", padding: "4px 8px" }}
-              data-testid="diagram-text-start-toggle"
-              onClick={() => setTextFormOpen((v) => !v)}
-            >
-              {t("editor.diagram_text_start")}
-            </button>
-            {textFormOpen && (
-              <div style={{ width: "100%", maxWidth: 460 }}>
-                <DiagramTextForm onSubmit={actions.addFromText} />
-              </div>
-            )}
-            <button
-              type="button"
-              className="icon-btn icon-btn--sm"
-              style={{ fontSize: "var(--text-xs)", color: "var(--muted)", textDecoration: "underline", padding: "4px 8px" }}
-              data-testid="diagram-empty-edit-source"
-              onClick={startEditing}
-            >
-              {t("editor.diagram_empty_or_source")}
-            </button>
-          </div>
+            {needle && <SearchStepper index={hit >= 0 && hit < matches.length ? hit + 1 : 0} count={matches.length} onPrev={() => stepSearch(-1)} onNext={() => stepSearch(1)} testId="map-search-stepper" />}
+            <ToolbarButton testId="map-search-close" title={t("diagram.search_close")} onClick={closeSearch}>
+              <span aria-hidden>×</span>
+            </ToolbarButton>
+          </span>
         ) : (
-          <Suspense fallback={null}>
-            <FlowCanvas
-              model={model}
-              selection={selection}
-              onSelect={setSelection}
-              actions={actions}
-              onEditSource={startEditing}
-              canUndo={undoDepth > 0}
-              onUndo={undo}
-              canRedo={redoDepth > 0}
-              onRedo={redo}
-              error={error}
-              bubbles={!touch}
-              pngBusy={pngBusy}
-              onSelectedBoxes={setSelectedBoxIds}
-              apiRef={apiRef}
-              locked={locked}
-              onToggleLock={() => setLocked((l) => !l)}
-            />
-          </Suspense>
+          <ToolbarButton testId="diagram-search" title={t("diagram.search")} onClick={openSearch}>
+            <IconSearch size={15} strokeWidth={2} />
+          </ToolbarButton>
         )}
-        {/* 어시스트 타입 행 호버 고스트 — EditorPanel 은 관계도 탭에서 이 오버레이를 안 그리므로 캔버스
-            위(이 stage)에 둔다. 게이트·분기는 오버레이 자신의 것(resolveGhostBody). */}
-        {!editing && <EditorGhostOverlay />}
+        <ToolbarButton testId="diagram-text-toggle" title={t("diagram.text_toggle")} active={textOpen} onClick={() => setTextOpen((v) => !v)}>
+          <IconCode size={15} strokeWidth={2} />
+        </ToolbarButton>
       </div>
-      {!editing && !showEmpty && (touch || !model.structured) && (
-        <DiagramControls
-          model={model}
-          selection={selection}
-          actions={actions}
-          onEditSource={startEditing}
-          canUndo={undoDepth > 0}
-          onUndo={undo}
-          canRedo={redoDepth > 0}
-          onRedo={redo}
-        />
-      )}
-      {!editing && !touch && !showEmpty && (
-        <div data-testid="diagram-hint-bar" className="section-statusbar">
-          <div style={{ display: "flex", alignItems: "center", gap: "var(--space-7)" }}>
-            {/* 개수는 캔버스 상단 중앙의 DiagramLegend 가 소유한다 — 같은 숫자를 한 화면에
-                두 번 적던 자리였고, 심지어 legend 쪽은 "3개 노드" 라는 다른 말을 썼다. */}
-            <BodyCollapseToggle />
+      <div className="map-stage">
+        <Suspense fallback={null}>
+          <MapCanvas
+            doc={doc}
+            readOnly={touch || contentLocked || !!proposal}
+            ghost={proposal}
+            onOpenLink={(noteId) => void openLink(noteId)}
+            apiRef={apiRef}
+            onSelect={onSelect}
+            nodeExtras={(id) => nodeExtras(id)}
+            highlightIds={matchSet}
+            onSearchOpen={openSearch}
+            onOpenText={() => setTextOpen(true)}
+            dropId={`diagram:${section.id}`}
+            onDropNote={(info) => void dropNote(info)}
+          />
+        </Suspense>
+        {proposal && (
+          <div className="map-proposal" role="alertdialog" aria-label={t("diagram.proposal_title")} data-testid="map-proposal" onKeyDown={(e) => { if (e.key === "Escape") setProposal(null); }}>
+            <span>{t("diagram.proposal_title")}</span>
+            <span className="map-proposal__sum">
+              {t("diagram.proposal_summary", { added: proposal.added.size, changed: proposal.changed.size, removed: proposal.removed.size })}
+            </span>
+            <button
+              type="button"
+              className="btn btn--sm"
+              data-testid="map-proposal-accept"
+              autoFocus
+              onClick={() => {
+                apply(proposal.next);
+                setProposal(null);
+                apiRef.current?.focus();
+              }}
+            >
+              {t("diagram.proposal_accept")}
+            </button>
+            <button type="button" className="btn btn--sm" data-testid="map-proposal-reject" onClick={() => { setProposal(null); apiRef.current?.focus(); }}>
+              {t("diagram.proposal_reject")}
+            </button>
           </div>
-          <CheatsheetPopover title={t("editor.diagram_cheatsheet_title")} items={DIAGRAM_GESTURES()} />
-        </div>
-      )}
-      {pickingFor && (
+        )}
+        {textOpen && <TextPanel doc={doc} readOnly={contentLocked || !!proposal} touch={touch} />}
+      </div>
+      {picking && selNode && (
         <InternalNotePicker
           excludeNoteId={useNotesStore.getState().activeNote?.note.id ?? null}
           onPick={(noteId) => {
-            applyMutation(setNodeLink(draftRef.current, pickingFor, noteId));
-            setPickingFor(null);
+            apply(linkNode(dRef.current, selNode.id, noteId));
+            setPicking(false);
           }}
-          onCancel={() => setPickingFor(null)}
+          onCancel={() => setPicking(false)}
         />
+      )}
+      {!touch && (
+        <div data-testid="diagram-hint-bar" className="section-statusbar">
+          <BodyCollapseToggle />
+          <CheatsheetPopover title={t("diagram.cheat_title")} items={cheats()} />
+        </div>
       )}
     </div>
   );

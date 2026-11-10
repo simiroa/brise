@@ -11,10 +11,10 @@ import { scheduleMonth, scheduleRoutines, SCHEDULE_TTL_MS } from "../scheduleCac
 import { useScheduleVersion } from "../scheduleVersion";
 import { cachedRequest, invalidate } from "../requestCache";
 import { reportFallback } from "../../lib/diag";
-import { storedTitleOrEmpty } from "../../lib/noteTitle";
+import { displayTitleOf } from "../../lib/noteTitle";
 import { t } from "../../i18n/t";
 import { holidaysForYear } from "../../lib/holidays";
-import { collapseOccurrencesForDay, rowIsSameDay, startsOnDay } from "../../components/home/calendarLayout";
+import { collapseOccurrencesForDay, parseHhmm, rowIsSameDay, startsOnDay } from "../../components/home/calendarLayout";
 import { addDaysIso, isoWeekdayBit } from "../../components/home/dateFmt";
 import { FACTORY_DEFAULT_MAP_LOCATION, useSettingsStore } from "../../stores/settings";
 import {
@@ -27,14 +27,20 @@ import {
   type LatLng,
   type WeatherSnapshot,
 } from "../../lib/weather";
+import { listenMany } from "../../lib/tauriListen";
+import { useBriefActive } from "../openNote";
+import { BRAIN_RUN_FINISHED_EVENT } from "../../lib/brain";
 import type {
+  BrainProposals,
   CalendarItem,
   BriefingRecentCollectedOutput,
   BriefingRecentNotesOutput,
   CollectedNote,
   CollectSource,
   HabitHistory,
+  HabitPeriod,
   HabitWeek,
+  HabitWeekRow,
   RecentWorkNote,
   TimelineRoutine,
 } from "../../lib/commands.gen";
@@ -97,7 +103,7 @@ export function buildDayEntries(
     out.push({
       key: `e:${it.date_id}`,
       // 센티널 제목("Untitled Note")이 브리핑 카드에 그대로 새지 않게 — 이 창은 notes 스토어를 싣지 않는다.
-      title: storedTitleOrEmpty(it.title) || t("briefing.recent_untitled"),
+      title: displayTitleOf(it.title),
       start: timed ? it.start_time : null,
       end: timed && rowIsSameDay(it) ? it.end_time : null,
       kind: "event",
@@ -122,12 +128,21 @@ export function applyHabitCheck(week: HabitWeek, habitId: string, day: string, d
     // 스트릭은 기준일(오늘) 체크만 정확히 ±1 이다(미체크 오늘은 어제부터 세므로). 다른 날 체크는 이음/끊김이
     // 서버 집계에 달려 있어 여기서 추측하지 않고, useHabitWeek.toggle 이 성공 뒤 재조회한다.
     const todayCell = day === week.today ? row.days.find((d) => d.day === day) : undefined;
+    // 주 N회 목표 습관(H4) — 스트릭 단위가 일이 아니라 "목표를 채운 주"라 ±1 이 안 맞는다(reload 가 서버 값으로 맞춘다).
+    // 오늘 체크는 이번 목표 주의 goal_done 만 ±1 한다. due_today("오늘 갚아야 하는가")는 오늘 체크로 안 바뀌므로 건드리지 않는다.
+    const goal = row.habit.target_per_week != null || row.habit.target_per_month != null;
+    const changed = todayCell !== undefined && todayCell.done !== done;
     const streak =
-      todayCell?.scheduled && todayCell.done !== done ? Math.max(0, row.streak + (done ? 1 : -1)) : row.streak;
+      !goal && todayCell?.scheduled && changed ? Math.max(0, row.streak + (done ? 1 : -1)) : row.streak;
+    const goal_done = goal && changed && todayCell.scheduled ? Math.max(0, row.goal_done + (done ? 1 : -1)) : row.goal_done; // 목표는 체크할 수 있는 날(요일 마스크)만 센다
+    // 목표 습관의 카드 잔디는 목표 기간 전체(goal_days)라 거기서도 같은 칸을 바꾼다.
+    const goal_days = row.goal_days.map((d) => (d.day === day ? { ...d, done } : d));
     return {
       ...row,
       days,
+      goal_days,
       streak,
+      goal_done,
       done_count,
       rate: row.scheduled_count > 0 ? done_count / row.scheduled_count : null,
     };
@@ -142,39 +157,51 @@ export function applyHabitCheck(week: HabitWeek, habitId: string, day: string, d
 }
 
 /**
- * 오늘 넛지 한 줄 — 기준일에 해당 요일인 습관 기준. 0개면 null, 전부 끝났으면 all_done,
- * 이미 하나 이상 끝냈고 남은 게 정확히 1개면 one_more(습관이 하나뿐일 때 "하나만 더"는 재촉이라 제외).
+ * 횟수형 습관의 한 날 횟수를 바꾼 새 HabitWeek(낙관적 갱신) — done = 그 횟수의 달성 여부(호출자가 거울 판정으로 계산).
+ * 스트릭·평생 달성률·due_today 는 서버 집계라 여기서 추측하지 않는다(성공 뒤 재조회가 맞춘다).
  */
-export type HabitNudge = { kind: "one_more" | "all_done" };
-export function habitNudge(week: HabitWeek): HabitNudge | null {
-  const { done, total } = todayHabitStats(week);
-  if (total === 0) return null;
-  if (done === total) return { kind: "all_done" };
-  if (total >= 2 && total - done === 1) return { kind: "one_more" };
-  return null;
+export function applyHabitCount(week: HabitWeek, habitId: string, day: string, count: number, done: boolean): HabitWeek {
+  const rows = week.rows.map((row) => {
+    if (row.habit.id !== habitId) return row;
+    const days = row.days.map((d) => (d.day === day ? { ...d, count, done } : d));
+    if (row.habit.count_period) {
+      // 기간 상한형 — 7일 집계엔 안 들어가고(done_count 0), 이번 기간 칸과 합계(goal_done)만 바뀐다. 못 지킴 판정은 서버(재조회가 맞춘다).
+      const goal_days = row.goal_days.map((d) => (d.day === day ? { ...d, count, done: count > 0 } : d));
+      return { ...row, days, goal_days, goal_done: goal_days.reduce((a, d) => a + d.count, 0) };
+    }
+    return { ...row, days, done_count: days.filter((d) => d.scheduled && d.done).length };
+  });
+  const done_count = rows.reduce((s, r) => s + r.done_count, 0);
+  return { ...week, rows, done_count, rate: week.scheduled_count > 0 ? done_count / week.scheduled_count : null };
 }
 
-/** 헤더 "n/m 완료" — 기준일(week.today)에 해당 요일인 습관만 센다. */
-export function todayHabitStats(week: HabitWeek): { done: number; total: number } {
-  let done = 0;
-  let total = 0;
+/**
+ * 오늘 갚아야 하는 습관 — 서버가 정한 `due_today`(= 오늘이 체크할 수 있는 날이고, 주 N회 목표 습관이면 오늘 전까지 이번 주 체크가 N 미만)
+ * 한 가지 판정(GRILL-2026-11-03 H4). n/m 머리·넛지·저녁 "오늘 정리"·OS 요약이 전부 이 함수만 쓴다 — 둘째 필터를 두지 않는다.
+ * `done` = 그 습관의 오늘 칸이 체크됐나. 목표를 이미 채운 날의 덤 체크는 due_today 가 안 바뀌므로 n/m 에 안 잡힌다.
+ */
+export function owedToday(week: HabitWeek): { row: HabitWeekRow; done: boolean }[] {
+  const out: { row: HabitWeekRow; done: boolean }[] = [];
   for (const row of week.rows) {
-    const d = row.days.find((x) => x.day === week.today);
-    if (!d?.scheduled) continue;
-    total += 1;
-    if (d.done) done += 1;
+    if (!row.due_today) continue;
+    out.push({ row, done: row.days.find((x) => x.day === week.today)?.done === true });
   }
-  return { done, total };
+  return out;
+}
+
+/** 헤더 "n/m 완료" — 오늘 갚아야 하는 습관(owedToday)만 센다. */
+export function todayHabitStats(week: HabitWeek): { done: number; total: number } {
+  const owed = owedToday(week);
+  return { done: owed.filter((o) => o.done).length, total: owed.length };
+}
+
+/** 두 "YYYY-MM-DD" 사이의 일수(to - from). UTC 산술이라 DST 에 흔들리지 않는다. */
+export function daysUntil(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
 
 /** "HH:MM" → 분. 형식이 깨졌으면 null. */
-export function timeToMinutes(hhmm: string | null | undefined): number | null {
-  const m = hhmm?.match(/^(\d{1,2}):(\d{2})/);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  return h * 60 + min;
-}
+export const timeToMinutes = parseHhmm; // 시각 파서는 calendarLayout.parseHhmm 하나(D4)
 
 /* ───────────────────────── 훅 ───────────────────────── */
 
@@ -191,6 +218,7 @@ function useLoad<T>(
 } {
   const [state, setState] = useState<{ status: LoadStatus; data: T | null }>({ status: "loading", data: null });
   const [tick, setTick] = useState(0);
+  const active = useBriefActive(); // 숨은 브리프는 조회하지 않는다 — 보이게 되면 이 값이 바뀌어 아래 효과가 한 번 다시 읽는다(N1)
   const fresh = useRef(false); // reload()/포커스 복귀 뒤의 다음 로드는 캐시를 우회한다
   const loadedAt = useRef(0);
   const lastDeps = useRef<string | null>(null);
@@ -199,6 +227,7 @@ function useLoad<T>(
       setState({ status: "loading", data: null });
       return;
     }
+    if (!active) return;
     let cancelled = false;
     // 조회 대상(deps)이 바뀐 로드, 또는 아직 ready 가 아닌 상태의 재시도만 loading 으로 — 같은 대상의 재조회(포커스·reload)는
     // 기존 값을 그대로 보여 주며 갱신한다(카드가 깜빡이지 않게).
@@ -221,13 +250,13 @@ function useLoad<T>(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, tick]);
+  }, [...deps, tick, active]);
   const reload = useCallback(() => {
     fresh.current = true;
     setTick((n) => n + 1);
   }, []);
   // 본 창에서 바뀐 일정·습관·노트 반영: 창이 포커스로 돌아왔고 마지막 로드가 TTL 보다 오래됐으면 새로 읽는다.
-  const enabled = load !== null;
+  const enabled = load !== null && active;
   const focusAlways = opts?.focusAlways === true;
   useEffect(() => {
     if (!enabled) return;
@@ -333,97 +362,171 @@ export function useDayItems(day: string): { status: LoadStatus; data: DayItems |
   return { status, data: data && data.day === day ? data : null, reload };
 }
 
-/** 습관 주간 + 낙관적 체크. 저장 실패 시 그 칸만 되돌린다(call() 이 토스트를 띄운 뒤 다시 throw). */
+/**
+ * 습관 최근 7일(롤링 — 맨 끝 = day) + 낙관적 체크. 저장 실패 시 그 칸만 되돌린다(call() 이 토스트를 띄운 뒤 다시 throw).
+ * 창은 롤링이다(GRILL-2026-11-03 H1): `week_start: null` = 백엔드가 day 로 끝나는 7일을 준다. 주 시작 요일은 **목표 주** 경계로만
+ * 넘긴다(`goal_week_start` — 주 N회 습관의 goal_done·due_today·스트릭·평생 달성률이 이 경계로 센다). OS 알림 요약(briefingSummary)도
+ * 같은 값으로 읽어 "오늘 갚아야 하는가" 가 카드와 어긋나지 않는다.
+ */
 export function useHabitWeek(day: string, weekStart: "monday" | "sunday" | null = null): {
   status: LoadStatus;
   week: HabitWeek | null;
   reload: () => void;
-  toggle: (habitId: string, checkDay: string, done: boolean) => Promise<void>;
-  create: (title: string) => Promise<boolean>;
+  /** count 를 주면 횟수형 — 그날 횟수를 절대값으로 맞춘다(done = 그 횟수의 달성 여부, 낙관적 갱신용). 없으면 체크형 토글. */
+  toggle: (habitId: string, checkDay: string, done: boolean, count?: number) => Promise<void>;
 } {
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
   const { status, data, reload, setData } = useLoad<HabitWeek>(
     workspaceId
       ? (fresh) =>
-          cachedRequest(`habit:${workspaceId}:${day}:${weekStart}`, () => callSilent<HabitWeek>("habit_week", { workspace_id: workspaceId, day, week_start: weekStart }), { fresh })
+          cachedRequest(
+            `habit:${workspaceId}:${day}:${weekStart}`,
+            () => callSilent<HabitWeek>("habit_week", { workspace_id: workspaceId, day, week_start: null, goal_week_start: weekStart }),
+            { fresh },
+          )
       : null,
     [workspaceId, day, weekStart],
+    { focusAlways: true }, // 설정 창에서 습관을 고치고 돌아오면 TTL 안이어도 다시 읽는다(requestCache 가 habit: 를 포커스마다 비운다)
   );
   const toggle = useCallback(
-    async (habitId: string, checkDay: string, done: boolean) => {
+    async (habitId: string, checkDay: string, done: boolean, count?: number) => {
+      if (count !== undefined) {
+        setData((w) => (w ? applyHabitCount(w, habitId, checkDay, count, done) : w));
+        try {
+          await call("habit_check", { habit_id: habitId, day: checkDay, done: count > 0, count });
+          invalidate("habit:");
+          reload();
+        } catch {
+          // 횟수는 이전 값을 들고 있지 않다 — 되돌림 = 서버 값으로 다시 읽기(call() 이 토스트를 띄웠다).
+          invalidate("habit:");
+          reload();
+        }
+        return;
+      }
       setData((w) => (w ? applyHabitCheck(w, habitId, checkDay, done) : w));
       try {
         await call("habit_check", { habit_id: habitId, day: checkDay, done });
         invalidate("habit:"); // 다른 카드(같은 키)가 TTL 안의 옛 주간을 다시 쓰지 않게
-        // 기준일이 아닌 날 체크는 스트릭이 바뀔 수 있다 — 서버 값으로 맞춘다(reload 는 기존 data 를 유지해 깜빡이지 않는다).
-        if (checkDay !== day) reload();
+        // 성공하면 늘 서버 값으로 맞춘다 — 평생 달성률(lifetime_*)은 오늘 체크에도 바뀌고, 지난 날 체크는 스트릭도 바뀔 수 있다
+        // (reload 는 기존 data 를 유지해 깜빡이지 않는다).
+        reload();
       } catch {
         setData((w) => (w ? applyHabitCheck(w, habitId, checkDay, !done) : w));
       }
     },
-    [setData, reload, day],
+    [setData, reload],
   );
-  // 인라인 추가(카드 안 한 줄 입력) — 성공이면 true. 실패는 call() 이 토스트를 띄웠으니 false 만 돌려 입력을 지키게 한다.
-  const create = useCallback(
-    async (title: string): Promise<boolean> => {
-      const trimmed = title.trim();
-      if (!trimmed || !workspaceId) return false;
-      try {
-        await call("habit_create", { workspace_id: workspaceId, title: trimmed });
-      } catch {
-        return false;
-      }
-      invalidate("habit:"); // 주간·히스토리 캐시가 둘 다 이 접두사 아래 있다
-      reload();
-      return true;
-    },
-    [workspaceId, reload],
-  );
-  return { status, week: data, reload, toggle, create };
+  return { status, week: data, reload, toggle };
 }
 
-/** 히트맵 열 수(주) — 이번 주 포함 12주. */
-export const HEATMAP_WEEKS = 12;
+/** day 가 속한 달의 첫날·말일. */
+export function monthBounds(day: string): { first: string; last: string } {
+  const y = Number(day.slice(0, 4));
+  const m0 = Number(day.slice(5, 7)) - 1;
+  return { first: ymd(y, m0, 1), last: ymd(y, m0, new Date(Date.UTC(y, m0 + 1, 0)).getUTCDate()) };
+}
 
-/** "YYYY-MM-DD" 의 요일(0=일). UTC 로 읽어 타임존에 흔들리지 않는다. */
-function utcDow(day: string): number {
-  return new Date(`${day}T00:00:00Z`).getUTCDay();
+/** day 가 속한 주의 첫날·끝날(weekStart 기준, 7칸) — 미리보기용. 실데이터의 주 경계는 서버(goal_week_start)가 정한다. */
+export function weekBounds(day: string, weekStart: "monday" | "sunday"): { first: string; last: string } {
+  const dow = new Date(`${day}T00:00:00Z`).getUTCDay(); // 0=일
+  const off = weekStart === "monday" ? (dow + 6) % 7 : dow;
+  const first = dayAfter(day, -off);
+  return { first, last: dayAfter(first, 6) };
 }
 
 /**
- * 히트맵 범위 — 설정의 주 시작 요일로 이번 주 첫날을 잡고 그 11주 전 첫날부터 오늘까지.
- * 오늘 이후는 부르지 않는다(habit_history 는 미래 날도 scheduled>0·done=0 으로 돌려준다).
+ * 습관 카드 한 줄 잔디의 날짜 범위 — 기한 없음 = 오늘로 끝나는 최근 30일(롤링), 기한 있음 = 기한 날까지 최대 31일(생성일이 더 늦으면 생성일부터).
+ * from <= to 를 늘 지킨다.
  */
-export function heatmapRange(today: string, weekStart: "monday" | "sunday" | null): { from: string; to: string } {
-  const startDow = weekStart === "monday" ? 1 : 0;
-  const weekFirst = dayAfter(today, -((utcDow(today) - startDow + 7) % 7));
-  return { from: dayAfter(weekFirst, -7 * (HEATMAP_WEEKS - 1)), to: today };
+export function habitStripRange(today: string, endsOn: string | null, createdDay: string | null): { from: string; to: string } {
+  if (!endsOn) {
+    return { from: dayAfter(today, -29), to: today }; // 롤링 30일 — 오늘이 오른쪽 끝
+  }
+  const floor = dayAfter(endsOn, -30);
+  const from = createdDay && createdDay > floor ? createdDay : floor;
+  return { from: from > endsOn ? endsOn : from, to: endsOn };
 }
 
 /**
- * 습관 12주 히스토리(오늘의 습관 카드 히트맵). 캐시 키를 `habit:` 아래 두어 체크·추가 뒤의 invalidate("habit:") 가
- * 같이 비운다. 체크 뒤 갱신은 부르는 쪽(BriefingWindowApp)이 reload 로 맞춘다.
+ * D-day 배지 글자 — n = 목표일까지 남은 일수(daysUntil). 앞으로 D-n · 당일 D-day · 지난 뒤 7일까지 D+m · 그 뒤 "지남".
  */
-export function useHabitHistory(today: string, weekStart: "monday" | "sunday" | null = null): {
-  status: LoadStatus;
-  history: HabitHistory | null;
-  reload: () => void;
-} {
+export function ddayBadgeText(n: number): string {
+  if (n > 0) return t("briefing.habit_deadline", { n });
+  if (n === 0) return t("briefing.habit_dday_today");
+  return -n <= 7 ? t("briefing.habit_dday_plus", { n: -n }) : t("briefing.habit_dday_past");
+}
+
+/** 습관 하나의 히스토리에서 한 날을 바꾼 새 값 — 잔디·모달 달력의 낙관적 갱신(scheduled/done 은 0|1). */
+export function applyHistoryCheck(history: HabitHistory, day: string, done: boolean, count?: number): HabitHistory {
+  return { ...history, days: history.days.map((d) => (d.day === day ? { ...d, done: done ? 1 : 0, count: count ?? (done ? 1 : 0) } : d)) };
+}
+
+/**
+ * 습관 하나(habitId 가 null 이면 **합산** — 작은 월 달력의 달성 농도, 분모 규칙은 서버 history 한 곳)의 [from, to] 날짜별 기록(카드 한 줄 잔디·펼친 월 달력). habit_history 는 오늘 이후를 부르지 않는다 — 요청은 오늘로 자르고
+ * (min(from,today)~min(to,today)) 오늘 뒤 칸은 부르는 쪽이 "upcoming" 으로 그린다. 낙관적 갱신(patchDay)·롤백(reload)은 부르는 쪽이 서버 값을 다시 읽어 한다.
+ */
+export function useHabitRange(
+  habitId: string | null,
+  from: string,
+  to: string,
+  today: string,
+  /** false = 조회하지 않는다(기간 목표 습관의 카드는 habit_week 의 goal_days 로 그리므로 기록을 또 읽지 않는다). */
+  enabled = true,
+): { status: LoadStatus; history: HabitHistory | null; reload: () => void; patchDay: (day: string, done: boolean, count?: number) => void } {
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
-  const { from, to } = heatmapRange(today, weekStart);
-  const { status, data, reload } = useLoad<HabitHistory>(
-    workspaceId
+  const qFrom = from < today ? from : today;
+  const qTo = to < today ? to : today;
+  const target = `${workspaceId}:${habitId}:${qFrom}:${qTo}`;
+  const { status, data, reload, setData } = useLoad<{ target: string; h: HabitHistory }>(
+    workspaceId && enabled
       ? (fresh) =>
-          cachedRequest(`habit:hist:${workspaceId}:${from}:${to}`, () => callSilent<HabitHistory>("habit_history", { workspace_id: workspaceId, from, to }), { fresh })
+          cachedRequest(
+            `habit:hist:${workspaceId}:${habitId ?? "all"}:r:${qFrom}:${qTo}`,
+            () => callSilent<HabitHistory>("habit_history", { workspace_id: workspaceId, from: qFrom, to: qTo, ...(habitId ? { habit_id: habitId } : {}) }),
+            { fresh },
+          ).then((h) => ({ target, h }))
       : null,
-    [workspaceId, from, to],
+    [workspaceId, habitId, qFrom, qTo, enabled],
+    { focusAlways: true },
   );
-  // 범위가 바뀌는 동안 이전 범위 값을 새 격자에 그리지 않는다.
-  return { status, history: data && data.from === from ? data : null, reload };
+  const patchDay = useCallback(
+    (day: string, done: boolean, count?: number) => setData((d) => (d?.h ? { ...d, h: applyHistoryCheck(d.h, day, done, count) } : d)),
+    [setData],
+  );
+  const shown = data && data.target === target ? data.h : null;
+  return { status, history: shown, reload, patchDay };
+}
+
+/**
+ * 목표형(주/월 N회) 습관 하나의 최근 기간별 달성·연속(상세 모달 한 줄). 기간 경계·연속 규칙은 서버 history 한 곳 — 여기는 읽기만 한다.
+ * 목표형이 아니면 조회하지 않는다(null). from=to=오늘이라 날 단위 기록은 하루뿐이다. 캐시 키가 habit: 접두라 체크 뒤 invalidate("habit:") 로 비워진다.
+ */
+export function useHabitPeriods(
+  habit: { id: string; target_per_week: number | null; target_per_month: number | null; count_period?: string | null },
+  weekStart: "monday" | "sunday",
+  today: string,
+): { periods: HabitPeriod[]; streak: number; reload: () => void } {
+  const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
+  const isGoal = habit.target_per_week != null || habit.target_per_month != null || habit.count_period != null;
+  const { data, reload } = useLoad<HabitHistory>(
+    workspaceId && isGoal
+      ? (fresh) =>
+          cachedRequest(
+            `habit:hist:${workspaceId}:${habit.id}:periods:${today}:${weekStart}`,
+            () => callSilent<HabitHistory>("habit_history", { workspace_id: workspaceId, from: today, to: today, habit_id: habit.id, week_start: weekStart }),
+            { fresh },
+          )
+      : null,
+    [workspaceId, habit.id, isGoal, today, weekStart],
+    { focusAlways: true },
+  );
+  return { periods: data?.periods ?? [], streak: data?.streak ?? 0, reload };
 }
 
 /** 5분 이내에 이미 찍었으면 다시 쓰지 않는다 — 열 때마다 DB 쓰기 + 다른 창 브로드캐스트를 피한다. */
 export const LAST_SEEN_REFRESH_MS = 5 * 60_000;
+/** 탭 호스트가 "봤다"로 도장을 찍기까지 보이는 채 머물러야 하는 시간(W12 리뷰 10) — 마운트 즉시 찍으면 스치기만 해도 새 수집 표시가 사라진다. */
+export const TAB_STAMP_DWELL_MS = 10_000;
 export function shouldStampLastSeen(prev: string, nowMs: number): boolean {
   const t = Date.parse(prev);
   if (!prev || Number.isNaN(t)) return true;
@@ -443,6 +546,14 @@ export interface RecentCollect {
 
 const RECENT_LIMIT = 5; // 카드 스타일·level 별 최대 표시 개수(5)
 
+export type BriefHost = "window" | "tab" | "mobile";
+
+export interface UseRecentCollectOptions {
+  host?: BriefHost;
+  since?: string;
+  onStamp?: () => void;
+}
+
 /**
  * 최근 수집 노트(PLAN-2026-09-30 W7) — notes.origin_source_id/collected_at 을 읽는 briefing_recent_collected.
  * since 는 창 세션 첫 로드 때 briefing_last_seen 을 **고정**해서 쓰고(재시도·재조회에도 그대로), 첫 성공 뒤에
@@ -450,15 +561,24 @@ const RECENT_LIMIT = 5; // 카드 스타일·level 별 최대 표시 개수(5)
  * ponytail: 창 닫힘 훅(pagehide/onCloseRequested)은 WebView2 에서 신뢰가 안 돼 "첫 표시 직후"에 찍는다.
  * 창을 연 채 새로 들어온 항목은 다음 열림에서 새 항목으로 다시 잡힌다(놓치는 쪽이 아니라 중복 쪽 오차).
  */
-export function useRecentCollect(): { status: LoadStatus; data: RecentCollect | null; reload: () => void } {
+export function useRecentCollect(
+  options?: UseRecentCollectOptions,
+): { status: LoadStatus; data: RecentCollect | null; reload: () => void } {
+  const host = options?.host ?? "window";
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
   const loaded = useSettingsStore((s) => s.loaded);
   const frozenSince = useRef<string | null>(null);
   const stamped = useRef(false);
+  const active = useBriefActive();
+  const tabStartedAt = useRef<string | null>(null); // 탭 호스트: 첫 로드 시각 — 체류 뒤 이 값으로 찍는다
+  const [tabLoaded, setTabLoaded] = useState(false);
+  const tabStamped = useRef(false);
   const { status, data, reload } = useLoad<RecentCollect>(
     workspaceId && loaded
       ? async (fresh) => {
-          if (frozenSince.current === null) frozenSince.current = useSettingsStore.getState().briefingLastSeen || "";
+          if (frozenSince.current === null) {
+            frozenSince.current = options?.since !== undefined ? options.since : (useSettingsStore.getState().briefingLastSeen || "");
+          }
           const since = frozenSince.current;
           const startedAt = new Date().toISOString();
           const res = await cachedRequest(
@@ -473,7 +593,10 @@ export function useRecentCollect(): { status: LoadStatus; data: RecentCollect | 
           );
           let hasSources = res.items.length > 0;
           let allHidden = false;
-          if (!hasSources) {
+          if (!hasSources && host === "mobile") {
+            // 폰(W11): collect_source_list 는 서버 로컬 자원이라 http 로 열지 않았다 — 부르지 않고 "소스는 있다"고 본다(없다는 단정보다 덜 거짓).
+            hasSources = true;
+          } else if (!hasSources) {
             try {
               const src = await cachedRequest(
                 `src:${workspaceId}`,
@@ -490,18 +613,43 @@ export function useRecentCollect(): { status: LoadStatus; data: RecentCollect | 
           }
           if (!stamped.current) {
             stamped.current = true;
-            // ponytail: 5분 안에 다시 열면 그 사이 수집분이 "새 항목"으로 한 번 더 셀 수 있다 — 허용(쓰기·브로드캐스트 절감).
-            try {
-              if (shouldStampLastSeen(frozenSince.current ?? "", Date.now())) await useSettingsStore.getState().setBriefingLastSeen(startedAt);
-            } catch {
-              reportFallback("briefing", "last_seen_save_failed", "new-item badge may repeat next open");
+            if (host === "tab") {
+              // 탭 호스트(W12 리뷰 10): 마운트 즉시 찍지 않는다 — 보이는 채 TAB_STAMP_DWELL_MS 머문 뒤에만(아래 효과). 스쳐 지나가면 "새 수집"이 그대로 남는다.
+              tabStartedAt.current = startedAt;
+              setTabLoaded(true);
+            } else if (host === "window") {
+              // 독립 창은 현행: 첫 로드 시 고정(frozenSince) 후 첫 성공 뒤 찍는다.
+              // ponytail: 5분 안에 다시 열면 그 사이 수집분이 "새 항목"으로 한 번 더 셀 수 있다 — 허용(쓰기·브로드캐스트 절감).
+              try {
+                if (shouldStampLastSeen(frozenSince.current ?? "", Date.now())) await useSettingsStore.getState().setBriefingLastSeen(startedAt);
+              } catch {
+                reportFallback("briefing", "last_seen_save_failed", "new-item badge may repeat next open");
+              }
+            } else if (host === "mobile") {
+              // ponytail: W8 mobile 호스트에서는 화면 진입/포커스 시점에 갱신한다.
+              options?.onStamp?.();
             }
           }
           return { items: res.items, newCount: res.new_count, hasSources, allHidden };
         }
       : null,
-    [workspaceId, loaded],
+    [workspaceId, loaded, host, options?.since],
   );
+  // 탭 호스트의 체류 도장 — 보이는(active) 동안 첫 로드 뒤 TAB_STAMP_DWELL_MS 가 지나면 한 번 찍는다. 숨으면 타이머를 접고 다시 보이면 처음부터 센다.
+  useEffect(() => {
+    if (host !== "tab" || !tabLoaded || !active || tabStamped.current) return;
+    const id = window.setTimeout(() => {
+      tabStamped.current = true;
+      void (async () => {
+        try {
+          if (shouldStampLastSeen(frozenSince.current ?? "", Date.now()) && tabStartedAt.current) await useSettingsStore.getState().setBriefingLastSeen(tabStartedAt.current);
+        } catch {
+          reportFallback("briefing", "last_seen_save_failed", "new-item badge may repeat next open");
+        }
+      })();
+    }, TAB_STAMP_DWELL_MS);
+    return () => window.clearTimeout(id);
+  }, [host, tabLoaded, active]);
   return { status, data, reload };
 }
 
@@ -540,9 +688,12 @@ export function resolveBriefingLocation(): LatLng {
   return r ?? { lat: FACTORY_DEFAULT_MAP_LOCATION.lat, lng: FACTORY_DEFAULT_MAP_LOCATION.lng };
 }
 
-/** 현재·일 최고/최저·시간별. 현재값이 없으면 error; 시간별/일별만 없으면 그 부분만 숨기고 폴백을 남긴다. */
-export function useBriefingWeather(): { status: LoadStatus; data: BriefingWeather | null; reload: () => void } {
-  const regionEnabled = useSettingsStore((s) => s.regionEnabled);
+/**
+ * 현재·일 최고/최저·시간별. 현재값이 없으면 error; 시간별/일별만 없으면 그 부분만 숨기고 폴백을 남긴다.
+ * `enabled` = false 면 조회하지 않는다 — 기본 위치를 사용자가 정하지 않았을 때(공장 기본 서울)는 날씨를 부르지 않는다(브리프 히어로 D6).
+ */
+export function useBriefingWeather(enabled = true): { status: LoadStatus; data: BriefingWeather | null; reload: () => void } {
+  const regionEnabled = useSettingsStore((s) => s.regionEnabled) && enabled;
   const lat = useSettingsStore((s) => s.defaultMapLocation.lat);
   const lng = useSettingsStore((s) => s.defaultMapLocation.lng);
   const customized = useSettingsStore((s) => s.defaultMapLocationCustomized);
@@ -562,6 +713,24 @@ export function useBriefingWeather(): { status: LoadStatus; data: BriefingWeathe
       : null,
     [regionEnabled, lat, lng, customized],
   );
+  return { status, data, reload };
+}
+
+/**
+ * 브리프 제안 덱의 데이터 — 세컨드 브레인이 사람의 확인·승인을 기다리는 것(확인 필요·합치기·지침 제안)을 현재 상태로(`brain_proposals`).
+ * 창이 포커스로 돌아오거나 정돈이 끝나면(`brain-run-finished`) 다시 읽는다. 세컨드 브레인이 꺼져 있으면 `enabled:false`(카드 없음).
+ */
+export function useBrainProposals(): { status: LoadStatus; data: BrainProposals | null; reload: () => void } {
+  const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
+  const { status, data, reload } = useLoad<BrainProposals>(
+    // N2(W11): 포커스가 올 때마다(focusAlways) 다시 읽던 것을 60초 캐시로 — 처리·정돈 종료(brain-run-finished)는 reload() 가 fresh 로 우회한다.
+    workspaceId
+      ? (fresh) => cachedRequest(`proposals:${workspaceId}`, () => callSilent<BrainProposals>("brain_proposals", { workspace_id: workspaceId }), { fresh })
+      : null,
+    [workspaceId],
+    { focusAlways: true },
+  );
+  useEffect(() => listenMany([[BRAIN_RUN_FINISHED_EVENT, reload]]), [reload]);
   return { status, data, reload };
 }
 

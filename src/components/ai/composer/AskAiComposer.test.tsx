@@ -100,6 +100,23 @@ describe("AskAiComposer", () => {
     await waitFor(() => expect(document.querySelector(".askai-slash-menu")).toBeNull());
   });
 
+  it("'@' opens the same menu from atItems only when given; choosing runs the action and leaves no text", async () => {
+    const pick = vi.fn();
+    const atItems: CtxItem[] = [{ id: "n1", icon: IconNote, label: "최근 노트", group: "노트", action: pick }];
+    const { editor, onChange } = setup({ atItems });
+    await act(async () => { editor().commands.insertContent("@"); });
+    await waitFor(() => expect(document.querySelector(".askai-slash-menu")).toBeTruthy());
+    await act(async () => { fireEvent.click(screen.getByRole("option", { name: /최근 노트/ })); });
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it("without atItems '@' is plain text", async () => {
+    const { editor } = setup();
+    await act(async () => { editor().commands.insertContent("@"); });
+    expect(document.querySelector(".askai-slash-menu")).toBeNull();
+  });
+
   it("Escape closes the '/' menu", async () => {
     const { editor, pm } = setup();
     await act(async () => { editor().commands.insertContent("/"); });

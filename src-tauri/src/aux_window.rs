@@ -51,6 +51,28 @@ pub fn ensure_owned_window_placed<R: Runtime>(
     url: &str,
     position: Option<(f64, f64)>,
 ) -> tauri::Result<()> {
+    ensure_window_placed(app, spec, url, position, true, true)
+}
+
+/// 브리프 창처럼 본 창에 종속되지 않는 독립 OS 보조 창:
+/// owner(main) 없음, skip_taskbar(false), always_on_top 없음 (D13).
+pub fn ensure_standalone_window_at<R: Runtime>(
+    app: &AppHandle<R>,
+    spec: &AuxWindowSpec<'_>,
+    url: &str,
+) -> tauri::Result<()> {
+    ensure_window_placed(app, spec, url, None, false, false)
+}
+
+/// 보조 창 빌더 공통 루프 — owned(main 창 소유 관계)와 skip_taskbar(작업표시줄 표시 여부)를 매개변수화.
+pub fn ensure_window_placed<R: Runtime>(
+    app: &AppHandle<R>,
+    spec: &AuxWindowSpec<'_>,
+    url: &str,
+    position: Option<(f64, f64)>,
+    owned: bool,
+    skip_taskbar: bool,
+) -> tauri::Result<()> {
     if let Some(win) = app.get_webview_window(spec.label) {
         let _ = win.unminimize();
         let _ = win.show();
@@ -66,8 +88,7 @@ pub fn ensure_owned_window_placed<R: Runtime>(
         // 본 창과 같은 조건 — 네이티브 Acrylic 은 투명 창을 전제한다. 프런트가 부팅 직후
         // window_set_effect 를 호출해 현재 프리셋을 이 창에도 건다(settings.ts::load).
         .transparent(true)
-        // 작업표시줄에 두 번째 항목으로 뜨지 않게 — 보조 창은 본 창에 딸린다.
-        .skip_taskbar(true)
+        .skip_taskbar(skip_taskbar)
         // 숨긴 채로 만든다 — 보이는 채로 만들면 웹뷰가 준비되는 과정(빈 회색 창 → index.html 의
         // 불투명 부팅색 → 아크릴 없이 뚫린 투명 창 → 완성)이 첫 열기마다 ~1초 동안 그대로 보였다
         // (2026-10-22 60fps 데스크톱 캡처로 확인). 프런트 AuxWindowChrome 이 설정을 읽고 한 프레임을
@@ -88,8 +109,10 @@ pub fn ensure_owned_window_placed<R: Runtime>(
     // URL 로 이동조차 하지 않았다(창은 뜨는데 about:blank 인 채로 흰 화면 — CDP 로 확인,
     // 2026-08-14). `owner()` 는 z-order 소유 관계만 맺는다.
     #[cfg(windows)]
-    if let Some(main) = app.get_webview_window(MAIN_LABEL) {
-        builder = builder.owner(&main)?;
+    if owned {
+        if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+            builder = builder.owner(&main)?;
+        }
     }
 
     builder.build()?;

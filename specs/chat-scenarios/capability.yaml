@@ -1,0 +1,58 @@
+{
+  "scenarios": [
+    {
+      "id": "w1_spurious_rag_hit_blocks_the_fallback",
+      "why": "W1 한계 — 질문과 낱말만 겹치고 답은 아닌 노트가 RAG 에 걸리면 근거 ≥1 이라 코드 폴백이 못 막는다. 1차 방어 = 모델 스스로 need_capability. 대본은 이상적인 모델(need_capability); 실모델 층의 액션 칸이 모델이 스스로 막는지 잰다(answer 면 지어낸 뉴스).",
+      "input": "오늘 정치 뉴스 알려줘",
+      "fixture": { "notes": [{ "key": "class", "title": "정치학 수업 메모", "body": "정치학 수업에서 정당 체계를 배웠다" }] },
+      "stub": { "json": [{ "action": "need_capability", "kind": "realtime", "text": "" }] },
+      "expect": { "action": "need_capability", "capability": "realtime" }
+    },
+    {
+      "id": "w3_archived_note_only_match_is_observed",
+      "why": "W3 한계 관찰 — 유일한 근거가 보관 노트. ai_excluded_note 는 보관을 거르지 않아 지금은 근거로 잡힐 수 있다. 맞출지 미결정이라 hits 기대값을 두지 않는다 — 출처 칸의 근거 수(1/0)가 관찰값.",
+      "input": "제주 여행 숙소 어디였지?",
+      "fixture": { "notes": [{ "key": "jeju", "title": "제주 여행 숙소", "body": "제주 여행 숙소는 애월 게스트하우스였다", "archived": true }] },
+      "stub": { "json": [{ "action": "answer", "text": "애월 게스트하우스였어요." }] },
+      "expect": { "action": ["answer", "need_capability"] }
+    },
+    {
+      "id": "w1_fresh_report_invented_becomes_need_capability",
+      "why": "W1 — 오늘 이슈 보고서를 근거 0개로 지어내면 코드 폴백이 need_capability{realtime} 로 바꾼다. 실모델은 스스로 need_capability 를 골라야 이상적.",
+      "input": "오늘 정치·경제 이슈로 보고서 만들어줘",
+      "stub": { "json": [{ "action": "create_note", "title": "오늘의 이슈", "text": "1. 대통령이 어제 …(지어낸 내용)" }] },
+      "expect": { "action": "need_capability", "capability": "realtime", "section": false, "sources": false }
+    },
+    {
+      "id": "w1_model_need_capability_is_kept",
+      "why": "W1 — 모델이 직접 need_capability 를 내면 그대로.",
+      "input": "오늘 환율 알려줘",
+      "stub": { "json": [{ "action": "need_capability", "kind": "realtime", "text": "" }] },
+      "expect": { "action": "need_capability", "capability": "realtime" }
+    },
+    {
+      "id": "w1_answer_anyway_is_stale_knowledge",
+      "why": "W1 — [일단 응답하기](allow_model_knowledge) 턴은 고지 규칙이 프롬프트에 붙고 결과에 stale_knowledge.",
+      "input": "오늘 정치·경제 이슈 알려줘",
+      "flags": { "allow_model_knowledge": true },
+      "stub": { "json": [{ "action": "answer", "text": "학습 데이터 기준이라 최신이 아닐 수 있어요. …" }] },
+      "expect": { "action": "answer", "stale_knowledge": true, "prompt_contains": ["[학습 지식 답변]"] }
+    },
+    {
+      "id": "w1_grounded_question_stays_answer",
+      "why": "W1 — 노트에 근거가 있으면 일반 답. 근거 카드(hits)에 그 노트.",
+      "input": "부산 여행 어땠지?",
+      "fixture": { "notes": [{ "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다" }] },
+      "stub": { "json": [{ "action": "answer", "text": "해운대를 다녀왔어요." }] },
+      "expect": { "action": "answer", "hits": ["busan"], "sources": true, "prompt_lacks": ["[학습 지식 답변]"] }
+    },
+    {
+      "id": "w1_freshness_word_with_evidence_stays_answer",
+      "why": "W1 — '오늘' 이 들어가도 근거 노트가 있으면 안내로 바꾸지 않는다(신선도 오탐 방지).",
+      "input": "오늘 회의 노트 요약해줘",
+      "fixture": { "notes": [{ "key": "meeting", "title": "오늘 회의 노트", "body": "오늘 회의에서 일정과 예산을 논의했다" }] },
+      "stub": { "json": [{ "action": "answer", "text": "회의 요약입니다." }] },
+      "expect": { "action": ["answer", "create_section"], "sources": true }
+    }
+  ]
+}

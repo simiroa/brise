@@ -1,6 +1,7 @@
 // Brise — Tauri 2 엔트리. DB 부트스트랩 + 커맨드 등록 + 단일 인스턴스(R2).
 /// P3 수집 관문 러너(docs/PLAN-2026-08-07-second-brain.md Q6) — embedding과 같은 패턴, 백그라운드
 /// 전용, 부팅/저장 경로를 블로킹하지 않는다. collect::start() 헤더 주석 참고.
+pub mod automation;
 pub mod collect;
 pub mod commands;
 pub mod db;
@@ -82,6 +83,17 @@ pub fn run() {
             commands::notes::note_region_reorder,
             commands::notes::note_region_move,
             commands::notes::region_registry,
+            commands::notes::note_knowledge_get,
+            commands::notes::note_verify,
+            commands::notes::note_lifecycle_set,
+            commands::notes::note_citations_list,
+            commands::notes::knowledge_index,
+            commands::notes::knowledge_get,
+            commands::notes::knowledge_log,
+            commands::notes::knowledge_drop,
+            commands::workspaces::notebook_context_get,
+            commands::workspaces::notebook_context_set,
+            commands::workspaces::notebook_context_append,
             commands::notes::note_date_add,
             commands::notes::note_date_update,
             commands::notes::note_date_remove,
@@ -99,6 +111,8 @@ pub fn run() {
             commands::notes::tag_merge,
             commands::notes::tag_delete,
             commands::notes::folder_create,
+            commands::notes::folder_set_parent,
+            commands::notes::folder_move,
             commands::notes::folder_rename,
             commands::notes::folder_set_open,
             commands::notes::folder_set_color,
@@ -113,7 +127,6 @@ pub fn run() {
             commands::dashboard::dashboard_timeline,
             commands::dashboard::dashboard_graph,
             commands::dashboard::note_cover_image,
-            commands::dashboard::note_cover_images,
             commands::dashboard::schedule_today,
             // sections
             commands::sections::section_create,
@@ -218,6 +231,7 @@ pub fn run() {
             commands::transfer::export_folder,
             commands::transfer::export_folder_bundle,
             commands::transfer::export_workspace_bundle,
+            commands::transfer::export_okf,
             commands::transfer::import_bundle,
             commands::transfer::db_reset,
             commands::transfer::backup_create,
@@ -237,8 +251,42 @@ pub fn run() {
             commands::ai::ai_organize_note,
             commands::ai::ai_apply_organize,
             commands::ai::ai_apply_plan,
+            commands::ai::ai_plan_finalize,
+            commands::ai::ai_plan_merge_draft,
+            commands::ai::ai_plan_folder,
+            // automation (specs/commands/automation.yaml) - 세컨드 브레인 M1
+            commands::automation::folder_set_auto_role,
+            commands::automation::brain_status,
+            commands::automation::brain_enable,
+            commands::automation::brain_disable,
+            commands::automation::automation_save,
+            commands::automation::automation_list,
+            commands::automation::brain_ensure_source,
+            commands::automation::automation_set_enabled,
+            commands::automation::automation_delete,
+            commands::automation::automation_reorder,
+            commands::automation::automation_scope_preview,
+            commands::automation::brain_run_now,
+            commands::automation::brain_runs_list,
+            commands::automation::brain_run_get,
+            commands::automation::brain_run_undo,
+            commands::automation_changes::automation_run_changes,
+            commands::automation::brain_topic_merge,
+            commands::automation::brain_review_done,
+            commands::automation::brain_note_role,
+            commands::automation::brain_summary_resume,
+            commands::automation::chat_decision_save,
+            commands::automation::chat_decision_undo,
+            commands::automation::chat_signal_log,
+            commands::automation::chat_rule_add,
+            commands::automation::chat_rule_remove,
+            commands::automation::chat_metrics,
+            commands::automation::brain_digest,
+            commands::automation::brain_proposals,
+            commands::automation::note_mark_collected,
             commands::ai::ai_test_connection,
             commands::ai::ai_test_connection_before_enable,
+            commands::ai::web_search_test,
             commands::ai::ai_openrouter_connect,
             commands::ai::ai_translate_text,
             commands::ai::ai_cleanup_text,
@@ -249,14 +297,19 @@ pub fn run() {
             commands::ai::ai_calls_recent,
             commands::ai::ai_cancel_call,
             commands::ai::ai_calls_summary,
+            commands::ai::ai_efficiency_report,
             commands::ai::ai_call_annotate,
             // pet (W6-d2 챗 코어 — specs/commands/pet.yaml, 전부 http:false)
             commands::pet::pet_chat,
+            commands::pet::chat_plan_apply,
+            commands::pet::chat_plan_undo,
             commands::pet::pet_chat_history,
             commands::pet::pet_chat_clear,
             commands::pet::pet_session_list,
+            commands::pet::pet_session_search,
             commands::pet::pet_session_new,
             commands::pet::pet_session_open,
+            commands::pet::pet_session_delete,
             commands::pet::pet_chat_rewind,
             commands::pet::pet_chat_delete,
             commands::pet::pet_chat_read_attach,
@@ -302,6 +355,7 @@ pub fn run() {
             commands::window::activity_window_open,
             commands::window::ai_history_window_open,
             commands::window::briefing_window_open,
+            commands::window::briefing_window_close,
             // 섹션 분리 창(section_window.rs, specs/commands/sections.yaml — http:false)
             commands::window::section_window_open,
             commands::window::section_window_close,
@@ -333,11 +387,14 @@ pub fn run() {
             commands::habits::habit_delete,
             commands::habits::habit_reorder,
             commands::habits::habit_check,
+            commands::habits::habit_checks_clear,
             commands::habits::habit_week,
             commands::habits::habit_history,
+            commands::habits::habit_today,
             // briefing (specs/commands/briefing.yaml) - PLAN-2026-09-30-briefing W7.
             commands::briefing::briefing_recent_collected,
             commands::collect::collect_history,
+            commands::collect::collected_recent,
             commands::briefing::briefing_recent_notes,
             // PLAN-2026-10-19-briefing-rewrite W2 — 시간축 일정 만들기 · 내 노트 인용.
             commands::briefing::briefing_block_create,
@@ -502,6 +559,20 @@ pub fn run() {
             let _ = repo::slide_render::orphan_cleanup(&conn, &data_dir);
             // 지난 실행의 백업 스테이징 잔해 청소 — 이 프로세스의 어떤 백업(아래 auto_backup·티커, AppState 뒤의 IPC)보다도 앞이고 single-instance 라 진행 중인 걸 지울 수 없다.
             repo::transfer::backup::cleanup_stale_staging(&data_dir);
+            // 자동화 유형 표(레지스트리 거울) 동기화 + 기본 역할(정돈·보고서) 보장 — V118 이 표 일가를 다시 만든 뒤 첫 부팅에 다시 심는다(꺼진 채, Q14).
+            if let Err(e) = repo::automation::def::reseed_builtins(&conn, &crate::util::now_iso()) {
+                diag::warn("automation", "builtin_reseed_failed", format!("{e}"));
+            }
+            // V118 이 비운 위키 섹션 역할을 기존 주제 노트에 다시 단다(멱등 — 이미 단 노트는 건너뛴다). 단 수를 진단에 남긴다(함정 11).
+            match automation::wiki::adopt_orphan_topics(&conn) {
+                Ok(0) => {}
+                Ok(n) => diag::warn("automation", "wiki_roles_adopted", format!("{n} wiki topic note(s) re-linked to the current tidy automation")),
+                Err(e) => diag::warn("automation", "wiki_roles_adopt_failed", format!("{e}")),
+            }
+            // 묶음 폴더(S6) 전에 켜 둔 세컨드 브레인 노트북을 한 번 맞춘다 — 프런트가 트리를 읽기 전이라 새로고침이 필요 없다.
+            if let Err(e) = repo::automation::brain::fit_legacy_bundles(&conn) {
+                diag::warn("automation", "brain_bundle_boot_fit_failed", format!("{e}"));
+            }
             boot_timing::mark("orphan_cleanup");
             // Settings redesign (Données ②): 사용자 스케줄 기반 전체 zip 자동 백업 — bootstrap()
             // 안이 아니라 여기서 호출한다(db::maybe_spawn_auto_backup 주석 참고: bootstrap()은
@@ -514,6 +585,9 @@ pub fn run() {
             // 별도 스레드/커넥션으로 띄운다.
             boot_timing::mark("backup_spawn");
             collect::start(data_dir.clone());
+            automation::start(data_dir.clone());
+            // OKF 디스크 미러(지식 봉투 K5) — 미러 경로가 있는 노트북만 쓴다.
+            repo::transfer::mirror::start(data_dir.clone());
             // 일정 알림 틱(docs/PLAN-schedule-system.md §4.3) — 위 둘과 같은 이유·같은 모양의 세
             // 번째 백그라운드 워커. 차이는 AppHandle 을 들고 있다는 것뿐(알림을 쏘아야 하므로).
             repo::schedule::start(app.handle().clone(), data_dir.clone());
@@ -548,13 +622,17 @@ pub fn run() {
                         .unwrap_or(false)
                 };
                 repo::ai::call_log::init(state.data_dir.clone(), verbose);
+                // 효율 장부 집계는 앱 쓰기 연결로 — 복원 스왑과 같은 잠금으로 직렬화된다(usage.rs).
+                repo::ai::usage::init(std::sync::Arc::clone(&state.db));
                 // diag::init은 더 위(data_dir 해석 직후, db::bootstrap 이전)로 옮겼다 — 여기
                 // 두면 부트스트랩 도중의 진단이 파일에 못 남는다(위 이동 지점의 주석 참고).
             }
             // 트레이 상주 — 무조건 부팅 시 만든다(더 이상 close_to_tray 설정에 안 물려 있다,
             // tray.rs 헤더 주석 참고). 종료는 트레이 "종료" 메뉴로만.
             app.manage(tray::TrayHandles::default());
-            let _ = tray::ensure_tray(app.handle());
+            if let Err(e) = tray::ensure_tray(app.handle()) {
+                crate::diag::notify_user("tray", "tray_create_failed", &[("error", e.to_string())]);
+            }
             // 펫 창(W6-d1, W8-g 2단계 노출) — 부팅 시 마스터(pet_enabled)와 표시(pet_visible)가
             // 둘 다 켜져 있으면 메인 창 부팅 시퀀스 뒤에 만든다(트레이/타이틀바 토글은 tray.rs
             // 의 reconcile 이 소유, 여기는 마지막 저장 상태 복원만 — AND 를 여기서 다시 계산하되

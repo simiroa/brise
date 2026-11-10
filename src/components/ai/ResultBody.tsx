@@ -4,7 +4,7 @@ import type { Editor } from "@tiptap/core";
 import { createMarkdownEditor } from "../../lib/mdSerialize";
 import { SheetPreview } from "../sheet/SheetPreview";
 import { parseSheet } from "../../lib/sheet/types";
-import { parseDiagramJson, validateDiagramModel } from "../diagram/diagramSchema";
+import { parseMap, rootsOf } from "../diagram/model";
 import { t } from "../../i18n/t";
 import type { AiResultGateKind } from "../../stores/aiResultGate";
 
@@ -123,18 +123,13 @@ function SheetResultView({ text, inline }: { text: string; inline?: boolean }) {
 }
 
 function DiagramResultView({ text, inline }: { text: string; inline?: boolean }) {
-  const parsed = useMemo(() => {
-    try {
-      const model = parseDiagramJson(text);
-      const validation = validateDiagramModel(model);
-      const hasError = !validation.valid || !!model.error;
-      return { model, hasError };
-    } catch {
-      return { model: null, hasError: true };
-    }
+  // 결과는 v2 JSON(runAiAction 이 텍스트 문법을 검증해 직렬화한 것). 빈 관계도도 실패로 보인다.
+  const model = useMemo(() => {
+    const m = parseMap(text);
+    return m && m.nodes.length ? m : null;
   }, [text]);
 
-  if (parsed.hasError || !parsed.model) {
+  if (!model) {
     return (
       <div className="ai-result-panel__preview" data-testid="ai-result-preview" data-inline={inline || undefined}>
         <div className="ai-result-panel__error-box">
@@ -152,8 +147,6 @@ function DiagramResultView({ text, inline }: { text: string; inline?: boolean })
     );
   }
 
-  const { model } = parsed;
-
   return (
     <div className="ai-result-panel__preview" data-testid="ai-result-preview" data-inline={inline || undefined}>
       <div className="ai-result-diagram" data-testid="ai-result-diagram-summary">
@@ -161,6 +154,7 @@ function DiagramResultView({ text, inline }: { text: string; inline?: boolean })
           {t("aiResult.diagram_summary", {
             nodes: model.nodes.length,
             edges: model.edges.length,
+            roots: rootsOf(model).length,
           })}
         </div>
         <div className="ai-result-diagram__chips">

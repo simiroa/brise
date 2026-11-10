@@ -95,7 +95,9 @@ export async function importLinkToSection(
   if (mode === "raw") {
     // aiOrigin 없음 — 모델이 개입하지 않은 추출본이므로 AI 작성 점을 달지 않는다
     // (lib/aiSectionBridge.ts 의 insertAiSection 주석).
-    return insertAiSection(sectionName, withSourceLine(text, [{ label: title || linkSiteLabel(url), url }]), noteId);
+    const sec = await insertAiSection(sectionName, withSourceLine(text, [{ label: title || linkSiteLabel(url), url }]), noteId);
+    if (sec) await markCollected(noteId);
+    return sec;
   }
 
   if (!(await ensureAiAskGate())) return null;
@@ -118,7 +120,21 @@ export async function importLinkToSection(
     },
     targetNoteId: noteId,
   });
+  if (ok && box.sec) await markCollected(noteId);
   return ok ? box.sec : null;
+}
+
+/**
+ * 웹에서 읽어 온 글은 믿을 수 없는 바깥 글이다 — 오염 표식(taint='collected', 세컨드 브레인 R4/W8). 정리 모드도 원문이 웹 글이라
+ * 같은 표식이다. 펫 다리(plugins/pet/bridge/petBridgeShared.ts::markCollected)와 같은 커맨드·같은 실패 처리 — 섹션은 이미
+ * 들어갔으므로 되돌리지 않고 진단만 남긴다.
+ */
+async function markCollected(noteId: string): Promise<void> {
+  try {
+    await callSilent("note_mark_collected", { note_id: noteId });
+  } catch (e) {
+    reportFallback("link_import", "taint_mark_failed", e instanceof Error ? e.message : String(e));
+  }
 }
 
 /**

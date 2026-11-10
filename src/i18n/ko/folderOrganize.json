@@ -17,5 +17,6 @@
   "batch_plan": "정리·병합 제안",
   "empty": "이 폴더에 노트가 없습니다",
   "load_failed": "폴더를 불러오지 못했습니다: {{msg}}",
-  "save_failed": "저장하지 못했습니다: {{msg}}"
+  "save_failed": "저장하지 못했습니다: {{msg}}",
+  "ai_excluded_inherited": "상위 폴더가 AI 읽기 금지라 이 폴더도 AI가 읽지 않습니다"
 }

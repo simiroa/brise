@@ -6,8 +6,8 @@
  * fallback 으로 렌더돼 "X와 X" 자기병합 카드가 뜨는 사고가 났다(2026-08-29, collect_post_process:
  * note_id=related_note_id 자기참조라 이 fallback을 그대로 맞았다).
  *
- * 지금은 kind를 명시적으로 검사해 렌더 가능(overlap · link[payload 유효] · theme[멤버≥2] ·
- * collect_post_process)한 것만 통과시키고, 그 외는 건너뛰어 다음 항목을 본다 — 미래에 새 kind가
+ * 지금은 kind를 명시적으로 검사해 렌더 가능(overlap · link[payload 유효] · theme[멤버≥2])한 것만 통과시키고
+ * (수집 후처리 카드 collect_post_process 는 W6 에서 만드는 쪽과 함께 폐지 — 정돈이 맡는다), 그 외는 건너뛰어 다음 항목을 본다 — 미래에 새 kind가
  * 생겨도 큐를 막지 않는다(docs/SUGGESTIONS.md §2.4).
  *
  * IPC 호출이 전혀 없는 순수 함수만 있다(diag.ts::reportFallback 은 예외 — diag_record 는
@@ -40,17 +40,7 @@ export type PendingSuggestion =
       targetNoteId: string | null;
       targetNoteTitle: string | null;
     }
-  | { kind: "theme"; id: string; noteTitle: string; othersCount: number; noteIds: string[] }
-  /** collect_post_process(docs/SUGGESTIONS.md §3) — note_id 는 자기참조(수집된 노트 자신).
-   *  postProcessModel 은 수락 시 organizeCurrentNote 의 model 오버라이드로 그대로 흘러간다. */
-  | {
-      kind: "collect";
-      id: string;
-      noteId: string;
-      noteTitle: string;
-      sourceName: string;
-      postProcessModel: string | null;
-    };
+  | { kind: "theme"; id: string; noteTitle: string; othersCount: number; noteIds: string[] };
 
 /** kind='link' suggestion 의 payload JSON 모양 — commands/suggestions.rs LinkSuggestionPayload와
  *  1:1 대응(specs/commands/suggestions.yaml 참고). */
@@ -65,13 +55,6 @@ interface LinkSuggestionPayload {
 /** kind='theme' suggestion 의 payload JSON 모양 — repo::suggestions::ThemePayload 와 1:1. */
 interface ThemeSuggestionPayload {
   note_ids?: string[];
-}
-
-/** kind='collect_post_process' suggestion 의 payload JSON 모양(docs/SUGGESTIONS.md §3). */
-interface CollectSuggestionPayload {
-  source_id?: string;
-  source_name?: string;
-  post_process_model?: string | null;
 }
 
 /** suggestion.payload(TEXT) 파싱 — 깨진 payload는 빈 객체로 접고 호출부가 필수 필드 부재로 건너뛴다. */
@@ -120,18 +103,6 @@ function toPending(s: Suggestion): PendingSuggestion | null {
       noteIds,
     };
   }
-  if (s.kind === "collect_post_process") {
-    const payload = parseSuggestionPayload<CollectSuggestionPayload>(s.payload);
-    if (!payload.source_name) return null;
-    return {
-      kind: "collect",
-      id: s.id,
-      noteId: s.note_id,
-      noteTitle: storedTitleOrEmpty(s.note_title),
-      sourceName: payload.source_name,
-      postProcessModel: payload.post_process_model ?? null,
-    };
-  }
   // 미지의 kind(미래 확장분 포함) — overlap fallback으로 오렌더하지 않고 건너뛴다.
   reportFallback("pet", "suggestion_unknown_kind", `kind=${s.kind}`);
   return null;
@@ -147,25 +118,22 @@ export function pickRenderableSuggestion(suggestions: Suggestion[]): PendingSugg
 }
 
 // ── 표시 도우미 — 카드·알림이 같은 문구를 쓴다(예전엔 ChatSuggestionCard.tsx 컴포넌트 파일에 있었다) ──────────────────
+// 문장형 i18n(그릴 2026-10-29 Q10) — 예전 `"A" ↔ "B"`·영어 하드코딩 `→ new note?` 를 대체.
 export function formatSuggestionCardText(s: PetSuggestionCard): string {
   const untitled = t("note.untitled_note");
   if (s.kind === "link") {
     return s.targetNoteTitle
-      ? `"${s.summary}" → "${s.targetNoteTitle}"?`
-      : `"${s.summary}" → new note?`;
+      ? t("search.suggest_link_to", { summary: s.summary, note: s.targetNoteTitle })
+      : t("search.suggest_link_new", { summary: s.summary });
   }
   if (s.kind === "theme") {
-    return `"${s.noteTitle || untitled}" + ${s.othersCount}`;
+    return t("search.suggest_theme", { note: s.noteTitle || untitled, n: s.othersCount });
   }
-  if (s.kind === "collect") {
-    return `"${s.sourceName}" → "${s.noteTitle || untitled}"`;
-  }
-  return `"${s.noteTitle || untitled}" × "${s.relatedNoteTitle || untitled}"`;
+  return t("search.suggest_overlap", { a: s.noteTitle || untitled, b: s.relatedNoteTitle || untitled });
 }
 
 export function suggestionActionLabel(kind: PetSuggestionCard["kind"]): string {
   if (kind === "link") return t("search.chat_add");
   if (kind === "theme") return t("search.chat_collect");
-  if (kind === "collect") return t("search.chat_organize");
   return t("search.chat_review");
 }

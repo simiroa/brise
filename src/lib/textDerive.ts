@@ -4,8 +4,8 @@
  *   findMarkdownTables — 본문에 이미 굳어 있는 GFM 파이프 표를 찾는다(클립보드 TSV 표는
  *     editor/tableAiPlan.ts::parseTableClipboardMatrix, 라이브 캐럿 표는 extractTableAiSnapshot 의
  *     몫 — 이건 셋째 경로: 손으로 쓰거나 다른 곳에서 붙여넣어 이미 마크다운으로 굳은 표).
- *   listToDiagramText — 들여쓰기 목록(- / 1.)을 diagram/diagramText.ts 의 들여쓰기 트리 문법으로
- *     변환한다(한 방향, 역변환 없음 — diagramText.ts 자신과 같은 규율).
+ *   listToDiagramText — 들여쓰기 목록(- / 1.)을 diagram/text.ts 의 들여쓰기 트리 문법으로
+ *     변환한다(한 방향, 역변환 없음).
  */
 
 /** 구분 행(`---`, 정렬 콜론 허용)의 셀 하나. */
@@ -89,13 +89,15 @@ function parseListItems(md: string): { items: ListItem[]; count: number } {
   return { items: roots, count };
 }
 
-// diagramText.ts 의 연결자 문법(`->`·`--`·`=>`·`<->`)과 충돌하는 기호 뭉치를 안전하게 뭉갠다 —
-// 목록 항목은 자유 텍스트라 우연히 대시/화살표가 여러 개 붙어도 parseDiagramText 가 깨지면 안 된다.
-// ponytail: 완전한 마크다운 인라인 이스케이프가 아니라 "파싱 실패를 막는" 최소 치환.
+// text.ts 문법과 충돌하는 것을 뭉갠다 — `->`(교차 연결 줄), 줄 끝 `^id`(숨은 id), `[[...]]`(노트 링크).
+// 목록 항목은 자유 텍스트라 우연히 섞여도 parseText 가 실패하거나 의미가 바뀌면 안 된다.
+// ponytail: 완전한 이스케이프가 아니라 "의미 변질을 막는" 최소 치환.
 function sanitizeDiagramLabel(text: string): string {
   let s = text.replace(/[-=<>]{2,}/g, "-");
-  s = s.replace(/^#+/, "").trim(); // 주석 줄(#...)로 오인 방지
-  if (/^\[.*\]$/.test(s)) s = s.slice(1, -1).trim(); // 그룹 헤더([...]) 문법과 충돌 방지
+  s = s.replace(/^#+/, "").trim();
+  const link = /^\[\[(.*)\]\]$/.exec(s);
+  if (link) s = link[1].trim();
+  s = s.replace(/(^|\s)\^([A-Za-z0-9_-]+)$/, "$1$2").trim();
   return s || "·";
 }
 

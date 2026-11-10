@@ -129,8 +129,10 @@ describe("DataManagementSection — 위험 작업 전용 페이지 (PLAN-2026-09
   // 위에서 아래로: 게이지 → 저장 및 백업(첨부 저장은 2026-10-27 첨부파일 페이지로 이사) → 데이터 이동 → 위험 작업.
   it("카드 순서: 게이지가 맨 위, 저장 및 백업 다음, 위험 작업이 맨 아래", () => {
     const { container } = render(<DataManagementSection {...baseProps()} />);
-    expect(container.firstElementChild).toBe(screen.getByTestId("storage-gauge"));
-    const order = ["storage-gauge", "settings-storage-backup", "settings-danger-zone"].map(
+    // 2026-11-09: 게이지는 "저장 및 백업" 카드(맨 위) 안 첫 행이다.
+    expect(container.firstElementChild).toBe(screen.getByTestId("settings-storage-backup"));
+    expect(screen.getByTestId("settings-storage-backup").contains(screen.getByTestId("storage-gauge"))).toBe(true);
+    const order = ["settings-storage-backup", "settings-danger-zone"].map(
       (id) => screen.getByTestId(id),
     );
     for (let i = 1; i < order.length; i++) {

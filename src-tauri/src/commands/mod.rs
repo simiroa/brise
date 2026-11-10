@@ -2,6 +2,8 @@
 pub mod activity;
 pub mod ai;
 pub mod attachments;
+pub mod automation;
+pub mod automation_changes;
 pub mod audio_transcribe;
 pub mod capture;
 pub mod collect;

@@ -18,12 +18,12 @@ export const PET_EVENT = {
   reviewSuggestion: "pet-review-suggestion",
   acceptLinkSuggestion: "pet-accept-link-suggestion",
   acceptThemeSuggestion: "pet-accept-theme-suggestion",
-  acceptCollectSuggestion: "pet-accept-collect-suggestion",
   screenshotAccept: "pet-screenshot-accept",
   clipboardAccept: "pet-clipboard-accept",
   chatUpdated: "pet-chat-updated",
   reviewChatPlan: "pet-review-chat-plan",
   applyChatSection: "pet-apply-chat-section",
+  applyChatSectionResult: "pet-apply-chat-section-result",
 } as const;
 
 export type PetEventName = (typeof PET_EVENT)[keyof typeof PET_EVENT];

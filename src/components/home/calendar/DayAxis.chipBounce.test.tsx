@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, waitFor, fireEvent, act } from "@testing-library/react";
 import type { CalendarItem, NoteDate } from "../../../lib/commands.gen";
-import { DayDetailPanel } from "./DayDetailPanel";
+import { LegacyAxisPanel as DayDetailPanel } from "./LegacyAxisHost";
 import { useSettingsStore } from "../../../stores/settings";
 import { HOUR_ROW_H } from "../calendarLayout";
 

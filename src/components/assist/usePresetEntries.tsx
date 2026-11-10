@@ -12,10 +12,8 @@ import { insertAiSection } from "../../lib/aiSectionBridge";
 import { generateDiagramWithRepair } from "../../stores/runAiAction";
 import { useSettingsStore } from "../../stores/settings";
 import { emitNotice } from "../../lib/invoke";
-import { bump as bumpDiagramTypeUsage } from "../../lib/diagramTypeUsage";
 import { DIAGRAM_PROMPT } from "../../stores/aiPrompts";
-import { type DiagramTypeDef, type DiagramTypeGroup } from "../diagram/types/registry";
-import { diagramTemplateSource } from "../diagram/diagramStarter";
+import { starterBody, type StarterId } from "../diagram/starters";
 import { useNotesStore } from "../../stores/notes";
 import { noteIconComp } from "../../lib/noteIcons";
 import { useAiStore, selectAiAvailability } from "../../stores/ai";
@@ -27,21 +25,13 @@ import {
   type Entry,
 } from "../presets/presetConstants";
 
-/** 어시스트 패널의 관계도 그룹 헤더 라벨 — 레지스트리 `group` 4개(순서는 DIAGRAM_TYPE_GROUPS). */
-export const DIAGRAM_GROUP_LABEL_KEY: Record<DiagramTypeGroup, string> = {
-  structure: "presets.diagram_group_structure",
-  flow: "presets.diagram_group_flow",
-  state: "presets.diagram_group_state",
-  layout: "presets.diagram_group_layout",
+/** 빌트인 관계도 칩(`+` 메뉴·관리 모달) ↔ 시작 템플릿. 적용과 고스트가 같은 시드를 본다. */
+const DIAGRAM_KIND_STARTER: Record<string, StarterId> = {
+  diagram: "concept",
+  diagram_mindmap: "mind",
+  diagram_sequence: "pipeline",
 };
-
-/** 빌트인 관계도 칩(`+` 메뉴·관리 모달) ↔ 레지스트리 타입. 적용과 고스트가 같은 시드를 본다. */
-const DIAGRAM_KIND_TYPE: Record<string, string> = {
-  diagram: "basic",
-  diagram_mindmap: "mindmap",
-  diagram_sequence: "sequence",
-};
-const diagramKindSeed = (id: string) => diagramTemplateSource(DIAGRAM_KIND_TYPE[id] ?? "basic");
+const diagramKindSeed = (id: string) => starterBody(DIAGRAM_KIND_STARTER[id] ?? "concept");
 
 const isSheetKey = (key: string) => key.startsWith("sheet") || key === "budget";
 const isDiagramKey = (key: string) => key.startsWith("diagram");
@@ -120,7 +110,7 @@ export function usePresetEntries({
     []
   );
   const builtinBody = (id: BuiltinPresetId) => BUILTIN_PRESETS.find((p) => p.id === id)?.bodyMd ?? "";
-  // bodyMd 는 함수여도 된다 — 배치 행처럼 호버 때만 만들 값(관계도 재직렬화)을 렌더마다 9번 만들지 않게.
+  // bodyMd 는 함수여도 된다 — 호버 때만 만들 값(관계도 시드 파싱)을 렌더마다 만들지 않게.
   const hoverProps = (id: string, bodyMd: string | (() => string)) =>
     manage
       ? {}
@@ -167,39 +157,31 @@ export function usePresetEntries({
     onApplied?.();
   };
 
-  /** 어시스트 패널의 레지스트리 타입 행 — 클릭 = 시드로 새 관계도 섹션. 고스트도 같은 시드(hoverProps). */
-  const applyDiagramType = (def: DiagramTypeDef) => {
-    unhoverRow(def.id);
-    void applyDiagramPreset({ title: null, bodyMd: diagramTemplateSource(def.id), sectionName: t(def.nameKey), renameOnInsert: renameOnAppend() });
-    bumpDiagramTypeUsage(def.id, "seed");
+  /** 어시스트 패널의 시작 템플릿 행 — 클릭 = 시드로 새 관계도 섹션. 고스트도 같은 시드(hoverProps). */
+  const applyDiagramType = (id: StarterId) => {
+    unhoverRow(id);
+    void applyDiagramPreset({ title: null, bodyMd: starterBody(id), sectionName: t(`diagram.starter_${id}`), renameOnInsert: renameOnAppend() });
     onApplied?.();
   };
 
-  // "AI로 채우기" — 관계도 타입 행 우측 버튼. AI 가 켜져 있고 닿을 때만 존재(비활성이 아니라 부재).
+  // "AI로 채우기" — 시작 템플릿 행 우측 버튼. AI 가 켜져 있고 닿을 때만 존재(비활성이 아니라 부재).
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
   const aiReachable = useAiStore((s) => s.aiReachable);
   const availability = selectAiAvailability({ aiEnabled }, { aiReachable });
   const showDiagramAiFill = availability === "ready";
   const [aiFillPending, setAiFillPending] = useState<string | null>(null);
-  const fillDiagramWithAi = async (def: DiagramTypeDef) => {
+  const fillDiagramWithAi = async (id: StarterId) => {
     if (aiFillPending) return;
-    setAiFillPending(def.id);
+    setAiFillPending(id);
     try {
       const basePrompt = useAiPresetsStore.getState().list.find((p) => p.id === "diagram")?.prompt || DIAGRAM_PROMPT;
-      const request = [
-        t(def.aiHintKey),
-        def.seed.states?.length ? `states: ${JSON.stringify(def.seed.states)}` : "",
-        `route: "${def.seed.route ?? "curve"}"`,
-      ]
-        .filter(Boolean)
-        .join("\n");
+      const request = `${t(`diagram.starter_${id}`)}: ${t(`diagram.starter_${id}_hint`)}`;
       const res = await generateDiagramWithRepair(`${basePrompt}\n\n[사용자 요청]\n${request}`, null);
       if (!res.ok || !res.json) {
         emitNotice(t("editor.diagram_ai_error", { error: res.errors?.join(", ") ?? t("editor.diagram_ai_empty") }));
         return;
       }
-      await applyDiagramPreset({ title: null, bodyMd: res.json, sectionName: t(def.nameKey) });
-      bumpDiagramTypeUsage(def.id, "ai");
+      await applyDiagramPreset({ title: null, bodyMd: res.json, sectionName: t(`diagram.starter_${id}`) });
       onApplied?.();
     } catch (e) {
       emitNotice(t("editor.diagram_ai_error", { error: e instanceof Error ? e.message : String(e) }));
@@ -273,7 +255,7 @@ export function usePresetEntries({
             onApplied?.();
           }
         : undefined,
-      hover: hoverProps(id, id.startsWith("diagram") ? diagramKindSeed(id) : builtinBody(id)),
+      hover: hoverProps(id, id.startsWith("diagram") ? () => diagramKindSeed(id) : builtinBody(id)),
       onRemove: builtinRemoveHandler(id, t(labelKey)),
     })),
     ...(inMenu ? [] : customPresets).map((p, i) => ({

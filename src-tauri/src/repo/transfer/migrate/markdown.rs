@@ -152,7 +152,7 @@ fn stage_one(path: &Path) -> Option<StagedNote> {
 fn filename_stem(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Untitled Note".to_string())
+        .unwrap_or_else(|| crate::util::UNTITLED_NOTE.to_string())
 }
 
 /// `---\n` 로 시작하면 프론트매터로 취급 — 닫는 `---` 줄까지가 YAML, 그 다음부터 본문.

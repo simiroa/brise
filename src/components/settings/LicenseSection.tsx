@@ -3,8 +3,8 @@ import { resolveResource } from "@tauri-apps/api/path";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { t } from "../../i18n/t";
 import { isBrowser } from "../../lib/env";
-import { MetricTileGroup } from "./MetricTileGroup";
-import { IconScale, IconFile, IconWrench, IconArchive, IconExternalLink } from "../icons";
+import { SettingsRow } from "./SettingsRow";
+import { IconScale, IconExternalLink } from "../icons";
 import { IconAction } from "./IconAction";
 import summary from "../../lib/noticesSummary.json";
 import { SettingsCard } from "./SettingsCard";
@@ -44,30 +44,12 @@ export function LicenseSection() {
 
   return (
     <>
-      <MetricTileGroup
-        testId="settings-license-tiles"
-        columns={summary.noTextTotal > 0 ? 3 : 2}
-        tiles={[
-          { id: "npm", icon: <IconFile size={16} />, value: summary.npmTotal, label: t("settings.license_tile_npm") },
-          { id: "rust", icon: <IconWrench size={16} />, value: summary.rustTotal, label: t("settings.license_tile_rust") },
-          ...(summary.noTextTotal > 0
-            ? [
-                {
-                  id: "notext",
-                  icon: <IconArchive size={16} />,
-                  value: summary.noTextTotal,
-                  label: t("settings.license_tile_notext"),
-                },
-              ]
-            : []),
-        ]}
-      />
-
-      {/* 외부 열기 버튼은 카드 제목 줄로(PLAN-2026-10-24 D4). F7(PLAN-2026-09-15): 브라우저 탭엔 리소스 파일이
-          없다 — 조용히 아무 일도 안 하던 버튼을 끄고 이유를 툴팁으로 말한다(다른 페이지 관례 그대로). */}
+      {/* [브라우저에서 열기]는 카드 제목 줄 actions(리드 카드 철회, 2026-11-09).
+          F7(PLAN-2026-09-15): 브라우저 탭엔 리소스 파일이 없다 — 조용히 아무 일도 안 하던 버튼을 끄고 이유를 툴팁으로 말한다. */}
       <SettingsCard
         title={t("settings.page_license")}
         icon={<IconScale size={14} strokeWidth={2} />}
+        testId="settings-license-card"
         actions={
           <IconAction
             icon={<IconExternalLink size={16} />}
@@ -78,8 +60,19 @@ export function LicenseSection() {
             onClick={() => void handleOpen()}
           />
         }
-        testId="settings-license-card"
       >
+        <SettingsRow
+          label={t("settings.license_lead_status")}
+          control={
+            <span data-testid="settings-license-counts" style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>
+              {[
+                `${t("settings.license_tile_npm")} ${summary.npmTotal}`,
+                `${t("settings.license_tile_rust")} ${summary.rustTotal}`,
+                ...(summary.noTextTotal > 0 ? [`${t("settings.license_tile_notext")} ${summary.noTextTotal}`] : []),
+              ].join(" · ")}
+            </span>
+          }
+        />
         {failed && (
           <p
             data-testid="settings-license-open-failed"

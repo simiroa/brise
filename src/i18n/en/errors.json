@@ -15,5 +15,11 @@
   "net_rate_limit": "Too many requests. Please try again in a moment",
   "net_server_error": "Server is temporarily unavailable",
   "net_connection_failed": "Could not connect",
-  "technical_fallback": "Something went wrong · See Diagnostics tab for details"
+  "technical_fallback": "Something went wrong · See Diagnostics tab for details",
+  "not_found_fallback": "Couldn't find it. It may have been deleted",
+  "folder_nesting": "Subfolders go only one level deep. A folder that has subfolders can't go inside another folder",
+  "brain_bundle_locked": "Only material, record and wiki folders go inside the Second Brain folder, and they can't be moved out",
+  "folder_ai_role": "Second Brain role folders can't sit in (or under) a folder that blocks AI reading. Remove the role first",
+  "folder_wiki_taken": "This notebook already has a wiki folder. Each notebook gets one",
+  "collect_feed_invalid": "That address isn't a working RSS/Atom feed (no entries found), so it wasn't saved"
 }

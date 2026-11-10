@@ -9,6 +9,7 @@ export interface NoteSummary {
   year: number;
   is_favorite: boolean;
   content_locked?: boolean;
+  past?: boolean;
   exported_at: string | null;
   has_image: boolean;
   tag_names: string[];
@@ -84,6 +85,11 @@ export interface Folder {
   rules: string | null;
   search_excluded: boolean;
   ai_excluded: boolean;
+  auto_role?: string | null;
+  parent_id?: string | null;
+  brain_bundle?: boolean;
+  effective_search_excluded?: boolean;
+  effective_ai_excluded?: boolean;
 }
 
 export interface ActivityItem {
@@ -96,6 +102,28 @@ export interface ActivityItem {
   created_at: string;
   note_title: string | null;
   note_alive: boolean;
+}
+
+export interface NotePlanMeta {
+  id: string;
+  folder_id: string;
+  title?: string;
+  updated_at?: string;
+}
+
+export interface PlanSourceNote {
+  id: string;
+  title: string;
+  bodyMd: string;
+}
+
+export interface AiPlanOut {
+  title: string;
+  summary: string;
+  actions: { id: string, type: 'create_note' | 'update_note' | 'delete_note' | 'merge_notes', description: string, payload: { noteId?: string, sourceNoteIds?: string[], title?: string, bodyMd?: string, folderId?: string, sourceNotes?: PlanSourceNote[] } }[];
+  applyScope?: { workspaceId?: string, noteRevisions: { [key: string]: string }, noteFolderIds: { [key: string]: string }, folderIds: string[] };
+  truncatedCount?: number;
+  filteredOutOfScopeCount?: number;
 }
 
 export interface AiPlanAction {
@@ -155,6 +183,35 @@ export interface CallLogEntry {
   response_head?: string;
   request_id?: string;
   discard_reason?: string;
+  tokens_in?: number;
+  tokens_out?: number;
+  tokens_estimated?: boolean;
+}
+
+export interface UsageDailyRow {
+  day: string;
+  feature: string;
+  tier: 'T0' | 'T1' | 'T2';
+  provider: string;
+  model: string;
+  calls: number;
+  ok: number;
+  err: number;
+  tokens_in: number;
+  tokens_out: number;
+  estimated_calls: number;
+  ms_p50?: number;
+  est_cost?: number;
+}
+
+export interface AiEfficiencyReport {
+  days: number;
+  rows: UsageDailyRow[];
+  week_remote_cost: number;
+  week_unpriced_calls: number;
+  local_pct?: number;
+  quality: { window_days: number, tidy_moves: number, corrections: number, undos: number, correction_rate?: number };
+  savings: { skipped_calls: number, unestimated_calls: number, tokens_saved: number, cost_saved: number };
 }
 
 export interface CallsSummary {
@@ -182,6 +239,149 @@ export interface AttachmentQueryItem {
   title: string;
   year: number;
   thumb_rel_path: string | null;
+}
+
+export interface BrainStatus {
+  enabled: boolean;
+  wiki_folder_id: string | null;
+  wiki_index_note_id: string | null;
+  last_tidy_at: string | null;
+  pending: number;
+  topics: number;
+  calls_today: number;
+  call_cap: number;
+  wiki_per_note: number | null;
+  roles: number;
+}
+
+export interface BrainEnableResult {
+  wiki_folder_id: string;
+  wiki_index_note_id: string;
+  created_folder_ids: string[];
+}
+
+export interface BrainRun {
+  id: string;
+  automation_kind: string;
+  trigger: 'schedule' | 'manual' | 'arrive' | 'after';
+  dry_run: boolean;
+  started_at: string;
+  finished_at: string | null;
+  status: 'running' | 'ok' | 'partial' | 'failed' | 'undone';
+  notes_scanned: number;
+  applied_count: number;
+  skipped_count: number;
+  ai_calls: number;
+  model_used: string | null;
+  redactions: number;
+  error_code: string | null;
+  report: any;
+  plan: any;
+  pending_undo: number;
+}
+
+export interface UndoReport {
+  undone: number;
+  conflicts: number;
+  unrestorable: number;
+  skipped: { note_id: string | null, kind: string, reason: string }[];
+}
+
+export interface NoteChange {
+  run_id: string;
+  at: string;
+  note_id: string;
+  title: string;
+  moved_to_folder_name: string | null;
+  tags_added: string[];
+  date: string | null;
+  region: string | null;
+  status: string | null;
+  sections_written: number;
+  links_added: number;
+  created: boolean;
+  trashed: boolean;
+}
+
+export interface ChatMetrics {
+  answers: number;
+  down: number;
+  regen: number;
+  loop_cap: number;
+  cited: number;
+  decision_undo: number;
+  days: number;
+}
+
+export interface BrainSummary {
+  material: number;
+  record: number;
+  topics: number;
+  links: number;
+  pending: number;
+  needs_review: number;
+  unverified: number;
+}
+
+export interface BrainProposal {
+  kind: 'review' | 'merge' | 'rule' | 'trial';
+  id: string;
+  title: string;
+  note_id: string | null;
+  keep_id: string | null;
+  keep_title: string | null;
+  drop_id: string | null;
+  drop_title: string | null;
+  folder_id: string | null;
+  reason: string | null;
+  line: string | null;
+  key: string | null;
+  flag?: 'unsure' | 'suspicious' | null;
+  meta_overwrite?: MetaOverwriteItem[];
+  trial?: TrialItem;
+}
+
+export interface TrialItem {
+  suggestion_id: string;
+  role_name: string;
+  move_to: string | null;
+  fields: string[];
+}
+
+export interface RoleRow {
+  id: string;
+  kind: 'move' | 'meta' | 'answer';
+  name: string;
+  instruction: string;
+  condition: string;
+  trigger_kind: 'arrive' | 'repeat' | 'after' | 'manual';
+  trigger: any;
+  scope: any;
+  result: any;
+  config: any;
+  grade_overrides: any;
+  trial_left: number;
+  rank: number;
+  enabled: boolean;
+  rides_tidy: boolean;
+}
+
+export interface ScopePreview {
+  notes: number;
+  calls: number;
+  rides_tidy: boolean;
+}
+
+export interface MetaOverwriteItem {
+  suggestion_id: string;
+  field: 'date' | 'region';
+  current: string;
+  proposed: string;
+}
+
+export interface BrainProposals {
+  enabled: boolean;
+  items: BrainProposal[];
 }
 
 export interface CollectedNote {
@@ -303,6 +503,15 @@ export interface CollectHistoryNote {
   title: string;
   source_name: string | null;
   collected_at: string;
+}
+
+export interface CollectRecentNote {
+  note_id: string;
+  title: string;
+  source_name: string | null;
+  url: string | null;
+  collected_at: string;
+  snippet: string;
 }
 
 export interface CollectActionStat {
@@ -535,12 +744,24 @@ export interface Habit {
   archived_at: string | null;
   created_at: string;
   time_of_day: string;
+  target_per_week: number | null;
+  target_per_month: number | null;
+  ends_on: string | null;
+  remind_at: string | null;
+  kind: string;
+  count_target: number | null;
+  count_dir: string | null;
+  count_unit: string | null;
+  count_period: string | null;
+  remind_days_before: string | null;
+  starts_on: string | null;
 }
 
 export interface HabitDay {
   day: string;
   scheduled: boolean;
   done: boolean;
+  count: number;
 }
 
 export interface HabitWeekRow {
@@ -550,6 +771,12 @@ export interface HabitWeekRow {
   scheduled_count: number;
   rate: number | null;
   streak: number;
+  lifetime_done: number;
+  lifetime_due: number;
+  lifetime_rate: number | null;
+  goal_done: number;
+  due_today: boolean;
+  goal_days: HabitDay[];
 }
 
 export interface HabitWeek {
@@ -562,16 +789,71 @@ export interface HabitWeek {
   rate: number | null;
 }
 
+export interface HabitTodayItem {
+  habit_id: string;
+  title: string;
+  icon: string | null;
+  done: boolean;
+  due_today: boolean;
+  goal: string | null;
+  goal_done: number;
+  streak: number;
+  lifetime_rate: number | null;
+  remind_at: string | null;
+  ends_on: string | null;
+  count: number | null;
+  count_target: number | null;
+  count_dir: string | null;
+  count_unit: string | null;
+}
+
 export interface HabitHistoryDay {
   day: string;
   scheduled: number;
   done: number;
+  count: number;
+}
+
+export interface HabitPeriod {
+  from: string;
+  to: string;
+  done: number;
+  n: number;
+  met: boolean;
+  current: boolean;
 }
 
 export interface HabitHistory {
   from: string;
   to: string;
   days: HabitHistoryDay[];
+  periods: HabitPeriod[];
+  streak: number;
+}
+
+export interface NoteKnowledge {
+  note_id: string;
+  kind: string;
+  description: string | null;
+  lifecycle: string;
+  superseded_by: string | null;
+  superseded_by_title: string | null;
+  stale_after: string | null;
+  generated_by: string;
+  generated_at: string | null;
+  trust: string;
+  verified_at: string | null;
+  changed_since_verify: boolean;
+}
+
+export interface NoteCitation {
+  id: string;
+  key: string;
+  resource: string;
+  title: string | null;
+  author: string | null;
+  last_modified: string | null;
+  created_at: string;
 }
 
 export interface NoteFiles {
@@ -620,6 +902,31 @@ export interface PetSearchHit {
   snippet: string;
 }
 
+export interface PetChatView {
+  tool: string;
+  data: any;
+}
+
+export interface PetWebSource {
+  title: string;
+  url: string;
+}
+
+export interface PlannedWrite {
+  id: string;
+  tool: string;
+  args: any;
+  summary: string;
+  note_id?: string;
+  note_title?: string;
+  from_web: boolean;
+}
+
+export interface ChatPlanItem {
+  tool: string;
+  args: any;
+}
+
 export interface PetAsset {
   mood: string;
   kind: string;
@@ -656,6 +963,12 @@ export interface PetMessage {
   text: string;
   created_at: string;
   meta?: string;
+}
+
+export interface PetSessionHit {
+  session_id: string;
+  match_count: number;
+  snippets: string[];
 }
 
 export interface PetSessionSummary {
@@ -810,6 +1123,25 @@ export interface WeatherEntry {
   precip_prob_pct?: number | null;
 }
 
+export interface ContextSection {
+  section: string;
+  body: string;
+  updated_at: string | null;
+}
+
+export interface NamedRef {
+  id: string;
+  name: string;
+}
+
+export interface NotebookContext {
+  workspace_id: string;
+  sections: ContextSection[];
+  decisions: NamedRef[];
+  rule_folders: NamedRef[];
+  wiki_index_note_id: string | null;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -923,6 +1255,11 @@ export interface AiCleanupTextOutput {
   cleaned: string;
 }
 
+export interface AiEfficiencyReportInput {
+  days: number;
+}
+export type AiEfficiencyReportOutput = AiEfficiencyReport;
+
 export interface AiGenerateFromPromptInput {
   prompt: string;
   context_text?: string;
@@ -967,7 +1304,6 @@ export interface AiOrganizeNoteInput {
   api_key?: string;
   model?: string;
   custom_prompt?: string;
-  origin?: string;
   request_id?: string;
 }
 export interface AiOrganizeNoteOutput {
@@ -982,6 +1318,36 @@ export interface AiOrganizeNoteOutput {
   source_urls?: string[];
   confidence: number;
 }
+
+export interface AiPlanFinalizeInput {
+  raw: string;
+  kind: 'split' | 'fill' | 'folder' | 'workspace' | 'merge_pair';
+  allowed_note_ids: string[];
+  notes_meta: NotePlanMeta[];
+  folder_id?: string;
+  source_notes?: PlanSourceNote[];
+  allowed_kinds?: string[];
+}
+export type AiPlanFinalizeOutput = AiPlanOut | null;
+
+export interface AiPlanFolderInput {
+  folder_id: string;
+  instruction?: string;
+  destinations?: string[];
+  allowed_kinds?: string[];
+  request_id?: string;
+}
+export type AiPlanFolderOutput = AiPlanOut | null;
+
+export interface AiPlanMergeDraftInput {
+  base_plan: AiPlanOut;
+  draft_raw?: string;
+  source_notes?: PlanSourceNote[];
+  allowed_note_ids: string[];
+  notes_meta: NotePlanMeta[];
+  folder_id?: string;
+}
+export type AiPlanMergeDraftOutput = AiPlanOut | null;
 
 export interface AiTestConnectionInput {
   provider: 'ollama' | 'openai' | 'claude' | 'gemini' | 'minimax' | 'openrouter';
@@ -1151,6 +1517,65 @@ export interface AudioTranscribeOutput {
   text: string;
 }
 
+export interface AutomationDeleteInput {
+  id: string;
+}
+export interface AutomationDeleteOutput {
+  ok: boolean;
+}
+
+export interface AutomationListInput {
+  workspace_id: string;
+}
+export interface AutomationListOutput { roles: RoleRow[], paused: boolean }
+
+export interface AutomationReorderInput {
+  workspace_id: string;
+  ids: string[];
+}
+export interface AutomationReorderOutput {
+  ok: boolean;
+}
+
+export interface AutomationRunChangesInput {
+  run_id?: string;
+  note_id?: string;
+  since?: string;
+}
+export interface AutomationRunChangesOutput { changes: NoteChange[] }
+
+export interface AutomationSaveInput {
+  workspace_id: string;
+  id?: string;
+  kind: string;
+  name: string;
+  instruction?: string;
+  condition?: string;
+  trigger_kind: string;
+  trigger?: unknown;
+  scope?: unknown;
+  result?: unknown;
+  config?: unknown;
+  grade_overrides?: unknown;
+  rank?: number;
+  model?: string;
+}
+export interface AutomationSaveOutput { id: string }
+
+export interface AutomationScopePreviewInput {
+  workspace_id: string;
+  scope: unknown;
+}
+export type AutomationScopePreviewOutput = ScopePreview;
+
+export interface AutomationSetEnabledInput {
+  id: string;
+  enabled: boolean;
+}
+export interface AutomationSetEnabledOutput {
+  ok: boolean;
+}
+
 export interface BackupAutoListInput {
   limit: number;
 }
@@ -1189,12 +1614,105 @@ export interface BackupRestoreOutput {
   note_count: number;
 }
 
+export interface BrainDigestInput {
+  workspace_id: string;
+  since: string;
+}
+export type BrainDigestOutput = BrainSummary;
+
+export interface BrainDisableInput {
+  workspace_id: string;
+}
+export interface BrainDisableOutput {
+  ok: boolean;
+}
+
+export interface BrainEnableInput {
+  workspace_id: string;
+}
+export type BrainEnableOutput = BrainEnableResult;
+
+export interface BrainEnsureSourceInput {
+  workspace_id: string;
+}
+export interface BrainEnsureSourceOutput { folder_id: string | null }
+
+export interface BrainNoteRoleInput {
+  note_id: string;
+}
+export interface BrainNoteRoleOutput {
+  index: boolean;
+  stalled: boolean;
+}
+
+export interface BrainProposalsInput {
+  workspace_id: string;
+}
+export type BrainProposalsOutput = BrainProposals;
+
+export interface BrainReviewDoneInput {
+  note_id: string;
+}
+export interface BrainReviewDoneOutput { ok: boolean }
+
+export interface BrainRunGetInput {
+  run_id: string;
+}
+export type BrainRunGetOutput = BrainRun;
+
+export interface BrainRunNowInput {
+  workspace_id: string;
+  dry_run?: boolean;
+  limit?: number;
+  automation_id?: string;
+  include_existing?: boolean;
+}
+export interface BrainRunNowOutput {
+  run_id: string;
+}
+
+export interface BrainRunUndoInput {
+  run_id: string;
+  note_ids?: string[];
+}
+export type BrainRunUndoOutput = UndoReport;
+
+export interface BrainRunsListInput {
+  workspace_id: string;
+  limit?: number;
+  surface?: string;
+}
+export interface BrainRunsListOutput {
+  runs: BrainRun[];
+}
+
+export interface BrainStatusInput {
+  workspace_id: string;
+}
+export type BrainStatusOutput = BrainStatus;
+
+export interface BrainSummaryResumeInput {
+  note_id: string;
+}
+export interface BrainSummaryResumeOutput {
+  resumed: number;
+}
+
+export interface BrainTopicMergeInput {
+  keep_id: string;
+  drop_id: string;
+}
+export interface BrainTopicMergeOutput { run_id: string }
+
 export interface BriefingBlockCreateInput {
   workspace_id?: string;
   day: string;
   start_time: string;
   end_time: string;
   title: string;
+  folder_id?: string;
+  memo?: string;
+  remind_offset_min?: number;
 }
 export interface BriefingBlockCreateOutput {
   note_id: string;
@@ -1320,6 +1838,70 @@ export type CaptureSetLedgerEnabledOutput = CaptureStatus;
 export interface CaptureStatusInput {}
 export type CaptureStatusOutput = CaptureStatus;
 
+export interface ChatDecisionSaveInput {
+  title: string;
+  body_md: string;
+  year: number;
+  month: number;
+  day: number;
+  evidence_note_ids?: string[];
+}
+export interface ChatDecisionSaveOutput {
+  note_id: string;
+}
+
+export interface ChatDecisionUndoInput {
+  note_id: string;
+}
+export interface ChatDecisionUndoOutput {
+  ok: boolean;
+}
+
+export interface ChatMetricsInput {
+  days?: number;
+}
+export type ChatMetricsOutput = ChatMetrics;
+
+export interface ChatPlanApplyInput {
+  items: ChatPlanItem[];
+}
+export interface ChatPlanApplyOutput {
+  applied: number;
+  undo_token: string;
+}
+
+export interface ChatPlanUndoInput {
+  undo_token: string;
+}
+export type ChatPlanUndoOutput = UndoReport;
+
+export interface ChatRuleAddInput {
+  folder_id: string;
+  reason: string;
+  key: string;
+}
+export interface ChatRuleAddOutput {
+  added: boolean;
+}
+
+export interface ChatRuleRemoveInput {
+  folder_id: string;
+  reason: string;
+}
+export interface ChatRuleRemoveOutput {
+  ok: boolean;
+}
+
+export interface ChatSignalLogInput {
+  kind: string;
+  reason?: string;
+  note_ids?: string[];
+  key?: string;
+}
+export interface ChatSignalLogOutput {
+  ok: boolean;
+}
+
 export interface CollectDetectChatSessionsInput {}
 export interface CollectDetectChatSessionsOutput {
   sessions: DetectedChatSession[];
@@ -1436,6 +2018,16 @@ export interface CollectYtdlpInstallOutput {
 export interface CollectYtdlpStatusInput {}
 export interface CollectYtdlpStatusOutput {
   installed: boolean;
+}
+
+export interface CollectedRecentInput {
+  workspace_id?: string;
+  since?: string;
+  source?: string;
+  limit?: number;
+}
+export interface CollectedRecentOutput {
+  items: CollectRecentNote[];
 }
 
 export interface DashboardBoardInput {
@@ -1657,6 +2249,14 @@ export interface ExportNoteOutput {
   exported_at: string;
 }
 
+export interface ExportOkfInput {
+  id: string;
+  dest_dir: string;
+}
+export interface ExportOkfOutput {
+  path: string;
+}
+
 export interface ExportOpenInput {
   path: string;
   reveal: boolean;
@@ -1694,6 +2294,7 @@ export interface FolderCreateInput {
   color_hue?: number | null;
   icon?: string | null;
   rules?: string | null;
+  parent_id?: string | null;
 }
 export type FolderCreateOutput = Folder;
 
@@ -1721,11 +2322,24 @@ export interface FolderListMetaOutput {
   notes_by_folder: Record<string, NoteSummary[]>;
 }
 
+export interface FolderMoveInput {
+  id: string;
+  parent_id: string | null;
+  before_id: string | null;
+}
+export type FolderMoveOutput = Folder;
+
 export interface FolderRenameInput {
   id: string;
   name: string;
 }
 export type FolderRenameOutput = Folder;
+
+export interface FolderSetAutoRoleInput {
+  folder_id: string;
+  role?: string;
+}
+export type FolderSetAutoRoleOutput = Folder;
 
 export interface FolderSetColorInput {
   id: string;
@@ -1753,6 +2367,12 @@ export interface FolderSetOpenInput {
 export interface FolderSetOpenOutput {
   ok: boolean;
 }
+
+export interface FolderSetParentInput {
+  id: string;
+  parent_id: string | null;
+}
+export type FolderSetParentOutput = Folder;
 
 export interface FolderSetRulesInput {
   id: string;
@@ -1821,11 +2441,20 @@ export interface HabitCheckInput {
   habit_id: string;
   day: string;
   done: boolean;
+  count?: number;
 }
 export interface HabitCheckOutput {
   habit_id: string;
   day: string;
   done: boolean;
+}
+
+export interface HabitChecksClearInput {
+  habit_id: string;
+}
+export interface HabitChecksClearOutput {
+  habit_id: string;
+  cleared: number;
 }
 
 export interface HabitCreateInput {
@@ -1835,6 +2464,17 @@ export interface HabitCreateInput {
   hue?: number;
   weekday_mask?: number;
   time_of_day?: string;
+  target_per_week?: number;
+  target_per_month?: number;
+  remind_at?: string;
+  ends_on?: string;
+  kind?: string;
+  count_target?: number;
+  count_dir?: string;
+  count_unit?: string;
+  count_period?: string;
+  starts_on?: string;
+  remind_days_before?: string;
 }
 export type HabitCreateOutput = Habit;
 
@@ -1849,6 +2489,8 @@ export interface HabitHistoryInput {
   workspace_id?: string;
   from: string;
   to: string;
+  habit_id?: string;
+  week_start?: string;
 }
 export type HabitHistoryOutput = HabitHistory;
 
@@ -1867,6 +2509,14 @@ export interface HabitReorderOutput {
   ok: boolean;
 }
 
+export interface HabitTodayInput {
+  workspace_id?: string;
+  day?: string;
+}
+export interface HabitTodayOutput {
+  items: HabitTodayItem[];
+}
+
 export interface HabitUpdateInput {
   id: string;
   title?: string;
@@ -1875,6 +2525,17 @@ export interface HabitUpdateInput {
   weekday_mask?: number;
   time_of_day?: string;
   archived?: boolean;
+  target_per_week?: number;
+  target_per_month?: number;
+  remind_at?: string;
+  ends_on?: string;
+  kind?: string;
+  count_target?: number;
+  count_dir?: string;
+  count_unit?: string;
+  count_period?: string;
+  remind_days_before?: string;
+  starts_on?: string;
 }
 export type HabitUpdateOutput = Habit;
 
@@ -1882,6 +2543,7 @@ export interface HabitWeekInput {
   workspace_id?: string;
   day: string;
   week_start?: string;
+  goal_week_start?: string;
 }
 export type HabitWeekOutput = HabitWeek;
 
@@ -1895,6 +2557,37 @@ export interface ImportBundleOutput {
   imported_notes: number;
   skipped: number;
   backup_path?: string;
+}
+
+export interface KnowledgeDropInput {
+  client: string;
+  body: string;
+  title?: string;
+}
+export interface KnowledgeDropOutput {
+  note_id: string;
+}
+
+export interface KnowledgeGetInput {
+  note_id: string;
+}
+export interface KnowledgeGetOutput {
+  markdown: string;
+}
+
+export interface KnowledgeIndexInput {
+  folder_id?: string;
+}
+export interface KnowledgeIndexOutput {
+  markdown: string;
+}
+
+export interface KnowledgeLogInput {
+  since: string;
+  until?: string;
+}
+export interface KnowledgeLogOutput {
+  markdown: string;
 }
 
 export interface LinkPreviewInput {
@@ -1967,17 +2660,17 @@ export interface NoteArchivedListInput {
 }
 export type NoteArchivedListOutput = NoteSummary[];
 
+export interface NoteCitationsListInput {
+  note_id: string;
+}
+export interface NoteCitationsListOutput {
+  citations: NoteCitation[];
+}
+
 export interface NoteCoverImageInput {
   note_id: string;
 }
 export type NoteCoverImageOutput = CoverImageResult;
-
-export interface NoteCoverImagesInput {
-  note_ids: string[];
-}
-export interface NoteCoverImagesOutput {
-  items: CoverImageResult[];
-}
 
 export interface NoteCreateInput {
   folder_id: string;
@@ -2072,6 +2765,26 @@ export interface NoteGetManyOutput {
   notes: NoteDetail[];
 }
 
+export interface NoteKnowledgeGetInput {
+  note_id: string;
+}
+export type NoteKnowledgeGetOutput = NoteKnowledge;
+
+export interface NoteLifecycleSetInput {
+  note_id: string;
+  lifecycle?: string;
+  superseded_by?: string;
+  stale_after?: string;
+}
+export type NoteLifecycleSetOutput = NoteKnowledge;
+
+export interface NoteMarkCollectedInput {
+  note_id: string;
+}
+export interface NoteMarkCollectedOutput {
+  ok: boolean;
+}
+
 export interface NotePurgeInput {
   id: string;
 }
@@ -2082,6 +2795,7 @@ export interface NotePurgeOutput {
 export interface NoteQueryInput {
   workspace_id?: string;
   folder_ids?: string[];
+  include_children?: boolean;
   year_from?: number;
   year_to?: number;
   updated_from?: string;
@@ -2303,12 +3017,37 @@ export interface NoteUpdateInput {
 }
 export type NoteUpdateOutput = NoteSummary;
 
+export interface NoteVerifyInput {
+  note_id: string;
+  verified: boolean;
+}
+export type NoteVerifyOutput = NoteKnowledge;
+
 export interface NoteYearHistogramInput {
   workspace_id?: string;
 }
 export interface NoteYearHistogramOutput {
   counts: unknown;
 }
+
+export interface NotebookContextAppendInput {
+  workspace_id?: string;
+  section: string;
+  text: string;
+}
+export type NotebookContextAppendOutput = NotebookContext;
+
+export interface NotebookContextGetInput {
+  workspace_id?: string;
+}
+export type NotebookContextGetOutput = NotebookContext;
+
+export interface NotebookContextSetInput {
+  workspace_id?: string;
+  section: string;
+  body: string;
+}
+export type NotebookContextSetOutput = NotebookContext;
 
 export interface NotifySendInput {
   title: string;
@@ -2380,6 +3119,7 @@ export interface PetBubbleStateOutput {
   mode: string;
   text: string;
   note_id?: string;
+  action?: string;
 }
 
 export interface PetBubbleToggleInput {}
@@ -2395,13 +3135,17 @@ export interface PetChatInput {
   image_base64?: string;
   image_mime?: string;
   display_text?: string;
+  context?: string;
   allow_write?: boolean;
   show_evidence?: boolean;
   fail_text?: string;
+  allow_model_knowledge?: boolean;
+  allow_web?: boolean;
+  request_id?: string;
 }
 export interface PetChatOutput {
   reply: string;
-  action: 'answer' | 'create_note' | 'create_section' | 'search' | 'propose_plan';
+  action: 'answer' | 'create_note' | 'create_section' | 'search' | 'propose_plan' | 'need_capability';
   note_id?: string;
   note_title?: string;
   section_title?: string;
@@ -2411,6 +3155,11 @@ export interface PetChatOutput {
   plan_id?: string;
   vision_status?: 'used' | 'fallback_text';
   user_created_at?: string;
+  capability?: string;
+  stale_knowledge?: boolean;
+  views?: PetChatView[];
+  web_sources?: PetWebSource[];
+  planned_writes?: PlannedWrite[];
   assistant_created_at?: string;
 }
 
@@ -2556,6 +3305,13 @@ export interface PetScreenshotCaptureOutput {
   ai_summary_status: 'generated' | 'disabled' | 'unsupported_or_failed' | 'timeout';
 }
 
+export interface PetSessionDeleteInput {
+  session_id: string;
+}
+export interface PetSessionDeleteOutput {
+  was_live: boolean;
+}
+
 export interface PetSessionListInput {}
 export interface PetSessionListOutput {
   sessions: PetSessionSummary[];
@@ -2574,6 +3330,13 @@ export interface PetSessionOpenInput {
 export interface PetSessionOpenOutput {
   session_id: string;
   messages: PetMessage[];
+}
+
+export interface PetSessionSearchInput {
+  query: string;
+}
+export interface PetSessionSearchOutput {
+  hits: PetSessionHit[];
 }
 
 export interface PetSetEnabledInput {
@@ -2981,6 +3744,17 @@ export interface WeatherForecastOutput {
   entries: WeatherEntry[];
 }
 
+export interface WebSearchTestInput {
+  provider?: 'auto' | 'off' | 'tavily' | 'brave' | 'naver';
+  creds?: unknown;
+}
+export interface WebSearchTestOutput {
+  ok: boolean;
+  backend: 'tavily' | 'brave' | 'naver' | 'unconfigured' | 'off';
+  count: number;
+  error?: string;
+}
+
 export interface WorkspaceBgBaseDirInput {}
 export interface WorkspaceBgBaseDirOutput {
   base: string;
@@ -3113,11 +3887,15 @@ export type CommandName =
   | 'ai_calls_summary'
   | 'ai_cancel_call'
   | 'ai_cleanup_text'
+  | 'ai_efficiency_report'
   | 'ai_generate_from_prompt'
   | 'ai_get_history'
   | 'ai_get_usage'
   | 'ai_openrouter_connect'
   | 'ai_organize_note'
+  | 'ai_plan_finalize'
+  | 'ai_plan_folder'
+  | 'ai_plan_merge_draft'
   | 'ai_test_connection'
   | 'ai_test_connection_before_enable'
   | 'ai_translate_text'
@@ -3139,11 +3917,32 @@ export type CommandName =
   | 'attachment_transcript_mark_inserted'
   | 'attachments_base_dir'
   | 'audio_transcribe'
+  | 'automation_delete'
+  | 'automation_list'
+  | 'automation_reorder'
+  | 'automation_run_changes'
+  | 'automation_save'
+  | 'automation_scope_preview'
+  | 'automation_set_enabled'
   | 'backup_auto_list'
   | 'backup_auto_run'
   | 'backup_auto_status'
   | 'backup_create'
   | 'backup_restore'
+  | 'brain_digest'
+  | 'brain_disable'
+  | 'brain_enable'
+  | 'brain_ensure_source'
+  | 'brain_note_role'
+  | 'brain_proposals'
+  | 'brain_review_done'
+  | 'brain_run_get'
+  | 'brain_run_now'
+  | 'brain_run_undo'
+  | 'brain_runs_list'
+  | 'brain_status'
+  | 'brain_summary_resume'
+  | 'brain_topic_merge'
   | 'briefing_block_create'
   | 'briefing_note_quote'
   | 'briefing_recent_collected'
@@ -3159,6 +3958,14 @@ export type CommandName =
   | 'calendar_source_update'
   | 'capture_set_ledger_enabled'
   | 'capture_status'
+  | 'chat_decision_save'
+  | 'chat_decision_undo'
+  | 'chat_metrics'
+  | 'chat_plan_apply'
+  | 'chat_plan_undo'
+  | 'chat_rule_add'
+  | 'chat_rule_remove'
+  | 'chat_signal_log'
   | 'collect_detect_chat_sessions'
   | 'collect_detect_local'
   | 'collect_get_stats'
@@ -3175,6 +3982,7 @@ export type CommandName =
   | 'collect_source_update'
   | 'collect_ytdlp_install'
   | 'collect_ytdlp_status'
+  | 'collected_recent'
   | 'dashboard_board'
   | 'dashboard_calendar'
   | 'dashboard_graph'
@@ -3200,6 +4008,7 @@ export type CommandName =
   | 'export_html_inline'
   | 'export_hwpx'
   | 'export_note'
+  | 'export_okf'
   | 'export_open'
   | 'export_section_md'
   | 'export_sheet_csv'
@@ -3208,11 +4017,14 @@ export type CommandName =
   | 'folder_files'
   | 'folder_list'
   | 'folder_list_meta'
+  | 'folder_move'
   | 'folder_rename'
+  | 'folder_set_auto_role'
   | 'folder_set_color'
   | 'folder_set_exclusions'
   | 'folder_set_icon'
   | 'folder_set_open'
+  | 'folder_set_parent'
   | 'folder_set_rules'
   | 'font_download'
   | 'font_status'
@@ -3223,14 +4035,20 @@ export type CommandName =
   | 'graph_suggestion_accept'
   | 'graph_suggestion_dismiss'
   | 'habit_check'
+  | 'habit_checks_clear'
   | 'habit_create'
   | 'habit_delete'
   | 'habit_history'
   | 'habit_list'
   | 'habit_reorder'
+  | 'habit_today'
   | 'habit_update'
   | 'habit_week'
   | 'import_bundle'
+  | 'knowledge_drop'
+  | 'knowledge_get'
+  | 'knowledge_index'
+  | 'knowledge_log'
   | 'link_preview'
   | 'link_suggest'
   | 'migration_import_enex'
@@ -3239,8 +4057,8 @@ export type CommandName =
   | 'note_archive'
   | 'note_archived_count'
   | 'note_archived_list'
+  | 'note_citations_list'
   | 'note_cover_image'
-  | 'note_cover_images'
   | 'note_create'
   | 'note_date_add'
   | 'note_date_make_primary'
@@ -3251,6 +4069,9 @@ export type CommandName =
   | 'note_delete'
   | 'note_get'
   | 'note_get_many'
+  | 'note_knowledge_get'
+  | 'note_lifecycle_set'
+  | 'note_mark_collected'
   | 'note_purge'
   | 'note_query'
   | 'note_record_histogram'
@@ -3281,7 +4102,11 @@ export type CommandName =
   | 'note_trash_list'
   | 'note_unarchive'
   | 'note_update'
+  | 'note_verify'
   | 'note_year_histogram'
+  | 'notebook_context_append'
+  | 'notebook_context_get'
+  | 'notebook_context_set'
   | 'notify_send'
   | 'pet_asset_clear'
   | 'pet_asset_preview'
@@ -3314,9 +4139,11 @@ export type CommandName =
   | 'pet_packages_list'
   | 'pet_position_reset'
   | 'pet_screenshot_capture'
+  | 'pet_session_delete'
   | 'pet_session_list'
   | 'pet_session_new'
   | 'pet_session_open'
+  | 'pet_session_search'
   | 'pet_set_enabled'
   | 'pet_set_position'
   | 'pet_set_visible'
@@ -3371,6 +4198,7 @@ export type CommandName =
   | 'timeline_routine_update'
   | 'todo_toggle'
   | 'weather_forecast'
+  | 'web_search_test'
   | 'workspace_bg_base_dir'
   | 'workspace_clear_bg_image'
   | 'workspace_create'

@@ -16,13 +16,16 @@ export type FilterRosterEntry = { mode: RosterMode; enabled: boolean };
 export const CANONICAL_ROSTER: RosterMode[] = ["region", "timeline", "calendar", "gallery", "chat"];
 
 // W7 §7.3: 대시보드 탭 순서
-export type DashboardTabId = "board" | "calendar" | "timeline" | "map" | "graph";
+// "brief" = 브리프(PLAN-2026-11-08-brief-tab D2). 내부 식별자 "board" 는 칸반 그대로(마이그레이션 호환).
+export type DashboardTabId = "brief" | "board" | "calendar" | "timeline" | "map" | "graph";
 export type DashboardTabEntry = { id: DashboardTabId; enabled: boolean };
+// 기본 순서 = 브리프 → 달력 → 타임라인 → 지도 → 칸반 → 관계 (PLAN-2026-11-08 §8.2).
 export const CANONICAL_DASHBOARD_TABS: DashboardTabId[] = [
-  "board",
+  "brief",
   "calendar",
   "timeline",
   "map",
+  "board",
   "graph",
 ];
 
@@ -99,15 +102,29 @@ function normalizeDashboardTabId(raw: unknown): DashboardTabId | null {
 }
 
 /**
- * W7 §7.3 / W23-a: 대시보드 탭 순서·활성 정규화.
- * 빈 배열 / 누락 = 저장된 적 없음 -> CANONICAL_DASHBOARD_TABS 순서대로 전부 활성.
- * 누락된 탭은 뒤에 활성으로 추가. enabled=false 를 존중하되 전부 꺼짐은 첫 항목을 켠다.
+ * W7 §7.3 / W4: 대시보드 탭 순서·활성 정규화.
+ * 탭 순서는 CANONICAL_DASHBOARD_TABS 로 고정되며, 사용자가 저장한 enabled 상태를 보존하고
+ * 최소 1개 켜짐(ensureOneEnabled)을 보장한다.
  */
 export function normalizeDashboardTabs(raw: unknown): DashboardTabEntry[] {
-  return normalizeKeyedList(
-    raw,
-    CANONICAL_DASHBOARD_TABS,
-    (entry) => normalizeDashboardTabId((entry as { id?: unknown })?.id),
-    (id, enabled) => ({ id, enabled }),
-  );
+  const statusMap = new Map<DashboardTabId, boolean>();
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") continue;
+      const id = normalizeDashboardTabId((entry as { id?: unknown }).id);
+      if (!id || statusMap.has(id)) continue;
+      const enabledRaw = (entry as { enabled?: unknown }).enabled;
+      statusMap.set(id, typeof enabledRaw === "boolean" ? enabledRaw : true);
+    }
+  }
+  let anyEnabled = false;
+  const out = CANONICAL_DASHBOARD_TABS.map((id) => {
+    const enabled = statusMap.has(id) ? statusMap.get(id)! : true;
+    if (enabled) anyEnabled = true;
+    return { id, enabled };
+  });
+  if (out.length > 0 && !anyEnabled) {
+    out[0].enabled = true;
+  }
+  return out;
 }

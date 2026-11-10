@@ -154,9 +154,12 @@ fn append_ledger_line(conn: &mut Connection, text: &str, parsed: Option<&LedgerE
     let existing = crate::collect::daynote::find_or_merge_day_note(conn, &workspace_id, &folder_id, &note_title)?;
 
     let Some((note_id, section_id, _)) = existing else {
-        crate::repo::pet::create_inbox_note(conn, &workspace_id, None, Some(&note_title), &line)?;
+        let (created, _) = crate::repo::pet::create_inbox_note(conn, &workspace_id, None, Some(&note_title), &line)?;
+        // 가계부 노트는 결제 문자·알림 같은 바깥 글이다 — 오염 표식(R4).
+        crate::repo::notes::mark_tainted(conn, &created, "collected")?;
         return Ok(true);
     };
+    crate::repo::notes::mark_tainted(conn, &note_id, "collected")?;
     let now = crate::util::now_iso();
     // 본문은 쓰기 트랜잭션 **안에서** 다시 읽는다 — 밖에서 읽은 값에 덧붙이면 그 사이 들어온 편집기 자동
     // 저장(폰·데스크톱)을 덮는다. 쓰기는 단일 지점 write_body_tx(버전 토큰 단조 증가 — 그 노트를 열어 둔
@@ -218,9 +221,12 @@ async fn ledger(State(state): State<IngestServerState>, headers: HeaderMap, Json
             break 'parse None;
         }
         let transport = RealTextTransport::new(None);
-        ai::parse_ledger_text_with_transport(provider, ep, creds.api_key.clone(), creds.model.clone(), text.clone(), &transport)
-            .await
-            .ok()
+        ai::call_log::with_call_ctx(
+            ai::call_log::CallCtx { op: Some("sync:ledger_parse".into()), caller: None, note_id: None, request_id: None },
+            ai::parse_ledger_text_with_transport(provider, ep, creds.api_key.clone(), creds.model.clone(), text.clone(), &transport),
+        )
+        .await
+        .ok()
     };
 
     let text_for_write = text.clone();
@@ -460,6 +466,12 @@ mod tests {
 
         let saved = today_ledger_note_body(data_dir.path()).unwrap();
         assert_eq!(saved.lines().filter(|l| l.contains("스타벅스")).count(), 1, "dedup must not double-append");
+        // W8 — 가계부 일자 노트는 바깥 글(결제 문자·알림)이라 오염 표식(R4)이 찍힌다.
+        let taint: Option<String> = conn.query_row("SELECT taint FROM notes WHERE title LIKE '%' || ?1 || '%' ORDER BY created_at LIMIT 1", [ledger_note_title(&{
+            let (y, m, d) = crate::util::today_ymd_local();
+            format!("{y:04}-{m:02}-{d:02}")
+        })], |r| r.get(0)).unwrap();
+        assert_eq!(taint.as_deref(), Some("collected"));
 
         // A second, genuinely different notification the same day appends a second line to the
         // SAME daily note (not a second note).

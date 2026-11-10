@@ -164,6 +164,14 @@ interface SearchState {
   statusFilter: string[];
   /** Advanced-search date-range chip (record axis) — see DateRangeKey. null = axis inactive. */
   dateRange: DateRangeKey | null;
+  /**
+   * 폴더 하나로 좁히는 필터(PLAN-2026-11-08-brief-tab W9) — 대시보드 달력·타임라인·지역·관계·칸반이 읽는다. 폴더 트리가 이미 폴더로
+   * 나뉘어 있으므로 사이드바 트리·`isSearchFiltered`·서버 질의에는 관여하지 않는다(축 개수에 넣지 않음). 다시 누르면 해제.
+   * ponytail: 노트북을 바꿔도 비우지 않는다(태그·지역·상태 필터와 같은 규약) — 남은 id 는 아무것도 못 맞출 뿐 깨지지 않는다.
+   * 폴더 여러 개 동시 선택이 필요하면 집합으로 바꾸고 소비처 비교만 `has()` 로 고친다.
+   */
+  folderFilter: string | null;
+  toggleFolderFilter: (folderId: string) => void;
   searchResults: NoteSummary[];
   /** search_notes 가 예약됐거나 비행 중 — "0건" 과 "아직 모름" 을 가른다(L-4). */
   searching: boolean;
@@ -195,7 +203,7 @@ interface SearchState {
    * as selectTag (§2.8 HANDOFF). Raw setter — the component passes `null` on re-click of the
    * already-active chip, same pattern as setRegionFilter. */
   setDateRangeFilter: (key: DateRangeKey | null) => void;
-  /** Clear every filter axis (query/year/tags/region/status/dateRange) — single source for the
+  /** Clear every filter axis (query/year/tags/region/status/dateRange/folder) — single source for the
    * SearchBox reset badge, FilterModal footer, and (formerly) LeftPanel's inline onResetFilters. */
   resetAllFilters: () => void;
   patchNoteSummary: (id: string, patch: Partial<NoteSummary>) => void;
@@ -235,6 +243,7 @@ export function isSearchFiltered(s: {
   regionFilter: RegionFilter;
   statusFilter: string[];
   dateRange: DateRangeKey | null;
+  folderFilter?: string | null;
 }): boolean {
   return countActiveFilterAxes(s) > 0;
 }
@@ -249,6 +258,8 @@ export function countActiveFilterAxes(s: {
   regionFilter: RegionFilter;
   statusFilter: string[];
   dateRange: DateRangeKey | null;
+  /** 폴더 필터(W11) — 낡은 id 는 notes 스토어의 가드(folders 변경 시 비움)와 노트북 전환이 치운다. 선택이라 폰의 호출은 그대로. */
+  folderFilter?: string | null;
 }): number {
   let n = 0;
   if (s.query.trim() !== "") n += 1;
@@ -257,6 +268,7 @@ export function countActiveFilterAxes(s: {
   if (s.regionFilter !== null) n += 1;
   if (s.statusFilter.length > 0) n += 1;
   if (s.dateRange !== null) n += 1;
+  if (s.folderFilter) n += 1;
   return n;
 }
 
@@ -351,6 +363,7 @@ export const useSearchStore = create<SearchState>((set, get) => {
     regionFilter: null,
     statusFilter: [],
     dateRange: null,
+    folderFilter: null,
     searchResults: [],
     searching: false,
     matchCursor: null,
@@ -423,6 +436,8 @@ export const useSearchStore = create<SearchState>((set, get) => {
 
     setDateRangeFilter: (key) => set({ dateRange: key }),
 
+    toggleFolderFilter: (folderId) => set((s) => ({ folderFilter: s.folderFilter === folderId ? null : folderId })),
+
     resetAllFilters: () => {
       const s = get();
       s.setYearRange(s.yearBounds.min, s.yearBounds.max);
@@ -431,6 +446,7 @@ export const useSearchStore = create<SearchState>((set, get) => {
       s.setRegionFilter(null);
       s.clearStatusFilter();
       s.setDateRangeFilter(null);
+      set({ folderFilter: null });
     },
 
     patchNoteSummary: (id, patch) =>

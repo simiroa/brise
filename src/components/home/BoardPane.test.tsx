@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, fireEvent, waitFor, act, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { BoardPane } from "./BoardPane";
-import { __resetCoverCache } from "./board/BoardCard";
+import { bumpNoteQueryVersion } from "../../lib/noteQuery";
 import { useSettingsStore } from "../../stores/settings";
 import { useUiStore } from "../../stores/ui";
 import { useSearchStore } from "../../stores/search";
@@ -9,6 +10,7 @@ import { useTaxonomyStore } from "../../stores/taxonomy";
 import { t } from "../../i18n/t";
 import type { BoardResult } from "../../lib/commands.gen";
 import type { NoteDropHandler } from "../../lib/noteDrag";
+import { pushOverlay } from "../../lib/overlayStack";
 
 const callMock = vi.fn();
 const selectNoteMock = vi.fn(async () => {});
@@ -32,14 +34,12 @@ vi.mock("../../lib/attachmentsBase", () => ({
   }),
 }));
 
-// jsdom has no IntersectionObserver — BoardCard's lazy-cover hook guards on that and simply
-// never fires (see SettingsNav.tsx for the same convention), so laziness itself is untestable
-// without a stand-in. This one is inert until a test calls .trigger() on the instance that
-// observed a given card, mirroring a real "scrolled into view" callback.
+// jsdom has no IntersectionObserver — a counting stand-in so the test below can prove cards no
+// longer create one each (the removed lazy cover thumbnail did, GRILL-2026-11-10 Q1).
 class MockIntersectionObserver {
   static instances: MockIntersectionObserver[] = [];
   elements: Element[] = [];
-  constructor(private cb: IntersectionObserverCallback) {
+  constructor(_cb: IntersectionObserverCallback) {
     MockIntersectionObserver.instances.push(this);
   }
   observe(el: Element) {
@@ -47,12 +47,6 @@ class MockIntersectionObserver {
   }
   unobserve() {}
   disconnect() {}
-  trigger(el: Element) {
-    this.cb(
-      [{ isIntersecting: true, target: el } as IntersectionObserverEntry],
-      this as unknown as IntersectionObserver,
-    );
-  }
 }
 
 vi.mock("../../lib/noteDrag", async () => {
@@ -78,6 +72,7 @@ const setStatusMock = vi.fn(async () => {});
 // Mutable so tests can populate folder_id per note (BoardNote itself carries no folder_id — the
 // real BoardPane resolves it through this same noteIndex, see BoardPane.tsx). Reset in beforeEach.
 let mockNoteIndex = new Map<string, { folder_id: string }>();
+let mockFolders: Array<{ id: string; parent_id: string | null }> = []; // useFolderFilter 가 읽는 폴더 목록 — 낡은 id 는 필터 없음
 
 vi.mock("../../stores/notes", () => ({
   // BoardCard 가 카드 제목을 이것으로 그린다 — notesActive.displayTitle 과 같은 판정(GalleryExpanded.test 관례).
@@ -88,12 +83,14 @@ vi.mock("../../stores/notes", () => ({
       activeNote: null;
       noteIndex: Map<string, { folder_id: string }>;
       patchNoteSummary: typeof patchNoteSummaryMock;
+      folders: typeof mockFolders;
     }) => unknown) =>
       sel({
         selectNote: selectNoteMock,
         activeNote: null,
         noteIndex: mockNoteIndex,
         patchNoteSummary: patchNoteSummaryMock,
+        folders: mockFolders,
       }),
     {
       getState: () => ({
@@ -261,15 +258,16 @@ describe("BoardPane (Wave 4)", () => {
     newNoteMock.mockReset();
     setStatusMock.mockReset();
     dropHandlers.clear();
-    __resetCoverCache(); // module-level cache — stale entries from a prior test would leak in
     MockIntersectionObserver.instances = [];
     vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
     useSettingsStore.setState({ activeWorkspaceId: "ws1" });
-    useUiStore.setState({ ctxOpen: null, dashboardFolderFilter: null });
+    useUiStore.setState({ ctxOpen: null });
+    useSearchStore.setState({ folderFilter: null } as never);
     // Module-level singleton shared with the dashboard search box — reset so a query left over
     // from another test in this file never leaks into an unrelated one.
     useSearchStore.setState({ query: "", searchResults: [] });
     mockNoteIndex = new Map();
+    mockFolders = [];
     callMock.mockImplementation((cmd: string) => {
       if (cmd === "dashboard_board") {
         return Promise.resolve(boardFixture());
@@ -340,6 +338,17 @@ describe("BoardPane (Wave 4)", () => {
 
     // capped/total_matched are server-side fields only — no UI banner.
     expect(() => getByTestId("board-capped-banner")).toThrow();
+
+    // 접힌 카드 높이 하나(2026-11-10): 메타 줄은 할 일 배지 유무와 무관하게 같은 고정 높이, 배지는 font 축약형으로
+    // 본문 크기를 물려받지 않는다(예전엔 그래서 할 일 있는 카드만 한 줄 높았다).
+    const metas = getAllByTestId("board-card-meta");
+    expect(metas.length).toBe(2);
+    expect(metas.every((m) => m.style.height === "16px")).toBe(true);
+    expect(badge.style.font).toBe("");
+    expect(badge.style.fontSize).toBe("var(--text-2xs)");
+    // 헤더: 정렬이 앞, 검색이 오른쪽 끝 — 정렬 라벨 폭이 바뀌어도 검색 아이콘 자리가 그대로.
+    const headerBtns = Array.from(cols[1].querySelectorAll("header button")).map((b) => b.getAttribute("data-testid"));
+    expect(headerBtns.slice(-2)).toEqual(["board-column-sort-toggle", "board-column-filter-toggle"]);
   });
 
   // 2026-10-28 W3b: 설정 › 대시보드 › 칸반 — 완료 카드 자동 숨김(화면에서만, 데이터는 그대로).
@@ -408,7 +417,8 @@ describe("BoardPane (Wave 4)", () => {
     await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
 
     act(() => {
-      useUiStore.getState().toggleDashboardFolderFilter("f2");
+      mockFolders = [{ id: "f1", parent_id: null }, { id: "f2", parent_id: null }]; // 폴더 필터는 실제 폴더에만 걸린다(useFolderFilter)
+      useSearchStore.getState().toggleFolderFilter("f2");
     });
 
     await waitFor(() => {
@@ -419,7 +429,7 @@ describe("BoardPane (Wave 4)", () => {
 
     // Toggling the same id again clears the filter — server order/columns are otherwise unchanged.
     act(() => {
-      useUiStore.getState().toggleDashboardFolderFilter("f2");
+      useSearchStore.getState().toggleFolderFilter("f2");
     });
 
     await waitFor(() => {
@@ -501,17 +511,17 @@ describe("BoardPane (Wave 4)", () => {
     expect(selectNoteMock).toHaveBeenCalledWith("n-ip");
   });
 
-  it("a single card click focuses it in place instead of opening it; empty space clears it", async () => {
+  it("a single card click selects it in place instead of opening it; empty space clears it", async () => {
     const { getAllByTestId, getByTestId } = render(<BoardPane />);
     await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
 
     const card = getAllByTestId("board-card").find((c) => c.getAttribute("data-note-id") === "n-ip")!;
     fireEvent.click(card);
     expect(selectNoteMock).not.toHaveBeenCalled();
-    expect(card.getAttribute("data-focused")).toBe("true");
+    expect(card.getAttribute("data-selected")).toBe("true");
 
     fireEvent.click(getByTestId("board-columns"));
-    expect(card.getAttribute("data-focused")).toBeNull();
+    expect(card.getAttribute("data-selected")).toBeNull();
   });
 
   it("empty columns show quiet empty copy; all-empty workspace shows banner", async () => {
@@ -642,6 +652,11 @@ describe("BoardPane (Wave 4)", () => {
     await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
 
     expect(queryByTestId("board-todo-list")).toBeNull();
+    // 펼치기 전에도 달성률 선이 있다(0/2).
+    expect(
+      (getAllByTestId("board-card").find((c) => c.getAttribute("data-note-id") === "n-ip")!
+        .querySelector("[data-testid=board-todo-progress] > span") as HTMLElement).style.width,
+    ).toBe("0%");
 
     fireEvent.click(getAllByTestId("board-unchecked-badge")[0]);
     await waitFor(() => expect(queryByTestId("board-todo-list")).toBeTruthy());
@@ -676,6 +691,9 @@ describe("BoardPane (Wave 4)", () => {
     });
     // Unchecked count dropped from 2 → 1 without full refresh
     expect(getAllByTestId("board-unchecked-badge")[0].textContent).toContain("1");
+    // 달성률 선도 같이 움직인다(2개 중 1개 = 50%).
+    const bar = card.querySelector("[data-testid=board-todo-progress] > span") as HTMLElement;
+    expect(bar.style.width).toBe("50%");
   });
 
   it("CONFLICT on todo_toggle reloads the board", async () => {
@@ -742,6 +760,46 @@ describe("BoardPane (Wave 4)", () => {
         expect.objectContaining({ id: "n-ip", status: "done" }),
       );
     });
+  });
+
+  it("a drop sends note_set_status exactly once even under StrictMode (no side effects in the updater)", async () => {
+    callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "dashboard_board") return Promise.resolve(boardFixture());
+      if (cmd === "note_set_status") return Promise.resolve({ id: args?.id, status: args?.status });
+      return Promise.resolve({});
+    });
+    const { getAllByTestId } = render(
+      <StrictMode>
+        <BoardPane />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
+    await act(async () => {
+      for (const h of dropHandlers) h("n-ip", "board-status:done", 0, 0);
+    });
+    await waitFor(() =>
+      expect(callMock.mock.calls.filter((c) => c[0] === "note_set_status")).toHaveLength(1),
+    );
+  });
+
+  it("re-reads the board on a note write elsewhere only while visible (GRILL-2026-11-10 B2)", async () => {
+    callMock.mockImplementation((cmd: string) =>
+      cmd === "dashboard_board" ? Promise.resolve(boardFixture()) : Promise.resolve({}),
+    );
+    const boardCalls = () => callMock.mock.calls.filter((c) => c[0] === "dashboard_board").length;
+    const { rerender, getAllByTestId } = render(<BoardPane active={false} />);
+    await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
+    const initial = boardCalls();
+
+    act(() => bumpNoteQueryVersion());
+    await new Promise((r) => setTimeout(r, 300)); // past the 250ms coalescing window
+    expect(boardCalls()).toBe(initial); // hidden → no refetch
+
+    rerender(<BoardPane active />); // shown again → picks up the write made while hidden
+    await waitFor(() => expect(boardCalls()).toBe(initial + 1));
+
+    act(() => bumpNoteQueryVersion());
+    await waitFor(() => expect(boardCalls()).toBe(initial + 2));
   });
 
   it("failed note_set_status rolls the card back to its previous column", async () => {
@@ -899,6 +957,208 @@ describe("BoardPane (Wave 4)", () => {
     });
   });
 
+  describe("selection — one column, marquee, multi menu, multi drag (2026-11-10)", () => {
+    const useSortBoard = () =>
+      callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "dashboard_board") return Promise.resolve(sortFixture());
+        if (cmd === "note_set_status") return Promise.resolve({ id: args?.id, status: args?.status });
+        return Promise.resolve({});
+      });
+    const selectedIds = (cards: HTMLElement[]) =>
+      cards.filter((c) => c.getAttribute("data-selected") === "true").map((c) => c.getAttribute("data-note-id"));
+    const byId = (cards: HTMLElement[], id: string) => cards.find((c) => c.getAttribute("data-note-id") === id)!;
+
+    it("Ctrl+click toggles, Shift+click ranges in the column's visible order, Esc clears", async () => {
+      useSortBoard();
+      const { getAllByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      const cards = () => getAllByTestId("board-card");
+
+      fireEvent.click(byId(cards(), "n-ip"));
+      fireEvent.click(byId(cards(), "n-a"), { shiftKey: true });
+      expect(selectedIds(cards())).toEqual(["n-ip", "n-b", "n-a"]);
+      fireEvent.click(byId(cards(), "n-b"), { ctrlKey: true });
+      expect(selectedIds(cards())).toEqual(["n-ip", "n-a"]);
+      fireEvent.click(byId(cards(), "n-b"), { ctrlKey: true });
+      expect(selectedIds(cards())).toEqual(["n-ip", "n-b", "n-a"]);
+      expect(selectNoteMock).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(selectedIds(cards())).toEqual([]);
+    });
+
+    it("Esc goes through the Escape chain: a menu/dialog opened on top closes first, the selection stays", async () => {
+      useSortBoard();
+      const { getAllByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-ip"));
+      const closeMenu = vi.fn();
+      const pop = pushOverlay(closeMenu); // 선택 뒤에 열린 우클릭 메뉴·대화상자 자리
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(closeMenu).toHaveBeenCalledTimes(1);
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-ip"]);
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual([]);
+      pop();
+    });
+
+    it("a column scrolled past one screen shows 'back to top' at its bottom; clicking scrolls the list up", async () => {
+      useSortBoard();
+      const { getAllByTestId, queryAllByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      const list = getAllByTestId("board-column-list").find((l) =>
+        l.closest("[data-testid=board-column]")!.getAttribute("data-status") === "in_progress",
+      )!;
+      Object.defineProperty(list, "clientHeight", { configurable: true, value: 300 });
+      list.scrollTo = vi.fn() as never;
+
+      list.scrollTop = 200;
+      fireEvent.scroll(list);
+      expect(queryAllByTestId("board-column-to-top")).toHaveLength(0);
+
+      list.scrollTop = 450;
+      fireEvent.scroll(list);
+      fireEvent.click(getAllByTestId("board-column-to-top")[0]);
+      expect(list.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    });
+
+    it("2+ selected: the column header says how many and its × clears; 1 selected shows nothing", async () => {
+      useSortBoard();
+      const { getAllByTestId, queryByTestId, getByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-ip"));
+      expect(queryByTestId("board-column-selection")).toBeNull();
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-a"), { shiftKey: true });
+      expect(getByTestId("board-column-selection").textContent).toContain(t("selection.n_selected", { n: 3 }));
+      fireEvent.click(getByTestId("board-column-selection-clear"));
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual([]);
+      expect(queryByTestId("board-column-selection")).toBeNull();
+    });
+
+    it("column search hides cards → they leave the selection (only visible cards are acted on); clearing doesn't bring them back", async () => {
+      useSortBoard();
+      const { getAllByTestId, getByTestId, queryByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-ip"));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-a"), { shiftKey: true });
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-ip", "n-b", "n-a"]);
+
+      const ipCol = getAllByTestId("board-column").find((c) => c.getAttribute("data-status") === "in_progress")!;
+      fireEvent.click(within(ipCol).getByTestId("board-column-filter-toggle"));
+      fireEvent.change(getByTestId("board-column-filter-input"), { target: { value: "a" } }); // Banana, Apple, Urgent walk 모두 'a'
+      fireEvent.change(getByTestId("board-column-filter-input"), { target: { value: "an" } }); // Banana 만
+      expect(getAllByTestId("board-card").filter((c) => c.closest("[data-status=in_progress]")).map((c) => c.getAttribute("data-note-id"))).toEqual(["n-b"]);
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-b"]);
+      expect(queryByTestId("board-column-selection")).toBeNull(); // 1장 — 머리 표시 없음
+
+      // 여러 장 메뉴도 보이는 것만: 남은 1장 우클릭은 한 장 메뉴.
+      fireEvent.contextMenu(byId(getAllByTestId("board-card"), "n-b"), { clientX: 1, clientY: 2 });
+      expect(useUiStore.getState().ctxOpen).toEqual({ noteId: "n-b", x: 1, y: 2 });
+
+      fireEvent.change(getByTestId("board-column-filter-input"), { target: { value: "" } });
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-b"]);
+    });
+
+    it("a click in another column starts the selection over there", async () => {
+      const { getAllByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-none"));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-ip"), { ctrlKey: true });
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-ip"]);
+    });
+
+    it("dragging on empty column space selects the cards the box touches; its trailing click doesn't clear", async () => {
+      useSortBoard();
+      const { getAllByTestId, queryByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      // jsdom has no layout — stack the three cards 50px apart.
+      ["n-ip", "n-b", "n-a"].forEach((id, i) => {
+        byId(getAllByTestId("board-card"), id).getBoundingClientRect = () =>
+          ({ left: 0, right: 200, top: i * 50, bottom: i * 50 + 40, width: 200, height: 40, x: 0, y: i * 50 }) as DOMRect;
+      });
+      const list = getAllByTestId("board-column-list").find((l) =>
+        l.closest("[data-testid=board-column]")!.getAttribute("data-status") === "in_progress",
+      )!;
+
+      const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 200 });
+      act(() => {
+        list.dispatchEvent(down);
+      });
+      // 누름 자체는 취소하지 않는다 — 취소하면 mousedown·포커스 이동(바깥 클릭 닫기 등)까지 죽는다.
+      expect(down.defaultPrevented).toBe(false);
+      act(() => {
+        window.dispatchEvent(new MouseEvent("pointermove", { clientX: 100, clientY: 60 }));
+      });
+      expect(queryByTestId("board-marquee")).not.toBeNull();
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-b", "n-a"]);
+
+      act(() => {
+        window.dispatchEvent(new MouseEvent("pointerup", {}));
+      });
+      fireEvent.click(list);
+      expect(queryByTestId("board-marquee")).toBeNull();
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-b", "n-a"]);
+    });
+
+    it("right-click on a selected card (2+) opens the multi menu; outside the selection picks just that card", async () => {
+      useSortBoard();
+      const { getAllByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-ip"));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-b"), { ctrlKey: true });
+
+      fireEvent.contextMenu(byId(getAllByTestId("board-card"), "n-b"), { clientX: 10, clientY: 20 });
+      expect(useUiStore.getState().ctxOpen).toEqual({ noteId: "n-b", x: 10, y: 20, ids: ["n-ip", "n-b"] });
+
+      fireEvent.contextMenu(byId(getAllByTestId("board-card"), "n-a"), { clientX: 30, clientY: 40 });
+      expect(useUiStore.getState().ctxOpen).toEqual({ noteId: "n-a", x: 30, y: 40 });
+      expect(selectedIds(getAllByTestId("board-card"))).toEqual(["n-a"]);
+    });
+
+    it("dropping one card of a multi selection moves them all; the rest stay; one re-read at the end", async () => {
+      // 서버 흉내: 쓴 상태를 기억했다가 다음 dashboard_board 에 반영한다.
+      const written = new Map<string, string>();
+      callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "dashboard_board") {
+          const fx = sortFixture();
+          const all = fx.columns.flatMap((c) => c.notes);
+          fx.columns = fx.columns.map((c) => ({
+            ...c,
+            notes: all.filter((n) => (written.get(n.id) ?? "in_progress") === (c.status ?? "")),
+          }));
+          return Promise.resolve(fx);
+        }
+        if (cmd === "note_set_status") {
+          written.set(args?.id as string, args?.status as string);
+          return Promise.resolve({ id: args?.id, status: args?.status });
+        }
+        return Promise.resolve({});
+      });
+      const { getAllByTestId } = render(<BoardPane />);
+      await waitFor(() => expect(getAllByTestId("board-card").length).toBe(3));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-ip"));
+      fireEvent.click(byId(getAllByTestId("board-card"), "n-b"), { ctrlKey: true });
+
+      await act(async () => {
+        for (const h of dropHandlers) h("n-b", "board-status:done", 0, 0);
+      });
+      const status = (id: string) => byId(getAllByTestId("board-card"), id).getAttribute("data-status");
+      await waitFor(() => expect(status("n-ip")).toBe("done"));
+      expect(status("n-b")).toBe("done");
+      expect(status("n-a")).toBe("in_progress");
+      await waitFor(() =>
+        expect(callMock.mock.calls.filter(([c]) => c === "note_set_status").map(([, a]) => (a as { id: string }).id)).toEqual(["n-ip", "n-b"]),
+      );
+      await waitFor(() => expect(callMock.mock.calls.filter(([c]) => c === "dashboard_board").length).toBe(2));
+      await waitFor(() => expect(status("n-ip")).toBe("done"));
+      expect(status("n-a")).toBe("in_progress");
+      // 선택이 카드를 따라간다 — 옮긴 묶음은 완료 열에서 여전히 선택돼 있다.
+      expect(selectedIds(getAllByTestId("board-card")).sort()).toEqual(["n-b", "n-ip"]);
+    });
+  });
+
   it("column find filters cards by title substring, client-side", async () => {
     callMock.mockImplementation((cmd: string) => {
       if (cmd === "dashboard_board") return Promise.resolve(sortFixture());
@@ -1040,100 +1300,16 @@ describe("BoardPane (Wave 4)", () => {
     expect(dotCard?.getAttribute("data-note-id")).toBe("n-overdue");
   });
 
-  it("cover thumbnail loads lazily: fetched only once a card is observed in view, then cached", async () => {
-    callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+  it("card face has no cover thumbnail — no per-card observer, no note_cover_images IPC", async () => {
+    callMock.mockImplementation((cmd: string) => {
       if (cmd === "dashboard_board") return Promise.resolve(boardFixture());
-      if (cmd === "note_cover_images") {
-        const ids = (args?.note_ids as string[]) ?? [];
-        return Promise.resolve({
-          items: ids.map((id) =>
-            id === "n-ip"
-              ? { note_id: id, rel_path: "n-ip/cover.jpg", attachment_id: "att1" }
-              : { note_id: id, rel_path: null, attachment_id: null },
-          ),
-        });
-      }
       return Promise.resolve({});
     });
-    const coverCalls = () => callMock.mock.calls.filter((c) => c[0] === "note_cover_images");
-
     const { getAllByTestId, queryByTestId } = render(<BoardPane />);
     await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
-
-    // Not observed yet — no cover fetch for either card, no thumbnail rendered.
-    expect(coverCalls()).toHaveLength(0);
     expect(queryByTestId("board-card-thumb")).toBeNull();
-
-    const card = getAllByTestId("board-card").find(
-      (c) => c.getAttribute("data-note-id") === "n-ip",
-    )!;
-    let observer: MockIntersectionObserver | undefined;
-    await waitFor(() => {
-      observer = MockIntersectionObserver.instances.find((o) =>
-        o.elements.includes(card),
-      );
-      expect(observer).toBeDefined();
-    });
-
-    await act(async () => {
-      observer!.trigger(card);
-    });
-
-    await waitFor(() => {
-      expect(callMock).toHaveBeenCalledWith("note_cover_images", { note_ids: ["n-ip"] });
-    });
-    await waitFor(() => {
-      const img = within(card).getByTestId("board-card-thumb") as HTMLImageElement;
-      expect(img.src).toContain("n-ip/cover.jpg");
-    });
-
-    // The untouched card (n-none) was never observed intersecting — never fetched.
-    expect(coverCalls().some((c) => (c[1].note_ids as string[]).includes("n-none"))).toBe(false);
-
-    const callsSoFar = coverCalls().length;
-
-    // Re-triggering (e.g. a remount that re-observes) hits the module cache, not the network.
-    await act(async () => {
-      observer!.trigger(card);
-    });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(coverCalls().length).toBe(callsSoFar);
-  });
-
-  it("cards that come into view together share ONE note_cover_images call", async () => {
-    callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "dashboard_board") return Promise.resolve(boardFixture());
-      if (cmd === "note_cover_images") {
-        const ids = (args?.note_ids as string[]) ?? [];
-        return Promise.resolve({
-          items: ids.map((id) => ({ note_id: id, rel_path: `${id}/c.jpg`, attachment_id: "a" })),
-        });
-      }
-      return Promise.resolve({});
-    });
-
-    const { getAllByTestId } = render(<BoardPane />);
-    await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
-    const cards = getAllByTestId("board-card");
-    await waitFor(() => {
-      for (const c of cards) {
-        expect(MockIntersectionObserver.instances.some((o) => o.elements.includes(c))).toBe(true);
-      }
-    });
-
-    await act(async () => {
-      for (const c of cards) {
-        MockIntersectionObserver.instances.find((o) => o.elements.includes(c))!.trigger(c);
-      }
-    });
-
-    await waitFor(() => expect(getAllByTestId("board-card-thumb")).toHaveLength(2));
-    const coverCalls = callMock.mock.calls.filter((c) => c[0] === "note_cover_images");
-    expect(coverCalls).toHaveLength(1);
-    expect([...(coverCalls[0][1].note_ids as string[])].sort()).toEqual(
-      cards.map((c) => c.getAttribute("data-note-id")).sort(),
-    );
-    expect(callMock).not.toHaveBeenCalledWith("note_cover_image", expect.anything());
+    expect(MockIntersectionObserver.instances).toHaveLength(0);
+    expect(callMock.mock.calls.some((c) => String(c[0]).startsWith("note_cover_image"))).toBe(false);
   });
 
   it("dashboard search dims non-matching cards in place and shows a per-column match-count badge", async () => {
@@ -1184,7 +1360,7 @@ describe("BoardPane (Wave 4)", () => {
 
     await waitFor(() => {
       const matchCard = getAllByTestId("board-card").find((c) => c.getAttribute("data-note-id") === "n-ip")!;
-      expect(matchCard.getAttribute("data-focused")).toBe("true");
+      expect(matchCard.getAttribute("data-selected")).toBe("true");
     });
   });
 

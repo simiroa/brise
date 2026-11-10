@@ -3,16 +3,19 @@
  * Header also owns per-column find (client-side title filter) and sort (schedule/recent/title),
  * both local state — session-only, reset on remount, no store persistence needed (spec).
  */
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { BoardColumn as BoardColumnData, BoardNote, BoardTodoItem } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
-import { statusColorVar } from "../../../lib/status";
+import { statusColorVar, useStatusStyle } from "../../../lib/status";
+import { StatusEditModal } from "./StatusEditModal";
 import { noteDropTargetProps } from "../../../lib/noteDrag";
-import { IconPlus, IconSearch, IconSort } from "../../icons";
+import { IconArrowUp, IconClose, IconPlus, IconSearch, IconSort } from "../../icons";
 import { useNotesStore } from "../../../stores/notes";
 import { StatusDot } from "../../titlebar/StatusControl";
 import { NumberTicker } from "../../common/NumberTicker";
 import { BoardCard } from "./BoardCard";
+import { useBoardMarquee } from "./useBoardMarquee";
+import type { ClickMods } from "../../../stores/selection";
 import { BOARD_DROP_PREFIX, columnLabel, isPinned, statusTargetId } from "./status";
 
 type SortMode = "schedule" | "recent" | "title";
@@ -43,9 +46,12 @@ export function BoardColumn({
   col,
   expandedIds,
   searchHits,
-  focusedNoteId,
+  selectedIds,
   onToggleExpand,
-  onFocus,
+  onSelect,
+  onMarqueeSelect,
+  onClearSelection,
+  onPruneSelection,
   onOpen,
   onToggleTodo,
   onContextMenu,
@@ -55,16 +61,24 @@ export function BoardColumn({
   expandedIds: Set<string>;
   /** Global dashboard search hit ids (HomeTab), or null when no query is active. */
   searchHits: Set<string> | null;
-  /** Single-click focus (map view pattern) — id of the currently focused card, or null. */
-  focusedNoteId: string | null;
+  /** 선택된 카드 id — 선택은 한 열 안에만 있다(BoardPane). */
+  selectedIds: ReadonlySet<string>;
   onToggleExpand: (noteId: string) => void;
-  onFocus: (noteId: string) => void;
+  /** `orderedIds` = 이 열에 지금 보이는 순서(열 검색·정렬 반영) — Shift 범위의 좌표. */
+  onSelect: (colKey: string, noteId: string, mods: ClickMods, orderedIds: readonly string[]) => void;
+  onMarqueeSelect: (colKey: string, ids: string[]) => void;
+  onClearSelection: () => void;
+  /** 보이는 목록이 바뀌면 선택을 거기에 맞춘다 — 선택은 보이는 카드만(BoardPane). */
+  onPruneSelection: (colKey: string, visibleIds: readonly string[]) => void;
   onOpen: (noteId: string) => void;
   onToggleTodo: (note: BoardNote, item: BoardTodoItem) => void;
   onContextMenu: (noteId: string, x: number, y: number) => void;
   onDragStartCollapse: (noteId: string) => void;
 }) {
-  const accent = statusColorVar(col.status);
+  const statusStyle = useStatusStyle();
+  const accent = statusColorVar(col.status, statusStyle);
+  const [editing, setEditing] = useState(false);
+  const label = columnLabel(col, statusStyle);
   const dropProps = noteDropTargetProps(
     `${BOARD_DROP_PREFIX}${statusTargetId(col.status)}`,
   );
@@ -90,6 +104,26 @@ export function BoardColumn({
     [searchHits, col.notes],
   );
 
+  const colKey = statusTargetId(col.status);
+  const visibleIds = useMemo(() => visibleNotes.map((n) => n.id), [visibleNotes]);
+  const selectCard = useCallback(
+    (noteId: string, mods: ClickMods) => onSelect(colKey, noteId, mods, visibleIds),
+    [onSelect, colKey, visibleIds],
+  );
+  useEffect(() => onPruneSelection(colKey, visibleIds), [onPruneSelection, colKey, visibleIds]);
+  const selectedHere = useMemo(() => visibleIds.filter((id) => selectedIds.has(id)), [visibleIds, selectedIds]);
+  const marquee = useBoardMarquee(
+    useCallback(() => selectedHere, [selectedHere]),
+    useCallback((ids: string[]) => onMarqueeSelect(colKey, ids), [onMarqueeSelect, colKey]),
+  );
+  // 여러 장 선택이면 그중 아무 카드나 끌어도 전부 옮겨진다 — 고스트가 개수를 말한다.
+  const multiDragLabel = selectedHere.length >= 2 ? t("selection.n_selected", { n: selectedHere.length }) : undefined;
+
+  // 한 화면 넘게 내려가면 열 아래에 "맨 위로" — 상태가 바뀔 때만 다시 그린다(같은 값이면 React 가 건너뛴다).
+  const [scrolledFar, setScrolledFar] = useState(false);
+  const onListScroll = (e: React.UIEvent<HTMLDivElement>) =>
+    setScrolledFar(e.currentTarget.scrollTop > e.currentTarget.clientHeight);
+
   const toggleFilter = () => {
     setFilterOpen((open) => {
       if (open) setFilterQuery(""); // closing resets — no filter silently applied while hidden
@@ -98,6 +132,12 @@ export function BoardColumn({
   };
   const cycleSort = () =>
     setSortMode((m) => SORT_MODES[(SORT_MODES.indexOf(m) + 1) % SORT_MODES.length]);
+
+  const Tag = col.status === null ? "span" : "button";
+  const tagProps =
+    col.status === null
+      ? {}
+      : { type: "button" as const, onClick: () => setEditing(true), "aria-label": t("home.board.edit_aria", { name: label }), "data-testid": "board-column-title" };
 
   return (
     <section
@@ -129,8 +169,10 @@ export function BoardColumn({
             alignSelf:center 라 글자만 위로 떠 보였다. */}
         <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0, flex: "1 1 auto" }}>
           <StatusDot color={accent} size={7} />
-          <span
-            title={columnLabel(col)}
+          {/* 이름을 누르면 열 편집 모달 — "상태 없음" 열은 편집할 게 없어 평범한 글자 */}
+          <Tag
+            {...tagProps}
+            title={label}
             style={{
               fontFamily: "var(--font-heading)",
               fontSize: "var(--text-xs)",
@@ -142,10 +184,11 @@ export function BoardColumn({
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
+              ...(col.status === null ? null : { background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "left" as const }),
             }}
           >
-            {columnLabel(col)}
-          </span>
+            {label}
+          </Tag>
           <span
             style={{
               fontSize: "var(--text-2xs)",
@@ -171,19 +214,44 @@ export function BoardColumn({
               {t("home.board.match_count", { n: matchCount })}
             </span>
           )}
+          {/* 여러 장 선택 표시 — 몇 장인지·푸는 법·우클릭으로 한꺼번에 할 수 있다는 것을 여기서 알린다
+              (트리는 하단 바가 그 일을 한다; 1장은 카드 테두리로 충분 — 트리와 같은 2장 문턱). */}
+          {selectedHere.length >= 2 && (
+            <span
+              data-testid="board-column-selection"
+              title={t("home.board.selection_hint")}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "var(--space-2xs)",
+                fontSize: "var(--text-2xs)",
+                color: "var(--accent)",
+                fontWeight: 600,
+                lineHeight: 1,
+                flex: "none",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {t("selection.n_selected", { n: selectedHere.length })}
+              <button
+                type="button"
+                data-testid="board-column-selection-clear"
+                className="icon-btn icon-btn--sm"
+                aria-label={t("selection.clear")}
+                title={t("selection.clear")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClearSelection();
+                }}
+                style={{ width: 18, height: 18, color: "inherit" }}
+              >
+                <IconClose size={11} strokeWidth={2.2} />
+              </button>
+            </span>
+          )}
         </span>
         <span style={{ display: "flex", gap: "var(--space-2xs)", flex: "none" }}>
-          <button
-            type="button"
-            data-testid="board-column-filter-toggle"
-            className="icon-btn icon-btn--sm icon-btn--glow"
-            data-active={filterOpen || filterQuery ? "true" : undefined}
-            title={t("home.board.filter")}
-            aria-label={t("home.board.filter")}
-            onClick={toggleFilter}
-          >
-            <IconSearch size={13} strokeWidth={2} />
-          </button>
+          {/* 정렬이 앞, 검색이 오른쪽 끝 — 정렬 라벨(일정·최근·제목) 폭이 바뀌어도 검색 아이콘 자리는 그대로(2026-11-10 오너). */}
           <button
             type="button"
             data-testid="board-column-sort-toggle"
@@ -216,6 +284,17 @@ export function BoardColumn({
               {t(`home.board.sort_${sortMode}`)}
             </span>
           </button>
+          <button
+            type="button"
+            data-testid="board-column-filter-toggle"
+            className="icon-btn icon-btn--sm icon-btn--glow"
+            data-active={filterOpen || filterQuery ? "true" : undefined}
+            title={t("home.board.filter")}
+            aria-label={t("home.board.filter")}
+            onClick={toggleFilter}
+          >
+            <IconSearch size={13} strokeWidth={2} />
+          </button>
         </span>
       </header>
 
@@ -244,8 +323,13 @@ export function BoardColumn({
         </div>
       )}
 
+      {/* 스크롤러를 감싼 relative 상자 — "맨 위로" 버튼이 내용과 같이 흘러가지 않고 열 아래에 붙는다. */}
+      <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
       <div
         className="scroll"
+        data-testid="board-column-list"
+        onPointerDown={marquee.onPointerDown}
+        onScroll={onListScroll}
         style={{
           overflowY: "auto",
           padding: "var(--space-4) var(--space-1)",
@@ -299,9 +383,10 @@ export function BoardColumn({
               columnStatus={col.status}
               expanded={expandedIds.has(note.id)}
               dim={searchHits !== null && !searchHits.has(note.id)}
-              focused={note.id === focusedNoteId}
+              selected={selectedIds.has(note.id)}
+              dragLabel={selectedIds.has(note.id) ? multiDragLabel : undefined}
               onToggleExpand={onToggleExpand}
-              onFocus={onFocus}
+              onSelect={selectCard}
               onOpen={onOpen}
               onToggleTodo={onToggleTodo}
               onContextMenu={onContextMenu}
@@ -310,6 +395,55 @@ export function BoardColumn({
           ))
         )}
       </div>
+      {scrolledFar && (
+        <button
+          type="button"
+          data-testid="board-column-to-top"
+          className="overlay"
+          title={t("home.board.to_top")}
+          aria-label={t("home.board.to_top")}
+          onClick={(e) => {
+            e.currentTarget.parentElement?.querySelector<HTMLElement>("[data-testid=board-column-list]")?.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          style={{
+            position: "absolute",
+            left: "50%",
+            bottom: "var(--space-3)",
+            transform: "translateX(-50%)",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "var(--space-1)",
+            padding: "var(--space-1) var(--space-3)",
+            borderRadius: "var(--radius-pill)",
+            boxShadow: "var(--shadow-md)",
+            fontSize: "var(--text-2xs)",
+            color: "var(--muted)",
+            cursor: "pointer",
+          }}
+        >
+          <IconArrowUp size={12} strokeWidth={2} />
+          {t("home.board.to_top")}
+        </button>
+      )}
+      </div>
+      {marquee.box && (
+        <div
+          aria-hidden
+          data-testid="board-marquee"
+          style={{
+            position: "fixed",
+            left: marquee.box.left,
+            top: marquee.box.top,
+            width: marquee.box.right - marquee.box.left,
+            height: marquee.box.bottom - marquee.box.top,
+            border: "1px solid var(--accent)",
+            background: "color-mix(in srgb, var(--accent) 12%, transparent)",
+            borderRadius: "var(--radius-sm)",
+            pointerEvents: "none",
+          }}
+        />
+      )}
+      {editing && col.status !== null && <StatusEditModal statusKey={col.status} onClose={() => setEditing(false)} />}
     </section>
   );
 }

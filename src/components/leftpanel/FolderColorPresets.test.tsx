@@ -10,18 +10,18 @@ describe("FolderColorPresets", () => {
     const onPick = vi.fn();
     render(<FolderColorPresets value={null} onPick={onPick} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "90°" }));
+    fireEvent.click(screen.getByRole("radio", { name: "90°" }));
     expect(onPick).toHaveBeenCalledWith(90);
 
-    fireEvent.click(screen.getByRole("button", { name: /재설정|Reset|Réinitialiser/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /재설정|Reset|Réinitialiser/i }));
     expect(onPick).toHaveBeenCalledWith(null);
   });
 
   it("marks the active hue so the current colour is visible in the row", () => {
     render(<FolderColorPresets value={90} onPick={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "90°" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("radio", { name: "90°" }).getAttribute("aria-checked")).toBe("true");
     expect(
-      screen.getByRole("button", { name: /재설정|Reset|Réinitialiser/i }).getAttribute("aria-pressed")
+      screen.getByRole("radio", { name: /재설정|Reset|Réinitialiser/i }).getAttribute("aria-checked")
     ).toBe("false");
   });
 });

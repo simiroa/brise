@@ -69,6 +69,19 @@ value, ...}` 배치)이 유일한 커맨드다 — 필드별 전용 커맨드는
   들어오는 프로바이더의 보관값(없으면 빈 값)으로 채운다. 설정 › AI 제공자와 온보딩 AI 단계가 이 함수를 쓴다 —
   **`ai_provider` 를 직접 쓰지 않는다**(보관함이 어긋난다).
 
+#### 2026-11-03 — `ai_model_prices` (효율 장부 단가 수정)
+
+`{ "<모델 접두사>": { "in": n, "out": n } }`(USD/100만 토큰, 항목 ≤64, 키 ≤128자, 값은 정확히 두 필드·유한한 0 이상 수), 시드 없음(비면 내장 `specs/ai/model_prices.json`). 쓰기 관문 `usage::valid_price_overrides`(읽기 `parse_price_overrides` 는 관대). 앱 전역. 편집 UI = AI 기록 › 효율 탭 "모델 단가 고치기"(`EfficiencyTab` `PriceEditor`, 직접 `settings_set` + 실패 롤백).
+
+#### 2026-11-02 — `web_search_provider` · `web_search_creds` (챗 웹 검색, PLAN-2026-11-02 W7)
+
+- `web_search_provider`: `"auto"|"off"|"tavily"|"brave"|"naver"`, 기본 `"auto"`. auto = 챗 프로바이더 자체 검색
+  (Claude·OpenAI·Gemini) → 없으면 키가 있는 첫 키 API(tavily → brave → naver) → 없으면 "검색 미설정" 안내.
+  해석은 `repo/web_search.rs::resolve` 한 곳.
+- `web_search_creds`: `{ tavily?, brave?, naver_id?, naver_secret? }`(문자열 ≤512, 모르는 필드 거부), 기본 `{}`.
+  **비밀** — `is_secret_setting_key`(번들·백업·원격 `settings_get_all` 응답 제외). 두 키 모두 원격 `settings_set`
+  차단(`remote_policy.rs` + `remoteSettingsPolicy.ts`), 앱 전역. 연결 테스트 = `web_search_test`(http:false, 키를 돌려주지 않음).
+
 #### 2026-10-19 — 브리핑 화면 구성 키 5종 은퇴 (키를 없애는 절차의 예)
 
 브리핑 재작성(`docs/PLAN-2026-10-19-briefing-rewrite.md` §9.1, GRILL-2026-10-19 R2)으로 블록 격자 편집기와 함께
@@ -262,8 +275,8 @@ setProperty 하고, **세기에서 `%` 를 빼먹으면 `color-mix` 가 통째�
 
 | 키 | 타입 | 기본값 | 왜 필요했나 |
 | :-- | :-- | :-- | :-- |
-| `collect_detect_pending` | integer(0..=99) | 시드 안 함(부재=0) | 첫 부팅 자동 감지(`lib/collectDetectOnce.ts`)가 찾은, 아직 소스로 등록되지 않은 로컬 후보 개수. 설정 > 수집 레일 항목의 뱃지 숫자(`SettingsPanel.tsx`) |
-| `collect_detect_seen` | boolean | 시드 안 함(부재=false) | 수집 페이지를 한 번이라도 열었는지. true가 되면 App.tsx 부팅 이펙트가 다시는 `collect_detect_local`을 무음 호출하지 않는다 |
+| `collect_detect_pending` | integer(0..=99) | 시드 안 함(부재=0) | (부팅 자동 감지는 2026-10-28 제거 — 호환용 키) 과거 자동 감지가 찾은, 아직 소스로 등록되지 않은 로컬 후보 개수. 설정 > 수집 레일 항목의 뱃지 숫자(`SettingsPanel.tsx`) |
+| `collect_detect_seen` | boolean | 시드 안 함(부재=false) | 수집 페이지를 한 번이라도 열었는지. (부팅 자동 감지는 제거됨 — 호환용 키) |
 
 둘 다 시드하지 않는 키다(부재가 정상 상태 — §2.4의 "기기 로컬" 부류와 같은 이유는 아니지만 같은
 모양: `collectPausedUntil`처럼 "키 없음 = 아직 아무 일도 없었음"). `settings_schema.rs`의
@@ -275,6 +288,7 @@ setProperty 하고, **세기에서 `%` 를 빼먹으면 `color-mix` 가 통째�
 | :-- | :-- | :-- | :-- |
 | `collect_chat_register` | boolean | `false` | 챗이 수집 소스를 등록하는 경로의 킬스위치. 사용자가 문장 하나로 부르면 이후 자동으로 도는 구조라 `ai_chat_memory` 와 같은 계열로 보고 옵트인 |
 | `status_add_locked` | boolean | `false` | 진행 상태 "추가" 진입점 잠금. 내장 3종은 코드 상수(`lib/status.ts`), 커스텀은 워크스페이스 테이블이라 기존 필드로는 "추가 금지"를 표현할 자리가 없었다 |
+| `status_style` | object | `{}` | 칸반 열 편집 모달(열 이름 클릭)의 저장소. 상태 키(내장 `in_progress`/`exported`/`done` 또는 `workspace_statuses.id`)별 `{name?, color?, kind?}`. `kind` 는 열 종류(`active`·`waiting`·`done`·`reference`, Rust `taxonomy::STATUS_KINDS` ↔ 프런트 `STATUS_KINDS`, 기본과 다를 때만 저장 — `docs/DASHBOARD.md` §3.2). `name` 은 내장 전용(커스텀 이름은 테이블이 원본), `color` 는 토큰 키(`accent`·`ok`·`info`·`warn`·`danger`·`muted`, Rust `STATUS_COLORS` ↔ 프런트 `lib/statusStyle.ts`). 노트북 키. 컨텍스트(AI 위임 지침)는 용처 미정이라 아직 없다 — 같은 객체에 필드만 더하면 된다. **모르는 필드는 통과·보존**(Rust 검증·`normalizeStatusStyle`·편집 모달 저장 모두) — 새 버전이 더한 필드를 든 번들을 구버전이 통째 거부하거나 저장하면서 지우지 않게(GRILL-2026-11-10 Q4). 새 필드는 이 완화가 한 릴리스 먼저 나간 뒤에 |
 
 **i18n 게이트 주의**: `scripts/check-i18n.mjs`는 파리티·삭제 감지에 더해 **미사용 키도 거부한다**.
 후속 웨이브용으로 문구를 미리 심어둘 수 없다 — 문구는 그것을 실제로 쓰는 변경과 같은 커밋에 들어간다.
@@ -419,13 +433,18 @@ AI          AI 제공자 · 권한 · 기능 · AI 프리셋 · 채팅
 **페이지 id 는 라벨과 따로 간다** — 딥링크와 `AiCapabilityCatalog` 의 `link` 대상이라 라벨이 바뀌어도
 id 는 그대로다: `notifications`→"달력 및 일정", `appearance`→"테마", `view`→"지역 및 날씨", `connect`→"동기화",
 `ai`→"AI 제공자", `ai_features`→"기능", `data`→"데이터 관리". 나머지 id 는 `general`·`editor`·`dashboard`·
-`collect`·`ai_permissions`·`ai_presets`·`ai_chat`·`license`·`pet`·`briefing`.
+`collect`·`ai_permissions`·`ai_presets`·`ai_chat`·`license`·`pet`. (`briefing` 은 2026-11-09 W5 로 `dashboard` 의 서브탭이 되었다 — 옛 id 는 `LEGACY_PAGES` 가 `dashboard` 로 푼다.)
 
 **딥링크**: `settings_window_open { page? }` 가 페이지를 받는다. 새 창은
 `index.html?page=<id>#/settings`(쿼리는 해시 **앞** — `main.tsx` 가 `#/settings` 정확 일치로 라우팅)로 열고
 `SettingsPanel` 이 첫 렌더에 읽는다. 이미 열린 창에는 `settings-navigate` 이벤트를 보낸다. id 는
 `[a-z0-9_]` 만 통과(`settings_window::valid_page`), 모르는 id 는 첫 페이지로 떨어진다. 쓰는 곳: AI 결과 창의
 오류 버튼 → `ai`, 첫 안내("설정 → AI → 권한") → `ai_permissions`, AI 꺼짐 사전 차단(`aiResultGate`) → `ai`.
+
+**호출은 `openSettings` 관문 하나**(`src/lib/openSettings.ts`, 2026-11-09 PLAN-2026-11-09 S5): `openSettings("앵커")` /
+`openSettings({ page })` / `openSettings()`. 앵커 이름은 색인(`settingsSearchIndex.ts`)의 타입으로 좁혀지고 **페이지는 색인에서 찾는다** —
+호출처는 페이지 id 를 모른다. `settings_window_open` 을 직접 부르는 코드는 만들지 않는다(`lib/openSettings.test.ts` 가 막는다). 새 딥링크
+목적지는 먼저 색인에 앵커를 등록한다(위 "검색에 등록").
 
 **AI 마스터 스위치(`ai_enabled`, 노트북 키)가 그려지는 곳은 정확히 하나다**(PLAN-2026-10-24 D7) — AI 제공자(`ai`)
 페이지 첫 줄 카드(`settings-ai-master-card`, 접히는 본문 밖이라 꺼져도 보인다). 켜면 `ensureAiReachable` 과
@@ -439,7 +458,7 @@ id 는 그대로다: `notifications`→"달력 및 일정", `appearance`→"테�
 | 달력 및 일정 | `NotificationsSection.tsx` | 페이지 id `notifications`(딥링크 호환). 위에서 아래로 **달력 카드**(`week_start`·`holiday_region`, 노트북별 — §2.4c) · **공휴일·기념일 표**(`DayMarksSection.tsx`, `calendar_marks`/`calendar_sources` — 내 기념일 편집·삭제, 기본/불러온 것은 숨기기·내 목록으로 복사, ics 파일·URL 불러오기. 브라우저에선 읽기 전용) · **반복 일정 표**(`TimelineRoutineSection.tsx`, 브라우저에선 숨김) · **알림 카드**(`notifications_enabled`·`reminder_all_day_at`, 앱·기기 전역). 라벨 변천은 `docs/PLAN-2026-09-19-calendar-schedule.md` §0 |
 | 테마 | `AppearanceSection.tsx` | 페이지 id `appearance`. 머리 버튼 **불러오기·내보내기·초기화(+되돌리기)**(§2.4b) · 테마 카드(테마 · 표면 스타일(+시트 불투명도, 아크릴 미지원 기기에선 잠김) · **강조색** SubGroup(hue 슬라이더 1칩 + 채도 5칩 + 초기화, `lib/accentPalette.ts`)) · 글꼴 카드(글꼴(+직접 입력) · 글자 크기 · 배경 밝기 · 배경 채도 · **본문 틴트**(`content_tint`)) |
 | 지역 및 날씨 | `ViewSection.tsx` | 페이지 id `view`. 히어로 마스터 토글(`region_enabled`) + 카드 밖 3:7 스트립(좌 날짜·시계·시간대 / 우 지역 이름 + 7일 예보 — `WeatherSection.tsx`) + 지역 카드(`MapSection.tsx`, `default_map_location`) + "달력은 달력 및 일정에서" 한 줄. 꺼짐 판정은 `useWeatherLocation` 한 지점 — 꺼지면 스트립 자리에 "꺼짐" 한 줄, 지도는 계속 쓴다. 시간대를 모르면 이 PC 시각을 현지 시간인 척하지 않는다 |
-| 대시보드 | `DashboardTabsSection.tsx` | 미리보기(`DashboardMiniPreview.tsx`) + `dashboard_tabs` 순서/on-off(`ReorderList.tsx` — 드래그·키보드 순서, 적어도 하나는 켜져 있어야 함) + 칸반 SubGroup **상태 추가 잠금**(`status_add_locked`). 문구 팩은 브리핑 페이지에 있다 |
+| 대시보드 | `DashboardSection.tsx` | 미리보기(`DashboardMiniPreview.tsx`) 아래 서브탭 셋. **탭** = `DashboardTabsSection.tsx`(`dashboard_tabs` 켜기/끄기 칩 — 순서 고정, 적어도 하나는 켜져 있어야 함 · 시작 탭 · 탭별 하위 설정 카드, 칸반 **상태 추가 잠금** `status_add_locked`) / **브리프** = 카드 구역 표시(`briefing/BriefingCardsSection.tsx`) · 문구 묶음(`PhrasePacksSection.tsx`, `phrase_pack_id` 노트북 키) · **자동으로 열기**(`briefing/ScheduleWhenSection.tsx` — 첫 행이 `briefing_enabled` "정해진 때 창으로 띄우기", 그 아래 `briefing_when`·`briefing_time`·저녁 회고 `briefing_evening_*`·`briefing_notify` 가 종속) / **목표·습관** = `briefing/HabitsEditor.tsx`(설정 키가 아니라 `habit_*` 커맨드·테이블). 서브탭은 앵커로 자동 전환(`subTabForAnchor`). 브라우저(태블릿) 모드는 "탭"만 |
 | 수집 | `CollectSection.tsx` | 머리 토글 + `collect_sources` CRUD(`docs/COLLECT.md`) — 한 행이 주기·주소·정리 위치·AI 정리·활성화 5축을 말한다. 자연어 빠른 등록 대신 `collect_chat_register`(챗 경유 등록 허용). 맨 아래 **제외 도메인**(`ExcludedDomainsSection.tsx`, `collect_excluded_domains` — 상한을 넘는 줄은 저장하지 않고 알린다) |
 | 동기화 | `SyncSection.tsx` | 페이지 id `connect`. `sync_enabled`/`sync_port`/`sync_token`(beta) — 접속 URL·QR(폰·태블릿 연결), 토큰 재생성(연결된 기기 전부 끊김 확인), 포트는 껐다 켜야 적용, Tailscale 안내. 앱 전체 칩 |
 | AI 제공자 | `AiProviderSection.tsx` | 페이지 id `ai`. 프로바이더/키/엔드포인트/모델/폴백 모델. **프로바이더 전환은 `lib/aiProviderSwitch.ts` 를 지나 키가 프로바이더별로 보관된다**(§2.2 "2026-10-21 — `ai_provider_creds`"). 첫 줄이 **AI 마스터 스위치**(`ai_enabled`) 카드이고, AI 가 꺼져 있으면 그 아래 본문이 접힌다 |
@@ -449,8 +468,7 @@ id 는 그대로다: `notifications`→"달력 및 일정", `appearance`→"테�
 | AI 채팅 | `AiChatSection.tsx` | 페이지 id `ai_chat`. **어시스턴트**(`PetPersonaSection.tsx` — 이름과 달리 이 페이지가 렌더한다) · **프로필**(`user_name`) · 사이드바 챗 노출(`filter_roster` 의 chat 항목 `enabled`) · 권한 링크 → `ai_permissions` · 대화 기억(`ChatMemorySection.tsx` — `ai_chat_memory`·`chat_memory`) |
 | 데이터 관리 | `DataManagementSection.tsx` | 페이지 id `data`, 페이지째 그린다. 위에서 아래로 **저장 공간 게이지**(`StorageGaugeStrip`) · **첨부 저장** 카드(`AttachmentStorageSection.tsx` — `attachment_storage_mode` 복사/하드링크/참조 · 슬라이드 미리보기 · soffice 경로) · **저장 및 백업** 카드(`StorageBackupCard.tsx` — 저장 위치(폴더 열기 · 위치 변경) · 자동 백업(`backup_auto_interval`·`backup_auto_keep` · 지금 백업 · 마지막 백업은 이 행 한 곳, 실패는 사유와 함께 한 줄)) · **데이터 이동** 카드(노트북 내보내기/가져오기 + "더보기" 메뉴: 전체 내보내기 · `.ics` 내보내기·가져오기 · 모양만 가져오기) · **위험 작업** 카드(데스크톱 전용 — 백업·복원·초기화를 **글자 단추**로, 복원·초기화·번들 "교체" 가져오기는 타이핑 게이트, 작업 중엔 창 닫기 막음) · 개발 빌드면 **테스트 데이터**(`TestDataSection.tsx`). 일회성 "파일로 백업…"(고른 경로 zip)은 자동 백업과 다른 동작이라 위험 작업 카드에 있다. `slide_preview` 가 노트북 키라 `notebookScoped` |
 | 라이선스 | `LicenseSection.tsx` | 요약 타일(npm · Rust · 전문 없는 패키지 수, `src/lib/noticesSummary.json` 이 SSOT — `npm run gen:notices`) · 생성일 · 한컴 공개 문서 고지. 전문(`THIRD-PARTY-NOTICES.html`)은 히어로 버튼으로 OS 기본 브라우저에 연다(창 안에서 렌더하지 않는다, 브라우저 모드에선 비활성) |
-| 펫 | `PetSection.tsx` / `pet/PetPackageGallery.tsx` · `pet/PetReactionSection.tsx` · `pet/PetPositionPicker.tsx` | `pet_*` 키 전반. 히어로 마스터 토글 → 켜져 있으면 그룹 셋: 캐릭터(미리보기 + 갤러리 + 추가 메뉴) · 동작 · 화면 위치(`docs/PET.md` §0.6). 미리보기는 실 펫 창 컴포넌트(`PetSprite`)를 그대로 그린다. `pet_assets` 는 휴면. 이 페이지가 무엇을 소유하지 않는지(화면 저장·페르소나·`pet_visible`)는 `docs/PET.md` §0.4 가 SSOT |
-| 브리핑 | `BriefingSection.tsx` | 플러그인 그룹, 펫 아래. 머리 토글 `briefing_enabled`, 위에서 아래로 **표시 시점**(`briefing/ScheduleWhenSection.tsx` — `briefing_when`·`briefing_time`·저녁 회고 `briefing_evening_*`·알림 방식 `briefing_notify`) · **문구**(`PhrasePacksSection.tsx`, `phrase_pack_id` 노트북 키 — 브리핑이 꺼져 있으면 이유 툴팁과 함께 잠김) · **습관**(`briefing/HabitsEditor.tsx` — 설정 키가 아니라 `habit_*` 커맨드·테이블) · **반복 일정 표**(`TimelineRoutineSection.tsx`, "달력 및 일정" 페이지와 같은 컴포넌트). 섞인 페이지라 `notebookScoped`. 브라우저 모드 목록엔 없다 |
+| 펫 | `PetSection.tsx` / `pet/PetPackageGallery.tsx` · `pet/PetReactionSection.tsx` · `pet/PetPositionPicker.tsx` | `pet_*` 키 전반. 리드 카드(`SettingsLeadCard`: 미리보기 96px · 캐릭터 이름 · 변경 버튼(그리드 팝오버) · 켜기 스위치) + 위치 드롭다운(9개 구역) + 동작(더블클릭 동작) + AI 채팅 링크 행(`docs/PET.md` §0.6). 페르소나는 AI > 채팅에서 단일 관리. 이 페이지가 무엇을 소유하지 않는지(화면 저장·페르소나·`pet_visible`)는 `docs/PET.md` §0.4 가 SSOT |
 | 레일 하단 | `SettingsNavFooter.tsx` | 앱 버전 + 업데이트 확인 (페이지가 아님) |
 
 공용 부품(페이지가 아님): `SwitchGrid.tsx`(독립 on/off 가 **3개 이상** 모일 때의 병렬 배치 — 값 컨트롤은

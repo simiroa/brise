@@ -54,5 +54,10 @@
   "archive": "Archive",
   "promote_to_section": "Import as section",
   "trash_section": "Move to trash",
-  "register_as_date": "Register as date"
+  "register_as_date": "Register as date",
+  "move_into_folder": "Move into another folder…",
+  "move_out_of_folder": "Move out to top level",
+  "move_into_title": "Choose a parent folder",
+  "move_into_no_candidates": "No folder to move into",
+  "move_into_has_children": "A folder that has subfolders can't be moved into another folder"
 }

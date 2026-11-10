@@ -1,30 +1,33 @@
-import type { ComponentType } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ComponentType } from "react";
 import { anchorId } from "./settingsAnchor";
-import { useSettingsStore, type DashboardTabEntry, type DashboardTabId } from "../../stores/settings";
+import {
+  useSettingsStore,
+  ensureOneEnabled,
+  type DashboardTabEntry,
+  type DashboardTabId,
+} from "../../stores/settings";
 import {
   BOARD_DONE_AUTOHIDE,
+  DASHBOARD_START_MODES,
   TIMELINE_RANGES,
   type BoardDoneAutohide,
+  type DashboardStartMode,
   type TimelineDefaultRange,
 } from "../../stores/prefs";
 import { t } from "../../i18n/t";
-import { optionsOf } from "./shared";
+import { optionsOf, groupCardStyle } from "./shared";
 import { SectionHeader } from "./SectionHeader";
 import { SettingsCard } from "./SettingsCard";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
 import { Select } from "../Select";
-import { ReorderList, type ReorderItem } from "./ReorderList";
-import { DashboardMiniPreview } from "./DashboardMiniPreview";
 import { dashboardTabLabelKey, renderDashboardTabIcon } from "../../lib/dashboardTabs";
 import { Badge } from "./Badge";
 import { IconLayoutGrid } from "../icons";
 
 /**
- * 설정 > 대시보드 — 탭 순서·활성(프레임 없는 칩 줄) + **켜진 탭마다 하위 설정 카드** + 맨 아래 미리보기.
- * 문구팩 카드(PhrasePacksSection)는 2026-10-19 문구와 함께 설정 › 브리핑으로 이사했다(GRILL-2026-10-19 R4).
- *
- * W7 §7.3 / W23-a: 대시보드 탭 순서 + 활성. 칩 클릭=토글, 드래그=순서.
+ * 설정 > 대시보드 — 탭 순서 고정(브리프·달력·타임라인·지도·칸반·관계) + 켜기/끄기 칩 + 시작 탭 선택 + **켜진 탭마다 하위 설정 카드**. 미리보기는 W5 부터 `DashboardSection`(서브탭 위)이 그린다.
+ * PLAN-2026-11-08-brief-window-design-feedback.md §8.2 (W4): 탭 순서 고정, 순서 재정렬(ReorderList) 제거, 켜기/끄기 칩 단순화.
  *
  * 하위 설정은 탭별 컴포넌트(`TimelineTabSettings`·`BoardTabSettings`·`GraphTabSettings`)가 갖고, `TAB_SETTINGS` 맵이 탭 id 로 고른다 —
  * 카드 하나가 모든 탭의 설정값을 한꺼번에 구독하던 구조를 걷어냈다(구독은 그 탭의 컴포넌트만). 맵에 없는 탭(달력·지도)은 카드를 만들지 않는다.
@@ -35,39 +38,53 @@ export function DashboardTabsSection() {
   const dashboardTabs = useSettingsStore((s) => s.dashboardTabs);
   const setDashboardTabs = useSettingsStore((s) => s.setDashboardTabs);
 
-  // 첫 번째로 **켜진** 탭이 앱을 열면 처음 보이는 화면이다 — 순서를 바꾸면 배지가 따라간다.
-  const startId = dashboardTabs.find((e) => e.enabled)?.id;
-  const items: ReorderItem[] = dashboardTabs.map((entry) => ({
-    id: entry.id,
-    label: t(dashboardTabLabelKey(entry.id)) || entry.id,
-    icon: renderDashboardTabIcon(entry.id, 15),
-    enabled: entry.enabled,
-    badge: entry.id === startId ? (
-      <span data-testid="dashboard-tabs-start-badge">
-        <Badge>{t("settings.dashboard_start_badge")}</Badge>
-      </span>
-    ) : undefined,
-  }));
+  const startMode = useSettingsStore((s) => s.dashboardStartMode);
+  const setStartMode = useSettingsStore((s) => s.setDashboardStartMode);
+
+  const [shakeId, setShakeId] = useState<string | null>(null);
+  const [lastNotice, setLastNotice] = useState(false);
+  const shakeTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (shakeTimer.current !== null) window.clearTimeout(shakeTimer.current);
+    },
+    [],
+  );
+
   const activeCount = dashboardTabs.filter((e) => e.enabled).length;
 
-  const handleReorder = (newItems: ReorderItem[]) => {
-    const next: DashboardTabEntry[] = newItems.map((item) => ({
-      id: item.id as DashboardTabId,
-      enabled: item.enabled !== false,
-    }));
-    void setDashboardTabs(next);
+  const shake = (id: string) => {
+    setShakeId(id);
+    if (shakeTimer.current !== null) window.clearTimeout(shakeTimer.current);
+    shakeTimer.current = window.setTimeout(() => {
+      shakeTimer.current = null;
+      setShakeId((cur) => (cur === id ? null : cur));
+    }, 280);
   };
 
-  const handleToggle = (id: string, enabled: boolean) => {
+  const handleToggle = (id: string) => {
+    const target = dashboardTabs.find((e) => e.id === id);
+    if (!target) return;
+    const isCurrentlyEnabled = target.enabled;
+    if (isCurrentlyEnabled && activeCount <= 1) {
+      shake(id);
+      setLastNotice(true);
+      return;
+    }
+    setLastNotice(false);
     const next: DashboardTabEntry[] = dashboardTabs.map((entry) =>
-      entry.id === id ? { ...entry, enabled } : entry,
+      entry.id === id ? { ...entry, enabled: !isCurrentlyEnabled } : entry,
     );
-    void setDashboardTabs(next);
+    void setDashboardTabs(ensureOneEnabled(next));
   };
+
+  // 시작 규칙이 "첫 번째 탭"일 때만: 첫 번째로 **켜진** 탭이 앱을 열면 처음 보이는 화면이다.
+  // "마지막에 본 탭"(기본)이면 시작 화면이 매번 달라 배지를 달지 않는다(PLAN-2026-11-08-brief-tab D2).
+  const startId = startMode === "first" ? dashboardTabs.find((e) => e.enabled)?.id : undefined;
 
   return (
     <>
-
       {/* 탭 칩 줄은 프레임(카드) 없이 — 제목 아래 한 줄(2026-10-28). */}
       <div id={anchorId("dashboard_tabs")} data-testid="settings-dashboard-tabs">
         <SectionHeader
@@ -81,13 +98,86 @@ export function DashboardTabsSection() {
         >
           {t("settings.dashboard_tabs_active_caption", { n: activeCount, m: dashboardTabs.length })}
         </div>
-        <ReorderList
-          items={items}
-          onReorder={handleReorder}
-          onToggle={handleToggle}
-          testIdPrefix="dashboard-tabs"
-        />
+        <div
+          data-testid="dashboard-tabs-list"
+          role="group"
+          style={{
+            display: "flex",
+            flexDirection: "row",
+            gap: "var(--space-2)",
+          }}
+        >
+          {dashboardTabs.map((entry) => {
+            const label = t(dashboardTabLabelKey(entry.id)) || entry.id;
+            const shaking = shakeId === entry.id;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                data-testid={`dashboard-tabs-item-${entry.id}`}
+                data-enabled={entry.enabled ? "true" : "false"}
+                data-shake={shaking ? "true" : undefined}
+                aria-pressed={entry.enabled}
+                aria-label={label}
+                onClick={() => handleToggle(entry.id)}
+                style={tabChipStyle(entry.enabled, shaking)}
+              >
+                <span
+                  style={{
+                    display: "grid",
+                    placeItems: "center",
+                    flex: "none",
+                    width: 18,
+                    height: 18,
+                    color: entry.enabled ? "var(--accent)" : "var(--faint)",
+                  }}
+                >
+                  {renderDashboardTabIcon(entry.id, 15)}
+                </span>
+                <span
+                  style={{
+                    fontSize: "var(--text-md)",
+                    fontWeight: 600,
+                    color: entry.enabled ? "var(--text)" : "var(--faint)",
+                    flex: 1,
+                    textAlign: "left",
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {label}
+                </span>
+                {entry.id === startId && (
+                  <span data-testid="dashboard-tabs-start-badge">
+                    <Badge>{t("settings.dashboard_start_badge")}</Badge>
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)", marginTop: "var(--space-2)" }}>
+          <span role="status" aria-live="polite" data-testid="dashboard-tabs-last-notice">
+            {lastNotice ? ` ${t("settings.reorder_last_enabled")}` : ""}
+          </span>
+        </div>
 
+        <div className="card" style={{ ...groupCardStyle, marginTop: "var(--space-4)" }}>
+          <SettingsRow
+            anchor="dashboard_start_mode"
+            label={t("settings.dashboard_start_mode")}
+            hint={t("settings.dashboard_start_mode_hint")}
+            control={
+              <Select
+                value={startMode}
+                onChange={(v) => void setStartMode(v as DashboardStartMode)}
+                ariaLabel={t("settings.dashboard_start_mode")}
+                options={optionsOf(DASHBOARD_START_MODES, DASHBOARD_START_MODE_LABELS)}
+              />
+            }
+          />
+        </div>
       </div>
 
       {/* 켜진 탭의 하위 설정을 탭 순서대로 전부 아래에 펼친다(접힘 없음, 2026-10-27). 꺼진 탭의 설정은 숨긴다.
@@ -97,12 +187,36 @@ export function DashboardTabsSection() {
         .map((e) => (
           <DashboardTabSettingsCard key={e.id} id={e.id} />
         ))}
-
-      {/* 미리보기(헤더 문구 + 탭 스트립)는 설정을 다 본 뒤 맨 아래 — 오너 2026-10-28(2026-09-15 은 카드 밖 액자 하나였다). */}
-      <DashboardMiniPreview />
     </>
   );
 }
+
+function tabChipStyle(enabled: boolean, shaking: boolean): CSSProperties {
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "var(--space-2)",
+    flex: "1 1 0",
+    minWidth: 0,
+    boxSizing: "border-box",
+    padding: "var(--space-3) var(--space-4)",
+    border: "1px solid var(--divider)",
+    borderRadius: "var(--radius-md)",
+    background: enabled ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "transparent",
+    borderColor: enabled ? "var(--accent)" : "var(--divider)",
+    opacity: enabled ? 1 : "var(--dim-disabled)",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+    userSelect: "none",
+    transform: shaking ? "translateX(3px)" : undefined,
+    transition: shaking ? "transform var(--dur-fast)" : "opacity var(--dur-fast)",
+  };
+}
+
+const DASHBOARD_START_MODE_LABELS: Record<DashboardStartMode, () => string> = {
+  last: () => t("settings.dashboard_start_mode_last"),
+  first: () => t("settings.dashboard_start_mode_first"),
+};
 
 const TIMELINE_RANGE_LABELS: Record<TimelineDefaultRange, () => string> = {
   fit: () => t("settings.timeline_range_fit"),
@@ -142,8 +256,6 @@ function BoardTabSettings() {
   const setStatusAddLocked = useSettingsStore((s) => s.setStatusAddLocked);
   const doneAutohide = useSettingsStore((s) => s.boardDoneAutohide);
   const setDoneAutohide = useSettingsStore((s) => s.setBoardDoneAutohide);
-  const cardThumb = useSettingsStore((s) => s.boardCardThumb);
-  const setCardThumb = useSettingsStore((s) => s.setBoardCardThumb);
   const cardDate = useSettingsStore((s) => s.boardCardDate);
   const setCardDate = useSettingsStore((s) => s.setBoardCardDate);
   return (
@@ -171,18 +283,6 @@ function BoardTabSettings() {
             onChange={(v) => void setDoneAutohide(v as BoardDoneAutohide)}
             ariaLabel={t("settings.board_done_autohide")}
             options={optionsOf(BOARD_DONE_AUTOHIDE, BOARD_DONE_AUTOHIDE_LABELS)}
-          />
-        }
-      />
-      <SettingsRow
-        anchor="board_card_thumb"
-        label={t("settings.board_card_thumb")}
-        control={
-          <Toggle
-            checked={cardThumb}
-            onChange={(next) => void setCardThumb(next)}
-            aria-label={t("settings.board_card_thumb")}
-            data-testid="settings-board-card-thumb"
           />
         }
       />

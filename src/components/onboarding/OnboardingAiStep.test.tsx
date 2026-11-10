@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { useOnboardingSession } from "../../stores/onboardingSession";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSettingsStore } from "../../stores/settings";
@@ -40,7 +41,7 @@ function routeLocalCalls(models: string[], savedModel?: string) {
 }
 
 function baseProps() {
-  return { onAdopted: vi.fn(), onAdoptReady: vi.fn() };
+  return { onAdoptReady: vi.fn() };
 }
 
 /** 셸(하단 주 버튼)에 마지막으로 올라온 "켜기" 함수 — 켤 수 없는 상태면 null. */
@@ -50,12 +51,30 @@ function lastAdopt(props: ReturnType<typeof baseProps>): (() => Promise<boolean>
 }
 
 describe("OnboardingAiStep", () => {
+  it("a swallowed ai_enabled save failure (store rolled back) is NOT an adoption", async () => {
+    // 실제 setAiEnabled 는 setSimplePref 라 던지지 않고 롤백만 한다 — 값이 안 켜진 채로 끝난다.
+    routeCalls(() => Promise.resolve({ ok: true, models: [], latency_ms: 1 }));
+    const setAiEnabled = vi.fn().mockResolvedValue(undefined);
+    useSettingsStore.setState({ setAiEnabled, aiEnabled: false } as any);
+    const props = baseProps();
+    render(<OnboardingAiStep {...props} />);
+    await userEvent.type(screen.getByTestId("onboarding-ai-key-input"), "k");
+    await userEvent.click(screen.getByTestId("onboarding-ai-test-button"));
+    await waitFor(() => expect(lastAdopt(props)).not.toBeNull());
+
+    await act(async () => {
+      expect(await lastAdopt(props)!()).toBe(false);
+    });
+    expect(useOnboardingSession.getState().aiAdopted).toBeNull();
+  });
+
   beforeEach(() => {
     callMock.mockReset();
     callMock.mockResolvedValue(undefined);
     callSilentMock.mockClear();
     callSilentMock.mockResolvedValue({ settings: {} });
     useAiStore.setState({ availableModels: [] } as any);
+    useOnboardingSession.getState().restart();
   });
 
   it("typing an API key saves nothing (no extra IPC beyond the initial background fetch)", async () => {
@@ -66,6 +85,17 @@ describe("OnboardingAiStep", () => {
     await userEvent.type(screen.getByTestId("onboarding-ai-key-input"), "sk-test-key");
 
     expect(callMock).not.toHaveBeenCalled();
+  });
+
+  it("하루 호출 상한 문구는 저장된 값을, 없으면 기본값을 보인다", async () => {
+    const { unmount } = render(<OnboardingAiStep {...baseProps()} />);
+    await waitFor(() => expect(callSilentMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("onboarding-ai-daily-cap").textContent).toContain("200");
+    unmount();
+    callSilentMock.mockClear();
+    callSilentMock.mockResolvedValue({ settings: { brain_daily_call_cap: 37 } });
+    render(<OnboardingAiStep {...baseProps()} />);
+    await waitFor(() => expect(screen.getByTestId("onboarding-ai-daily-cap").textContent).toContain("37"));
   });
 
   it("pressing the test button applies the provider/key settings, then tests", async () => {
@@ -100,7 +130,9 @@ describe("OnboardingAiStep", () => {
 
   it("a failed test shows the error and never enables AI", async () => {
     routeCalls(() => Promise.resolve({ ok: false, latency_ms: 0 }));
-    const setAiEnabled = vi.fn().mockResolvedValue(undefined);
+    const setAiEnabled = vi.fn().mockImplementation(async (v: boolean) => {
+      useSettingsStore.setState({ aiEnabled: v } as any);
+    });
     useSettingsStore.setState({ setAiEnabled } as any);
     const props = baseProps();
     render(<OnboardingAiStep {...props} />);
@@ -117,7 +149,9 @@ describe("OnboardingAiStep", () => {
   it("adopting after a successful cloud test enables AI and reports provider with model null", async () => {
     routeCalls(() => Promise.resolve({ ok: true, latency_ms: 12 }));
     const ensureAiReachable = vi.fn().mockResolvedValue(undefined);
-    const setAiEnabled = vi.fn().mockResolvedValue(undefined);
+    const setAiEnabled = vi.fn().mockImplementation(async (v: boolean) => {
+      useSettingsStore.setState({ aiEnabled: v } as any);
+    });
     useAiStore.setState({ ensureAiReachable } as any);
     useSettingsStore.setState({ setAiEnabled } as any);
     const props = baseProps();
@@ -135,7 +169,7 @@ describe("OnboardingAiStep", () => {
     await waitFor(() => expect(setAiEnabled).toHaveBeenCalledWith(true));
     expect(lastAdopt(props)).toBeNull(); // 켠 뒤엔 셸 버튼이 다시 "다음"
     expect(ensureAiReachable).toHaveBeenCalled();
-    expect(props.onAdopted).toHaveBeenCalledWith({ provider: "Gemini", model: null });
+    expect(useOnboardingSession.getState().aiAdopted).toEqual({ provider: "Gemini", model: null });
   });
 
   it("a local success with models shows a model select defaulting to the saved ai_model", async () => {
@@ -153,7 +187,9 @@ describe("OnboardingAiStep", () => {
   it("adopting a local connection saves ai_model before enabling AI and reports Ollama + model", async () => {
     routeLocalCalls(["llama3.2", "mistral"]);
     const ensureAiReachable = vi.fn().mockResolvedValue(undefined);
-    const setAiEnabled = vi.fn().mockResolvedValue(undefined);
+    const setAiEnabled = vi.fn().mockImplementation(async (v: boolean) => {
+      useSettingsStore.setState({ aiEnabled: v } as any);
+    });
     useAiStore.setState({ ensureAiReachable } as any);
     useSettingsStore.setState({ setAiEnabled } as any);
     const props = baseProps();
@@ -173,7 +209,7 @@ describe("OnboardingAiStep", () => {
     const setOrder = callMock.mock.calls.findIndex((c) => c[0] === "settings_set" && (c[1] as any)?.entries?.ai_model === "llama3.2");
     expect(setOrder).toBeGreaterThanOrEqual(0);
     expect(setAiEnabled).toHaveBeenCalledWith(true);
-    expect(props.onAdopted).toHaveBeenCalledWith({ provider: "Ollama", model: "llama3.2" });
+    expect(useOnboardingSession.getState().aiAdopted).toEqual({ provider: "Ollama", model: "llama3.2" });
   });
 
   it("a local success with zero models shows a hint and offers no adopt", async () => {

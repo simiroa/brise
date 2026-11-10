@@ -1,5 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { Toggle } from "./Toggle";
+import "./formModal.css";
+import { SegmentedControl } from "../common/SegmentedControl";
 
 /**
  * 설정 모달 폼의 칸 한 벌 — 내 기념일·불러오기·반복 일정·습관 네 폼이 같은 라벨/간격/오류 문법을 쓴다.
@@ -78,46 +80,76 @@ export function WeekdayMaskField({
   testIdPrefix: string;
 }) {
   return (
-    <FormField as="div" label={label}>
-      <div role="group" aria-label={label} style={{ display: "flex", gap: "var(--space-2)" }}>
-        {labels.map((l, i) => {
-          const bit = 1 << i;
-          const active = (mask & bit) !== 0;
-          return (
-            <button
-              key={i}
-              type="button"
-              data-testid={`${testIdPrefix}${i}`}
-              aria-pressed={active}
-              onClick={() => onToggle(bit)}
-              style={{
-                flex: 1,
-                padding: "var(--space-2) 0",
-                borderRadius: "var(--radius-sm)",
-                border: active ? "1px solid var(--accent)" : "1px solid var(--divider)",
-                background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "transparent",
-                color: active ? "var(--accent)" : "var(--text)",
-                fontSize: "var(--text-xs)",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              {l}
-            </button>
-          );
-        })}
-      </div>
-    </FormField>
+    <FormRow label={label}>
+      <SegmentedControl
+        compact
+        fill
+        value=""
+        ariaLabel={label}
+        multiple={{ isOn: (v) => (mask & (1 << Number(v))) !== 0 }}
+        onChange={(v) => onToggle(1 << Number(v))}
+        options={labels.map((l, i) => ({ value: String(i), label: l, testId: `${testIdPrefix}${i}` }))}
+      />
+    </FormRow>
   );
 }
 
-export function FormError({ children, "data-testid": testId }: { children: ReactNode; "data-testid"?: string }) {
+export { FormError } from "../common/FormError";
+
+const fieldStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: "var(--space-1)" };
+const labelStyle: CSSProperties = { fontSize: "var(--text-sm)", color: "var(--muted)", fontWeight: 600 };
+
+/**
+ * 폼 모달 계약(PLAN-2026-11-09 S4, docs/DESIGN.md "폼 모달") — 라벨 왼쪽 고정 열 + 컨트롤 열 2열 grid.
+ * 폭은 `FORM_MODAL_WIDTH` 한 값, 컨트롤 높이 32px 한 값, 푸터는 ModalShell `footer` 에 `FormFooter` 한 벌.
+ * 위의 세로 쌓기(`FormStack`/`FormField`)는 설정 카드 안의 짧은 폼용으로 남는다.
+ */
+export const FORM_MODAL_WIDTH = "min(440px, calc(100vw - 32px))";
+
+export function FormGrid({ children, className, "data-testid": testId }: { children: ReactNode; className?: string; "data-testid"?: string }) {
   return (
-    <div role="alert" data-testid={testId} style={{ color: "var(--danger)", fontSize: "var(--text-sm)" }}>
+    <div className={className ? `form-grid ${className}` : "form-grid"} data-testid={testId}>
       {children}
     </div>
   );
 }
 
-const fieldStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: "var(--space-1)" };
-const labelStyle: CSSProperties = { fontSize: "var(--text-sm)", color: "var(--muted)", fontWeight: 600 };
+/** 한 행 = 라벨 칸 + 컨트롤 칸. 네이티브 입력 하나면 `as="label"`, 버튼류 컨트롤이면 `as="div"`(기본)(FormField 와 같은 이유). */
+export function FormRow({
+  label,
+  children,
+  as = "div",
+  "data-testid": testId,
+}: {
+  label: ReactNode;
+  children: ReactNode;
+  as?: "label" | "div";
+  "data-testid"?: string;
+}) {
+  const Tag = as;
+  return (
+    <Tag className="form-row" data-testid={testId}>
+      <span className="form-row__label">{label}</span>
+      <div className="form-row__ctl">{children}</div>
+    </Tag>
+  );
+}
+
+/** 두 열을 가로지르는 줄 — 미리보기·힌트·오류·표처럼 라벨이 없는 것. */
+export function FormSpan({ children, "data-testid": testId }: { children: ReactNode; "data-testid"?: string }) {
+  return (
+    <div className="form-span" data-testid={testId}>
+      {children}
+    </div>
+  );
+}
+
+/** ModalShell `footer` 한 벌 — 왼쪽 = 파괴·되돌림(삭제·초기화), 오른쪽 = [취소][저장]. 칸 이름이 곧 자리라 폼마다 달라지지 않는다. */
+export function FormFooter({ start, end, "data-testid": testId }: { start?: ReactNode; end: ReactNode; "data-testid"?: string }) {
+  return (
+    <div className="form-foot" data-testid={testId}>
+      <div className="form-foot__start">{start}</div>
+      <div className="form-foot__end">{end}</div>
+    </div>
+  );
+}

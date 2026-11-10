@@ -6,15 +6,15 @@
 use crate::db::{self, migrations};
 use crate::error::{db as dberr, io, AppError, AppResult};
 use crate::repo::fts;
-use crate::util::new_id;
+use crate::util::{new_id, now_iso};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::bundle::{
-    AttachmentRow, Bundle, CalendarMarkHideRow, KvRow, NoteDateRow, NoteRegionRow, NoteRelatedExclusionRow, NoteRow,
-    RoutineCompletionRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow, TagRow, TimelineRoutineRow,
+    AttachmentRow, Bundle, CalendarMarkHideRow, FolderRow, KvRow, NoteDateRow, NoteRegionRow, NoteRelatedExclusionRow, NoteRow,
+    KnowledgeRows, NotebookContextRow, RoutineCompletionRow, SectionRoleRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow, TagRow, TimelineRoutineRow,
     WorkspaceSettingRow,
 };
 
@@ -75,8 +75,13 @@ pub fn import_bundle(
 ) -> AppResult<ImportResult> {
     let parsed_mode = Mode::parse(mode)?;
     let raw = std::fs::read_to_string(bundle_path).map_err(io)?;
-    let bundle: Bundle = serde_json::from_str(&raw)
+    let mut bundle: Bundle = serde_json::from_str(&raw)
         .map_err(|e| AppError::Validation(format!("bundle schema mismatch: {e}")))?;
+    // 하위 폴더: 번들 안의 중첩 위반(부모 없음·깊이 2·다른 노트북·자기 자신)은 가져오기를 멈추지 않고 최상위로 들인다.
+    let dropped = crate::repo::transfer::bundle::sanitize_nesting(&mut bundle.folders);
+    if dropped > 0 {
+        crate::diag::warn("import", "bundle_nesting_dropped", format!("{dropped} subfolder link(s) in the bundle were invalid — those folders were imported at top level"));
+    }
 
     // 버전 게이트 — backup_restore(repo/transfer/backup.rs)와 동일 원칙: 번들이 이 앱보다 새
     // 스키마에서 만들어졌으면 fail-closed 거부한다. 반드시 mode 분기(merge/replace) 이전, 즉
@@ -200,6 +205,77 @@ fn insert_tags_from_map(
 }
 
 
+/// add_notebook/hash_merge 의 첨부 복사를 DB 커밋 **전에** 끝내는 스테이징(10-23 감사 S-5). 복사는 실패 확률이 높은
+/// IO 라, 예전처럼 커밋 뒤에 하면 디스크 부족 한 번에 행만 있고 파일은 없는 반쪽 가져오기가 남았다. 이 순서면 복사
+/// 실패 시 트랜잭션이 함께 롤백된다. 실제 첨부 폴더의 형제에 두어 올리기(`publish`)는 같은 볼륨의 rename 이다.
+/// ponytail: 복사 동안 쓰기 트랜잭션이 열려 있다. 대상 목록이 트랜잭션 안에서야 정해져서다. 별도 연결의 쓰기는
+/// busy_timeout(5초)에 걸릴 수 있다 — 큰 가져오기에서 문제가 되면 대상 목록 계산을 트랜잭션 앞으로 뺀다.
+pub(crate) struct StagedAttachments {
+    dir: std::path::PathBuf,
+    live: std::path::PathBuf,
+    /// 커밋 뒤 올리기가 실패했으면 스테이징이 파일의 유일한 사본이라 지우지 않는다.
+    keep: bool,
+}
+
+impl StagedAttachments {
+    pub(crate) fn new(data_dir: &Path, data_att: &Path) -> AppResult<Self> {
+        let name = format!("attachments.incoming-{}", new_id());
+        let dir = super::swap::sibling_of(data_att, data_dir, &name);
+        std::fs::create_dir_all(&dir).map_err(io)?;
+        Ok(Self { dir, live: data_att.to_path_buf(), keep: false })
+    }
+
+    /// `from` 의 파일을 스테이징으로 복사한다. 원본과 최종 위치가 같은 파일(노트북 복제의 평평한 옛 경로)은 건너뛴다.
+    pub(crate) fn stage(&self, pairs: &[(String, String)], from: &Path) -> AppResult<()> {
+        let mut todo = Vec::with_capacity(pairs.len());
+        for (src, dst) in pairs {
+            let same = from.join(crate::repo::paths::safe_rel(src)?) == self.live.join(crate::repo::paths::safe_rel(dst)?);
+            if !same {
+                todo.push((src.clone(), dst.clone()));
+            }
+        }
+        copy_attachments_remapped(&todo, from, &self.dir)
+    }
+
+    /// 커밋 뒤에 부른다. 스테이징의 파일을 실제 첨부 폴더로 옮긴다.
+    pub(crate) fn publish(mut self) -> AppResult<()> {
+        let result = (|| {
+            let mut stack = vec![self.dir.clone()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).map_err(io)? {
+                    let path = entry.map_err(io)?.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                        continue;
+                    }
+                    let rel = path.strip_prefix(&self.dir).map_err(|e| AppError::Validation(e.to_string()))?;
+                    let dest = self.live.join(rel);
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent).map_err(io)?;
+                    }
+                    std::fs::rename(&path, &dest).map_err(io)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = &result {
+            self.keep = true;
+            crate::diag::error("import", "attachment_publish_failed", format!("{e}"));
+        }
+        result
+    }
+}
+
+impl Drop for StagedAttachments {
+    fn drop(&mut self) {
+        if !self.keep {
+            if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+                crate::diag::warn("import", "attachment_staging_cleanup_failed", format!("{e}"));
+            }
+        }
+    }
+}
+
 // ── replace_merge / add_notebook / hash_merge 공용 삽입 헬퍼 ──────────────────────
 /// replace/merge 전용: 이 두 모드는 note id 를 그대로 보존하므로 rel_path 는 번들 안 경로와
 /// 저장 대상 경로가 항상 동일하다. 실제 복사는 copy_attachments_remapped 로 위임.
@@ -249,19 +325,6 @@ pub(crate) fn copy_attachments_remapped(
 pub(crate) fn copy_space_images(items: &[SpaceItemRow], from: &Path, to: &Path) -> AppResult<()> {
     copy_attachments_remapped(
         &crate::repo::canvas_page_image::identity_copy_pairs(items),
-        from,
-        to,
-    )
-}
-
-pub(crate) fn copy_space_images_remapped(
-    orig: &[SpaceItemRow],
-    space_map: &HashMap<String, String>,
-    from: &Path,
-    to: &Path,
-) -> AppResult<()> {
-    copy_attachments_remapped(
-        &crate::repo::canvas_page_image::remapped_copy_pairs(orig, space_map),
         from,
         to,
     )
@@ -341,6 +404,72 @@ pub(crate) fn rewrite_note_links(text: &str, note_map: &HashMap<String, String>)
         }
     }
     out
+}
+
+/// 가져오기가 노트·섹션 id 와 첨부 경로를 새로 발급할 때 **섹션 본문 속 참조를 옮기는 유일한 관문**
+/// (add_notebook::remap_sections · hash_merge · extras 스냅샷이 모두 이 함수를 부른다).
+/// 경로마다 따로 구현했더니 빠진 곳이 생겼다 — 관계도 JSON 의 `link.noteId`(복제본이 원본 노트북의
+/// 노트를 열었다)와 hash_merge 의 `note://`(병합한 노트끼리의 링크가 전부 끊김).
+///
+/// - 관계도(`diagram`): JSON 의 `link.{noteId, sectionId, attachmentRel}` 을 각 맵으로. 파싱이
+///   안 되면 글처럼 문자열 치환만 한다.
+/// - 그 밖(글 등): `note://<id>` 와 인라인 이미지 경로.
+///
+/// 맵에 없는 참조(번들 밖)는 그대로 둔다 — remap_chart_url 과 같은 규칙.
+pub(crate) fn rewrite_section_refs(
+    kind: &str,
+    body: &str,
+    note_map: &HashMap<String, String>,
+    section_map: &HashMap<String, String>,
+    rel_map: &HashMap<String, String>,
+) -> String {
+    if kind == "diagram" {
+        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(body) {
+            if remap_diagram_links(&mut v, note_map, section_map, rel_map) {
+                return serde_json::to_string(&v).unwrap_or_else(|_| body.to_string());
+            }
+            return body.to_string();
+        }
+    }
+    rewrite_attachment_rel_paths(&rewrite_note_links(body, note_map), rel_map)
+}
+
+/// JSON 어디에 있든 `"link": {noteId…}` 객체를 찾아 고친다(노드 모양이 바뀌어도 따라간다). 바뀐 게 있으면 true.
+fn remap_diagram_links(
+    v: &mut serde_json::Value,
+    note_map: &HashMap<String, String>,
+    section_map: &HashMap<String, String>,
+    rel_map: &HashMap<String, String>,
+) -> bool {
+    use serde_json::Value;
+    let mut changed = false;
+    match v {
+        Value::Array(a) => {
+            for x in a {
+                changed |= remap_diagram_links(x, note_map, section_map, rel_map);
+            }
+        }
+        Value::Object(o) => {
+            for (k, x) in o.iter_mut() {
+                if k == "link" {
+                    if let Value::Object(l) = x {
+                        for (field, map) in [("noteId", note_map), ("sectionId", section_map), ("attachmentRel", rel_map)] {
+                            if let Some(Value::String(s)) = l.get_mut(field) {
+                                if let Some(new) = map.get(s.as_str()) {
+                                    *s = new.clone();
+                                    changed = true;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+                changed |= remap_diagram_links(x, note_map, section_map, rel_map);
+            }
+        }
+        _ => {}
+    }
+    changed
 }
 
 /// 가져오기 후 정합성 보정: `internal` 첨부는 url 컬럼에 대상 note id 를 담는데, 부분/단일
@@ -508,13 +637,9 @@ pub(crate) fn insert_all(tx: &rusqlite::Transaction, b: &Bundle) -> AppResult<()
         )
         .map_err(dberr)?;
     }
-    for f in &b.folders {
-        tx.execute(
-            "INSERT INTO folders(id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![f.id, f.workspace_id, f.name, f.position, f.is_open, f.created_at, f.color_hue, f.icon, f.rules, f.search_excluded, f.ai_excluded],
-        )
-        .map_err(dberr)?;
+    let roles = roles_before(tx)?;
+    for f in crate::repo::transfer::bundle::parents_first(&b.folders) {
+        insert_folder(tx, f, false, &roles)?;
     }
     for t in &b.tags {
         tx.execute(
@@ -543,7 +668,7 @@ pub(crate) fn insert_all(tx: &rusqlite::Transaction, b: &Bundle) -> AppResult<()
     }
     for nt in &b.note_tags {
         tx.execute(
-            "INSERT INTO note_tags(note_id, tag_id) VALUES (?1,?2)",
+            "INSERT INTO note_tags(note_id, tag_id, set_by) VALUES (?1,?2,'import')",
             params![nt.note_id, nt.tag_id],
         )
         .map_err(dberr)?;
@@ -557,6 +682,10 @@ pub(crate) fn insert_all(tx: &rusqlite::Transaction, b: &Bundle) -> AppResult<()
     for x in &b.note_related_exclusions {
         insert_note_related_exclusion(tx, x)?;
     }
+    insert_section_roles(tx, &b.section_roles, &|id| Some(id.to_string()))?;
+    insert_knowledge(tx, &b.knowledge, &|id| Some(id.to_string()))?;
+    insert_notebook_context(tx, &b.notebook_context, &|id| Some(id.to_string()))?;
+    insert_habits(tx, &b.habits, &|id| Some(id.to_string()))?;
     for s in &b.spaces {
         insert_space(tx, s)?;
         tx.execute(
@@ -604,6 +733,9 @@ pub(crate) fn insert_all(tx: &rusqlite::Transaction, b: &Bundle) -> AppResult<()
     }
     let ws_ids: Vec<String> = b.workspaces.iter().map(|w| w.id.clone()).collect();
     insert_notebook_settings(tx, &b.workspace_settings, &b.settings, &ws_ids)?;
+    // replace 는 id 를 그대로 넣는다 — 포인터 값도 그대로.
+    let same = |id: &str| Some(id.to_string());
+    carry_brain_pointers(tx, &b.workspace_settings, &ws_ids, &same, &same, "brain_pointer_dropped")?;
     for r in &b.timeline_routines {
         insert_timeline_routine(tx, r)?;
     }
@@ -686,6 +818,15 @@ pub(crate) fn insert_notebook_settings(
         if !crate::repo::settings_schema::is_notebook_setting_key(key) {
             return Ok(());
         }
+        // 기기 로컬 키(okf_mirror_path 등)는 손으로 만든 번들에 실려 와도 받지 않는다 — 전역 settings 루프와 같은 규칙.
+        if super::export::is_device_local_setting_key(key) {
+            return Ok(());
+        }
+        // 세컨드 브레인 포인터 세 키는 여기서 넣지 않는다 — 가리키는 폴더·노트가 아직 안 들어왔고(add_notebook 은 설정을 폴더보다 먼저
+        // 넣는다) 경로마다 id 가 바뀌므로, 폴더·노트를 다 넣은 뒤 [`carry_brain_pointers`] 가 id 를 옮기고 검사해서 넣는다.
+        if crate::repo::automation::is_wiki_pointer_key(key) {
+            return Ok(());
+        }
         let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| {
             crate::error::AppError::Validation(format!("invalid setting value for {key}"))
         })?;
@@ -729,13 +870,178 @@ pub(crate) fn insert_timeline_routine(tx: &rusqlite::Transaction, r: &TimelineRo
     Ok(())
 }
 
+/// 하위 폴더의 부모를 **지금 DB 기준으로** 확인한다 — 트리거 ②·③(부모는 최상위·같은 노트북)과 부모 행의 존재. 만족하면 그대로, 아니면 `None`(최상위)으로
+/// 비우고 diag 에 남긴다. 가져오기는 중첩 위반으로 멈추지 않는다(hash_merge·replace_merge 가 들어오는 폴더를 로컬 폴더에 맞출 때 부모가 이미 하위 폴더이거나
+/// 다른 노트북이면 트리거에 걸리기 때문). 폴더 이름·경로는 기록에 싣지 않는다(함정 11) — id 만.
+/// `code` 는 경로마다 따로다(진단 기록은 같은 feature·code 를 한 항목으로 접으므로, 경로가 코드를 나눠야 어느 경로에서 끊겼는지 남는다).
+/// 돌려주는 것: (실제 부모, 굳혀야 할 (검색, AI) 제외). 연결을 끊을 때는 그 부모의 유효 제외 표식을 돌려준다 — 호출자가 자기 행에 OR 로
+/// 굳혀서, 최상위로 들어온 폴더가 부모에게서 물려받던 제외를 잃지 않게(역할 판정 `admit_role` 보다 먼저).
+pub(crate) fn resolve_parent(tx: &rusqlite::Transaction, parent: Option<&str>, workspace_id: &str, folder_id: &str, code: &str) -> AppResult<(Option<String>, (bool, bool))> {
+    let Some(p) = parent else { return Ok((None, (false, false))) };
+    let row: Option<(String, Option<String>)> = tx
+        .query_row("SELECT workspace_id, parent_id FROM folders WHERE id=?1", [p], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(dberr)?;
+    match row {
+        Some((ws, None)) if ws == workspace_id => Ok((Some(p.to_string()), (false, false))),
+        _ => {
+            crate::diag::warn(
+                "import",
+                code,
+                format!("folder {folder_id}: parent {p} cannot hold subfolders in this notebook — imported at top level"),
+            );
+            let inherited = crate::repo::folders::effective_exclusions(tx, p)?.unwrap_or((false, false));
+            Ok((None, inherited))
+        }
+    }
+}
+
+/// 가져오기 **전에** 이미 있던 (노트북, 역할) 쌍 — [`admit_role`] 이 "대상 노트북에 그 역할이 이미 있다"를 판정하는 기준.
+/// 가져오는 중에 들어온 폴더는 세지 않는다: 한 노트북에 자료 역할 폴더가 여럿인 것은 정상이라(켜기가 수집 폴더마다 자료를 준다) 번들 안의 여럿은 그대로 받는다.
+pub(crate) type RolesBefore = HashSet<(String, String)>;
+
+pub(crate) fn roles_before(tx: &rusqlite::Transaction) -> AppResult<RolesBefore> {
+    let mut stmt = tx.prepare("SELECT DISTINCT workspace_id, auto_role FROM folders WHERE auto_role IS NOT NULL").map_err(dberr)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr);
+    rows
+}
+
+/// 들어오는 폴더의 역할(`folders.auto_role`)을 대상 노트북에 맞춘다 — 받을 수 있으면 그대로, 아니면 `None`(역할 없는 폴더로 들인다)으로 비우고 diag 에 남긴다.
+/// 가져오기는 역할 충돌로 멈추지 않는다([`resolve_parent`] 의 중첩 방침과 같다). 버리는 경우:
+/// 잘못된 값(CHECK 위반) · AI 제외 폴더(**유효값** = 자기 칸(끊긴 부모에게서 굳힌 것 포함) OR 실제로 붙는 로컬 부모 `parent` 의 제외 — 제외 부모 아래의 역할 폴더는
+/// 세컨드 브레인을 조용히 멈춘다, folders.rs `folder_ai_role` 검사와 같은 규칙) · 가져오기 전부터 그 노트북에 그 역할이 있음(병합 — 역할이
+/// 두 벌이 되면 켜기·정돈이 엉뚱한 쪽을 고른다) · 위키가 이미 있음(노트북당 하나, 부분 UNIQUE `idx_folders_one_wiki` — 번들 안의 두 번째 위키도 여기서 걸린다).
+pub(crate) fn admit_role(
+    tx: &rusqlite::Transaction,
+    before: &RolesBefore,
+    role: Option<&str>,
+    workspace_id: &str,
+    folder_id: &str,
+    ai_excluded: bool,
+    parent: Option<&str>,
+    code: &str,
+) -> AppResult<Option<String>> {
+    let Some(role) = role else { return Ok(None) };
+    let ai_excluded = ai_excluded || match parent {
+        Some(p) => crate::repo::ai::gate::is_ai_excluded(tx, p)?,
+        None => false,
+    };
+    let why = if !matches!(role, "source" | "material" | "record" | "wiki") {
+        Some("invalid role")
+    } else if ai_excluded {
+        Some("AI-excluded folder")
+    } else if before.contains(&(workspace_id.to_string(), role.to_string())) {
+        Some("notebook already has this role")
+    } else if role == "wiki"
+        && tx
+            .query_row("SELECT 1 FROM folders WHERE workspace_id=?1 AND auto_role='wiki'", [workspace_id], |_| Ok(true))
+            .optional()
+            .map_err(dberr)?
+            .is_some()
+    {
+        Some("notebook already has a wiki folder")
+    } else {
+        None
+    };
+    match why {
+        None => Ok(Some(role.to_string())),
+        Some(why) => {
+            crate::diag::warn("import", code, format!("folder {folder_id}: role dropped ({why}) — imported as a plain folder"));
+            Ok(None)
+        }
+    }
+}
+
+/// 세컨드 브레인 포인터 세 키(`automation::WIKI_POINTER_KEYS`)를 폴더·노트를 다 넣은 **뒤에** 옮긴다(2026-10-29 개정 — 전에는 비웠다).
+/// `rows` 의 `workspace_id` 는 이번 가져오기의 노트북 id 로 이미 옮겨 둔 것이고, 값(번들의 id)은 `map_folder`/`map_note` 로 이 DB 의 id 가 된다
+/// (replace·merge 는 id 그대로, add_notebook·hash_merge 는 새 id). 남기는 조건 — 가리키는 대상이 실제로 그 노트북에 들어왔고:
+/// `wiki_folder_id` = 위키 역할 폴더 · `brain_folder_id` = 역할 없는 최상위 폴더(켜기의 `fit_bundle` 이 재사용하는 조건) · `wiki_index_note_id` = 휴지통 아닌 노트.
+/// 그 노트북에 이미 비지 않은 포인터가 있으면(켜 둔 노트북에 병합) 그대로 둔다. 못 옮긴 포인터는 diag 에 남기고 버린다 — 켜기가 다시 만든다.
+pub(crate) fn carry_brain_pointers(
+    tx: &rusqlite::Transaction,
+    rows: &[WorkspaceSettingRow],
+    workspace_ids: &[String],
+    map_folder: &dyn Fn(&str) -> Option<String>,
+    map_note: &dyn Fn(&str) -> Option<String>,
+    code: &str,
+) -> AppResult<()> {
+    for r in rows.iter().filter(|r| crate::repo::automation::is_wiki_pointer_key(&r.key) && workspace_ids.contains(&r.workspace_id)) {
+        let old = serde_json::from_str::<serde_json::Value>(&r.value).ok().and_then(|v| v.as_str().map(str::to_string));
+        let Some(old) = old.filter(|s| !s.is_empty()) else { continue };
+        let ws = r.workspace_id.as_str();
+        let has_live = tx
+            .query_row(
+                "SELECT 1 FROM workspace_settings WHERE workspace_id=?1 AND key=?2 AND COALESCE(json_extract(value,'$'),'') <> ''",
+                params![ws, r.key],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(dberr)?
+            .is_some();
+        if has_live {
+            continue;
+        }
+        let (mapped, sql) = match r.key.as_str() {
+            "wiki_folder_id" => (map_folder(&old), "SELECT 1 FROM folders WHERE id=?1 AND workspace_id=?2 AND auto_role='wiki'"),
+            "brain_folder_id" => (map_folder(&old), "SELECT 1 FROM folders WHERE id=?1 AND workspace_id=?2 AND parent_id IS NULL AND auto_role IS NULL"),
+            _ => (
+                map_note(&old),
+                "SELECT 1 FROM notes n JOIN folders f ON f.id=n.folder_id WHERE n.id=?1 AND f.workspace_id=?2 AND n.deleted_at IS NULL",
+            ),
+        };
+        let target = match mapped {
+            Some(id) if tx.query_row(sql, params![id, ws], |_| Ok(true)).optional().map_err(dberr)?.is_some() => id,
+            _ => {
+                crate::diag::warn("import", code, format!("notebook {ws}: {} not carried (target missing or not eligible)", r.key));
+                continue;
+            }
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO workspace_settings(workspace_id, key, value) VALUES (?1,?2,?3)",
+            params![ws, r.key, serde_json::Value::String(target).to_string()],
+        )
+        .map_err(dberr)?;
+    }
+    Ok(())
+}
+
+/// 번들 폴더 한 행을 id 그대로 넣는다. `or_ignore` = 같은 id 가 이미 있으면 건너뛴다(replace_merge 의 병합) — 이때 BEFORE INSERT 트리거는
+/// `OR IGNORE` 보다 먼저 돌아 중첩 위반이면 문장을 끝내 버리므로, 이미 있는 id 는 여기서 먼저 걸러 트리거까지 가지 않게 한다.
+pub(crate) fn insert_folder(tx: &rusqlite::Transaction, f: &FolderRow, or_ignore: bool, roles: &RolesBefore) -> AppResult<()> {
+    if or_ignore {
+        let exists: bool = tx
+            .query_row("SELECT 1 FROM folders WHERE id=?1", [&f.id], |_| Ok(true))
+            .optional()
+            .map_err(dberr)?
+            .unwrap_or(false);
+        if exists {
+            return Ok(());
+        }
+    }
+    let code = if or_ignore { "merge_nesting_dropped" } else { "nesting_dropped" };
+    let (parent, (inh_search, inh_ai)) = resolve_parent(tx, f.parent_id.as_deref(), &f.workspace_id, &f.id, code)?;
+    let (search_excluded, ai_excluded) = (f.search_excluded || inh_search, f.ai_excluded || inh_ai);
+    let role_code = if or_ignore { "merge_role_dropped" } else { "role_dropped" };
+    let role = admit_role(tx, roles, f.auto_role.as_deref(), &f.workspace_id, &f.id, ai_excluded, parent.as_deref(), role_code)?;
+    let verb = if or_ignore { "INSERT OR IGNORE" } else { "INSERT" };
+    tx.execute(
+        &format!(
+            "{verb} INTO folders(id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded, parent_id, auto_role)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)"
+        ),
+        params![f.id, f.workspace_id, f.name, f.position, f.is_open, f.created_at, f.color_hue, f.icon, f.rules, search_excluded, ai_excluded, parent, role],
+    )
+    .map_err(dberr)?;
+    Ok(())
+}
+
 pub(crate) fn insert_note(tx: &rusqlite::Transaction, n: &NoteRow) -> AppResult<()> {
     // archived_at (bundle.rs NoteRow 헤더 주석 참조): 이 컬럼이 INSERT 목록에 없으면 번들을 거친
     // 모든 노트가 항상 archived_at=NULL 로 착지해 아카이브 상태가 조용히 사라진다.
     tx.execute(
-        "INSERT INTO notes(id, folder_id, title, year, is_favorite, exported_at, created_at, updated_at, region, status, month, day, remind, end_year, end_month, end_day, icon, lat, lng, start_time, end_time, remind_offset_min, rrule, archived_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
-        params![n.id, n.folder_id, n.title, n.year, n.is_favorite, n.exported_at, n.created_at, n.updated_at, n.region, n.status, n.month, n.day, n.remind, n.end_year, n.end_month, n.end_day, n.icon, n.lat, n.lng, n.start_time, n.end_time, n.remind_offset_min, n.rrule, n.archived_at],
+        "INSERT INTO notes(id, folder_id, title, year, is_favorite, exported_at, created_at, updated_at, region, status, month, day, remind, end_year, end_month, end_day, icon, lat, lng, start_time, end_time, remind_offset_min, rrule, archived_at, taint, content_locked, status_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
+        params![n.id, n.folder_id, n.title, n.year, n.is_favorite, n.exported_at, n.created_at, n.updated_at, n.region, n.status, n.month, n.day, n.remind, n.end_year, n.end_month, n.end_day, n.icon, n.lat, n.lng, n.start_time, n.end_time, n.remind_offset_min, n.rrule, n.archived_at, n.taint, n.content_locked, n.status_at],
     )
     .map_err(dberr)?;
     // PLAN-2026-09-08-dates-rebuild.md W1: 가져오기도 노트 생성 경로다 — position=0 행을 함께
@@ -756,6 +1062,8 @@ pub(crate) fn insert_note(tx: &rusqlite::Transaction, n: &NoteRow) -> AppResult<
         n.rrule.as_deref(),
         &n.created_at,
     )?;
+    // 출처(0-A4): 번들이 들고 온 날짜·지역·상태 — 가져온 값이다(트리거가 'human' 으로 찍어 둔 것을 덮는다).
+    crate::repo::provenance::stamp_all(tx, &n.id, crate::repo::provenance::SetBy::Import)?;
     Ok(())
 }
 pub(crate) fn insert_note_region(tx: &rusqlite::Transaction, r: &NoteRegionRow) -> AppResult<()> {
@@ -828,12 +1136,175 @@ pub(crate) fn insert_note_related_exclusion(
 }
 pub(crate) fn insert_section(tx: &rusqlite::Transaction, s: &SectionRow) -> AppResult<()> {
     tx.execute(
-        "INSERT INTO sections(id, note_id, name, body_md, position) VALUES (?1,?2,?3,?4,?5)",
-        params![s.id, s.note_id, s.name, s.body_md, s.position],
+        "INSERT INTO sections(id, note_id, name, body_md, position, kind, ai_origin) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![s.id, s.note_id, s.name, s.body_md, s.position, s.kind, s.ai_origin],
     )
     .map_err(dberr)?;
     Ok(())
 }
+
+/// 세컨드 브레인 섹션 역할을 넣는다(모든 가져오기 경로 공용). `map` = 번들 섹션 id → 이번에 들어간 로컬 섹션 id(없으면 건너뜀).
+/// 자동화 id 는 그 섹션이 들어간 노트북의 정돈 정의다 — 없으면 만든다(`ensure_definitions`, 멱등·꺼진 채). 손으로 만든 번들의
+/// 잘못된 역할 값은 OR IGNORE 가 CHECK 위반으로 버린다.
+pub(crate) fn insert_section_roles(
+    tx: &rusqlite::Transaction,
+    roles: &[SectionRoleRow],
+    map: &dyn Fn(&str) -> Option<String>,
+) -> AppResult<()> {
+    let mut tidy_of: HashMap<String, String> = HashMap::new();
+    let now = now_iso();
+    for r in roles {
+        let Some(sid) = map(&r.section_id) else { continue };
+        let ws: Option<String> = tx
+            .query_row(
+                "SELECT f.workspace_id FROM sections s JOIN notes n ON n.id=s.note_id JOIN folders f ON f.id=n.folder_id WHERE s.id=?1",
+                [&sid],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(dberr)?;
+        let Some(ws) = ws else { continue };
+        let aid = match tidy_of.get(&ws) {
+            Some(a) => a.clone(),
+            None => {
+                let defs = crate::repo::automation::def::ensure_definitions(tx, &ws, &now)?;
+                let Some((_, a)) = defs.into_iter().find(|(k, _)| *k == "tidy") else { continue };
+                tidy_of.insert(ws, a.clone());
+                a
+            }
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO automation_section_roles(section_id, automation_id, role, user_released) VALUES (?1,?2,?3,?4)",
+            params![sid, aid, r.role, r.user_released],
+        )
+        .map_err(dberr)?;
+    }
+    Ok(())
+}
+/// 노트북 맥락(L4)을 넣는다 — 노트북 행을 넣은 뒤. `map` = 번들 노트북 id → 이 DB 노트북 id(없으면 버린다).
+/// 받는 쪽 섹션이 비어 있을 때만 채운다 — 이미 쓴 맥락은 사람 글이라 로컬이 이긴다(carry_brain_pointers 와 같은 규칙).
+pub(crate) fn insert_notebook_context(tx: &rusqlite::Transaction, rows: &[NotebookContextRow], map: &dyn Fn(&str) -> Option<String>) -> AppResult<()> {
+    for r in rows {
+        let Some(ws) = map(&r.workspace_id) else { continue };
+        if tx.query_row("SELECT 1 FROM workspaces WHERE id=?1", [&ws], |_| Ok(())).optional().map_err(dberr)?.is_none() {
+            continue;
+        }
+        if !matches!(r.section.as_str(), "me" | "standards" | "ongoing") {
+            crate::diag::warn("import", "notebook_context_bad_section", r.section.chars().take(32).collect::<String>());
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO notebook_context(workspace_id, section, body, updated_at) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(workspace_id, section) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at WHERE trim(notebook_context.body)=''",
+            params![ws, r.section, r.body, r.updated_at],
+        )
+        .map_err(dberr)?;
+    }
+    Ok(())
+}
+
+/// 습관·D-day와 체크 이력을 넣는다 — 노트북 행을 넣은 뒤. `map` = 번들 노트북 id → 이 DB 노트북 id(없으면 버린다).
+/// 같은 노트북에 같은 (제목, 종류, 기한)이 이미 있으면 그 습관에 합친다(체크는 (습관, 날) 유일 — 이미 있는 날이 이긴다), 그래서 다시 가져와도 불어나지 않는다.
+/// 없으면 번들의 id 를 쓰되 다른 곳에서 이미 쓰는 id 면 새로 매긴다.
+pub(crate) fn insert_habits(tx: &rusqlite::Transaction, rows: &super::bundle::HabitRows, map: &dyn Fn(&str) -> Option<String>) -> AppResult<()> {
+    let mut id_map: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    for h in &rows.habits {
+        let Some(ws) = map(&h.workspace_id) else { continue };
+        if tx.query_row("SELECT 1 FROM workspaces WHERE id=?1", [&ws], |_| Ok(())).optional().map_err(dberr)?.is_none() {
+            continue;
+        }
+        let same: Option<String> = tx
+            .query_row(
+                "SELECT id FROM habits WHERE workspace_id=?1 AND title=?2 AND kind=?3 AND ends_on IS ?4",
+                params![ws, h.title, h.kind, h.ends_on],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(dberr)?;
+        if let Some(id) = same {
+            id_map.insert(h.id.as_str(), id);
+            continue;
+        }
+        let taken = tx.query_row("SELECT 1 FROM habits WHERE id=?1", [&h.id], |_| Ok(())).optional().map_err(dberr)?.is_some();
+        let id = if taken { crate::util::new_id() } else { h.id.clone() };
+        tx.execute(
+            &format!("INSERT INTO habits({cols}, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)", cols = crate::repo::habits::SELECT_COLUMNS),
+            params![id, ws, h.title, h.icon, h.hue, h.weekday_mask, h.position, h.archived_at, h.created_at, h.time_of_day, h.target_per_week, h.ends_on, h.target_per_month, h.remind_at, h.kind, h.count_target, h.count_dir, h.count_unit, h.count_period, h.remind_days_before, h.starts_on, crate::util::now_iso()],
+        )
+        .map_err(dberr)?;
+        id_map.insert(h.id.as_str(), id);
+    }
+    for c in &rows.checks {
+        let Some(id) = id_map.get(c.habit_id.as_str()) else { continue };
+        tx.execute(
+            "INSERT OR IGNORE INTO habit_checks(habit_id, day, done_at, count, updated_at) VALUES (?1,?2,?3,?4,?3)",
+            params![id, c.day, c.done_at, c.count],
+        )
+        .map_err(dberr)?;
+    }
+    Ok(())
+}
+
+/// 지식 봉투 세 표(K1)를 넣는다 — 노트를 다 넣은 **뒤에**. `map` = 번들 노트 id → 이 DB 노트 id(못 옮기면 그 행은 버린다).
+/// 봉투: 받는 쪽에 이미 행이 있으면 더 새 `updated_at` 이 이긴다 · 대체한 노트가 안 들어왔으면 NULL · 확인: 같은 (노트, 확인자, 시각)은 한 번 ·
+/// 출처: (노트, 열쇠) 유일 — `note://` 출처는 대상 노트 id 도 옮긴다(못 옮기면 버린다, 내부 링크 첨부와 같은 운명).
+pub(crate) fn insert_knowledge(tx: &rusqlite::Transaction, k: &KnowledgeRows, map: &dyn Fn(&str) -> Option<String>) -> AppResult<()> {
+    let live = |id: &str| -> AppResult<bool> {
+        Ok(tx.query_row("SELECT 1 FROM notes WHERE id=?1", [id], |_| Ok(())).optional().map_err(dberr)?.is_some())
+    };
+    for r in &k.notes {
+        let Some(nid) = map(&r.note_id).filter(|n| live(n).unwrap_or(false)) else { continue };
+        let sup = match r.superseded_by.as_deref().and_then(|s| map(s)) {
+            Some(s) if live(&s)? => Some(s),
+            _ => None,
+        };
+        tx.execute(
+            "INSERT INTO note_knowledge(note_id, kind_override, description, lifecycle, superseded_by, stale_after, generated_by, generated_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(note_id) DO UPDATE SET kind_override=excluded.kind_override, description=excluded.description, lifecycle=excluded.lifecycle,
+               superseded_by=excluded.superseded_by, stale_after=excluded.stale_after, generated_by=excluded.generated_by, generated_at=excluded.generated_at,
+               updated_at=excluded.updated_at
+             WHERE excluded.updated_at > note_knowledge.updated_at",
+            params![nid, r.kind_override, r.description, r.lifecycle, sup, r.stale_after, r.generated_by, r.generated_at, r.updated_at],
+        )
+        .map_err(dberr)?;
+    }
+    let now = now_iso();
+    for v in &k.verifications {
+        let Some(nid) = map(&v.note_id).filter(|n| live(n).unwrap_or(false)) else { continue };
+        tx.execute(
+            "INSERT INTO note_verifications(id, note_id, verified_by, at, content_hash, updated_at)
+             SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS (SELECT 1 FROM note_verifications WHERE note_id=?2 AND verified_by=?3 AND at=?4)",
+            params![new_id(), nid, v.verified_by, v.at, v.content_hash, now],
+        )
+        .map_err(dberr)?;
+    }
+    for c in &k.citations {
+        let Some(nid) = map(&c.note_id).filter(|n| live(n).unwrap_or(false)) else { continue };
+        let (key, resource) = match c.resource.strip_prefix("note://") {
+            Some(to) => match map(to) {
+                Some(t) => (if c.key == to { t.clone() } else { c.key.clone() }, format!("note://{t}")),
+                None => continue,
+            },
+            None => (c.key.clone(), c.resource.clone()),
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO note_citations(id, note_id, key, resource, title, author, last_modified, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![new_id(), nid, key, resource, c.title, c.author, c.last_modified, c.created_at, now],
+        )
+        .map_err(dberr)?;
+    }
+    for a in &k.aliases {
+        let Some(nid) = map(&a.topic_note_id).filter(|n| live(n).unwrap_or(false)) else { continue };
+        tx.execute(
+            "INSERT OR IGNORE INTO automation_topic_aliases(topic_note_id, alias, alias_key, created_at, updated_at) VALUES (?1,?2,?3,?4,?5)",
+            params![nid, a.alias, a.alias_key, a.created_at, now],
+        )
+        .map_err(dberr)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn insert_source(tx: &rusqlite::Transaction, s: &SourceRow) -> AppResult<()> {
     tx.execute(
         "INSERT INTO sources(id, note_id, name, ext, body, position, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -961,7 +1432,7 @@ pub(crate) mod test_support {
         conn.execute("INSERT INTO tags(id, name) VALUES (?1,'hangul')", [&tag])
             .unwrap();
         conn.execute(
-            "INSERT INTO note_tags(note_id, tag_id) VALUES (?1,?2)",
+            "INSERT INTO note_tags(note_id, tag_id, set_by) VALUES (?1,?2,'import')",
             params![note_a, tag],
         )
         .unwrap();
@@ -1014,5 +1485,32 @@ mod chart_url_tests {
         assert_eq!(remap_chart_url("old-sec#c1", &map), "new-sec#c1");
         assert_eq!(remap_chart_url("other#c1", &map), "other#c1");
         assert_eq!(remap_chart_url("no-hash", &map), "no-hash");
+    }
+}
+
+#[cfg(test)]
+mod wiki_pointer_tests {
+    use super::*;
+
+    /// 노트북 설정 넣기는 세컨드 브레인 포인터를 넣지 않는다 — 폴더·노트가 들어온 뒤 carry_brain_pointers 가 id 를 옮겨 넣는다
+    /// (2026-10-29 개정 전에는 아예 비웠다). 왕복은 transfer/brain_tests.rs.
+    #[test]
+    fn notebook_settings_leave_brain_pointers_to_carry_brain_pointers() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&mut conn).unwrap();
+        conn.execute("INSERT INTO workspaces(id, name, created_at) VALUES ('wx','x','t')", []).unwrap();
+        let row = |k: &str, v: &str| WorkspaceSettingRow { workspace_id: "wx".into(), key: k.into(), value: v.into() };
+        let rows = vec![row("wiki_folder_id", "\"f\""), row("wiki_index_note_id", "\"n\""), row("brain_folder_id", "\"b\""), row("ui_lang", "\"fr\"")];
+        let tx = conn.transaction().unwrap();
+        insert_notebook_settings(&tx, &rows, &[], &["wx".to_string()]).unwrap();
+        tx.commit().unwrap();
+        let keys: Vec<String> = conn
+            .prepare("SELECT key FROM workspace_settings WHERE workspace_id='wx' ORDER BY key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(keys, vec!["ui_lang"]);
     }
 }

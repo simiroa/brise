@@ -87,14 +87,14 @@ describe("OnboardingDataStep", () => {
     });
   });
 
-  it("picking a folder sets pendingDataPath as a draft — apply is never called here", async () => {
+  it("picking a folder sets dataDraftPath (a draft, not the confirmed pendingDataPath) — apply is never called here", async () => {
     openMock.mockResolvedValue("D:/new-location");
     callMock.mockResolvedValue(inspection());
     render(<OnboardingDataStep />);
 
     await userEvent.click(screen.getByTestId("onboarding-data-pick"));
 
-    await waitFor(() => expect(useOnboardingSession.getState().pendingDataPath).toBe("D:/new-location"));
+    await waitFor(() => expect(useOnboardingSession.getState().dataDraftPath).toBe("D:/new-location"));
     expect(callMock).not.toHaveBeenCalledWith("data_location_apply", expect.anything());
   });
 
@@ -117,7 +117,7 @@ describe("OnboardingDataStep", () => {
     await userEvent.click(screen.getByTestId("onboarding-data-pick"));
 
     await waitFor(() => expect(screen.getByTestId("onboarding-data-error")).toBeTruthy());
-    expect(useOnboardingSession.getState().pendingDataPath).toBeNull();
+    expect(useOnboardingSession.getState().dataDraftPath).toBeNull();
   });
 
   it("a folder that already has Brise data shows an inline error and does not accept the choice", async () => {
@@ -128,7 +128,7 @@ describe("OnboardingDataStep", () => {
     await userEvent.click(screen.getByTestId("onboarding-data-pick"));
 
     await waitFor(() => expect(screen.getByTestId("onboarding-data-error")).toBeTruthy());
-    expect(useOnboardingSession.getState().pendingDataPath).toBeNull();
+    expect(useOnboardingSession.getState().dataDraftPath).toBeNull();
   });
 
   it("cancelling the folder dialog leaves the current selection untouched", async () => {
@@ -139,16 +139,17 @@ describe("OnboardingDataStep", () => {
 
     await waitFor(() => expect(openMock).toHaveBeenCalled());
     expect(callMock).not.toHaveBeenCalled();
-    expect(useOnboardingSession.getState().pendingDataPath).toBeNull();
+    expect(useOnboardingSession.getState().dataDraftPath).toBeNull();
   });
 
-  it("changing the attachment policy dropdown calls setAttachmentStorageMode immediately", async () => {
+  it("changing the attachment policy dropdown only sets a draft — settings are written at Next", async () => {
     render(<OnboardingDataStep />);
 
     await userEvent.click(screen.getByRole("button", { name: "Attachment storage mode" }));
     await userEvent.click(screen.getByRole("option", { name: "Hardlink (Save space)" }));
 
-    expect(useSettingsStore.getState().setAttachmentStorageMode).toHaveBeenCalledWith("link");
+    expect(useOnboardingSession.getState().attachModeDraft).toBe("link");
+    expect(useSettingsStore.getState().setAttachmentStorageMode).not.toHaveBeenCalled();
   });
 
   it("shows the reference-mode warning instead of the normal hint when reference is selected", () => {

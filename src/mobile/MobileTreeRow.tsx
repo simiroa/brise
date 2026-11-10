@@ -2,7 +2,7 @@ import type { Folder, NoteSummary } from "../lib/commands.gen";
 import { displayTitle } from "../stores/notes";
 import { t } from "../i18n/t";
 import { IconNote, IconFolder, IconFolderOpen, IconStar, IconCaret, IconTrash, IconArchive, IconCheckMark } from "../components/icons";
-import { noteIconComp } from "../lib/noteIcons";
+import { folderIconComp, noteIconComp } from "../lib/noteIcons";
 import { HighlightedText, splitByQuery, splitSnippet } from "../components/leftpanel/notetree/highlight";
 import { TreeRowBadges } from "../components/leftpanel/notetree/TreeRowBadges";
 import type { TreeRow } from "../components/leftpanel/notetree/rows";
@@ -142,11 +142,11 @@ export function MobileTreeRow({
 
     case "folder": {
       const f = row.folder;
-      const Glyph = f.is_open ? IconFolderOpen : noteIconComp(f.icon, IconFolder);
+      const Glyph = f.is_open && !f.auto_role && !f.brain_bundle ? IconFolderOpen : folderIconComp(f);
       return (
         <button
           type="button"
-          className="mobile-tree-row mobile-tree-row--section"
+          className={`mobile-tree-row mobile-tree-row--section${row.sub ? " mobile-tree-row--sub" : ""}`}
           onPointerDown={(e) => beginLongPress(() => onLongPressFolder(f), undefined, e)}
           onPointerUp={cancelLongPress}
           onPointerCancel={cancelLongPress}
@@ -161,7 +161,8 @@ export function MobileTreeRow({
           <IconCaret dir={f.is_open ? "down" : "right"} size={16} style={{ flex: "none" }} />
           <Glyph size={18} strokeWidth={1.8} />
           <span className="mobile-tree-row-name">{f.name}</span>
-          {typeof f.note_count === "number" && <span className="mobile-tree-row-count">{f.note_count}</span>}
+          {/* 접힌 부모는 자기 + 하위 폴더의 노트 수(row.count, flattenRows) — 아니면 폴더 자기 노트 수 */}
+          {typeof f.note_count === "number" && <span className="mobile-tree-row-count">{row.count ?? f.note_count}</span>}
         </button>
       );
     }
@@ -174,7 +175,7 @@ export function MobileTreeRow({
         <div
           role="button"
           tabIndex={0}
-          className="mobile-tree-row mobile-tree-row--note"
+          className={`mobile-tree-row mobile-tree-row--note${row.deep ? " mobile-tree-row--deep" : ""}`}
           data-multi-selected={selected || undefined}
           aria-selected={selected || undefined}
           onPointerDown={(e) => {

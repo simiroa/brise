@@ -27,17 +27,20 @@ import {
   useState,
 } from "react";
 import { call } from "../../../lib/invoke";
-import type { Folder, NoteDetail, TimelineResult } from "../../../lib/commands.gen";
-import { replacePrimaryDate } from "../../../lib/primaryDate";
+import type { Folder, TimelineResult } from "../../../lib/commands.gen";
+import { createNoteWithDates, replacePrimaryDate } from "../../../lib/primaryDate";
 import { useSettingsStore } from "../../../stores/settings";
 import { useSearchStore } from "../../../stores/search";
-import { useNotesStore } from "../../../stores/notes";
-import { useUiStore } from "../../../stores/ui";
+import { useNotesStore, folderColorOfHue } from "../../../stores/notes";
+import { useFolderFilter } from "../../../lib/useFolderFilter";
+import { folderFilterScope, pickableFolders } from "../../../lib/folderScope";
 import { useElementSize } from "../../../lib/useElementSize";
-import { clamp, folderColorCss } from "../../../lib/ui";
+import { clamp } from "../../../lib/ui";
 import { t } from "../../../i18n/t";
 import { moveNote } from "../../../lib/noteActions";
 import { PromptDialog } from "../../PromptDialog";
+import { ContextMenuShell } from "../../common/ContextMenuShell";
+import { formatEventDate } from "../../titlebar/eventDate";
 import { CreatePopover } from "../CreatePopover";
 import {
   bucketSearchHitTicks,
@@ -92,16 +95,16 @@ const EMPTY_FALLBACK: YearRange = (() => {
 /** What "fit" frames: real item spans when uncapped, the year histogram when capped. */
 function fitRanges(
   r: TimelineResult | null,
-  folderFilter: string | null,
+  folderScope: ReadonlySet<string> | null,
 ): { startYear: number; endYear: number }[] {
   if (!r) return [];
   if (r.capped) {
     return r.year_buckets
-      .filter((b) => !folderFilter || b.folder_id === folderFilter)
+      .filter((b) => !folderScope || folderScope.has(b.folder_id))
       .map((b) => ({ startYear: b.year, endYear: b.year + 1 }));
   }
   return r.items
-    .filter((it) => !folderFilter || it.folder_id === folderFilter)
+    .filter((it) => !folderScope || folderScope.has(it.folder_id))
     .map((it) => {
       const range = itemTimeRange(it);
       return { startYear: range.start, endYear: range.end };
@@ -122,10 +125,9 @@ export function TimelineTab() {
   const setYearRange = useSearchStore((s) => s.setYearRange);
   const selectNote = useNotesStore((s) => s.selectNote);
   const loadTree = useNotesStore((s) => s.loadTree);
-  const ensureInboxId = useNotesStore((s) => s.ensureInboxId);
   const inboxId = useNotesStore((s) => s.inboxId);
   const folders = useNotesStore((s) => s.folders);
-  const dashboardFolderFilter = useUiStore((s) => s.dashboardFolderFilter);
+  const { scope: folderScope } = useFolderFilter();
 
   const [result, setResult] = useState<TimelineResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -207,9 +209,9 @@ export function TimelineTab() {
   // Filtered raw items memoized so lane packing re-runs only when span/width/filter change
   const filteredItems = useMemo(() => {
     if (!result || result.capped) return [];
-    if (!dashboardFolderFilter) return result.items;
-    return result.items.filter((it) => it.folder_id === dashboardFolderFilter);
-  }, [result, dashboardFolderFilter]);
+    if (!folderScope) return result.items;
+    return result.items.filter((it) => folderScope.has(it.folder_id));
+  }, [result, folderScope]);
 
   const viewSpan = view.to - view.from;
   const packed: PackedItem[] = useMemo(
@@ -225,7 +227,7 @@ export function TimelineTab() {
   const folderColor = useCallback(
     (folderId: string): string => {
       const folder = folders.find((f) => f.id === folderId);
-      return folder?.color_hue != null ? folderColorCss(folder.color_hue) : "var(--accent)";
+      return folderColorOfHue(folder?.color_hue);
     },
     [folders],
   );
@@ -297,8 +299,7 @@ export function TimelineTab() {
 
   const moveMenuChoices = useMemo(
     () =>
-      folders
-        .filter((f: Folder) => f.id !== inboxId && f.id !== moveMenuCurrentFolderId)
+      pickableFolders(folders, inboxId, moveMenuCurrentFolderId)
         .map((f: Folder) => ({
           value: f.id,
           label: f.name,
@@ -331,6 +332,13 @@ export function TimelineTab() {
     [moveMenuNoteId, reload],
   );
 
+  // 빈 캔버스 우클릭 → "이 날짜에 새 노트" 메뉴(항목 우클릭의 폴더 이동 메뉴와 별개).
+  const [dayMenu, setDayMenu] = useState<{
+    x: number;
+    y: number;
+    day: { year: number; month: number; day: number };
+  } | null>(null);
+
   const { ghost, setGhost, resize, move, createPop, setCreatePop } = useTimelineDrag({
     canvasRef,
     viewRef,
@@ -342,6 +350,7 @@ export function TimelineTab() {
     onCommitResize: (noteId, edge, from, to) => void commitResize(noteId, edge, from, to),
     onCommitMove: (noteId, unit, deltaUnits) => void commitMove(noteId, unit, deltaUnits),
     onItemContextMenu: (noteId) => setMoveMenuNoteId(noteId),
+    onCanvasContextMenu: (x, y, day) => setDayMenu({ x, y, day }),
   });
 
   const [createTitle, setCreateTitle] = useState("");
@@ -355,6 +364,16 @@ export function TimelineTab() {
 
   const createPopFolderLabel = t("tree.inbox");
 
+  // 우클릭 메뉴 경로: 그 하루짜리 점(기간 없음) 노트를 인박스에 만들고 바로 연다. 생성 순서(인박스 해석 →
+  // note_create → loadTree → 열기)는 lib/primaryDate.createNoteWithDates 한 곳 — 드래그 생성도 같은 곳을 지난다.
+  const createNoteOnDay = useCallback(
+    async (day: DateTriple) => {
+      await createNoteWithDates(day, null, { open: true });
+      reload();
+    },
+    [reload],
+  );
+
   const createNoteInRange = useCallback(
     async (from: number, to: number) => {
       setCreating(true);
@@ -362,25 +381,9 @@ export function TimelineTab() {
         const step = stepRef.current;
         const start = startDateAtBoundary(from, step);
         const end = to > from ? endDateBeforeBoundary(to, step) : null;
-        const folderId = inboxId ?? (await ensureInboxId());
-        const title = createTitle.trim() || undefined;
-        const detail = await call<NoteDetail>("note_create", {
-          folder_id: folderId,
-          title,
-          year: start.year,
-          month: start.month,
-          day: start.day,
-        });
-        if (end) {
-          // note_set_event_end was deleted — replacePrimaryDate is the id-free replacement (note
-          // was just created above, so this is safe/cheap).
-          await replacePrimaryDate(detail.note.id, {
-            end_year: end.year,
-            end_month: end.month,
-            end_day: end.day,
-          });
-        }
-        await loadTree();
+        // null = 만들지 못함(토스트는 call() 이 띄웠다) — 팝오버를 그대로 둬서 다시 시도할 수 있게 한다.
+        const id = await createNoteWithDates(start, end, { title: createTitle });
+        if (!id) return;
         setCreatePop(null);
         setGhost(null);
         reload();
@@ -388,7 +391,7 @@ export function TimelineTab() {
         setCreating(false);
       }
     },
-    [createTitle, ensureInboxId, inboxId, loadTree, reload, setCreatePop, setGhost],
+    [createTitle, reload, setCreatePop, setGhost],
   );
 
   const seededForRef = useRef<string | null>(null);
@@ -423,7 +426,7 @@ export function TimelineTab() {
           seededForRef.current = workspaceId;
           // 설정 › 대시보드 › 타임라인의 첫 화면 범위 — 'fit' 이 아니면 그 구간이 노트 맞춤보다 앞선다(사이드바 기간 필터는 그 위).
           const preset = timelinePresetView(useSettingsStore.getState().timelineDefaultRange);
-          const fit = preset ?? fitViewToItems(fitRanges(r, useUiStore.getState().dashboardFolderFilter), full);
+          const fit = preset ?? fitViewToItems(fitRanges(r, folderFilterScope(useNotesStore.getState().folders, useSearchStore.getState().folderFilter)), full);
           setView(resolveTimelineView(useSearchStore.getState(), full, undefined, fit));
         }
       } catch (e) {
@@ -510,7 +513,7 @@ export function TimelineTab() {
     if (!result?.capped) return [] as YearBucket[];
     const merged = new Map<number, number>();
     for (const b of result.year_buckets) {
-      if (dashboardFolderFilter && b.folder_id !== dashboardFolderFilter) continue;
+      if (folderScope && !folderScope.has(b.folder_id)) continue;
       merged.set(b.year, (merged.get(b.year) ?? 0) + b.count);
     }
     return [...merged.entries()].map(([year, count]) => ({
@@ -518,7 +521,7 @@ export function TimelineTab() {
       endYear: year + 1,
       count,
     }));
-  }, [result, dashboardFolderFilter]);
+  }, [result, folderScope]);
 
   const buckets = result?.capped ? cappedYearBuckets : denseBuckets;
 
@@ -558,8 +561,8 @@ export function TimelineTab() {
   const onCanvasMouseLeave = useCallback(() => setHoverTick(null), []);
 
   const fitRange = useMemo(
-    () => fitViewToItems(fitRanges(result, dashboardFolderFilter), fullRange),
-    [result, fullRange, dashboardFolderFilter],
+    () => fitViewToItems(fitRanges(result, folderScope), fullRange),
+    [result, fullRange, folderScope],
   );
   const fitView = useCallback(() => {
     if (fitRange) setView(fitRange);
@@ -572,7 +575,7 @@ export function TimelineTab() {
     if (result.capped) {
       const byYear = new Map<number, number>();
       for (const b of result.year_buckets) {
-        if (dashboardFolderFilter && b.folder_id !== dashboardFolderFilter) continue;
+        if (folderScope && !folderScope.has(b.folder_id)) continue;
         byYear.set(b.year, (byYear.get(b.year) ?? 0) + b.count);
       }
       return [...byYear.keys()].map((year) => ({
@@ -593,7 +596,7 @@ export function TimelineTab() {
         width: Math.max(2, right - left),
       };
     });
-  }, [result, packed, fullRange, brushW, dashboardFolderFilter]);
+  }, [result, packed, fullRange, brushW, folderScope]);
 
   const searchHits = useDashboardSearchHits();
   const searchResultsForTicks = useSearchStore((s) => s.searchResults);
@@ -803,6 +806,31 @@ export function TimelineTab() {
           />
         </CreatePopover>
       )}
+
+      {/* New note on the right-clicked day */}
+      <ContextMenuShell
+        anchor={dayMenu}
+        onClose={() => setDayMenu(null)}
+        testId="timeline-day-menu"
+        minWidth={180}
+      >
+        {dayMenu && (
+          <button
+            type="button"
+            className="menu-row menu-item"
+            data-testid="timeline-day-menu-new-note"
+            onClick={() => {
+              const day = dayMenu.day;
+              setDayMenu(null);
+              void createNoteOnDay(day);
+            }}
+          >
+            {t("home.timeline_ctx_new_note_on_date", {
+              date: formatEventDate(dayMenu.day.year, dayMenu.day.month ?? null, dayMenu.day.day ?? null),
+            })}
+          </button>
+        )}
+      </ContextMenuShell>
 
       {/* Move to folder */}
       {moveMenuNoteId && (

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { t } from "../i18n/t";
 import { MobileModal } from "./MobileModal";
 
@@ -13,6 +14,8 @@ interface MobileFolderNameModalProps {
   /** Optional test hooks — only the rename dialog has them. */
   inputTestId?: string;
   submitTestId?: string;
+  /** 입력 아래에 얹는 추가 행(폴더 이름 변경 시트의 "다른 폴더 안으로/밖으로 빼기"). */
+  children?: ReactNode;
 }
 
 /**
@@ -30,6 +33,7 @@ export function MobileFolderNameModal({
   onClose,
   inputTestId,
   submitTestId,
+  children,
 }: MobileFolderNameModalProps) {
   return (
     <MobileModal
@@ -66,6 +70,7 @@ export function MobileFolderNameModal({
         }}
         data-testid={inputTestId}
       />
+      {children}
     </MobileModal>
   );
 }

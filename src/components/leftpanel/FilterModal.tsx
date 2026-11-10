@@ -1,27 +1,12 @@
-import { useMemo, useState, type CSSProperties } from "react";
 import { useUiStore } from "../../stores/ui";
-import { useSearchStore } from "../../stores/search";
 import { useNotesStore } from "../../stores/notes";
+import { useSearchStore } from "../../stores/search";
 import { useTaxonomyStore } from "../../stores/taxonomy";
-import { resolveAllTags, resolveTagCounts } from "../../lib/tagCounts";
 import { ModalShell } from "../ModalShell";
-import { StatusFilter } from "./yearfilter/StatusFilter";
 import { DateRangeFilter } from "./yearfilter/DateRangeFilter";
-import { TagsExpandedCloud } from "./expanded/TagsExpandedCloud";
-import { chipStyle, draftInputStyle } from "./yearfilter/shared";
+import { chipStyle } from "./yearfilter/shared";
+import { FolderSection, StatusTagSections, filterSectionStyle as sectionStyle, filterSectionTitleStyle as sectionTitleStyle } from "./FilterSections";
 import { t } from "../../i18n/t";
-
-const sectionStyle: CSSProperties = {
-  padding: "var(--space-4) 0",
-  borderBottom: "1px solid var(--line)",
-};
-
-const sectionTitleStyle: CSSProperties = {
-  fontSize: "var(--text-label)",
-  fontWeight: 600,
-  color: "var(--muted)",
-  marginBottom: "var(--space-2)",
-};
 
 /**
  * Advanced-filter editor — replaces the old FilterStrip (which crammed Status/Tags/Date into a
@@ -31,28 +16,11 @@ const sectionTitleStyle: CSSProperties = {
 export function FilterModal() {
   const open = useUiStore((s) => s.filtersOpen);
   const close = useUiStore((s) => s.closeFilters);
-  const notesByFolder = useNotesStore((s) => s.notesByFolder);
-  const serverTagCounts = useNotesStore((s) => s.tagCounts);
   const regionFilter = useSearchStore((s) => s.regionFilter);
   const setRegionFilter = useSearchStore((s) => s.setRegionFilter);
   const regions = useTaxonomyStore((s) => s.regions);
   const resetAllFilters = useSearchStore((s) => s.resetAllFilters);
-
-  const [tagSearch, setTagSearch] = useState("");
-
-  const tagCounts = useMemo(
-    () => resolveTagCounts(serverTagCounts, notesByFolder),
-    [serverTagCounts, notesByFolder],
-  );
-  const allTags = useMemo(
-    () => resolveAllTags(serverTagCounts, notesByFolder),
-    [serverTagCounts, notesByFolder],
-  );
-  const filteredTags = useMemo(() => {
-    const q = tagSearch.trim().toLowerCase();
-    if (!q) return allTags;
-    return allTags.filter((tag) => tag.toLowerCase().includes(q));
-  }, [allTags, tagSearch]);
+  const hasFolderSection = useNotesStore((s) => s.folders.length > 1);
 
   if (!open) return null;
 
@@ -62,31 +30,20 @@ export function FilterModal() {
       onClose={close}
       width={520}
       footer={
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
+        // 필터는 즉시 적용이라 "닫기"가 기본 행동이다. 초기화는 왼쪽으로 떼어 같은 무게로 붙어 있지 않게.
+        <div style={{ display: "flex", justifyContent: "space-between", gap: "var(--space-2)" }}>
           <button type="button" className="btn" onClick={resetAllFilters}>
             {t("search.filter_reset")}
           </button>
-          <button type="button" className="btn" onClick={close}>
+          <button type="button" className="btn btn-primary" onClick={close}>
             {t("common.close")}
           </button>
         </div>
       }
     >
-      <div style={{ ...sectionStyle, paddingTop: 0 }}>
-        <div style={sectionTitleStyle}>{t("search.filter_section_status")}</div>
-        <StatusFilter />
-      </div>
-
-      <div style={sectionStyle}>
-        <div style={sectionTitleStyle}>{t("search.mode_tags")}</div>
-        <input
-          value={tagSearch}
-          onChange={(e) => setTagSearch(e.target.value)}
-          placeholder={t("search.filter_tag_search")}
-          style={{ ...draftInputStyle, width: "100%", marginBottom: "var(--space-2)" }}
-        />
-        <TagsExpandedCloud tags={filteredTags} tagCounts={tagCounts} />
-      </div>
+      {/* 폴더 필터는 대시보드 탭들이 읽는다(W9) — 폴더가 하나뿐이면 구역이 없다 */}
+      <FolderSection />
+      <StatusTagSections first={!hasFolderSection} />
 
       <div style={sectionStyle}>
         <div style={sectionTitleStyle}>{t("search.mode_region")}</div>

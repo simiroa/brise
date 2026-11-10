@@ -21,7 +21,7 @@
   "head_result_with_format": "Result · {{format}}",
   "view_raw": "View raw",
   "view_rendered": "View rendered",
-  "diagram_summary": "{{nodes}} nodes · {{edges}} edges",
+  "diagram_summary": "{{nodes}} nodes · {{edges}} links · {{roots}} top-level",
   "sheet_parse_error": "Failed to parse sheet data.",
   "diagram_parse_error": "Failed to parse diagram data.",
   "error_title": "Generation failed",

@@ -6,6 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type Dispatch,
   type SetStateAction,
+  type CSSProperties,
 } from "react";
 import type { CalendarItem } from "../../../lib/commands.gen";
 import type { DropPreviewState } from "./useAxisConfirmFlow";
@@ -13,9 +14,8 @@ import { IconGrip, IconSettings } from "../../icons";
 import { t } from "../../../i18n/t";
 import { call } from "../../../lib/invoke";
 import { bumpNoteQueryVersion } from "../../../lib/noteQuery";
-import { useEscapeConsumer } from "../../../lib/overlayStack";
-import { folderColorCss } from "../../../lib/ui";
-import { displayTitle } from "../../../stores/notes";
+import { useDismiss } from "../../../lib/ui";
+import { displayTitle, useFolderColor } from "../../../stores/notes";
 import { toDateInputValue, formatEventBadge } from "../../titlebar/eventDate";
 import { formatScheduleSummary } from "../../titlebar/scheduleRrule";
 import {
@@ -41,49 +41,10 @@ export type AxisHandle = {
   trackDragAt: (clientY: number, resync: () => void) => void;
   /** 드롭·취소·Escape — 자동 스크롤 루프를 끊는다. 안 부르면 손을 떼도 계속 흐른다. */
   stopAutoScroll: () => void;
+  /** 이 분 구간(당일 00:00 기준, 익일 구간은 +24:00)이 축의 보이는 창 밖이면 안으로 스크롤한다(이미 보이면 아무것도 안 한다).
+   *  방금 만든 일정이 화면 밖에 생겨 "아무 일도 안 일어난 것처럼" 보이지 않게 — 브리핑 만들기가 쓴다. */
+  revealRange?: (startMin: number, endMin: number) => void;
 };
-
-/**
- * 플로팅 메뉴·패널 닫기 — 바깥 클릭과 Escape(W14 ③ / W12 ③ 공용).
- *
- * 공용 `useDismiss`(lib/ui)를 쓰지 **않은** 이유가 하나 있다: 두 패널 안의 Select 는 목록을
- * **포털**로 띄우므로(Select.tsx) 그 목록 클릭이 useDismiss 에게는 "바깥"이고, 값을 고르는
- * mousedown 이 패널을 먼저 닫아 버려 그 click 이 아무 데도 닿지 않는다(= 반복을 고를 수 없다).
- * 그래서 포털된 목록만 예외로 두는 이 한 지점을 직접 짰다 — 나머지(window mousedown, ref 로
- * 영역 판정)는 그 훅과 같은 모양이다. 예외는 옵션이 아니라 기본이다: 두 사용처 모두 안에
- * Select 가 있다(칩은 반복 주기, 필의 패널은 NoteDatesList 의 것).
- *
- * Escape 는 Select 와 같은 분담이다: 포커스가 패널 안이면 이 window 리스너까지 오지 않으므로
- * (React 루트에서 stopPropagation) 패널 자신의 onKeyDown 이 맡고, 여기선 그 밖을 맡는다.
- */
-export function useDismissOnOutside(
-  active: boolean,
-  /** 여기 안에서 시작한 mousedown 은 "바깥"이 아니다 — 패널 자신과 그것을 여는 토글 버튼. */
-  insideRefs: readonly RefObject<Element | null>[],
-  onClose: () => void,
-) {
-  // 매 렌더 새로 만들어지는 콜백·배열을 deps 에 넣으면 리스너가 매 렌더 재등록된다. 최신 값만
-  // ref 로 들고 이펙트는 `active` 에만 반응한다 — lib/ui 의 useDismiss 와 같은 처방.
-  const latest = useRef({ insideRefs, onClose });
-  latest.current = { insideRefs, onClose };
-  // Escape 는 공용 체인(lib/overlayStack)의 한 단계로 받는다 — 보조 창(브리핑)의 AuxWindowChrome 은
-  // 체인이 비었을 때만 Escape 로 창을 닫으므로, 손으로 단 window 리스너였을 때는 메뉴를 닫는 Escape 가
-  // 창까지 닫았다(GRILL-2026-10-19 W4 검증). 메인 창은 Escape 로 닫히지 않아 드러나지 않았다.
-  useEscapeConsumer(active, () => latest.current.onClose());
-  useEffect(() => {
-    if (!active) return;
-    const onDown = (ev: MouseEvent) => {
-      const tgt = ev.target as Node | null;
-      if (latest.current.insideRefs.some((r) => r.current?.contains(tgt))) return;
-      if (tgt instanceof Element && tgt.closest('[role="listbox"]')) return;
-      latest.current.onClose();
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-    };
-  }, [active]);
-}
 
 export function SectionLabel({ text }: { text: string }) {
   return (
@@ -123,15 +84,12 @@ function itemMeta(item: CalendarItem, uiLang: string): string {
 function itemVisuals(
   item: CalendarItem,
   searchHits: Set<string> | null,
-  folderFilter: string | null,
-  folderById?: Map<string, { color_hue: number | null }>,
+  folderScope: ReadonlySet<string> | null,
 ) {
-  const folder = folderById?.get(item.folder_id);
   return {
     dim:
       (searchHits !== null && !searchHits.has(item.note_id)) ||
-      (folderFilter !== null && item.folder_id !== folderFilter),
-    color: folder?.color_hue != null ? folderColorCss(folder.color_hue) : "var(--muted)",
+      (folderScope != null && !folderScope.has(item.folder_id)),
     isRelated: item.position !== 0,
   };
 }
@@ -171,8 +129,7 @@ export function AllDayPill({
   settingsRef,
   dragHandlers,
   searchHits,
-  folderFilter,
-  folderById,
+  folderScope,
 }: {
   item: CalendarItem;
   uiLang: string;
@@ -189,15 +146,17 @@ export function AllDayPill({
    *  더블클릭=열기 두 가지만 맡는다(한 요소가 셋을 겸하면 어느 손짓이 무엇인지 알 수 없다). */
   dragHandlers: DragHandlers & { onPointerDown: (ev: ReactPointerEvent<Element>) => void };
   searchHits: Set<string> | null;
-  folderFilter: string | null;
-  folderById?: Map<string, { color_hue: number | null }>;
+  folderScope: ReadonlySet<string> | null;
 }) {
-  const { dim, color, isRelated } = itemVisuals(item, searchHits, folderFilter, folderById);
+  const { dim, isRelated } = itemVisuals(item, searchHits, folderScope);
+  const color = useFolderColor(item.folder_id);
   return (
     <div
-      className="chip-btn"
+      className="chip-btn chip-btn--folder"
       data-testid={`cal-detail-card-${item.note_id}`}
+      data-related={isRelated || undefined}
       style={{
+        ...({ "--folder-c": color } as CSSProperties),
         flex: "none",
         maxWidth: "100%",
         opacity: dim ? 0.35 : 1,
@@ -241,7 +200,6 @@ export function AllDayPill({
       >
         <IconGrip size={14} />
       </button>
-      <FolderDot color={color} isRelated={isRelated} />
       <button
         type="button"
         data-testid={`cal-detail-note-${item.note_id}`}
@@ -337,11 +295,13 @@ export function DetailNoteCard({
   excerpt,
   uiLang = "en",
   searchHits = null,
-  folderFilter = null,
-  folderById,
+  folderScope = null,
   onAddDate,
+  timeLabel,
 }: {
   item: CalendarItem;
+  /** 하루 목록(W7 — 시간축 없는 달력 상세)에서 시각 있는 항목의 시작 시각 "HH:MM". 제목 앞에 붙는다. */
+  timeLabel?: string;
   /** Single-click focus (map view pattern) — outlined in place, never opens. */
   onFocus: () => void;
   /** Double-click — opens the note tab. */
@@ -355,12 +315,12 @@ export function DetailNoteCard({
   excerpt?: string;
   uiLang?: string;
   searchHits?: Set<string> | null;
-  folderFilter?: string | null;
-  folderById?: Map<string, { color_hue: number | null }>;
+  folderScope?: ReadonlySet<string> | null;
   onAddDate?: (noteId: string, day: string) => Promise<void> | void;
 }) {
   const meta = itemMeta(item, uiLang);
-  const { dim, color, isRelated } = itemVisuals(item, searchHits, folderFilter, folderById);
+  const { dim, isRelated } = itemVisuals(item, searchHits, folderScope);
+  const color = useFolderColor(item.folder_id);
   const titleText = displayTitle(item.title);
 
   return (
@@ -416,6 +376,11 @@ export function DetailNoteCard({
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <FolderDot color={color} isRelated={isRelated} />
             <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: "var(--text-md)", fontWeight: 400, minWidth: 0 }}>
+              {timeLabel && (
+                <span data-testid={`cal-detail-time-${item.note_id}`} style={{ flex: "none", color: "var(--faint)", fontSize: "var(--text-sm)", fontVariantNumeric: "tabular-nums" }}>
+                  {timeLabel}
+                </span>
+              )}
               <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{titleText}</span>
               {/* 오너 결정 2026-09-10: 아래 행의 벨 버튼(note-date-remind-*)과 겹치므로 목록이
                   보이는 카드에서는 배지를 생략한다 — 벨이 둘이면 어느 쪽이 조작 가능한지 흐려진다. */}
@@ -570,9 +535,10 @@ export interface AllDayStripProps {
   /** 검색 일치 노트 ID 세트 */
   searchHits?: Set<string> | null;
   /** 폴더 필터 */
-  folderFilter?: string | null;
+  folderScope?: ReadonlySet<string> | null;
   /** 폴더 메타데이터 매핑 */
-  folderById?: Map<string, { color_hue: number | null }>;
+  /** 세로 목록(hasAxis=false)에서 항목 앞에 붙는 시각 라벨 — itemKey → "HH:MM". */
+  timeLabels?: Map<string, string>;
   /** 축에 고스트 칩을 표시하고 낙관적 숨김을 반영하기 위한 드롭 미리보기 상태 변경자 */
   setDropPreview?: Dispatch<SetStateAction<DropPreviewState | null>>;
   /** 다일 span 드롭 시 확인 다이얼로그 요청 콜백 */
@@ -610,8 +576,8 @@ export function AllDayStrip({
   excerpts = {},
   uiLang = "en",
   searchHits = null,
-  folderFilter = null,
-  folderById,
+  folderScope = null,
+  timeLabels,
   setDropPreview,
   onRequestSpanDrop,
   onRequestConfirm,
@@ -626,9 +592,8 @@ export function AllDayStrip({
   const cardMenuRef = useRef<HTMLDivElement>(null);
   const cardSettingsRef = useRef<HTMLButtonElement>(null);
 
-  useDismissOnOutside(openCardKey !== null, [cardMenuRef, cardSettingsRef], () =>
-    setOpenCardKey(null),
-  );
+  // 바깥 누름·Esc 는 공용 useDismiss(포털된 listbox 안 누름은 바깥이 아니다). 패널 안 포커스의 Esc 는 패널 자신의 onKeyDown 이 맡는다.
+  useDismiss(openCardKey !== null, [cardMenuRef, cardSettingsRef], () => setOpenCardKey(null), { ignoreSelector: '[role="listbox"]' });
 
   const handleOpen = onOpenNote ?? onOpen;
   const triggerConfirm = onRequestSpanDrop ?? onRequestConfirm;
@@ -769,8 +734,7 @@ export function AllDayStrip({
                 ...cardDrag.handlers,
               }}
               searchHits={searchHits}
-              folderFilter={folderFilter}
-              folderById={folderById}
+              folderScope={folderScope}
             />
           ) : (
             <DetailNoteCard
@@ -791,9 +755,9 @@ export function AllDayStrip({
               excerpt={excerpts[it.note_id]}
               uiLang={uiLang}
               searchHits={searchHits}
-              folderFilter={folderFilter}
-              folderById={folderById}
+              folderScope={folderScope}
               onAddDate={onAddDate}
+              timeLabel={timeLabels?.get(itemKey(it))}
             />
           ),
         )}

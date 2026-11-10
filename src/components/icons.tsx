@@ -18,6 +18,11 @@ import IconGraph from 'lucide-react/dist/esm/icons/network.mjs';
 import IconSettings from 'lucide-react/dist/esm/icons/settings.mjs';
 import IconFolder from 'lucide-react/dist/esm/icons/folder.mjs';
 import IconFolderOpen from 'lucide-react/dist/esm/icons/folder-open.mjs';
+import IconInbox from 'lucide-react/dist/esm/icons/inbox.mjs';
+import IconBrain from 'lucide-react/dist/esm/icons/brain.mjs';
+import IconLibrary from 'lucide-react/dist/esm/icons/library.mjs';
+import IconNotebookPen from 'lucide-react/dist/esm/icons/notebook-pen.mjs';
+import IconBookOpen from 'lucide-react/dist/esm/icons/book-open.mjs';
 import IconFolderPlus from './animatedIcons/folder-plus';
 import IconChevron from 'lucide-react/dist/esm/icons/chevron-down.mjs';
 import IconSearch from './animatedIcons/search';
@@ -86,6 +91,9 @@ import IconMap from 'lucide-react/dist/esm/icons/map.mjs';
 import IconFlag from 'lucide-react/dist/esm/icons/flag.mjs';
 import IconGlobe from 'lucide-react/dist/esm/icons/globe.mjs';
 import IconInfo from 'lucide-react/dist/esm/icons/info.mjs';
+import IconCircleAlert from 'lucide-react/dist/esm/icons/circle-alert.mjs';
+import IconTriangleAlert from 'lucide-react/dist/esm/icons/triangle-alert.mjs';
+import IconThumbsDown from 'lucide-react/dist/esm/icons/thumbs-down.mjs';
 import IconSmartphone from 'lucide-react/dist/esm/icons/smartphone.mjs';
 import IconSun from 'lucide-react/dist/esm/icons/sun.mjs';
 import IconFeather from './animatedIcons/feather';
@@ -194,6 +202,11 @@ export {
   IconGraph,
   IconSettings,
   IconFolder,
+  IconInbox,
+  IconBrain,
+  IconLibrary,
+  IconNotebookPen,
+  IconBookOpen,
   IconFolderOpen,
   // Wave 2 (new-note inbox): 트리 헤더의 "+ 새 폴더" 버튼 — 폴더 의미를 강조하기 위해 일반
   // IconPlus 대신 사용. 사이즈/스트로크는 동일 wrapper 컨벤션을 따른다.
@@ -269,6 +282,9 @@ export {
   IconFlag,
   IconGlobe,
   IconInfo,
+  IconCircleAlert,
+  IconTriangleAlert,
+  IconThumbsDown,
   IconSmartphone,
   IconSun,
   IconFeather,

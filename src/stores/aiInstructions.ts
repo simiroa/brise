@@ -1,7 +1,30 @@
 import { create } from "zustand";
 import { call, emitNotice } from "../lib/invoke";
 import { t } from "../i18n/t";
-import { ENGINE_INSTRUCTION_DEFS } from "./aiPrompts";
+import { ENGINE_INSTRUCTION_DEFS, healEngineInstruction } from "./aiPrompts";
+import { reportFallback } from "../lib/diag";
+
+/** 지연 모듈(automationPrompts)이 자기 기본값을 얹는 자리 — 부팅 번들에 큰 문장을 싣지 않으려고 목록을 여기서 import 하지 않는다. */
+const extraDefaults = new Map<string, string>();
+export function registerInstructionDefaults(defs: ReadonlyArray<{ id: string; prompt: string }>): void {
+  for (const d of defs) extraDefaults.set(d.id, d.prompt);
+}
+/**
+ * 사용자 재정의를 읽는 단일 관문 — 옛 형식(관계도 JSON 규칙 등)으로 저장된 값은 현재 기본값으로 읽는다(저장값은
+ * 그대로). 바꿔 읽은 사실은 id 마다 세션에 한 번 진단에 남긴다(함정 11 — 조용한 폴백 금지).
+ */
+const healedReported = new Set<string>();
+function readOverride(id: string, custom: string): string {
+  const healed = healEngineInstruction(id, custom);
+  if (healed !== custom && !healedReported.has(id)) {
+    healedReported.add(id);
+    reportFallback("ai_instructions", "legacy_instruction_healed", id);
+  }
+  return healed;
+}
+
+/** 엔진 지침 기본값 — 없으면 등록된 추가 기본값, 그것도 없으면 undefined. */
+const defaultPromptOf = (id: string): string | undefined => ENGINE_INSTRUCTION_DEFS.find((d) => d.id === id)?.prompt ?? extraDefaults.get(id);
 
 /**
  * PLAN-2026-09-27 §7.1 & Q5(b) 앱 내부 지침(엔진 지침 16개) 전용 스토어.
@@ -58,10 +81,10 @@ export const useAiInstructionsStore = create<AiInstructionsState>((set, get) => 
 
   updateInstruction: async (id: string, prompt: string) => {
     const prev = get().instructions;
-    const def = ENGINE_INSTRUCTION_DEFS.find((d) => d.id === id);
+    const def = defaultPromptOf(id);
     // 기본값과 정확히 같으면 저장소에서 해당 키 제거
     const next = { ...prev };
-    if (def && prompt === def.prompt) {
+    if (def !== undefined && prompt === def) {
       delete next[id];
     } else {
       next[id] = prompt;
@@ -129,8 +152,8 @@ export const useAiInstructionsStore = create<AiInstructionsState>((set, get) => 
 
   getInstruction: (id: string) => {
     const custom = get().instructions[id];
-    if (custom !== undefined) return custom;
-    return ENGINE_INSTRUCTION_DEFS.find((d) => d.id === id)?.prompt ?? "";
+    if (custom !== undefined) return readOverride(id, custom);
+    return defaultPromptOf(id) ?? "";
   },
 }));
 
@@ -147,6 +170,6 @@ export async function ensureEngineInstructions(): Promise<void> {
 
 export function getEngineInstruction(id: string): string {
   const custom = useAiInstructionsStore.getState().instructions[id];
-  if (custom !== undefined) return custom;
-  return ENGINE_INSTRUCTION_DEFS.find((d) => d.id === id)?.prompt ?? "";
+  if (custom !== undefined) return readOverride(id, custom);
+  return defaultPromptOf(id) ?? "";
 }

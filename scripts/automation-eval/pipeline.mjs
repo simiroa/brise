@@ -1,4 +1,4 @@
-// 자동화 평가 — 파이프라인(분류 → 지식 노트 → 주간 다이제스트).
+// 자동화 평가 — 파이프라인(분류 → 지식 노트).
 //
 // 엔진(Rust) 없이 PLAN-2026-10-08 의 AI 단계만 재현한다. 코드가 할 일(R5 도착 판정·R12 가림·
 // R9 접두/인용 검증·A12 없는 링크 제거·R2 사람이 고친 요약 보호)은 여기서 코드로 한다 —
@@ -12,12 +12,12 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { REPO_ROOT, noteBody, kstParts } from "./corpus.mjs";
+import { REPO_ROOT, noteBody } from "./corpus.mjs";
 import { redact } from "./redact.mjs";
 import { sha256, ReplayMissError } from "./llm.mjs";
 
 export const PROMPT_DIR = resolve(REPO_ROOT, "specs", "ai", "prompts", "automation");
-export const PROMPT_NAMES = ["classify", "knowledge", "digest"];
+export const PROMPT_NAMES = ["classify", "knowledge"];
 export const INPUT_CAP = 8000; // R12 격리 입력 상한(노트당 앞 8천 자)
 export const SETTLE_MIN = 5; // R5 쓰는 중 판정
 
@@ -114,13 +114,13 @@ export function validateClassify(p, closedSet) {
 export function validateKnowledge(p) {
   const issues = [];
   if (!p || typeof p !== "object" || Array.isArray(p)) return ["not_object"];
-  extraKeys(p, ["topic_notes", "duplicates"], "", issues);
+  extraKeys(p, ["topic_notes", "duplicates", "duplicate_topics"], "", issues);
   if (!Array.isArray(p.topic_notes)) issues.push("topic_notes_not_array");
   else
     p.topic_notes.forEach((t, i) => {
       const w = `topic_notes[${i}].`;
       if (!t || typeof t !== "object") return issues.push(`${w}not_object`);
-      extraKeys(t, ["topic", "title", "summary", "log_append", "related_topics", "links"], w, issues);
+      extraKeys(t, ["topic", "title", "summary", "description", "log_append", "related_topics", "links"], w, issues);
       if (typeof t.title !== "string" || !t.title.trim()) issues.push(`${w}title`);
       if (t.summary !== null && typeof t.summary !== "string") issues.push(`${w}summary`);
       if (!Array.isArray(t.log_append)) issues.push(`${w}log_append`);
@@ -136,24 +136,6 @@ export function validateKnowledge(p) {
     });
   if (p.duplicates !== undefined && !(Array.isArray(p.duplicates) && p.duplicates.every((d) => isStrArr(d) && d.length === 2)))
     issues.push("duplicates");
-  return issues;
-}
-
-export const DIGEST_KINDS = ["new_topic", "new_link", "contradiction", "open_question"];
-
-export function validateDigest(p) {
-  const issues = [];
-  if (!p || typeof p !== "object" || Array.isArray(p)) return ["not_object"];
-  extraKeys(p, ["items"], "", issues);
-  if (!Array.isArray(p.items)) issues.push("items_not_array");
-  else
-    p.items.forEach((it, i) => {
-      if (!it || typeof it !== "object") return issues.push(`items[${i}]`);
-      extraKeys(it, ["kind", "text", "evidence_ids"], `items[${i}].`, issues);
-      if (!DIGEST_KINDS.includes(it.kind)) issues.push(`items[${i}].kind:${it.kind}`);
-      if (typeof it.text !== "string") issues.push(`items[${i}].text`);
-      if (!isStrArr(it.evidence_ids)) issues.push(`items[${i}].evidence_ids`);
-    });
   return issues;
 }
 
@@ -200,11 +182,37 @@ export function closedFolderSet(corpus, includeAiExcluded) {
     .map((f) => f.key);
 }
 
-function foldersText(corpus, closed) {
-  return corpus.folders
-    .filter((f) => closed.includes(f.key))
-    .map((f) => `- ${f.key}: ${f.name}${f.rules ? ` — ${f.rules}` : ""}`)
-    .join("\n");
+// 폴더 지침 프롬프트 상한(L3) — run.rs `RULES_PER_FOLDER`·`RULES_TOTAL`·`capped_rules`·`indent_rules` 와 같은 규칙.
+const RULES_PER_FOLDER = 600;
+const RULES_TOTAL = 4000;
+
+export function cappedRules(rules) {
+  let left = RULES_TOTAL;
+  return rules.map((r) => {
+    const t = (r ?? "").trim();
+    if (!t) return null;
+    const chars = [...t];
+    const take = Math.min(chars.length, RULES_PER_FOLDER, left);
+    if (take === 0) return null;
+    left -= take;
+    return chars.slice(0, take).join("") + (take < chars.length ? "…" : "");
+  });
+}
+
+const indentRules = (r) => r.split(/\r?\n/).map((l) => `    ${l}`).join("\n");
+
+/** 분류 {{FOLDERS}} — 앱(run.rs `Dest::label`)처럼 `- key: 이름` 아래 지침 전문을 들여쓴다. */
+export function foldersText(corpus, closed) {
+  const fs = corpus.folders.filter((f) => closed.includes(f.key));
+  const rules = cappedRules(fs.map((f) => f.rules));
+  return fs.map((f, i) => `- ${f.key}: ${f.name}${rules[i] ? `\n${indentRules(rules[i])}` : ""}`).join("\n");
+}
+
+/** 지식 프롬프트 — 앱(wiki.rs `knowledge_system`)처럼 위키(지식 노트) 폴더 지침을 끝에 덧붙인다. */
+export function knowledgeSystem(corpus, text) {
+  const wiki = corpus.folders.find((f) => f.role === "knowledge");
+  const r = cappedRules([wiki?.rules]).pop();
+  return r ? `${text}\n\n[위키 폴더 지침] 사용자가 이 폴더에 적어 둔 지침이다. 위 [규칙]과 출력 형식 안에서 따른다.\n${indentRules(r)}` : text;
 }
 
 /** 지식 노트 폴더의 노트 → 주제 노트 상태. */
@@ -265,7 +273,6 @@ export async function runPipeline(o) {
     classify: {},
     clusters: [],
     knowledge: [],
-    digest: null,
     state: null,
     requests: [],
     redactionsByNote: {},
@@ -367,6 +374,7 @@ export async function runPipeline(o) {
 
   // 3) 지식 노트 — 묶음마다 한 번.
   const knownTopics = [...new Set([...run.clusters.map((c) => c.label), ...existingTitles])].sort();
+  const knowledgeSys = knowledgeSystem(corpus, prompts.knowledge.text);
   for (const cl of run.clusters) {
     const ex = cl.existingId ? existing.find((t) => t.id === cl.existingId) : null;
     const notes = cl.noteIds.map((id) => corpus.byId.get(id));
@@ -391,7 +399,7 @@ export async function runPipeline(o) {
     const r = await send({
       step: "knowledge",
       prompt: prompts.knowledge,
-      system: prompts.knowledge.text,
+      system: knowledgeSys,
       user: wrapUntrusted(input),
       noteIds: cl.noteIds,
       preRedactions: pre,
@@ -411,42 +419,6 @@ export async function runPipeline(o) {
 
   run.state = buildKnowledgeState(run, existing, suspiciousFlag, corpus);
 
-  // 4) 주간 다이제스트 — 이번 실행에서 바뀐 주제 노트만.
-  const touched = run.state.topics.filter((t) => t.touched);
-  if (touched.length) {
-    const from = kstParts(corpus.refMs - 6 * 86400000).md;
-    const input = {
-      week: `${from} ~ ${corpus.referenceNow.md}`,
-      topic_notes: touched.map((t) => ({
-        title: t.title,
-        is_new: t.is_new,
-        summary: t.summary,
-        log: t.log.map((l) => ({ date: l.date, quote: l.quote, source_id: l.source_id, is_new: l.is_new })),
-        links: t.links,
-      })),
-    };
-    const ids = new Set();
-    for (const t of touched) {
-      t.log.forEach((l) => ids.add(l.source_id));
-      t.links.forEach((l) => ids.add(l));
-    }
-    const r = await send({
-      step: "digest",
-      prompt: prompts.digest,
-      system: prompts.digest.text,
-      user: wrapUntrusted(input),
-      noteIds: [...ids].sort(),
-      preRedactions: 0,
-    });
-    const p = r.raw == null ? { parsed: null, error: r.error } : parseModelJson(r.raw);
-    run.digest = {
-      inputNoteIds: [...ids].sort(),
-      raw: r.raw,
-      parsed: p.parsed,
-      error: p.error,
-      issues: p.parsed ? validateDigest(p.parsed) : [],
-    };
-  }
   return run;
 }
 

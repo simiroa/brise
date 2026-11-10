@@ -49,11 +49,9 @@ export interface ApplyCssVarsInput {
    *  선택인 이유는 fontFamily 와 같다(구 시드에는 없다). */
   fontEditor?: string;
   fontMono?: string;
-  /** PLAN-2026-09-12 §5 — 본문 캔버스 틴트의 **부호 있는 오프셋**(-30~40). 선택적인 이유는
-   *  `applySavedAppearanceSeed` 가 시드(AppearanceSeed)를 그대로 넘기는데 시드에는 이 필드가
-   *  없기 때문이다 — 결측이면 0(= tokens.css 의 기준값 그대로)으로 읽고, 곧이어 `load()` 가
-   *  DB 값으로 다시 적용한다. 기본값 사용자는 첫 페인트와 완전히 같고, 슬라이더를 움직여 둔
-   *  사용자만 아주 짧게 기준값을 본다(fontFamily 가 선택인 것과 같은 부류). */
+  /** PLAN-2026-09-12 §5 — 본문 캔버스 틴트의 **부호 있는 오프셋**(-30~40). 결측이면 기본값
+   *  (DEFAULT_APPEARANCE_SEED.contentTint). 2026-11-09 기본값이 0 → 14 가 되면서 시드에도 담는다 —
+   *  안 담으면 기본값 사용자든 0 사용자든 한쪽이 매 부팅 첫 페인트와 load() 사이에 본문이 튄다. */
   contentTint?: number;
   /** PLAN-2026-09-12 §3/E3 — 배경 채도(0~100). 캔버스를 **테마색 쪽으로** 물들이는 세기이고,
    *  0 = 오늘 화면과 픽셀 동일이다(saturateCanvas 가 0 에서 즉시 반환한다). 선택인 이유는
@@ -64,7 +62,7 @@ export interface ApplyCssVarsInput {
 // tokens.css 의 :root/--app-canvas 및 :root[data-theme='light']/--app-canvas 와 반드시 동기화
 // (여기서 톤 보정의 기준값으로 재사용하므로 값이 갈리면 "현재값이 기본값" 전제가 깨진다).
 export const CANVAS_BASE: Record<Theme, string> = {
-  dark: "#171b1a",
+  dark: "#191919",
   light: "#f4efe3",
 };
 
@@ -96,9 +94,11 @@ export const CONTENT_TINT_BASE: Record<Theme, number> = { dark: 16, light: 7 };
 // ⚠️ 이 값을 setProperty 하지 마라. --theme 은 사용자 손잡이가 아니고, data-theme 이 바뀌면
 // CSS 가 알아서 갈아끼운다. 여기 사본이 있는 이유는 두 가지뿐이다: ⓐ index.html 부팅 스크립트와
 // jsdom 테스트처럼 스타일시트가 아직/전혀 없는 자리, ⓑ 아래 themeColor() 의 폴백.
+// 2026-11-09: 값 = themeColorFor(DEFAULT_ACCENT) 의 계산 결과(기본 #aabbcb). 옛 기본 #9cc5a4 시절엔
+// 역사적 청자 #9cc5a4 / #33573a 였고 themeColorFor 가 기본값에서 그 상수로 예외 분기했다.
 export const THEME_COLOR: Record<Theme, string> = {
-  dark: "#9cc5a4",
-  light: "#33573a",
+  dark: "#abb7c2",
+  light: "#3a444d",
 };
 
 /** 실제 `--theme` 값. 스타일시트가 있으면 거기서 읽고(테마 블록이 SSOT), 없으면 위 사본. */
@@ -112,14 +112,12 @@ export function themeColor(theme: Theme): string {
 
 /**
  * 사용자가 고른 강조색(Accent)의 색조(Hue)에 연동하여 테마색(--theme)을 동적 계산.
- * - 기본 청자색(DEFAULT_ACCENT)일 때는 역사적 상수(#9cc5a4 / #33573a)를 그대로 반환하여 기본값 불변 보장.
+ * - 기본 강조색도 예외 없이 같은 계산을 탄다 — THEME_COLOR 가 그 계산값의 정적 사본이다(appearanceColor.test.ts).
  * - 무채색일 때는 채도 0의 중립 회색을 반환.
  * - 유채색일 때는 사용자의 Accent 색상각(H)을 따르되, 구분선과 앱 구조에 적합한 은은한 채도(C ≈ 0.044)와 테마별 명도(L: 다크 0.77, 라이트 0.38)를 유지.
  */
 export function themeColorFor(accentHex: string, theme: Theme): string {
-  if (!isAccentHex(accentHex) || accentHex.toLowerCase() === DEFAULT_ACCENT.toLowerCase()) {
-    return THEME_COLOR[theme];
-  }
+  if (!isAccentHex(accentHex)) return THEME_COLOR[theme];
   const { C, H } = hexToOklch(accentHex);
   const L = theme === "dark" ? 0.773 : 0.38;
   if (C < 0.005) {
@@ -137,25 +135,28 @@ export const BG_SAT_MAX = 100;
 /**
  * 채도 100% 에서 캔버스가 갖는 **OKLCH 채도**. 취향이 아니라 역산이다.
  *
- * 기준선: 지금 화면에서 테마색이 가장 진하게 칠해지는 곳은 **구분선**
+ * ⚠️ 2026-11-09: 아래 역산은 **옛 테마색(#9cc5a4 / #33573a) 기준**이고 값은 고정이다. 기본 테마색이
+ * 청회색(#abb7c2)이 된 뒤에도 바꾸지 않는다 — 오너가 bg_sat 100 을 이 상한에 맞춰 골랐다.
+ *
+ * 기준선: 그때 화면에서 테마색이 가장 진하게 칠해지는 곳은 **구분선**
  * (`color-mix(--theme 26%, transparent)`)이다. 그 합성색의 채도를 두 테마에서 재면
- *   다크  #171b1a + #9cc5a4 26% → #3a473e  C = 0.02261
+ *   다크  #191919 + #9cc5a4 26% → C = 0.0208 (2026-10-28 캔버스를 무채색으로 바꾸며 0.02261 에서 내려옴)
  *   라이트 #f4efe3 + #33573a 26% → #c2c7b7  C = 0.02261
- * **두 테마가 같은 숫자**로 떨어진다 — C0 가 라이트 --theme 의 밝기를 "공통 알파에서 같은 선
- * 무게"로 역산했기 때문이다. 그래서 상한도 테마별로 가를 필요가 없다(아래 "라이트가 탁해지는
- * 문제"는 상한이 아니라 **혼합 방식**으로 푼다 — saturateCanvas 주석).
+ * 2026-10-28 전까지는 **두 테마가 같은 숫자**(0.02261)였다. 다크 캔버스를 무채색(#191919)으로 바꾸면서 다크가 0.0208 로
+ * 내려와 갈렸다 — 상한은 둘 중 **더 옅은 쪽**(0.0208)이고, 그 결과 라이트의 최대 틴트도 같은 비율(약 8%)만큼 낮아졌다
+ * (기본값 0 에서는 아무 차이가 없다). 아래 "라이트가 탁해지는 문제"는 상한이 아니라 **혼합 방식**으로 푼다 — saturateCanvas 주석.
  *
  * 규칙 한 줄: **배경은 머리카락 선보다 더 색을 띠지 않는다.**
  * 오너의 "강조색보다 튀면 안 된다"에 대한 검산 — 강조색 사다리는 C 0 / 0.03 / 0.064 / 0.10 /
- * 0.145 이고, 0.0226 은 **가장 옅은 유채 칸(0.03)보다도 아래**이며 기본 강조색(0.064)의 1/3,
+ * 0.145 이고, 0.0208 은 **가장 옅은 유채 칸(0.03)보다도 아래**이며 기본 강조색(0.064)의 1/3,
  * 가장 강한 칸(0.145)의 1/6 이다. 면적이 99:1 로 뒤집혀 있어도 픽셀당 채도가 이만큼 벌어져
  * 있으면 "무엇이 강조인가"는 흔들리지 않는다. (면적을 곱해 총량을 맞추는 계산도 해 봤지만
  * C ≈ 0.0007 이 나와 슬라이더 자체가 무의미해진다 — 그건 기준이 아니라 산술이다.)
  *
  * 색역 여유도 확인했다: 상한 채도가 필요한 지점의 최대 채도는 다크 캔버스 L 0.2175 에서
- * 0.0591, 라이트 캔버스 L 0.9527 에서 0.0792 — 둘 다 0.0226 을 여유 있게 담는다(클램프 없음).
+ * 0.0591, 라이트 캔버스 L 0.9527 에서 0.0792 — 둘 다 0.0208 을 여유 있게 담는다(클램프 없음).
  */
-export const BG_SAT_MAX_CHROMA = 0.0226;
+export const BG_SAT_MAX_CHROMA = 0.0208;
 
 // ── 글자색 자동 보정 (PLAN-2026-09-12 §5/E6) ─────────────────────────────────
 // tokens.css 의 --text/--ink/--muted/--faint 정의와 반드시 같아야 한다(드리프트 가드 동상).
@@ -198,6 +199,8 @@ export interface AppearanceSeed {
    *  사용자만 첫 프레임에 무채 배경을 본다). contentTint 와 갈리는 지점이기도 하다 —
    *  그쪽은 CSS 기본값이 이미 같은 그림을 그리지만, 채도는 CSS 에 기본값이 없다. */
   bgSat: number;
+  /** 본문 틴트 오프셋 — 위 ApplyCssVarsInput.contentTint 주석. 구 시드엔 없다(결측 = 기본값). */
+  contentTint: number;
   surfaceStyle: SurfaceStyle;
   sheetAlpha: number;
   fontFamily: string;
@@ -220,16 +223,19 @@ export interface AppearanceSeed {
 export const DEFAULT_APPEARANCE_SEED: AppearanceSeed = {
   // E5-a: 신규 설치 기본값은 "시스템 따름"이다. 짝인 `theme`("dark")은 **정적 최후 폴백** —
   // matchMedia 조차 없는 환경(구 웹뷰·테스트)에서 쓰이고, index.html 의 DEFAULT_THEME 및
-  // 그 파일의 CSS `var(--boot-bg, #171b1a)` 리터럴과 반드시 같아야 한다(appearanceSeedDrift.test.ts).
+  // 그 파일의 CSS `var(--boot-bg, #191919)` 리터럴과 반드시 같아야 한다(appearanceSeedDrift.test.ts).
   // 시드가 없을 때의 실제 첫 페인트는 아래 defaultSeed() 가 OS 밝기를 읽어 정한다.
   themePref: "system",
   theme: "dark",
   accent: DEFAULT_ACCENT,
   fontScale: 1,
   bgDim: 0,
-  bgTone: 0,
-  // 0 = 채도 없음 = 오늘 화면과 픽셀 동일(saturateCanvas 가 0 에서 입력을 그대로 돌려준다).
-  bgSat: 0,
+  // 2026-11-09 오너가 개발 앱에서 맞춘 색 기본값(accent·bgTone·bgSat·contentTint) — Rust
+  // settings_schema.rs::default_settings 와 index.html 부팅 스크립트가 같은 숫자다.
+  bgTone: 10,
+  // 0 = 채도 없음(saturateCanvas 가 0 에서 입력을 그대로 돌려준다). 기본은 상한 100.
+  bgSat: 100,
+  contentTint: 14,
   surfaceStyle: "flat",
   sheetAlpha: 0.85,
   fontFamily: "pretendard",
@@ -281,6 +287,10 @@ export function loadAppearanceSeed(): AppearanceSeed {
       typeof parsed.bgSat === "number" && !Number.isNaN(parsed.bgSat)
         ? clamp(parsed.bgSat, BG_SAT_MIN, BG_SAT_MAX)
         : DEFAULT_APPEARANCE_SEED.bgSat;
+    const contentTint =
+      typeof parsed.contentTint === "number" && Number.isFinite(parsed.contentTint)
+        ? clamp(Math.round(parsed.contentTint), CONTENT_TINT_MIN, CONTENT_TINT_MAX)
+        : DEFAULT_APPEARANCE_SEED.contentTint;
     const surfaceStyle: SurfaceStyle = parsed.surfaceStyle === "acrylic" ? "acrylic" : "flat";
     const sheetAlpha =
       typeof parsed.sheetAlpha === "number" && !Number.isNaN(parsed.sheetAlpha)
@@ -311,6 +321,7 @@ export function loadAppearanceSeed(): AppearanceSeed {
       bgDim,
       bgTone,
       bgSat,
+      contentTint,
       surfaceStyle,
       sheetAlpha,
       fontFamily,
@@ -338,6 +349,7 @@ export function saveAppearanceSeed(
       bgDim: seed.bgDim ?? DEFAULT_APPEARANCE_SEED.bgDim,
       bgTone: seed.bgTone ?? DEFAULT_APPEARANCE_SEED.bgTone,
       bgSat: seed.bgSat ?? DEFAULT_APPEARANCE_SEED.bgSat,
+      contentTint: seed.contentTint ?? DEFAULT_APPEARANCE_SEED.contentTint,
       surfaceStyle: seed.surfaceStyle ?? DEFAULT_APPEARANCE_SEED.surfaceStyle,
       sheetAlpha: seed.sheetAlpha ?? DEFAULT_APPEARANCE_SEED.sheetAlpha,
       fontFamily: seed.fontFamily ?? DEFAULT_APPEARANCE_SEED.fontFamily,
@@ -429,7 +441,7 @@ export const ACRYLIC_TINT_ALPHA = 90;
 // 이제 OS 틴트는 테마당 하나의 고정값이라 재계산이 필요 없고, bg_tone/bg_dim 은 콘텐츠
 // (--surface-base, CSS 쪽)에만 즉시 반영된다 — acrylic 배경은 항상 이 중립 톤 그대로다.
 export const ACRYLIC_TINT_FIXED: Record<Theme, [number, number, number]> = {
-  dark: [23, 27, 26],
+  dark: [25, 25, 25],
   light: [244, 239, 227],
 };
 
@@ -460,7 +472,7 @@ export function acrylicTint(
  *  딱 한 번 붙잡는다 — 번들은 그 인라인 스크립트 뒤에 실행되므로 이 시점의 값이 원본이다.
  *  applyCssVars 안에서 지연 읽기를 하면 acrylic 이 먼저 써 넣은 "transparent" 를 원본으로
  *  착각해 flat 으로 못 돌아온다. 빈 문자열이면 setProperty 가 속성을 지워 index.html 의 CSS
- *  폴백(#171b1a)이 그대로 선다 — 부팅 이전과 같은 상태다. */
+ *  폴백(#191919)이 그대로 선다 — 부팅 이전과 같은 상태다. */
 const BOOT_BG_OPAQUE =
   typeof document === "undefined" ? "" : document.documentElement.style.getPropertyValue("--boot-bg");
 
@@ -565,7 +577,7 @@ export const applyCssVars = (s: ApplyCssVarsInput) => {
   root.setAttribute("data-theme", s.theme);
   // PLAN-2026-09-12 §4: 저장 값은 색상·채도만 사용자의 것이고 **명도는 테마가 정한다**. 그래서
   // 저장 hex 를 그대로 박지 않고 현재 테마의 L 로 다시 그린다 — 다크에서 고른 밝은 세이지가
-  // 라이트 한지 배경에서 하얗게 날아가는 일을 막는 것이 목적이다. 기본값(#9cc5a4/다크)에서는
+  // 라이트 한지 배경에서 하얗게 날아가는 일을 막는 것이 목적이다. 기본값(#aabbcb/다크)에서는
   // 저장 hex 와 결과가 완전히 같다(accentPalette.test.ts 가 그 왕복을 지킨다).
   const accent = renderAccent(s.accent, s.theme);
   root.style.setProperty("--accent", accent);
@@ -620,7 +632,7 @@ export const applyCssVars = (s: ApplyCssVarsInput) => {
   // 실효값이 음수로 내려가면 틴트가 흰색으로 뒤집힌다.
   // ⚠️ `%` 를 빼먹으면 color-mix 가 통째로 무효가 되어 **본문 배경이 조용히 사라진다** —
   // 바로 위 --bg-dim 이 같은 모양인 이유도 그것이다.
-  const tint = CONTENT_TINT_BASE[s.theme] + clamp(s.contentTint ?? 0, CONTENT_TINT_MIN, CONTENT_TINT_MAX);
+  const tint = CONTENT_TINT_BASE[s.theme] + clamp(s.contentTint ?? DEFAULT_APPEARANCE_SEED.contentTint, CONTENT_TINT_MIN, CONTENT_TINT_MAX);
   root.style.setProperty("--content-tint-color", tint < 0 ? "#fff" : "#000");
   root.style.setProperty("--content-tint-amount", `${Math.abs(tint)}%`);
 

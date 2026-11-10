@@ -34,7 +34,8 @@ export interface SourceFormState {
   intervalMinutes: string;
   dryRun: boolean;
   showInBriefing: boolean;
-  postProcess: "none" | "suggest" | "summary";
+  /** 할 일 — 가져오는 순간의 요약(들여오기 역할의 옵션). 정리 제안 카드(`suggest`)는 W6 에서 폐지(정돈이 맡는다). */
+  postProcess: "none" | "summary";
   postProcessModel: string;
   postProcessPrompt: string;
   advancedOpen: boolean;
@@ -224,7 +225,7 @@ export function useCollectSourceForm(onSaved: () => Promise<void>) {
       intervalMinutes: s.interval_minutes != null ? String(s.interval_minutes) : "60",
       dryRun: Boolean(s.dry_run),
       showInBriefing: s.show_in_briefing !== false,
-      postProcess: (s.post_process as any) === "suggest" || (s.post_process as any) === "summary" ? (s.post_process as any) : "none",
+      postProcess: s.post_process === "summary" ? "summary" : "none",
       postProcessModel: s.post_process_model ?? "",
       postProcessPrompt,
       advancedOpen: Boolean(hasAdvanced),
@@ -277,10 +278,8 @@ export function useCollectSourceForm(onSaved: () => Promise<void>) {
       const backfillDaysNum = parseInt(formState.backfillDays, 10);
       configObj.backfill_days = isNaN(backfillDaysNum) ? 7 : backfillDaysNum;
     }
+    // 주기는 config 가 아니라 interval_minutes 인자 하나로만 보낸다(들여오기 역할의 트리거 칸 — W6, 한 값은 한 곳).
     const intervalNum = parseInt(formState.intervalMinutes, 10);
-    if (formState.kind !== "youtube" && !isNaN(intervalNum) && intervalNum > 0) {
-      configObj.interval_minutes = intervalNum;
-    }
     if (formState.postProcessPrompt.trim()) {
       configObj.prompt = formState.postProcessPrompt.trim();
     }

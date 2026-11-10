@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Editor as TiptapEditor } from "@tiptap/core";
 import { PREVIEW_EXTENSIONS } from "../../lib/editorExtensions";
-import { LAYOUT_HOVER_PREFIX, usePresetsStore, type PresetTargetState } from "../../stores/presets";
-import { parseDiagramJson, type DiagramModel } from "../diagram/diagramSchema";
-import { DiagramStaticSvg } from "../diagram/diagramStaticSvg";
+import { usePresetsStore, type PresetTargetState } from "../../stores/presets";
+import { parseMap, type DiagramV2 } from "../diagram/model";
+import { DiagramStaticSvg } from "../diagram/staticSvg";
 
 // Preset hover-preview ghost — parses a preset's REAL body_md through the same markdown-capable
 // schema the live editor uses (P0-1: contentType markdown), then re-serializes to HTML for the
@@ -56,11 +56,7 @@ export function resolveGhostBody(
   hovered: { id: string; bodyMd: string } | null
 ): string | null {
   if (!hovered) return null;
-  // 배치 행(`layout:<name>`, PLAN-2026-09-21 W4 후속)은 **내용 있는 관계도** 위에서만 눌린다 — 그 상태의
-  // targetState 가 "diagram" 이라, "행이 눌리는 상태 = 호버가 그려지는 상태" 를 지키려면 이 게이트가
-  // 그 짝을 인정해야 한다(우회 금지). 본문은 현재 관계도를 그 배치로 다시 직렬화한 것.
-  const layoutRow = hovered.id.startsWith(LAYOUT_HOVER_PREFIX);
-  if (layoutRow ? targetState !== "diagram" : targetState !== "ready") return null;
+  if (targetState !== "ready") return null;
   return hovered.bodyMd.trim() ? hovered.bodyMd : null;
 }
 
@@ -68,10 +64,10 @@ export function resolveGhostBody(
  *  `<DiagramStaticSvg>` instead of markdown; anything else (prose, a sheet JSON — which has no
  *  `nodes`, so it parses to `empty`) takes the Tiptap path. Cheap: `JSON.parse` on a string that
  *  starts with `#`/`-`/a letter throws on its first character. */
-export function ghostDiagram(bodyMd: string | null): DiagramModel | null {
+export function ghostDiagram(bodyMd: string | null): DiagramV2 | null {
   if (!bodyMd || bodyMd.trimStart()[0] !== "{") return null;
-  const model = parseDiagramJson(bodyMd);
-  return model.structured && !model.empty ? model : null;
+  const model = parseMap(bodyMd);
+  return model && model.nodes.length ? model : null;
 }
 
 export interface EditorGhostOverlayProps {
@@ -129,9 +125,6 @@ export function EditorGhostOverlay({ scrollEl }: EditorGhostOverlayProps) {
     <div
       // 관계도 고스트는 산문 폭(.mdbody 800px 컬럼)을 물려받지 않는다 — 캔버스 전체를 덮어야 뒤가 안 비친다.
       className={diagram ? "ghost-preview" : "mdbody ghost-preview"}
-      // 배치 미리보기는 살아있는 캔버스 위에 뜬다 — 불투명 바탕으로 기존 그림을 잠깐 가린다(tokens.css).
-      // 겹쳐 보이면 어느 쪽이 미리보기인지 읽을 수 없다(오너 2026-09-20).
-      data-over-content={diagram && hoveredPreset?.id.startsWith(LAYOUT_HOVER_PREFIX) ? "true" : undefined}
       inert
       style={{
         position: "absolute",

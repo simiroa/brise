@@ -13,6 +13,7 @@ import { useYearBounds, draftInputStyle } from "./shared";
 import { yearRangeLabel, yearRangeDisplay, expandToYearAxis, isFullYearRange, yearDensity, densityMarkWidth } from "./yearAxis";
 import { useElementSize } from "../../../lib/useElementSize";
 import { Select, type SelectOption } from "../../Select";
+import { FormError } from "../../common/FormError";
 
 type YearPair = { from: number; to: number };
 
@@ -254,17 +255,7 @@ export function TimelineFilter() {
                   </button>
                 </div>
                 {editError && (
-                  <div
-                    role="alert"
-                    style={{
-                      fontSize: "var(--text-2xs)",
-                      color: "var(--danger)",
-                      lineHeight: 1.3,
-                      marginTop: "var(--space-2xs)",
-                    }}
-                  >
-                    {editError}
-                  </div>
+                  <FormError>{editError}</FormError>
                 )}
               </div>
 
@@ -511,9 +502,7 @@ export function EraChips() {
             />
           </div>
           {addError && (
-            <div role="alert" style={{ fontSize: "var(--text-xs)", color: "var(--danger)", lineHeight: 1.3 }}>
-              {addError}
-            </div>
+            <FormError>{addError}</FormError>
           )}
           <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" }}>
             <button type="button" className="btn btn--sm" onClick={cancelAdd}>

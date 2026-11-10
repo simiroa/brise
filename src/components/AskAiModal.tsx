@@ -48,6 +48,8 @@ import { reportFallback } from "../lib/diag";
 import { getDiagramTarget, getSheetTarget } from "../lib/aiSectionBridge";
 import type { OutputFormat } from "./ai/AskAiActionBar";
 import { AiAgentReviewModal, PresetManageModal } from "../lazySurfaces";
+import { folderLabel } from "../lib/folderScope";
+import "./common/featureIntro.css";
 
 // Re-export types and helpers for external callers & tests
 export type { AskAiTarget, ExtendedTranslateLang, AttachedFileItem };
@@ -619,8 +621,7 @@ export function AskAiModal({
         return { label: ref.name, size: f ? formatFileSize(f.size) : undefined };
       }
       case "folder": {
-        const f = folders.find((x) => x.id === ref.id);
-        return { label: f?.name || t("ai.ctx_item_folder"), size: t("ai.ctx_folder_notes", { count: folderNotes(ref.id) }) };
+        return { label: folderLabel(folders, ref.id, t("ai.ctx_item_folder")), size: t("ai.ctx_folder_notes", { count: folderNotes(ref.id) }) };
       }
       case "weather":
         return { label: t("ai.ctx_item_weather") };
@@ -1048,7 +1049,15 @@ export function AskAiModal({
       {/* 결과·메타 단계(그릴링 세션 2026-09-28, Q1·Q4·Q6) — data-stage 가 있으면 위 2단은 타이트해지고
           .askai-modal-stage 가 그 아래 전체 폭(2단 너비 다 씀)으로 선다. 총 높이는 그대로(안 흔들리게),
           행만 둘로 나뉜다(tokens.css). */}
-      <div className="askai-modal-body" data-meta={meta?.source === "followUp" ? "" : undefined} data-stage={stageActive ? "" : undefined}>
+      <div className="askai-modal-body" data-meta={meta?.source === "followUp" ? "" : undefined} data-stage={stageActive ? "" : undefined} style={{ position: "relative" }}>
+        {/* 첫 실행 안내 — 오른쪽 칸이 아니라 모달 본문 정중앙(그릴 2026-10-30 F3·F6, 기능 첫 진입 안내와 같은 틀). */}
+        {showWelcome && (
+          <div className="feature-intro" data-testid="feature-intro-askai_welcome">
+            <div className="overlay feature-intro__card" role="group" aria-label={t("ai.welcome_title")}>
+              <AskAiWelcomeCard dest={dataDest} onStart={dismissWelcome} />
+            </div>
+          </div>
+        )}
         <div className="askai-modal-top">
           <AskAiTileGrid
             tiles={tiles}
@@ -1098,44 +1107,40 @@ export function AskAiModal({
                 </div>
               )}
             </div>
-            {showWelcome ? (
-              <AskAiWelcomeCard dest={dataDest} onStart={dismissWelcome} />
-            ) : (
-              <AskAiAttachmentDropzone dropRef={dropZoneRef} isDragging={isDragging} onDragOver={onDrag(true)} onDragLeave={onDrag(false)} onDrop={onDrop}>
-                <AskAiComposer
-                  value={doc}
-                  onChange={setDoc}
-                  placeholder={placeholder}
-                  ctxItems={ctxItems}
-                  onSubmit={submit}
-                  ghost={ghost}
-                  autoFocus
-                  editorRef={editorRef}
-                  disabled={meta?.source === "followUp" || toolActive}
-                />
-                <div className="askai-composer-footer-hints">
-                  {phase === "review" && gateSession && (
-                    <span className="askai-composer-enter-hint" data-testid="askai-enter-hint">
-                      {requestSignature() !== lastSentRef.current
-                        ? t("ai.hint_enter_new_request")
-                        : t("ai.hint_enter_regenerate")}
-                    </span>
-                  )}
-                  {canSavePreset && (
-                    <button
-                      type="button"
-                      className="askai-savepreset"
-                      data-testid="askai-save-preset"
-                      title={t("ai.save_preset_hint")}
-                      aria-label={t("ai.save_preset")}
-                      onClick={() => void savePreset()}
-                    >
-                      <IconBookmark size={13} strokeWidth={1.8} />
-                    </button>
-                  )}
-                </div>
-              </AskAiAttachmentDropzone>
-            )}
+            <AskAiAttachmentDropzone dropRef={dropZoneRef} isDragging={isDragging} onDragOver={onDrag(true)} onDragLeave={onDrag(false)} onDrop={onDrop}>
+              <AskAiComposer
+                value={doc}
+                onChange={setDoc}
+                placeholder={placeholder}
+                ctxItems={ctxItems}
+                onSubmit={submit}
+                ghost={ghost}
+                autoFocus
+                editorRef={editorRef}
+                disabled={meta?.source === "followUp" || toolActive || showWelcome}
+              />
+              <div className="askai-composer-footer-hints">
+                {phase === "review" && gateSession && (
+                  <span className="askai-composer-enter-hint" data-testid="askai-enter-hint">
+                    {requestSignature() !== lastSentRef.current
+                      ? t("ai.hint_enter_new_request")
+                      : t("ai.hint_enter_regenerate")}
+                  </span>
+                )}
+                {canSavePreset && (
+                  <button
+                    type="button"
+                    className="askai-savepreset"
+                    data-testid="askai-save-preset"
+                    title={t("ai.save_preset_hint")}
+                    aria-label={t("ai.save_preset")}
+                    onClick={() => void savePreset()}
+                  >
+                    <IconBookmark size={13} strokeWidth={1.8} />
+                  </button>
+                )}
+              </div>
+            </AskAiAttachmentDropzone>
             {!meta && phase === "compose" && hasContent && activeRefs.length === 0 && !isNew && <p className="askai-modal-hint" data-testid="askai-no-ctx-hint">{t("ai.composer_no_ctx_hint")}</p>}
             {!meta && phase === "compose" && <AskAiActionBar
               where={where}

@@ -54,38 +54,8 @@ describe("pickRenderableSuggestion", () => {
     });
   });
 
-  it("parses a valid collect_post_process suggestion into a 'collect' card", () => {
-    const s = suggestion({
-      kind: "collect_post_process",
-      id: "s2",
-      note_id: "n3",
-      related_note_id: "n3", // self-reference (docs/SUGGESTIONS.md §3)
-      note_title: "회의록",
-      payload: JSON.stringify({ source_id: "src1", source_name: "업무 메일함", post_process_model: "gpt-x" }),
-    });
-    expect(pickRenderableSuggestion([s])).toEqual({
-      kind: "collect",
-      id: "s2",
-      noteId: "n3",
-      noteTitle: "회의록",
-      sourceName: "업무 메일함",
-      postProcessModel: "gpt-x",
-    });
-  });
-
-  it("defaults postProcessModel to null when the payload omits it", () => {
-    const s = suggestion({
-      kind: "collect_post_process",
-      id: "s3",
-      payload: JSON.stringify({ source_id: "src1", source_name: "RSS" }),
-    });
-    const parsed = pickRenderableSuggestion([s]);
-    expect(parsed?.kind).toBe("collect");
-    expect(parsed && "postProcessModel" in parsed ? parsed.postProcessModel : undefined).toBeNull();
-  });
-
   it("skips an unrenderable suggestion (missing/garbled kind-specific fields) and picks the next one — the fix for the self-merge fallback bug", () => {
-    const broken = suggestion({ kind: "collect_post_process", id: "s-broken", payload: "not json" });
+    const broken = suggestion({ kind: "link", id: "s-broken", payload: "not json" });
     const link = suggestion({
       kind: "link",
       id: "s-link",
@@ -117,9 +87,4 @@ describe("pickRenderableSuggestion", () => {
     expect(pickRenderableSuggestion([thinTheme, overlap])?.id).toBe("s-overlap");
   });
 
-  it("skips a collect_post_process suggestion whose payload lacks source_name", () => {
-    const noSource = suggestion({ kind: "collect_post_process", id: "s-no-source", payload: JSON.stringify({ source_id: "x" }) });
-    const overlap = suggestion({ kind: "overlap", id: "s-overlap" });
-    expect(pickRenderableSuggestion([noSource, overlap])?.id).toBe("s-overlap");
-  });
 });

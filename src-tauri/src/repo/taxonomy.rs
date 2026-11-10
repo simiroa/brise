@@ -245,6 +245,29 @@ pub fn remove_era(conn: &mut Connection, id: &str) -> AppResult<()> {
 // 검증하는 데만 이 목록을 쓴다.
 pub const BUILT_IN_STATUSES: [&str; 3] = ["in_progress", "exported", "done"];
 
+/// 열 종류(GRILL-2026-11-10 Q4) — `status_style[key].kind`. 프런트 lib/statusStyle.ts::STATUS_KINDS 와 같은 목록.
+pub const STATUS_KINDS: [&str; 4] = ["active", "waiting", "done", "reference"];
+
+/// 종류가 '완료류'인 상태 키 — 핀(빨간 점)·알림이 면제되는 열. 규칙은 프런트 `statusKind` 와 같다:
+/// `status_style` 의 kind → 내장 기본(내보냄·완료 = 완료류) → 그 밖(커스텀)은 진행.
+/// SQL 에는 이 집합을 JSON 배열로 직렬화해 `NOT IN (SELECT value FROM json_each(?))` 로 묶는다.
+pub fn done_like_status_keys(conn: &Connection, workspace_id: &str) -> AppResult<std::collections::HashSet<String>> {
+    let mut out: std::collections::HashSet<String> = ["exported", "done"].iter().map(|s| s.to_string()).collect();
+    let style = crate::repo::settings::notebook_setting_raw(conn, workspace_id, "status_style")?;
+    for (key, entry) in style.as_ref().and_then(|v| v.as_object()).into_iter().flatten() {
+        match entry.get("kind").and_then(|k| k.as_str()) {
+            Some("done") => {
+                out.insert(key.clone());
+            }
+            Some(_) => {
+                out.remove(key);
+            }
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusEntry {
     pub id: String,

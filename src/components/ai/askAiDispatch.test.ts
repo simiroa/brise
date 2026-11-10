@@ -22,7 +22,7 @@ import type { AskAiTarget } from "./askAiTypes";
 import { useAiStore, AI_GLOW_KEYS } from "../../stores/ai";
 import { useAiPresetsStore } from "../../stores/aiPresets";
 import { useAiInstructionsStore } from "../../stores/aiInstructions";
-import { DIAGRAM_EDIT_ID, DIAGRAM_EXPAND_BRANCH_ID, SHEET_CREATE_ID, type AiActionPreset } from "../../stores/aiPrompts";
+import { DIAGRAM_EDIT_ID, DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TIDY_ID, SHEET_CREATE_ID, type AiActionPreset } from "../../stores/aiPrompts";
 import { useNotesStore } from "../../stores/notes";
 import { registerSectionInserter, registerDiagramTarget, registerActiveSectionGetter, registerActiveEditor } from "../../lib/aiSectionBridge";
 import { clearWeatherCache } from "../../lib/weather";
@@ -85,6 +85,7 @@ describe("askAiDispatch", () => {
         metadata: "METADATA GUIDANCE",
         [DIAGRAM_EDIT_ID]: "DIAGRAM EDIT RULES",
         [DIAGRAM_EXPAND_BRANCH_ID]: "EXPAND RULES",
+        [DIAGRAM_TIDY_ID]: "TIDY RULES",
         diagram: "DIAGRAM CREATE RULES",
         [SHEET_CREATE_ID]: "SHEET CREATE RULES",
       },
@@ -373,7 +374,7 @@ describe("askAiDispatch", () => {
   // 이전 버전(캐시한 관계도)을 교체로 넣을 때 — 그 결과를 만들 때의 원본과 지금 원본이 다르면 넣지 않는다(교체는 되돌릴
   // 수 없다, runAiAction applyIfFresh 와 같은 규칙). 2026-09-28 검토 B2: 이 확인 없이 덮어썼다.
   describe("cached diagram version into a replace target", () => {
-    const cached = JSON.stringify({ v: 1, nodes: [{ id: "n1", label: "A" }, { id: "n2", label: "B" }], edges: [{ id: "e1", from: "n1", to: "n2" }] });
+    const cached = JSON.stringify({ v: 2, nodes: [{ id: "n1", label: "A" }, { id: "n2", label: "B", parent: "n1" }], edges: [] });
     const input = (cachedBase?: { sectionId?: string; source: string }) => ({
       req: { instruction: "정렬해줘", slots: {} }, refs: [], where: "replace" as const, target: diagramTarget, attached: [], title: "정렬",
       presetKind: "diagram" as const, cachedResult: cached, cachedBase,
@@ -399,10 +400,10 @@ describe("askAiDispatch", () => {
 
   it("replace + diagram: routes to the diagram_edit preset with the live source, dropping body/section refs", async () => {
     const replaceSection = vi.fn(async () => {});
-    registerDiagramTarget(() => ({ sectionId: "d1", source: '{"nodes":[]}', replaceSection }));
+    registerDiagramTarget(() => ({ sectionId: "d1", source: "A ^n1", replaceSection }));
     callMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get_all") return Promise.resolve({ settings: { ai_enabled: false, ai_provider: "ollama", ai_endpoint: "" } });
-      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: '{"nodes":[{"id":"a","label":"A"}],"edges":[]}' });
+      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: "A\n  B" });
       return Promise.resolve({});
     });
     await dispatchAskAi({
@@ -421,30 +422,48 @@ describe("askAiDispatch", () => {
 
   it("replace + diagram + expand-branch preset: needs a selected node, then runs the expand prompt with the sentence as [Request]", async () => {
     const replaceSection = vi.fn(async () => {});
-    registerDiagramTarget(() => ({ sectionId: "d1", source: '{"nodes":[]}', replaceSection }));
+    registerDiagramTarget(() => ({ sectionId: "d1", source: "A ^n1", replaceSection }));
     const base = { req: { instruction: "하위 3개만 전개", slots: {} }, refs: [], where: "replace" as const, target: diagramTarget, attached: [], title: "전개", presetId: DIAGRAM_EXPAND_BRANCH_ID };
     await dispatchAskAi(base);
     expect(emitNoticeMock).toHaveBeenCalledTimes(1);
     expect(callMock.mock.calls.some((c) => c[0] === "ai_generate_from_prompt")).toBe(false);
 
-    registerDiagramTarget(() => ({ sectionId: "d1", source: '{"nodes":[]}', selectedNodeId: "n1", selectedNodeLabel: "A", replaceSection }));
+    registerDiagramTarget(() => ({ sectionId: "d1", source: "A ^n1", selectedNodeId: "n1", selectedNodeLabel: "A", replaceSection }));
     callMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get_all") return Promise.resolve({ settings: { ai_enabled: false, ai_provider: "ollama", ai_endpoint: "" } });
-      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: '{"nodes":[{"id":"n1","label":"A"}],"edges":[]}' });
+      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: "A ^n1\n  B" });
       return Promise.resolve({});
     });
     await dispatchAskAi(base);
     const gen = callMock.mock.calls.find((c) => c[0] === "ai_generate_from_prompt")!;
     expect(gen[1].prompt).toContain("EXPAND RULES");
     expect(gen[1].prompt).toContain("[Request]\n하위 3개만 전개");
-    expect(gen[1].prompt).toContain('"A" (ID: n1)');
+    expect(gen[1].prompt).toContain('"A" (^n1)');
     expect(gen[1].prompt).not.toContain("DIAGRAM EDIT RULES");
+  });
+
+  it("replace + diagram + tidy preset: runs without a request sentence, using the fixed tidy instruction", async () => {
+    const replaceSection = vi.fn(async () => {});
+    registerDiagramTarget(() => ({ sectionId: "d1", source: "A ^n1", replaceSection }));
+    callMock.mockImplementation((cmd: string) => {
+      if (cmd === "settings_get_all") return Promise.resolve({ settings: { ai_enabled: false, ai_provider: "ollama", ai_endpoint: "" } });
+      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: "A ^n1\n  B" });
+      return Promise.resolve({});
+    });
+    const res = await dispatchAskAi({
+      req: { instruction: "", slots: {} }, refs: [], where: "replace", target: diagramTarget, attached: [], title: "정리", presetId: DIAGRAM_TIDY_ID,
+    });
+    const gen = callMock.mock.calls.find((c) => c[0] === "ai_generate_from_prompt")!;
+    expect(gen[1].prompt).toContain("TIDY RULES");
+    expect(gen[1].prompt).toContain(t("ai.diagram_tidy_instruction"));
+    expect(res?.applied).toBe(true);
+    expect(replaceSection).toHaveBeenCalledTimes(1);
   });
 
   it("presetKind=diagram + section: runs the diagram CREATE preset with the instruction as a [Request] block in the prompt", async () => {
     callMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get_all") return Promise.resolve({ settings: { ai_enabled: false, ai_provider: "ollama", ai_endpoint: "" } });
-      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: '{"nodes":[{"id":"a","label":"A"}],"edges":[]}' });
+      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: "A\n  B" });
       return Promise.resolve({});
     });
     await dispatchAskAi({
@@ -476,7 +495,7 @@ describe("askAiDispatch", () => {
   it("presetKind=diagram + refs 없음: 요청문만으로도 생성이 돌아간다", async () => {
     callMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get_all") return Promise.resolve({ settings: { ai_enabled: false, ai_provider: "ollama", ai_endpoint: "" } });
-      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: '{"nodes":[{"id":"a","label":"A"}],"edges":[]}' });
+      if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated: "A\n  B" });
       return Promise.resolve({});
     });
     await dispatchAskAi({

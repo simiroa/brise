@@ -54,5 +54,10 @@
   "archive": "아카이브",
   "promote_to_section": "섹션으로 가져오기",
   "trash_section": "휴지통으로 이동",
-  "register_as_date": "일정으로 등록"
+  "register_as_date": "일정으로 등록",
+  "move_into_folder": "다른 폴더 안으로…",
+  "move_out_of_folder": "밖으로 빼기",
+  "move_into_title": "상위 폴더 선택",
+  "move_into_no_candidates": "안으로 옮길 수 있는 폴더가 없습니다",
+  "move_into_has_children": "하위 폴더가 있는 폴더는 다른 폴더 안으로 옮길 수 없습니다"
 }

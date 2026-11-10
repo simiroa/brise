@@ -20,6 +20,7 @@
  */
 import type { HolidayRegion } from "../stores/settings";
 import { reportFallback } from "./diag";
+import { pad2 } from "./dateUtils";
 
 export const HOLIDAY_REGIONS = ["none", "kr", "fr"] as const;
 
@@ -90,13 +91,12 @@ function easterSunday(year: number): [number, number] {
 }
 
 function frHolidays(year: number): ReadonlyMap<string, string> {
-  const pad = (n: number) => String(n).padStart(2, "0");
   const out = new Map<string, string>(FR_FIXED.map(([md, name]) => [`${year}-${md}`, name]));
   const [em, ed] = easterSunday(year);
   const easter = Date.UTC(year, em - 1, ed);
   for (const [offset, name] of [[1, "Lundi de Pâques"], [39, "Ascension"], [50, "Lundi de Pentecôte"]] as const) {
     const d = new Date(easter + offset * 86_400_000);
-    const key = `${year}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    const key = `${year}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
     out.set(key, out.has(key) ? `${out.get(key)} · ${name}` : name);
   }
   return out;

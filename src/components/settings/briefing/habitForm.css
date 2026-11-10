@@ -1,0 +1,38 @@
+/* 습관 추가·수정 폼 — 한 가족의 컨트롤, 좁은 모달(≈420px) 한 열. 라벨 칸은 없다(라벨은 aria-label/title/placeholder).
+   모든 컨트롤(Select · 글자/숫자 입력 · 칸 띠 · 벨)은 같은 높이(32px)·--radius-sm·헤어라인·--text-sm. 간격은 --space-2 한 단. 토큰만 쓴다. */
+.hf-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.hf-identity { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.hf-note { font-size: var(--text-xs); color: var(--muted); }
+
+.hf-grow { flex: 1 1 0; min-width: 0; }
+.hf-num { width: 52px; flex: none; padding-left: var(--space-2); padding-right: var(--space-2); text-align: center; }
+.hf-num--grow { flex: 1 1 52px; width: auto; min-width: 52px; text-align: left; }
+
+/* 요일 7칸 — 같은 줄의 남는 폭을 채운다(칸 균등 ≥24px). 168px 도 안 남으면 통째로 아래 줄로 내려가 한 줄 전체를 균등 7칸으로 쓴다(절반 폭 금지). */
+/* 기간 띠 — 남는 폭을 쓰고, 오른쪽 끝에 알림(벨 + 시각)이 고정 폭으로 붙는다 */
+/* 알림 — 기간 줄의 오른쪽 끝. 시각 칸 폭은 늘 잡혀 있다(꺼짐 = visibility:hidden) — 켜고 끌 때 아무것도 안 움직인다 */
+.hf-line > .hf-grow { min-width: 120px; }
+/* 시각 칸 — 네이티브 시계 아이콘은 좁은 칸에서 글자를 잘라 먹는다(숫자 칸을 직접 고친다) */
+
+/* 두 줄 폼 — 한 줄에 줄바꿈이 없다(칸 폭은 JSX 에서 고정, 남는 칸만 늘어난다). 요일·빠른 기간은 32px 버튼 + 팝오버. */
+.hf-line--nowrap { flex-wrap: nowrap; }
+.hf-line--nowrap > * { min-width: 0; }
+.hf-line--nowrap > .hf-grow { min-width: 0; }
+.hf-iconbtn { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 1px solid var(--divider); border-radius: var(--radius-sm); background: transparent; color: var(--muted); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.hf-iconbtn:hover { background: var(--hover); color: var(--text); }
+.hf-iconbtn[data-active] { color: var(--accent-text); border-color: var(--accent); }
+.hf-iconbtn:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.hf-pop { padding: var(--space-2); border: 1px solid var(--divider); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); width: 260px; }
+.hf-quick { display: flex; flex-direction: column; min-width: 96px; }
+/* D-day 알림 시점 칩(2일 전·전날·당일) — 알림 묶음 왼쪽의 남는 폭 */
+
+/* 묶음 컨트롤(2026-11-05) — 세그먼트(유형·주기·기간)는 글자 폭만큼(flex none), [− N +] 스테퍼 · 이상/이하 토글 칩 · 🔔 시각 칩. 드롭다운은 요일·빠른 기간 팝오버만 남는다. */
+.hf-times { flex: none; font-size: var(--text-sm); color: var(--muted); }
+/* 이상/이하 — 기본(이상)은 조용한 글자 칩, 눌러 이하가 되면 강조. "골라야 하는" 드롭다운이 아니다. */
+.hf-dirchip { flex: none; height: 32px; padding: 0 var(--space-3); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font: inherit; font-size: var(--text-sm); cursor: pointer; transition: background var(--dur-fast) ease-out, color var(--dur-fast) ease-out; }
+.hf-dirchip:hover { background: var(--hover); color: var(--text); }
+.hf-dirchip.is-max { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent-text); font-weight: 600; }
+.hf-dirchip:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+/* 🔔 + 시각 한 덩어리 — 꺼져 있으면 🔔만, 켜지면 알약 안에 시각이 붙는다. */
+.hf-tilde { flex: none; color: var(--muted); }
+.hf-line--range .hf-date { min-width: 0; }

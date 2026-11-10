@@ -54,5 +54,10 @@
   "archive": "Archiver",
   "promote_to_section": "Importer en tant que section",
   "trash_section": "Déplacer vers la corbeille",
-  "register_as_date": "Enregistrer comme date"
+  "register_as_date": "Enregistrer comme date",
+  "move_into_folder": "Placer dans un autre dossier…",
+  "move_out_of_folder": "Sortir au niveau supérieur",
+  "move_into_title": "Choisir un dossier parent",
+  "move_into_no_candidates": "Aucun dossier dans lequel placer celui-ci",
+  "move_into_has_children": "Un dossier qui contient des sous-dossiers ne peut pas être placé dans un autre dossier"
 }

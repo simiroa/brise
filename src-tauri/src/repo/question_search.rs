@@ -131,9 +131,13 @@ pub fn question_terms(question: &str) -> Vec<String> {
 fn searchable_note_count(conn: &Connection, ws: &str) -> AppResult<f64> {
     let n: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM notes n
-             WHERE n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?1 AND search_excluded = 0)
-               AND n.deleted_at IS NULL",
+            concat!(
+                "SELECT COUNT(*) FROM notes n
+             WHERE n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?1 AND search_excluded = 0 AND ",
+                crate::repo::folders::not_excluded_by_parent!("", "search_excluded"),
+                ")
+               AND n.deleted_at IS NULL"
+            ),
             [ws],
             |r| r.get(0),
         )
@@ -157,10 +161,11 @@ fn fts_term_ids(conn: &Connection, ws: &str, term: &str) -> AppResult<Vec<String
          JOIN notes_bigram_map m ON m.id = f.rowid
          JOIN notes n ON n.id = m.note_id
          WHERE notes_fts MATCH ?1
-           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?2 AND search_excluded = 0)
+           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?2 AND search_excluded = 0 AND {inh})
            AND n.deleted_at IS NULL
          ORDER BY f.rowid DESC
-         LIMIT {PER_TERM_CAP}"
+         LIMIT {PER_TERM_CAP}",
+        inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
     );
     let mut stmt = conn.prepare(&sql).map_err(dberr)?;
     let rows = stmt.query_map(rusqlite::params![mq, ws], |r| r.get::<_, String>(0)).map_err(dberr)?;
@@ -182,10 +187,11 @@ fn bigram_terms_ids(conn: &Connection, ws: &str, terms: &[String]) -> AppResult<
          JOIN notes_bigram_map m ON m.id = b.rowid
          JOIN notes n ON n.id = m.note_id
          WHERE notes_bigram MATCH ?1
-           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?2 AND search_excluded = 0)
+           AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?2 AND search_excluded = 0 AND {inh})
            AND n.deleted_at IS NULL
          ORDER BY b.rowid DESC
-         LIMIT {PER_TERM_CAP}"
+         LIMIT {PER_TERM_CAP}",
+        inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
     );
     let mut stmt = conn.prepare(&sql).map_err(dberr)?;
     for term in terms {
@@ -389,7 +395,7 @@ mod tests {
         assert!(pos(&both).unwrap() < pos(&one).unwrap(), "핵심어를 더 많이 담은 노트가 앞");
 
         // 검색 제외 폴더의 노트는 채팅 근거로도 나오지 않는다(검색창과 같은 선).
-        let hidden_folder = folders::create(&mut conn, "숨김", Some(ws.clone()), None, None, None).unwrap().id;
+        let hidden_folder = folders::create(&mut conn, "숨김", Some(ws.clone()), None, None, None, None).unwrap().id;
         conn.execute("UPDATE folders SET search_excluded = 1 WHERE id = ?1", [&hidden_folder]).unwrap();
         let hidden = note(&mut conn, &hidden_folder, "부산 여행", "부산 여행 준비");
         let hits = question_hits(&conn, &ws, "부산 여행", 10).unwrap();
@@ -429,10 +435,11 @@ mod tests {
             "SELECT * FROM (
                SELECT f.note_id AS id, {flags} FROM notes_fts f
                WHERE f.note_id IN (SELECT n.id FROM notes n
-                                    WHERE n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?{ws_idx} AND search_excluded = 0)
+                                    WHERE n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?{ws_idx} AND search_excluded = 0 AND {inh})
                                       AND n.deleted_at IS NULL)
              ) WHERE {any}",
-            flags = flags.join(", ")
+            flags = flags.join(", "),
+            inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
         );
         let mut binds: Vec<String> = terms.iter().map(|t| format!("%{}%", search::escape_like(t))).collect();
         binds.push(ws.to_string());
@@ -496,7 +503,7 @@ mod tests {
         let sourced = note(&mut conn, &folder, "출처 노트", "본문");
         crate::repo::sources::add_text(&mut conn, &sourced, "src.txt", "해운대 광안리\n\nSOURCE text").unwrap();
         // 검색 제외 폴더·휴지통은 두 쪽 다 빠져야 한다.
-        let hidden_folder = folders::create(&mut conn, "숨김", Some(ws.clone()), None, None, None).unwrap().id;
+        let hidden_folder = folders::create(&mut conn, "숨김", Some(ws.clone()), None, None, None, None).unwrap().id;
         conn.execute("UPDATE folders SET search_excluded = 1 WHERE id = ?1", [&hidden_folder]).unwrap();
         note(&mut conn, &hidden_folder, "숨김 커피", "커피 여행");
         let gone = note(&mut conn, &folder, "지운 커피", "커피 여행");

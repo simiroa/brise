@@ -2,7 +2,7 @@
 # 2026-08-02: http:false 일괄 해제. Wave 3 당시엔 "이번 웨이브는 네이티브 IPC만"이라 전부 막아
 # 뒀는데, 그 결과 동기화 웹 클라이언트를 데스크톱 폭으로 열면 대시보드가 통째로 비어 보였다
 # (오너 신고). 이 커맨드들은 전부 워크스페이스 스코프 읽기 + 체크박스 토글 하나뿐이라 원격에서
-# 막을 이유가 없다. note_cover_image 가 돌려주는 rel_path 도 소비처(BoardCard/HomeMapPane)가
+# 막을 이유가 없다. note_cover_image 가 돌려주는 rel_path 도 소비처(HomeMapPane·CLI — 칸반 카드 썸네일은 2026-11-10 삭제)가
 # 이미 lib/attachmentsBase.ts 의 브라우저 분기를 타므로 /api/v1/attachments 로 정상 해석된다.
 # workspace_id is required on every scoped read (concept B); structure leaves room for
 # Option later if a global scope toggle is added.
@@ -160,18 +160,6 @@ commands:
       full bitmap). SVG is the one exception (vector, no thumb is ever generated for it) and
       passes through as-is. rel_path is null when there's no image attachment, or when one
       exists but its thumbnail hasn't been generated yet — this command never generates one.
-
-  note_cover_images:              # 칸반: 화면에 보이는 카드의 커버를 한 번에
-    input:  { note_ids: "uuid[]" }  # 상한 NOTE_COVER_BATCH_MAX (300), 넘는 id 는 버린다
-    output: { items: "CoverImageResult[]" }
-    errors: []
-    notes: |
-      여러 노트의 커버 썸네일 경로를 한 번에 조회한다(칸반 카드용).
-      규칙은 note_cover_image 와 같다(첫 이미지 첨부의 썸네일 경로, SVG 통과, 썸네일 생성 없음). 카드마다 IPC 하나씩 나가던 것(칸반 열 때 관측 21회)을
-      없애려는 커맨드다. 없는·삭제된 노트는 실패가 아니라 결과에서 빠진다 — 일괄 조회 한 건
-      때문에 나머지 카드의 커버가 전부 사라지면 안 된다. dashboard_board 응답에 싣지 않은 이유:
-      보드는 최대 BOARD_NOTE_CAP(1000) 장을 자주 다시 읽는데, 커버는 카드마다 디스크 stat 이
-      들어 보이는 카드만 묻는다(SCALABILITY.md §0).
 
 shared_types:
   BoardTodoItem: "{ section_id: uuid, line_index: integer, text: string, checked: boolean }"

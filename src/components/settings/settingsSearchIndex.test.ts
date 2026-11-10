@@ -51,7 +51,7 @@ describe("settingsSearchIndex 표류 가드", () => {
 
   it("(b) page 는 SettingsPanel 의 페이지 id 이다", () => {
     const src = readFileSync(join("src", "components", "SettingsPanel.tsx"), "utf8");
-    const ids = new Set([...src.matchAll(/id: "([a-z_]+)",\s*\n\s*scope:/g)].map((m) => m[1]));
+    const ids = new Set([...src.matchAll(/id: "([a-z_]+)",\s*\n\s*label:/g)].map((m) => m[1]));
     expect(ids.size).toBeGreaterThanOrEqual(17);
     const bad = SETTINGS_SEARCH_INDEX.filter((e) => !ids.has(e.page)).map((e) => e.page);
     expect(bad).toEqual([]);
@@ -98,7 +98,7 @@ describe("settingsSearchIndex 표류 가드", () => {
 
     // 페이지 id → render 에 나온 컴포넌트 태그들(allPages 배열 구간만, 항목은 `id: "…", scope:` 로 갈린다).
     const arr = panelSrc.slice(panelSrc.indexOf("const allPages"));
-    const heads = [...arr.matchAll(/id: "([a-z_]+)",\s*\n\s*scope:/g)];
+    const heads = [...arr.matchAll(/id: "([a-z_]+)",\s*\n\s*label:/g)];
     const rootsOf = new Map<string, string[]>();
     heads.forEach((h, i) => {
       const seg = arr.slice(h.index!, heads[i + 1]?.index ?? arr.length);

@@ -53,8 +53,9 @@ tokio::task_local! {
     /// 함정(스폰 경계): `tokio::spawn`/`spawn_blocking`으로 태스크를 갈아타면 전파되지 않는다 —
     /// commands::ai의 각 커맨드는 진입부터 transport 호출까지 한 async fn 안에서 그대로
     /// 이어지므로(내부에 spawn 없음, WC 완료 보고 "task-local 전파" 절 참고) 문제 없다. 배경
-    /// 경로(collect::summary/commands::pet/sync_server::ingest)는 이 scope를 아예 걸지 않으므로
-    /// (해당 파일들은 이 웨이브의 수정 범위 밖) 항상 None — 현행과 동일한 동작.
+    /// 경로도 각자 await 하는 자리에서 건다 — 수집 요약(collect:summary, summary::maybe_summarize 의
+    /// block_on 안)·링크 요약(link:summary)·소스 추가(collect:add_nl)·동기화 장부 파싱
+    /// (sync:ledger_parse)·자동화(brain:*)·펫(pet_*). 스레드를 갈아탄 쪽은 그 안에서 다시 감싸야 한다.
     static CALL_CTX: CallCtx;
 }
 
@@ -141,6 +142,31 @@ pub struct CallLogEntry {
     /// 진행/최근 항목을 UI가 재부팅 전까지 바로 보여줄 수 있게 메모리 링에서만 채워진다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discard_reason: Option<String>,
+    /// E0(PLAN-2026-11-02-token-economy) — 입력·출력 토큰. 공급자 응답 usage 가 있으면 그 값
+    /// (재시도·폴백으로 응답이 여럿이면 합), 없으면 크기 기반 추정(`tokens_estimated=true`).
+    /// 응답 없이 실패한 호출은 None(과금 없음으로 본다).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_in: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_out: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tokens_estimated: bool,
+}
+
+/// E0 — 한 호출의 토큰 사용량. `transport::logged_call_validated` 가 만들어 `finish` 로 넘긴다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub estimated: bool,
+}
+
+impl TokenUsage {
+    /// 응답 usage 가 없을 때의 크기 기반 추정. ponytail: 바이트/3 — 한국어(UTF-8 3바이트 ≈ 1토큰)에
+    /// 맞춘 거친 값이라 영어는 다소 과대 추정. 공급자 토크나이저를 들이는 건 정확도가 숫자를 바꿀 때.
+    pub fn estimate(prompt_bytes: usize, response_bytes: usize) -> Self {
+        Self { tokens_in: prompt_bytes.div_ceil(3) as u64, tokens_out: response_bytes.div_ceil(3) as u64, estimated: true }
+    }
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -201,6 +227,9 @@ pub fn begin(
         response_head: None,
         request_id,
         discard_reason: None,
+        tokens_in: None,
+        tokens_out: None,
+        tokens_estimated: false,
     };
     let id = entry.id.clone();
     ring().push_begin(entry);
@@ -228,11 +257,46 @@ pub fn cancel(id: &str) -> bool {
 /// 경우(예: 재시도 버튼을 두 번 눌러 이전 요청이 아직 살아 있는 경우)를 한 번에 정리한다.
 /// 반환값은 실제로 신호가 나간 개수(끝난 호출·모르는 request_id는 세지 않는다).
 pub fn cancel_by_request_id(request_id: &str) -> usize {
+    remember_cancelled(request_id);
     ring().cancel_by_request_id(request_id)
+}
+
+/// 내부 중단 — 진행 중 호출만 끊고 request_id 를 "사용자가 취소함"으로 기억하지 **않는다**.
+/// 턴 예산 초과(commands::pet::within_turn)처럼 턴이 계속 이어져 답을 저장해야 하는 쪽이 쓴다 —
+/// `cancel_by_request_id` 를 쓰면 저장 직전 `request_cancelled` 검사가 참이 돼 상한 답이 버려진다.
+pub fn abort_by_request_id(request_id: &str) -> usize {
+    ring().cancel_by_request_id(request_id)
+}
+
+/// 여러 호출로 이어지는 턴(챗 읽기 도구 루프, commands::pet::pet_chat_turn)이 **호출과 호출 사이**
+/// (도구 실행 중 — 진행 중 호출이 없어 위 취소가 0건)에 도착한 취소도 보도록, 최근 취소된 request_id 를
+/// 기억한다. ponytail: 최근 64개 FIFO — 한 턴이 45s 라 그보다 오래 기억할 필요가 없다.
+const CANCELLED_REQUESTS_CAP: usize = 64;
+static CANCELLED_REQUESTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+fn remember_cancelled(request_id: &str) {
+    let mut g = CANCELLED_REQUESTS.lock().unwrap();
+    if g.len() >= CANCELLED_REQUESTS_CAP {
+        g.pop_front();
+    }
+    g.push_back(request_id.to_string());
+}
+
+/// `cancel_by_request_id` 가 이 request_id 로 불린 적이 있는가.
+pub fn request_cancelled(request_id: &str) -> bool {
+    CANCELLED_REQUESTS.lock().unwrap().iter().any(|r| r == request_id)
+}
+
+/// 지금 태스크의 호출 컨텍스트(`with_call_ctx`)에 실린 request_id.
+pub fn current_request_id() -> Option<String> {
+    current_ctx().and_then(|c| c.request_id)
 }
 
 /// 호출 종료 — `error` 는 항상 `transport::mask_secrets` 를 통과한 뒤 저장된다(호출부가 잊어도
 /// 새지 않도록 이 함수 안에서 강제). 종료된 항목만 파일에 append 된다.
+/// E0: `usage` 는 토큰(없으면 None), `answered_model` 은 실제로 답한 모델(폴백이면 폴백 모델 —
+/// 비용을 그 모델 단가로 매기려고. 항목의 `model` 은 기존대로 기본 모델 그대로 둔다). 종료 항목은
+/// 일별 집계 표(`ai_usage_daily`)에도 더해진다(`usage::record_finished_call`).
 #[allow(clippy::too_many_arguments)]
 pub fn finish(
     id: &str,
@@ -243,6 +307,8 @@ pub fn finish(
     outcome: &str,
     error: Option<String>,
     response_head: Option<String>,
+    usage: Option<TokenUsage>,
+    answered_model: &str,
 ) {
     let masked_error = error.map(|e| transport::mask_secrets(&e));
     let finished = ring().finish_by_id(id, |e| {
@@ -253,11 +319,15 @@ pub fn finish(
         e.outcome = Some(outcome.to_string());
         e.error = masked_error;
         e.response_head = response_head;
+        e.tokens_in = usage.map(|u| u.tokens_in);
+        e.tokens_out = usage.map(|u| u.tokens_out);
+        e.tokens_estimated = usage.is_some_and(|u| u.estimated);
     });
     if let Some(entry) = finished {
         if let Some(dir) = LOG_DIR.get() {
             append_line_in_dir(dir, &entry);
         }
+        let _ = super::usage::record_finished_call(&entry, answered_model);
     }
 }
 
@@ -542,6 +612,9 @@ mod tests {
             response_head: None,
             request_id: None,
             discard_reason: None,
+            tokens_in: None,
+            tokens_out: None,
+            tokens_estimated: false,
         }
     }
 
@@ -697,6 +770,8 @@ mod tests {
             "error",
             Some("Bearer sk-shouldbemasked1234".to_string()),
             None,
+            None,
+            "llama3.1",
         );
         let entry = active()
             .into_iter()
@@ -785,7 +860,7 @@ mod tests {
         assert!(cancel(&id));
         assert!(!cancel(&id), "signal fires once");
 
-        finish(&id, 1, false, 12, None, "cancelled", None, None);
+        finish(&id, 1, false, 12, None, "cancelled", None, None, None, "m");
 
         let entry = active()
             .into_iter()
@@ -826,7 +901,7 @@ mod tests {
         assert_eq!(entry.caller.as_deref(), Some("ai_generate_from_prompt"));
         assert_eq!(entry.note_id.as_deref(), Some("note-ctx-1"));
         assert_eq!(entry.request_id.as_deref(), Some("req-ctx-1"));
-        finish(&id, 1, false, 1, None, "ok", None, None);
+        finish(&id, 1, false, 1, None, "ok", None, None, None, "m");
     }
 
     #[test]
@@ -839,7 +914,7 @@ mod tests {
         assert!(entry.caller.is_none());
         assert!(entry.note_id.is_none());
         assert!(entry.request_id.is_none());
-        finish(&id, 1, false, 1, None, "ok", None, None);
+        finish(&id, 1, false, 1, None, "ok", None, None, None, "m");
     }
 
     #[tokio::test]
@@ -852,7 +927,7 @@ mod tests {
         .await;
         let entry = active().into_iter().chain(recent(CAP)).find(|e| e.id == id).expect("entry must be in the ring");
         assert_eq!(entry.op.as_deref(), Some("vision"));
-        finish(&id, 1, false, 1, None, "ok", None, None);
+        finish(&id, 1, false, 1, None, "ok", None, None, None, "m");
     }
 
     // ── ai_debug_verbose 핫리로드(W-C3) ──────────────────────────────────────────────────────
@@ -920,7 +995,7 @@ mod tests {
         assert_eq!(cancel_by_request_id("global-req-2"), 1);
         assert_eq!(cancel_by_request_id("global-req-2"), 0, "signal fires once per call");
 
-        finish(&id, 1, false, 1, None, "cancelled", None, None);
+        finish(&id, 1, false, 1, None, "cancelled", None, None, None, "m");
         let entry = active().into_iter().chain(recent(CAP)).find(|e| e.id == id).expect("entry stays in the ring");
         assert_eq!(entry.outcome.as_deref(), Some("cancelled"));
     }

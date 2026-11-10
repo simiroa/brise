@@ -1,0 +1,141 @@
+/* 습관 한 줄 카드(브리핑 "오늘의 습관"·습관 폼 미리보기 공용) — 표지 + 제목/캡션 + 오늘 체크 버튼, 아래에 기간 잔디.
+   색은 카드가 인라인으로 정하는 --habit-color(습관 hue → folderColorCss) 한 가지 + 토큰뿐. 폼은 설정 창에서도 열려 이 파일을 따로 싣는다. */
+/* 습관 색 위의 글자색 — 다크는 어두운 on-accent, 라이트(습관 색이 짙다)는 흰 글자(--on-solid). 완료 칩·스테퍼·기록 달력 채움이 같이 쓴다. */
+.brf-habit-card, .brf-hcal { --habit-on: light-dark(var(--on-solid), var(--on-accent)); }
+.brf-habit-card { container: brf-habit / inline-size; position: relative; user-select: none; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--card-pad-inner); border: 1px solid var(--line); border-radius: var(--radius-inner); background: transparent; transition: background var(--dur-fast) ease-out, scale var(--dur-med) ease-out; }
+.brf-habit-card.is-done { background: color-mix(in srgb, var(--habit-color) 8%, transparent); }
+.brf-habit-top { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+/* 표지+제목+캡션 블록 — 행 배경 길게 누르기로 편집(HabitCard), 글자는 눌러 선택되지 않게 */
+.brf-habit-expand { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--space-3); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; }
+.brf-habit-card:focus-visible, .brf-habit-check:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.brf-habit-glyph { flex: none; display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--habit-color) 14%, transparent); font-size: var(--text-title); line-height: 1; }
+.brf-habit-glyph.is-dot::before { content: ""; width: 12px; height: 12px; border-radius: var(--radius-pill); background: var(--habit-color); }
+.brf-habit-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2xs); }
+.brf-habit-card-title { min-width: 0; font-size: var(--text-md); font-weight: 600; line-height: var(--lh-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brf-habit-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: var(--lh-ui); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.brf-habit-sub .is-met { color: var(--accent-text); }
+.brf-habit-sub .is-over { color: var(--danger); }
+.brf-habit-streak { display: inline-flex; align-items: center; gap: var(--space-2xs); vertical-align: bottom; color: var(--accent-text); }
+.brf-habit-rate { font-variant-numeric: tabular-nums; }
+/* 오늘 체크 버튼 — 오늘 누를 곳은 이것 하나. 열림 = 습관 색 윤곽, 완료 = 습관 색 채움 */
+/* 습관 조작 칸(오너 2026-11-09 A안) — 체크·완료·횟수 스테퍼·D-day 표지가 **같은 칸 하나**: 폭 --habit-action-w · 높이 32px · 모서리 --radius-sm · 테두리 1.5px 습관 색.
+   상태는 모양이 아니라 **채움**으로만 말한다(미완료 = 테두리, 완료 = 습관 색 채움). 상태가 바뀌어도 폭·자리가 그대로다. */
+.brf-habit-card, .brf-hcal { --habit-action-w: 7.5rem; }
+.brf-habit-check { flex: none; box-sizing: border-box; width: var(--habit-action-w); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-3); border: 1.5px solid var(--habit-color); border-radius: var(--radius-sm); background: transparent; color: var(--habit-color); font: inherit; font-size: var(--text-sm); font-weight: 600; cursor: pointer; transition: background var(--dur-fast) ease-out, color var(--dur-fast) ease-out; }
+/* 표식 칸은 늘 자리를 잡는다 — 미완료 = 빈 원, 완료 = 원 안의 체크(글자가 좌우로 흔들리지 않게). */
+.brf-habit-check-mark { flex: none; display: inline-grid; place-items: center; box-sizing: border-box; width: 14px; height: 14px; border: 1.5px solid currentColor; border-radius: var(--radius-pill); }
+.brf-habit-check.is-done { background: var(--habit-color); color: var(--habit-on); }
+.brf-habit-check:disabled { border-color: var(--divider); color: var(--text-muted); cursor: default; opacity: 0.6; }
+span.brf-habit-check { cursor: default; }
+/* 기간 잔디 — 하루 한 칸, 폭을 가득 채운다. 완료 = 습관 색 · 놓침 = 옅은 색 · 오늘 = 고리 · 쉬는 날·생성 전·남은 날 = 중립 회색 면(점선·테두리 없음) */
+.brf-habit-strip { display: flex; gap: 1px; width: 100%; } /* type-scale-exempt: 잔디 칸 사이 1px 헤어라인 — 스케일 최소(2xs)도 넓다 */
+.brf-habit-cell { position: relative; flex: 1 1 0; min-width: 0; height: 14px; border-radius: 2px; box-sizing: border-box; }
+.brf-habit-cell.is-done { background: var(--habit-color); }
+.brf-habit-cell.is-missed, .brf-habit-cell.is-open { background: color-mix(in srgb, var(--habit-color) 22%, transparent); }
+.brf-habit-cell.is-off { background: var(--line); }
+.brf-habit-cell.is-free { background: color-mix(in srgb, var(--habit-color) 12%, transparent); }
+.brf-habit-cell.is-upcoming { background: var(--line); }
+/* 기간 목표를 채운 뒤 남은 칸 — free(12%)보다 더 흐리게("쉬어도 된다"). 놓침 색 없음. */
+.brf-habit-cell.is-spare { background: color-mix(in srgb, var(--habit-color) 5%, transparent); }
+/* 횟수형 — 일부만 한 칸(이상): 습관 색이 --fill% 만큼 중립 회색과 섞이고, 이하를 넘긴 칸은 위험색 면 */
+.brf-habit-cell.is-partial { background: color-mix(in srgb, var(--habit-color) calc(var(--fill, 50) * 1%), var(--line)); }
+.brf-habit-cell.is-over { background: var(--danger); }
+/* 기간 상한형 — 그날 발생 횟수를 불투명도로(--fill 25~100%), 기간 합계가 한도를 넘으면 경고색 */
+.brf-habit-cell.is-weighted { background: color-mix(in srgb, var(--habit-color) calc(var(--fill, 60) * 1%), transparent); }
+.brf-habit-cell.is-weighted_over { background: color-mix(in srgb, var(--danger) calc(var(--fill, 60) * 1%), transparent); }
+.brf-habit-cell.is-today, .brf-habit-cell.is-open { outline: 2px solid var(--habit-color); outline-offset: 1px; }
+/* 길게 누르기 진행감 — 누르는 동안(data-pressing) 잠깐(--dur-fast) 뒤 살짝 눌리고(scale .995) 습관 색 물결이 왼→오로 --press-ms(=LONG_PRESS_MS) 동안 번진다.
+   떼면 물결은 부드럽게 사라진 뒤 제자리로(transform 은 페이드가 끝난 뒤 되감는다). 발동(data-fired)하면 1.008→1 펄스. 자식들은 물결 위에 오도록 positioned. */
+.brf-habit-card > * { position: relative; }
+.brf-habit-card::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: color-mix(in srgb, var(--habit-color) 7%, transparent); transform: scaleX(0); transform-origin: left center; opacity: 0; pointer-events: none; transition: opacity var(--dur-med) ease-out, transform 0s linear var(--dur-med); }
+.brf-habit-card[data-pressing] { scale: 0.995; transition: background var(--dur-fast) ease-out, scale var(--dur-med) ease-out var(--dur-fast); }
+.brf-habit-card[data-pressing]::before { transform: scaleX(1); opacity: 1; transition: transform var(--press-ms) linear, opacity var(--dur-fast) ease-out; }
+.brf-habit-card[data-fired] { animation: brf-habit-pulse var(--dur-med) ease-out; }
+@keyframes brf-habit-pulse { from { scale: 1.008; } to { scale: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .brf-habit-card[data-pressing] { scale: none; }
+  .brf-habit-card::before, .brf-habit-card[data-pressing]::before { transform: none; transition: opacity var(--dur-slow) ease-out; }
+  .brf-habit-card[data-fired] { animation: none; }
+}
+/* 횟수형 스테퍼 [−] 5/8잔 [+] — 체크 칩과 같은 자리·높이, 습관 색 테두리(이하를 넘기면 위험색) */
+/* 횟수형 스테퍼 [− │ 5/8잔 │ +] — 체크 칸과 **같은 칸**을 세 칸으로 나눈다(가는 구분선). 목표를 달성하면 체크의 완료처럼 칸 전체가 습관 색으로 찬다(is-done).
+   이하를 넘기면 위험색, 쉬는 날은 회색. */
+.brf-habit-stepper { flex: none; box-sizing: border-box; width: var(--habit-action-w); height: 32px; display: inline-flex; align-items: stretch; gap: 0; padding: 0; border: 1.5px solid currentColor; border-radius: var(--radius-sm); overflow: hidden; color: var(--habit-color); font-size: var(--text-sm); font-weight: 600; font-variant-numeric: tabular-nums; transition: background var(--dur-fast) ease-out, color var(--dur-fast) ease-out; }
+.brf-habit-stepper.is-done { background: var(--habit-color); color: var(--habit-on); }
+.brf-habit-stepper.is-over { color: var(--danger); }
+.brf-habit-stepper-btn { flex: none; display: inline-grid; place-items: center; box-sizing: border-box; width: 28px; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; line-height: 1; cursor: pointer; transition: background var(--dur-fast) ease-out; }
+button.brf-habit-stepper-btn:hover:not(:disabled) { background: color-mix(in srgb, currentColor 16%, transparent); }
+button.brf-habit-stepper-btn:active:not(:disabled) { background: color-mix(in srgb, currentColor 28%, transparent); }
+button.brf-habit-stepper-btn:disabled { opacity: 0.35; cursor: default; }
+button.brf-habit-stepper-btn:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+/* 좁은 열(브리프 가운데 열 ≈ 760px 창)에선 횟수 알약이 제목을 "거…" 로 가린다 — 알약을 둘째 줄 오른쪽으로 내린다(컨테이너 쿼리, 카드 폭 기준). */
+@container brf-habit (max-width: 22rem) {
+  .brf-habit-top:has(> .brf-habit-stepper) { flex-wrap: wrap; row-gap: var(--space-2); }
+  .brf-habit-top:has(> .brf-habit-stepper) > .brf-habit-expand { flex-basis: 100%; }
+  .brf-habit-top:has(> .brf-habit-stepper) > .brf-habit-stepper { margin-left: auto; }
+}
+.brf-habit-stepper-value { flex: 1 1 0; min-width: 0; display: inline-grid; place-items: center; padding: 0 var(--space-1); border-inline: 1px solid color-mix(in srgb, currentColor 35%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brf-habit-stepper.is-rest { color: var(--text-muted); }
+/* D-day 카드 — 체크 칩 대신 오른쪽 배지(누르지 않는다) */
+.brf-habit-badge { flex: none; box-sizing: border-box; width: var(--habit-action-w); justify-content: center; display: inline-flex; align-items: center; min-height: 32px; padding: 0 var(--space-3); border: 1.5px solid color-mix(in srgb, var(--habit-color) 40%, transparent); border-radius: var(--radius-sm); color: var(--habit-color); font-size: var(--text-sm); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.brf-habit-badge.is-past { border-color: var(--divider); color: var(--text-muted); font-weight: 400; }
+/* D-day 표지(오너 2026-11-09) — 글자는 본문색(대비), 숫자를 크게·"D-"는 흐리게. 습관 색은 옅은 바탕으로만 — 날짜별 긴장감(단계)은 두지 않는다.
+   칸 크기는 다른 조작 칸과 같다(--habit-action-w × 32px). */
+.brf-dday { gap: var(--space-1); align-items: baseline; background: color-mix(in srgb, var(--habit-color) 14%, transparent); border-color: transparent; color: var(--text); }
+.brf-dday-pre { font-size: var(--text-xs); color: var(--text-muted); font-weight: 600; }
+.brf-dday-num { font-size: var(--text-title); line-height: 1; font-weight: 600; color: var(--text); }
+.brf-dday.is-past { background: transparent; border-color: var(--divider); }
+/* 한 프레임 안의 두 구역(목표 · 습관) — 제목은 작은 보조 라벨, 구역 사이는 한 칸 더 띄운다. */
+.brf-habit-sections { display: flex; flex-direction: column; gap: var(--space-4); }
+.brf-habit-section { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.brf-habit-section-title { margin: 0; font-size: var(--text-xs); font-weight: 600; color: var(--text-muted); }
+/* 폼 미리보기 */
+.brf-habit-preview-label { margin-bottom: var(--space-1); font-size: var(--text-xs); color: var(--text-muted); }
+.brf-habit-preview { pointer-events: none; }
+
+/* 호버 = 칸이 3%만 커지며 살짝 밝아지고, 마우스가 멈추면(380ms) 날짜·결과 툴팁이 스르륵 뜬다 — 반응은 절제한다(오너 2026-11-05).
+   툴팁은 data-tip(두 줄). 양끝 4칸은 안쪽으로 정렬해 카드 밖으로 안 잘린다. */
+.brf-habit-cell { transition: transform var(--dur-med) ease-out, filter var(--dur-med) ease-out; }
+.brf-habit-cell:hover { z-index: 2; transform: scale(1.03); filter: brightness(1.15); }
+.brf-habit-cell[data-tip]::after { content: attr(data-tip); position: absolute; bottom: calc(100% + var(--space-2)); left: 50%; translate: -50% 2px; padding: var(--space-1) var(--space-3); border: 1px solid var(--divider); border-radius: var(--radius-sm); background: var(--surface-base); box-shadow: var(--shadow-md); color: var(--text); font-size: var(--text-xs); font-weight: 400; line-height: 1.35; text-align: center; white-space: pre; pointer-events: none; opacity: 0; transition: opacity var(--dur-slow) ease-out, translate var(--dur-slow) ease-out; }
+.brf-habit-cell[data-tip]:hover::after { opacity: 1; translate: -50% 0; transition-delay: 380ms; }
+.brf-habit-cell[data-tip]:nth-child(-n+4)::after { left: 0; translate: 0 2px; }
+.brf-habit-cell[data-tip]:nth-child(-n+4):hover::after { translate: 0 0; }
+.brf-habit-cell[data-tip]:nth-last-child(-n+4)::after { left: auto; right: 0; translate: 0 2px; }
+.brf-habit-cell[data-tip]:nth-last-child(-n+4):hover::after { translate: 0 0; }
+@media (prefers-reduced-motion: reduce) { .brf-habit-cell, .brf-habit-cell::after { transition: none !important; } }
+
+/* 습관 편집 모달의 월 달력(기록) — 칸은 상자가 아니라 숫자만: 체크한 날만 습관 색 둥근 네모, 오늘은 얇은 고리, 막힌 날(미래·생성 전·기한 뒤)은 흐린 글자. */
+.brf-hcal { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; min-width: 0; }
+/* 고스트 위험 버튼 — 습관 폼 푸터의 삭제·전체 리셋 */
+.brf-ghost-danger { padding: var(--space-1) var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--danger); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.brf-ghost-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.brf-ghost-danger:disabled { opacity: 0.5; cursor: default; }
+/* 기간별 달성 한 줄 — 한 줄 고정(nowrap), 점 8px. 달성 = 채움, 미달성 = 윤곽(놓침 색 없음), 진행 중 = 점선 윤곽(채웠으면 채움 + 윤곽). */
+.brf-hcal-periods { display: flex; align-items: center; gap: var(--space-2); flex-wrap: nowrap; white-space: nowrap; overflow: hidden; font-size: var(--text-xs); color: var(--muted); }
+.brf-hcal-period-dots { display: inline-flex; align-items: center; gap: var(--space-1); }
+.brf-hcal-period-dot { box-sizing: border-box; width: 8px; height: 8px; border-radius: var(--radius-pill); border: 1px solid var(--line); }
+.brf-hcal-period-dot.is-met { background: var(--habit-color); border-color: var(--habit-color); }
+.brf-hcal-period-dot.is-broken { background: var(--danger); border-color: var(--danger); }
+.brf-hcal-period-dot.is-current { border: 1px dashed var(--habit-color); }
+.brf-hcal-period-dot.is-met.is-current { border-style: solid; outline: 1px solid var(--habit-color); outline-offset: 1px; }
+.brf-hcal-cell { position: relative; isolation: isolate; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: var(--text-xs); font-variant-numeric: tabular-nums; cursor: pointer; transition: background var(--dur-fast) ease-out; }
+.brf-hcal-cell::before { content: ""; position: absolute; inset: 0; margin: auto; height: 100%; aspect-ratio: 1; border-radius: var(--radius-sm); }
+.brf-hcal-cell > span:first-child { position: relative; z-index: 1; } /* 날짜 숫자 — 횟수·마감 표지(절대 위치)는 건드리지 않는다 */
+.brf-hcal-cell:hover:not(:disabled) { background: var(--hover); }
+.brf-hcal-cell:disabled { cursor: default; }
+.brf-hcal-cell.is-blocked { color: var(--text-muted); }
+.brf-hcal-cell:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.brf-hcal-cell.is-done { color: var(--habit-on); }
+.brf-hcal-cell.is-done::before { background: var(--habit-color); }
+.brf-hcal-cell.is-over { color: var(--on-accent); }
+.brf-hcal-cell.is-over::before { background: var(--danger); }
+/* 채움 하나로 통일 — 기간 밖(시작 전·종료 후)·쉬는 요일은 채움 없이 흐리게(is-dim). 밴드·끝 마커는 없다. */
+.brf-hcal-cell.is-dim { opacity: 0.38; }
+/* 횟수형 칸 — 숫자 대신 불투명도(--op 0.3~1, 이 달 기록의 최소~최대). 진한 칸(data-strong)만 글자를 반전한다. */
+.brf-hcal-cell[data-weighted]::before { background: var(--habit-color); opacity: var(--op, 1); }
+.brf-hcal-cell.is-over[data-weighted]::before { background: var(--danger); }
+.brf-hcal-cell[data-weighted][data-strong] { color: var(--habit-on); }
+.brf-hcal-cell.is-done[data-weighted]:not([data-strong]) { color: var(--text); }
+.brf-hcal-hint { font-size: var(--text-2xs); color: var(--text-tertiary); }
+.brf-hcal-cell.is-today::before { box-shadow: inset 0 0 0 1.5px var(--habit-color); }

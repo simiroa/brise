@@ -21,12 +21,16 @@ import {
   IconLock,
   IconUnlock,
   IconAi,
+  IconCheck,
+  IconHistory,
+  IconArrowRight,
 } from "./icons";
 import { t } from "../i18n/t";
 import { PromptDialog } from "./PromptDialog";
 import { StatusControl } from "./titlebar/StatusControl";
 import { AiActionsMenu } from "./titlebar/AiActionsMenu";
 import { TagEditor } from "./titlebar/TagEditor";
+import { AiChangedBand } from "./titlebar/AiChangedBand";
 import { RegionMetaBadge } from "./titlebar/RegionMetaBadge";
 import { DateBadge } from "./titlebar/DateBadge";
 import { FolderBadge } from "./titlebar/FolderBadge";
@@ -34,6 +38,10 @@ import { NoteIconControl } from "./leftpanel/NoteIconControl";
 import { useDismiss } from "../lib/ui";
 import { runTranslateAction } from "../stores/runAiAction";
 import { FluidHoverHighlight, useFluidHover } from "./common/FluidHover";
+import { useWikiNoteRole } from "./editor/useWikiNoteRole";
+import { useNoteKnowledge } from "./editor/useNoteKnowledge";
+import { InternalNotePicker } from "./attachments/InternalNotePicker";
+import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 type TbDialog =
   // "…" 메뉴 "가져오기" — SECTION_IMPORT_EXTS 파일이 하나 이상 섞여 있을 때만 뜬다(runImportSections
@@ -43,7 +51,10 @@ type TbDialog =
   // attachFile(lib/noteActions.ts)이 sourceOriginalPolicy==="ask"일 때 되묻는 콜백 — 이 값을 담아
   // resolve하면 attachFile 내부의 await가 재개된다. useAttachmentActions.ts의 AttachmentsBar
   // 소유 ActionDialog와 같은 모양이지만 TitleBar는 그 컴포넌트를 쓰지 않으므로 자체 dialog에 넣는다.
-  | { kind: "keepOriginal"; resolve: (keep: boolean) => void };
+  | { kind: "keepOriginal"; resolve: (keep: boolean) => void }
+  // 수명 바꾸기(지식 봉투 K1) — 초안·현재·지난 고르기, "지난"이면 이어서 대체한 노트 고르기(건너뛰면 대체 없음).
+  | { kind: "lifecycle" }
+  | { kind: "supersededBy" };
 
 function TagPanStrip({ children }: { children: React.ReactNode }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -232,6 +243,11 @@ export function TitleBar() {
   const isFav = note?.is_favorite ?? false;
   // 더보기 메뉴 "내용잠금" — is_favorite와 같은 falsy-fallback 관례(용어집: "내용"=섹션/본문).
   const contentLocked = note?.content_locked ?? false;
+  // 세컨드 브레인 목차 노트는 코드가 다시 쓴다 — 잠금은 켠 채 고정(해제 경로 둘 다 비활성), 머리에 띠 한 줄(L2 ⓓ).
+  const wiki = useWikiNoteRole(note?.id ?? null);
+  // 지식 봉투(K1) — 신뢰·수명은 칩 없이 메뉴 두 줄과 대체 링크 줄로만(R7).
+  const knowledge = useNoteKnowledge(note?.id ?? null);
+  const kn = knowledge.knowledge;
   // Draft-page date-badge fallback (see YearBadge below) — only read when !note, so this never
   // matters for a real/draft note's actual date.
   const todayDate = new Date();
@@ -431,6 +447,29 @@ export function TitleBar() {
         }
       `}</style>
 
+      {wiki.isIndex && (
+        <div
+          data-testid="wiki-index-band"
+          style={{ display: "flex", alignItems: "center", gap: "var(--space-2xs)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: "var(--space-2xs)" }}
+        >
+          <IconLock size={11} strokeWidth={1.8} /> {t("brain.index_band")}
+        </div>
+      )}
+
+      {note && <AiChangedBand noteId={note.id} />}
+
+      {kn?.superseded_by && (
+        // 대체된 노트 머리의 얇은 링크 줄 하나 — 문장 대신 배치(화살표 + 새 판 제목)로 읽힌다(K1, R7).
+        <button
+          type="button"
+          data-testid="superseded-link"
+          onClick={() => kn.superseded_by && void selectNote(kn.superseded_by)}
+          style={{ display: "flex", alignItems: "center", gap: "var(--space-2xs)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: "var(--space-2xs)", padding: 0, border: "none", background: "none", cursor: "pointer" }}
+        >
+          <IconArrowRight size={11} strokeWidth={1.8} /> {kn.superseded_by_title}
+        </button>
+      )}
+
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         {/* Note icon before the title — same control as the tree (long-press picker).
             Interactive here so icon edit has one code path; long-press keeps title typing free. */}
@@ -463,9 +502,7 @@ export function TitleBar() {
           // 첫 keystroke는 handleTitleChange가 draft 노트를 만들며 받아낸다.
           value={
             hasActiveNote
-              ? note?.title === "Untitled Note"
-                ? ""
-                : (note?.title ?? "")
+              ? storedTitleOrEmpty(note?.title)
               : (draftTitleBuffer ?? "")
           }
           onChange={(e) => handleTitleChange(e.target.value)}
@@ -499,8 +536,9 @@ export function TitleBar() {
               type="button"
               className="icon-btn icon-btn--sm icon-btn--glow"
               data-testid="titlebar-lock-icon"
+              disabled={wiki.isIndex}
               onClick={() => void toggleContentLock()}
-              title={t("editor.content_unlock")}
+              title={wiki.isIndex ? t("brain.index_band") : t("editor.content_unlock")}
               aria-label={t("editor.content_unlock")}
             >
               <IconLock size={13} strokeWidth={1.8} />
@@ -682,6 +720,9 @@ export function TitleBar() {
             type="button"
             data-testid="titlebar-menu-content-lock"
             className="menu-row menu-item"
+            // 목차 노트는 "해제"만 막는다 — 이미 풀려 있으면 다시 잠글 수 있어야 한다.
+            style={{ opacity: wiki.isIndex && contentLocked ? "var(--dim-disabled)" : 1 }}
+            disabled={wiki.isIndex && contentLocked}
             onClick={() => {
               setMenuOpen(false);
               if (note) void toggleContentLock();
@@ -690,6 +731,45 @@ export function TitleBar() {
             {contentLocked ? <IconUnlock size={15} /> : <IconLock size={15} />}{" "}
             {contentLocked ? t("editor.content_unlock") : t("editor.content_lock")}
           </button>
+          {wiki.stalled && (
+            <button
+              type="button"
+              data-testid="titlebar-menu-summary-resume"
+              className="menu-row menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                void wiki.resume();
+              }}
+            >
+              <IconAi size={15} /> {t("brain.summary_resume")}
+            </button>
+          )}
+          {kn && kn.trust !== "authored" && (
+            <button
+              type="button"
+              data-testid="titlebar-menu-verify"
+              className="menu-row menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                void knowledge.setVerified(kn.trust !== "reviewed");
+              }}
+            >
+              <IconCheck size={15} /> {kn.trust === "reviewed" ? t("note.verify_undo") : t("note.verify")}
+            </button>
+          )}
+          {kn && (
+            <button
+              type="button"
+              data-testid="titlebar-menu-lifecycle"
+              className="menu-row menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                setDialog({ kind: "lifecycle" });
+              }}
+            >
+              <IconHistory size={15} /> {t("note.lifecycle_change")}
+            </button>
+          )}
           <button
             type="button"
             data-testid="titlebar-menu-export"
@@ -738,6 +818,35 @@ export function TitleBar() {
             } else {
               void attachFilesToNote(id, [...docPaths, ...otherPaths]);
             }
+          }}
+        />
+      )}
+
+      {dialog?.kind === "lifecycle" && kn && (
+        <PromptDialog
+          title={t("note.lifecycle_change")}
+          mode="choice"
+          choices={[
+            { value: "draft", label: t("note.lifecycle_draft") },
+            { value: "current", label: t("note.lifecycle_current") },
+            { value: "past", label: t("note.lifecycle_past") },
+          ]}
+          onCancel={() => setDialog(null)}
+          onSubmit={(value) => {
+            const next = value as "draft" | "current" | "past";
+            setDialog(next === "past" ? { kind: "supersededBy" } : null);
+            void knowledge.setLifecycle(next);
+          }}
+        />
+      )}
+
+      {dialog?.kind === "supersededBy" && note && (
+        <InternalNotePicker
+          excludeNoteId={note.id}
+          onCancel={() => setDialog(null)}
+          onPick={(id) => {
+            setDialog(null);
+            void knowledge.setLifecycle("past", id);
           }}
         />
       )}

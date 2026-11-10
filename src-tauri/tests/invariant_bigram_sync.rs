@@ -161,6 +161,13 @@ fn clear_all_empties_the_index() {
     assert!(index_lookup(&ctx.conn, "커피").is_empty());
 }
 
+/// 2글자 색인 마이그레이션(V94 표 생성 + V95 백필)만 다시 적용한다. 지운 schema_migrations 행 중 ≥96 은
+/// 되살리지 않는다 — 이후 마이그레이션은 이미 적용된 스키마라 재생할 수 없고, 이 테스트는 그 뒤를 보지 않는다.
+fn replay_bigram_migrations(conn: &mut Connection) {
+    use brise_lib::db::migrations::{apply, V94_SQL, V95_SQL};
+    apply(conn, &[(94, V94_SQL), (95, V95_SQL)]).unwrap();
+}
+
 #[test]
 fn v94_backfill_on_existing_notes_matches_a_fresh_rebuild() {
     let mut ctx = common::setup();
@@ -178,7 +185,8 @@ fn v94_backfill_on_existing_notes_matches_a_fresh_rebuild() {
         )
         .unwrap();
     assert_eq!(brise_lib::db::migrations::current_version(&ctx.conn).unwrap(), 93);
-    brise_lib::db::migrations::run(&mut ctx.conn).unwrap();
+    // 94·95 만 다시 돈다 — run() 은 ≥96 까지 재생해 V99 의 맨 ALTER ADD COLUMN 이 두 번째에 죽는다.
+    replay_bigram_migrations(&mut ctx.conn);
     assert!(brise_lib::db::migrations::current_version(&ctx.conn).unwrap() >= 94);
     assert!(index_lookup(&ctx.conn, "여행").is_superset(&[a.clone(), b.clone()].into()));
     assert!(!index_lookup(&ctx.conn, "커피").contains(&gone));
@@ -223,7 +231,7 @@ fn v95_realigns_a_v94_era_map_to_notes_fts_rowids() {
         )
         .unwrap();
     assert_eq!(brise_lib::db::migrations::current_version(&ctx.conn).unwrap(), 94);
-    brise_lib::db::migrations::run(&mut ctx.conn).unwrap();
+    replay_bigram_migrations(&mut ctx.conn);
     assert!(brise_lib::db::migrations::current_version(&ctx.conn).unwrap() >= 95);
     assert_index_matches_fts(&ctx.conn, &[]);
     assert!(index_lookup(&ctx.conn, "여행").contains(&a));

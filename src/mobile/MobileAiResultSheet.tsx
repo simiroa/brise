@@ -3,6 +3,7 @@ import { MobileModal } from "./MobileModal";
 import { t } from "../i18n/t";
 import { useAiResultGateStore, registerAiResultGateHost } from "../stores/aiResultGate";
 import { classifyAiError } from "../lib/aiErrorKind";
+import { FormError } from "../components/common/FormError";
 
 function formatElapsed(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -133,17 +134,13 @@ export function MobileAiResultSheet() {
               {session.resultText || t("aiResult.preview_empty")}
             </div>
             {isEmptyResult && (
-              <p role="alert" style={{ margin: 0, color: "var(--danger)", fontSize: "var(--text-sm)" }}>
-                {t("aiResult.insert_disabled_empty")}
-              </p>
+              <FormError>{t("aiResult.insert_disabled_empty")}</FormError>
             )}
           </>
         )}
 
         {session.status === "error" && errorKind && (
-          <p role="alert" style={{ margin: 0, color: "var(--danger)", fontSize: "var(--text-md)" }}>
-            {errorKind === "unknown" ? t("aiResult.unknown_error") : t(`aiResult.error_hint_${errorKind}`)}
-          </p>
+          <FormError>{errorKind === "unknown" ? t("aiResult.unknown_error") : t(`aiResult.error_hint_${errorKind}`)}</FormError>
         )}
       </div>
     </MobileModal>

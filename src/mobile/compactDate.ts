@@ -1,8 +1,4 @@
-const LOCALE_BY_LANG: Record<string, string> = { ko: "ko-KR", en: "en-US", fr: "fr-FR" };
-
-function localeFor(uiLang: string): string {
-  return LOCALE_BY_LANG[uiLang] ?? "en-US";
-}
+import { localeForUi } from "../lib/dateUtils";
 
 function startOfLocalDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -23,7 +19,7 @@ function isLocalToday(noted: Date, now: Date): boolean {
 export function formatCompactDate(updatedAtIso: string, uiLang: string, now: Date = new Date()): string {
   const d = new Date(updatedAtIso);
   if (Number.isNaN(d.getTime())) return "";
-  const locale = localeFor(uiLang);
+  const locale = localeForUi(uiLang);
   if (isLocalToday(d, now)) {
     return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(d);
   }

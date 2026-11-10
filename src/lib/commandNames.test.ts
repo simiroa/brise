@@ -30,6 +30,7 @@ const UNSPECCED = new Set([
   "activity_window_open",
   "ai_history_window_open",
   "briefing_window_open",
+  "briefing_window_close",
 ]);
 
 // 테스트가 스텁 invoke 에 넘기는 가짜 이름들(실 커맨드가 아니어도 되는 자리).

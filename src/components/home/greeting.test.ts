@@ -1,9 +1,9 @@
+import { localeForUi } from "../../lib/dateUtils";
 import { describe, it, expect } from "vitest";
 import {
   formatHeaderDate,
   formatHeaderTime,
   greetingPeriod,
-  localeForUiLang,
 } from "./greeting";
 
 describe("greetingPeriod", () => {
@@ -26,9 +26,9 @@ describe("greetingPeriod", () => {
 
 describe("formatHeaderDate / locale", () => {
   it("maps uiLang to locale tags", () => {
-    expect(localeForUiLang("ko")).toBe("ko-KR");
-    expect(localeForUiLang("fr")).toBe("fr-FR");
-    expect(localeForUiLang("en")).toBe("en-US");
+    expect(localeForUi("ko")).toBe("ko-KR");
+    expect(localeForUi("fr")).toBe("fr-FR");
+    expect(localeForUi("en")).toBe("en-US");
   });
 
   it("formats a fixed date without year", () => {

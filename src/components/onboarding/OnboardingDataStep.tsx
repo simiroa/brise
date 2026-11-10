@@ -80,14 +80,15 @@ function ContentItem({ icon, label }: { icon: React.ReactNode; label: string }) 
 /**
  * 설정 4쪽(테마 다음) "데이터 관리" — PLAN-2026-09-28-onboarding-rebuild.md §6 D1~D5. 여기서는
  * 폴더를 고르고 점검(data_location_inspect)만 한다 — 실제 이동은 요약 화면 "내 노트 시작하기"에서
- * 한 번(D4, OnboardingWizard.finishWithNewNote). 골라 둔 위치는 stores/onboardingSession.ts
- * pendingDataPath 에 초안으로 남는다.
+ * 한 번(D4, OnboardingWizard.finishWithNewNote). 골라 둔 위치와 첨부 저장 방식은 세션 스토어의 **초안**
+ * (dataDraftPath·attachModeDraft)이고, "다음"(onboardingFlow.commitPage)에서만 확정된다 — 건너뛰면 버려진다.
  */
 export function OnboardingDataStep() {
-  const attachmentStorageMode = useSettingsStore((s) => s.attachmentStorageMode);
-  const setAttachmentStorageMode = useSettingsStore((s) => s.setAttachmentStorageMode);
-  const pendingDataPath = useOnboardingSession((s) => s.pendingDataPath);
-  const setPendingDataPath = useOnboardingSession((s) => s.setPendingDataPath);
+  const savedAttachmentMode = useSettingsStore((s) => s.attachmentStorageMode);
+  const attachModeDraft = useOnboardingSession((s) => s.attachModeDraft);
+  const attachmentStorageMode = attachModeDraft ?? savedAttachmentMode;
+  const draftPath = useOnboardingSession((s) => s.dataDraftPath);
+  const setDraftPath = (v: string | null) => useOnboardingSession.getState().patch({ dataDraftPath: v });
   const { current } = useDataLocation();
   // 지금 위치의 드라이브 여유 공간 — 폴더를 고르기 전에도 바가 보여야 한다. 점검은 후보 폴더를
   // 고를 때만 부르던 탓에 처음엔 항상 "확인할 수 없어요"였다(has_existing_data 등은 쓰지 않는다).
@@ -104,9 +105,17 @@ export function OnboardingDataStep() {
   const [inspection, setInspection] = useState<DataLocationInspectOutput | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
 
+  // 건너뛰기로 초안이 비워지면(discardPage) 이 쪽에 남은 점검 결과·오류는 버려진 폴더의 것이다 — 같이 비운다.
+  useEffect(() => {
+    if (!draftPath) {
+      setInspection(null);
+      setInspectError(null);
+    }
+  }, [draftPath]);
+
   // 뒤로 갔다 다시 왔을 때 이미 골라 둔 폴더가 있으면 점검 결과를 다시 보여준다.
   useEffect(() => {
-    if (pendingDataPath) void inspectPath(pendingDataPath);
+    if (draftPath) void inspectPath(draftPath);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -118,21 +127,21 @@ export function OnboardingDataStep() {
       if (!insp.writable) {
         setInspectError(t("onboarding.data_error_not_writable"));
         setInspection(null);
-        setPendingDataPath(null);
+        setDraftPath(null);
         return;
       }
       if (insp.has_existing_data) {
         setInspectError(t("onboarding.data_error_existing_data"));
         setInspection(null);
-        setPendingDataPath(null);
+        setDraftPath(null);
         return;
       }
       setInspection(insp);
-      setPendingDataPath(path);
+      setDraftPath(path);
     } catch {
       // call() 이 이미 에러 토스트를 띄웠다 — 여기서는 선택을 되돌리기만 한다.
       setInspection(null);
-      setPendingDataPath(null);
+      setDraftPath(null);
     } finally {
       setInspecting(false);
     }
@@ -150,9 +159,9 @@ export function OnboardingDataStep() {
     }
   };
 
-  const displayPath = pendingDataPath ?? current?.root ?? "";
+  const displayPath = draftPath ?? current?.root ?? "";
   const cloudProvider = inspection?.cloud_provider ?? null;
-  const isSplit = pendingDataPath ? !!cloudProvider : (current?.split ?? false);
+  const isSplit = draftPath ? !!cloudProvider : (current?.split ?? false);
   const spaceInsp = inspection ?? baseInspection;
   const currentBytes = spaceInsp?.current_data_bytes ?? 0;
 
@@ -211,7 +220,7 @@ export function OnboardingDataStep() {
         <label className="ob-label">{t("settings.attachment_storage_mode")}</label>
         <Select
           value={attachmentStorageMode}
-          onChange={(v) => void setAttachmentStorageMode(v as AttachmentStorageMode)}
+          onChange={(v) => useOnboardingSession.getState().patch({ attachModeDraft: v as AttachmentStorageMode })}
           ariaLabel={t("settings.attachment_storage_mode")}
           options={attachmentStorageOptions()}
         />

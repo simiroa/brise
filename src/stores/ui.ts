@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { call, callSilent } from '../lib/invoke';
-import { toIsoDateLocal } from '../components/titlebar/dueDate';
+import { isoLocal } from "../lib/dateUtils";
 
 export type PreviewItem =
   | { kind: "source" | "attachment" | "note" | "region"; id: string }
@@ -11,7 +11,7 @@ export type PreviewItem =
   | { kind: "footnotes"; focusId?: string };
 
 /** Wave 2: inner tabs of the fixed home/dashboard surface (docs/DASHBOARD.md §3). */
-export type HomeInnerTab = "board" | "calendar" | "timeline" | "map" | "graph";
+export type HomeInnerTab = "brief" | "board" | "calendar" | "timeline" | "map" | "graph";
 
 /** Session-only preview back/forward stack depth. Quiet rescue affordance, not browser chrome. */
 export const PREVIEW_HISTORY_CAP = 20;
@@ -34,7 +34,8 @@ export function previewItemsEqual(a: PreviewItem | null, b: PreviewItem | null):
 
 interface UiState {
   focusMode: boolean;
-  ctxOpen: { x: number; y: number; noteId: string } | null;
+  /** `ids` — 2장 이상이면 여러 장 메뉴(트리 선택·칸반 선택). 없으면 noteId 한 장(또는 폴더) 메뉴. */
+  ctxOpen: { x: number; y: number; noteId: string; ids?: string[] } | null;
   savingCount: number;
   toggleFocus: () => void;
   // Section autosave signal for real-time section preview auto-reload
@@ -52,7 +53,7 @@ interface UiState {
   /** 방금 만든 섹션의 탭을 바로 이름 입력 상태로 여는 신호 — SectionTabBar 가 소비하고 비운다. */
   renameSectionId: string | null;
   togglePreviewCollapsed: () => void;
-  openCtx: (noteId: string, x: number, y: number) => void;
+  openCtx: (noteId: string, x: number, y: number, ids?: string[]) => void;
   closeCtx: () => void;
   folderFilesOpen: string | null;
   openFolderFiles: (folderId: string) => void;
@@ -82,6 +83,13 @@ interface UiState {
   // Spec §3 "마지막 본 탭 기억". Disk persistence can be added later if needed.
   homeInnerTab: HomeInnerTab;
   setHomeInnerTab: (tab: HomeInnerTab) => void;
+  /** 브리프 탭이 받을 "이 날로 열어라" 단발 신호(W12 D1·D4) — 소비하면 Brief 가 `clearBriefPickDay` 로 비운다. seq 로 같은 날 연속 요청도 구분. */
+  briefPickDay: { day: string; seq: number } | null;
+  requestBriefDay: (day: string) => void;
+  clearBriefPickDay: () => void;
+  /** 이번 앱 실행에서 시작 탭을 정했는가 — HomeTab 이 설정 로드 뒤 한 번 true 로 만든다(그 전엔 어느 페인도 마운트하지 않는다). */
+  homeStartResolved: boolean;
+  markHomeStartResolved: () => void;
   // Dashboard Map tab pan/zoom — session only, HomeMapPane sole consumer. Survives note open
   // and home-inner-tab switches (both unmount HomeMapPane). Not a settings DB key; home button
   // still uses defaultMapLocation. Other WorldMap hosts must not read this.
@@ -118,20 +126,10 @@ interface UiState {
   todayIso: string;
   setTodayIso: (iso: string) => void;
   // Wave E: dashboard search hit navigation reveal signal (noteId + monotonic sequence)
-  dashboardReveal: { noteId: string; seq: number } | null;
-  triggerDashboardReveal: (noteId: string) => void;
-  // Dashboard-wide folder filter (nav row dot control, docs/DASHBOARD.md) — replaces the three
-  // per-tab local `folderFilter` useStates (Calendar/Map/Graph each had their own). Same toggle
-  // convention as those did (click selected id again → clear). Session only, survives switching
-  // homeInnerTab (same convention as homeInnerTab itself).
-  // ponytail: deliberately NOT reset on workspace switch (matches useSearchStore's tag/region/
-  // status filters, also not reset there) — a stale folder id from a different workspace just
-  // matches nothing (map/graph/timeline/board go empty, calendar dims everything) rather than
-  // crashing. Upgrade path if this bites: clear it from the same place workspaces.ts's
-  // activateWorkspaceLocally() already clears useSelectionStore on switch — that file wasn't in
-  // this wave's scope.
-  dashboardFolderFilter: string | null;
-  toggleDashboardFolderFilter: (folderId: string) => void;
+  dashboardReveal: { noteId: string; seq: number; source?: "search-cursor" } | null;
+  /** `source` = 신호의 출처 — 사이드바 검색 커서가 쏜 것("search-cursor")은 트리가 따로 강조하지 않는다(커서 하이라이트와 이중이 되고 스크롤이 싸운다). 생략하면 옛 모양 그대로. */
+  triggerDashboardReveal: (noteId: string, source?: "search-cursor") => void;
+  // 폴더 필터는 여기 없다 — W9(PLAN-2026-11-08-brief-tab D3)에서 사이드바 검색과 한 몸인 `useSearchStore.folderFilter` 로 옮겼다.
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -154,7 +152,7 @@ export const useUiStore = create<UiState>((set) => ({
   previewCollapsed: false,
   renameSectionId: null,
   togglePreviewCollapsed: () => set((state) => ({ previewCollapsed: !state.previewCollapsed })),
-  openCtx: (noteId, x, y) => set({ ctxOpen: { noteId, x, y } }),
+  openCtx: (noteId, x, y, ids) => set({ ctxOpen: ids && ids.length >= 2 ? { noteId, x, y, ids } : { noteId, x, y } }),
   closeCtx: () => set({ ctxOpen: null }),
   openFolderFiles: (folderId) => set({ folderFilesOpen: folderId }),
   closeFolderFiles: () => set({ folderFilesOpen: null }),
@@ -172,8 +170,14 @@ export const useUiStore = create<UiState>((set) => ({
     set((state) => ({ attachmentsCollapsed: !state.attachmentsCollapsed })),
   attachmentsTab: "attachments",
   setAttachmentsTab: (tab) => set({ attachmentsTab: tab }),
-  homeInnerTab: "board",
+  // 기본 = 브리프(D2 — 탭 순서의 첫째). 실제 시작 탭은 설정이 로드된 뒤 HomeTab 이 한 번 정한다(resolveStartTab).
+  homeInnerTab: "brief",
   setHomeInnerTab: (tab) => set({ homeInnerTab: tab }),
+  briefPickDay: null,
+  requestBriefDay: (day) => set((s) => ({ homeInnerTab: "brief", briefPickDay: { day, seq: (s.briefPickDay?.seq ?? 0) + 1 } })),
+  clearBriefPickDay: () => set({ briefPickDay: null }),
+  homeStartResolved: false,
+  markHomeStartResolved: () => set({ homeStartResolved: true }),
   homeMapView: null,
   setHomeMapView: (v) => set({ homeMapView: v }),
   previewItem: null,
@@ -239,19 +243,15 @@ export const useUiStore = create<UiState>((set) => ({
       // ignore — default (expanded) stands
     }
   },
-  todayIso: toIsoDateLocal(),
+  todayIso: isoLocal(),
   setTodayIso: (iso) => set({ todayIso: iso }),
   dashboardReveal: null,
-  triggerDashboardReveal: (noteId: string) =>
+  triggerDashboardReveal: (noteId, source) =>
     set((state) => ({
       dashboardReveal: {
         noteId,
         seq: (state.dashboardReveal?.seq ?? 0) + 1,
+        ...(source ? { source } : null),
       },
-    })),
-  dashboardFolderFilter: null,
-  toggleDashboardFolderFilter: (folderId: string) =>
-    set((state) => ({
-      dashboardFolderFilter: state.dashboardFolderFilter === folderId ? null : folderId,
     })),
 }));

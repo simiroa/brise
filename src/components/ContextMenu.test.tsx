@@ -138,6 +138,23 @@ describe("ContextMenu — change status", () => {
     expect(screen.queryByText(/^Rename$/i)).toBeNull();
   });
 
+  // 세컨드 브레인 역할 폴더(WB1) — Rust 가 삭제를 거부하므로 메뉴 항목 자체를 숨긴다(비활성 표시도 "지울 수 있을 것 같다"는 오해를 준다).
+  it("hides the Remove item for a role folder but keeps it for a plain folder", () => {
+    const base: Folder = {
+      id: "f1", workspace_id: "ws", name: "Archive", position: 0, is_open: false, note_count: 0, color_hue: null, icon: null,
+      rules: null, search_excluded: false, ai_excluded: false,
+    };
+    setUpNoteState([], [{ ...base, auto_role: "wiki" }]);
+    openCtxForNote("f1");
+    const { unmount } = render(<ContextMenu />);
+    expect(screen.queryByText(/^Remove$/)).toBeNull();
+    unmount();
+    setUpNoteState([], [base]);
+    openCtxForNote("f1");
+    render(<ContextMenu />);
+    expect(screen.getByText(/^Remove$/)).toBeTruthy();
+  });
+
   it("does NOT render 'Change status' for a folder row", () => {
     const folder: Folder = {
       id: "f1",
@@ -180,6 +197,34 @@ describe("ContextMenu — change status", () => {
     expect(call).toBeDefined();
     // Strict: status is the built-in key, not null/""/undefined.
     expect(call?.[1].status).toBe("in_progress");
+  });
+
+  it("multi menu (ctxOpen.ids, tree/board selection): one status pick sets every note, one undo toast", async () => {
+    setUpNoteState([makeNote({ id: "n1" }), makeNote({ id: "n2" }), makeNote({ id: "n3" })]);
+    useUiStore.getState().openCtx("n2", 100, 100, ["n1", "n2"]);
+    render(<ContextMenu />);
+
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    // 한 장 메뉴 항목(즐겨찾기·복제 등)은 없다 — 여러 장에 의미 있는 것만.
+    expect(screen.queryByText(/favorite/i)).toBeNull();
+    fireEvent.click(screen.getByTestId("ctx-multi-status"));
+    expect(useUiStore.getState().ctxOpen).toBeNull();
+    fireEvent.click(await screen.findByText(/In progress/i));
+
+    await waitFor(() =>
+      expect(callMock.mock.calls.filter((c) => c[0] === "note_set_status").map((c) => c[1])).toEqual([
+        { id: "n1", status: "in_progress" },
+        { id: "n2", status: "in_progress" },
+      ]),
+    );
+  });
+
+  it("openCtx with a single id stays the one-note menu", () => {
+    setUpNoteState([makeNote({ id: "n1" })]);
+    useUiStore.getState().openCtx("n1", 100, 100, ["n1"]);
+    render(<ContextMenu />);
+    expect(useUiStore.getState().ctxOpen).toEqual({ noteId: "n1", x: 100, y: 100 });
+    expect(screen.queryByTestId("ctx-multi-status")).toBeNull();
   });
 
   it("picking 'No status' sends null (not '' or undefined)", async () => {

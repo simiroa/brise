@@ -7,6 +7,8 @@
  * 무관한 순수 시간대 분류라 남겨뒀다 — 지금은 greeting.test.ts만 소비하는 미사용 유틸리티다.
  */
 
+import { localeForUi } from "../../lib/dateUtils";
+
 export type GreetingPeriod = "morning" | "afternoon" | "evening" | "night";
 
 /** Partition the day: morning 5–11, afternoon 12–17, evening 18–21, night 22–4. */
@@ -18,19 +20,13 @@ export function greetingPeriod(date: Date = new Date()): GreetingPeriod {
   return "night";
 }
 
-/** Locale tag for Intl from uiLang store value. */
-export function localeForUiLang(uiLang: string): string {
-  if (uiLang === "ko") return "ko-KR";
-  if (uiLang === "fr") return "fr-FR";
-  return "en-US";
-}
 
 /**
  * Format like the mockup: "7월 31일 금요일" / "Friday, July 31" / "vendredi 31 juillet".
  * Month + day + weekday; no year (header is always "today").
  */
 export function formatHeaderDate(date: Date, uiLang: string): string {
-  const locale = localeForUiLang(uiLang);
+  const locale = localeForUi(uiLang);
   return new Intl.DateTimeFormat(locale, {
     month: "long",
     day: "numeric",
@@ -40,7 +36,7 @@ export function formatHeaderDate(date: Date, uiLang: string): string {
 
 /** "HH:MM", 24h, locale-independent (hourCycle forced — en-US would otherwise pick 12h/AM-PM). */
 export function formatHeaderTime(date: Date, uiLang: string): string {
-  const locale = localeForUiLang(uiLang);
+  const locale = localeForUi(uiLang);
   return new Intl.DateTimeFormat(locale, {
     hour: "2-digit",
     minute: "2-digit",

@@ -1064,11 +1064,12 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
         useSettingsStore.setState({ seenFeatureBriefs: [] });
         render(<AskAiModal target={noteTarget} onClose={() => {}} />);
         expect(screen.getByTestId("askai-welcome-card")).toBeTruthy();
-        expect(document.querySelector(".askai-composer__editor")).toBeNull();
+        // 2026-10-30: 안내는 본문 중앙을 덮고, 그 아래 입력 상자는 자리만 지킨 채 잠겨 있다(그릴 F3).
+        expect(document.querySelector(".askai-composer__editor")?.getAttribute("contenteditable")).toBe("false");
 
         fireEvent.click(screen.getByTestId("askai-welcome-start"));
         expect(screen.queryByTestId("askai-welcome-card")).toBeNull();
-        expect(document.querySelector(".askai-composer__editor")).toBeTruthy();
+        await waitFor(() => expect(document.querySelector(".askai-composer__editor")?.getAttribute("contenteditable")).toBe("true"));
         expect(useSettingsStore.getState().seenFeatureBriefs).toContain("askai_welcome");
       });
 

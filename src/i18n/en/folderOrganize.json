@@ -17,5 +17,6 @@
   "batch_plan": "Organize & merge",
   "empty": "No notes in this folder",
   "load_failed": "Couldn't load the folder: {{msg}}",
-  "save_failed": "Couldn't save: {{msg}}"
+  "save_failed": "Couldn't save: {{msg}}",
+  "ai_excluded_inherited": "The parent folder blocks AI reading, so AI doesn't read this folder either"
 }

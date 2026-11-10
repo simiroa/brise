@@ -53,7 +53,13 @@ export function trackWindowGeometry(save: (geometry: string) => void): () => voi
     unlisteners.push(await win.onResized(schedule));
     unlisteners.push(await win.onMoved(schedule));
     unlisteners.push(
-      await win.onCloseRequested(() => {
+      // ⚠️ 반드시 preventDefault. Tauri JS 의 onCloseRequested 는 **리스너마다** 자기 이벤트 객체를 받고, 핸들러가
+      // 끝났을 때 그 객체가 막히지 않았으면 `window.destroy()` 를 부른다(@tauri-apps/api window.js). 여기서 안 막으면
+      // lib/invoke.ts 의 닫기 흐름(flushAll → window_close_confirmed → 트레이로 숨김/종료)이 끝나기도 전에 창이 파괴돼
+      // 확인이 영영 안 온다 — 트레이 "종료" 가 QUIT_TIMEOUT(5초) 뒤에야 끝나고(quit_flush_timeout), 닫기마다 본 창이
+      // 숨는 대신 파괴돼 트레이 열기가 매번 창을 다시 만들었다(2026-10-29). 닫기를 *결정*하는 곳은 invoke.ts 한 군데다.
+      await win.onCloseRequested((e) => {
+        e.preventDefault();
         closing = true;
         clearTimeout(timeout);
       }),

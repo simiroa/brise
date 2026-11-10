@@ -1,21 +1,23 @@
-import { call, callSilent } from "./invoke";
+import { call, callSilent, emitNotice } from "./invoke";
+import { isBrowser } from "./env";
+import { t } from "../i18n/t";
 import { reportFallback, safeErrorDetail } from "./diag";
-import { uniqueId } from "./ids";
-import { useSettingsStore, CHAT_MEMORY_MAX_ITEMS, CHAT_MEMORY_MAX_LENGTH } from "../stores/settings";
+import { useSettingsStore } from "../stores/settings";
 import { aiCreds } from "../stores/ai";
-import type { AiGenerateFromPromptOutput } from "./commands.gen";
+import type { AiGenerateFromPromptOutput, NotebookContext } from "./commands.gen";
 
 /**
- * W17 — 챗봇 메모리 자동 추출 (결정 13.4, W17).
+ * 챗 기억 → 노트북 맥락(PLAN-2026-11-02-brain-longevity L4, GRILL R2 "제안만, 저장은 클릭").
  *
- * 사이드바 채팅 응답 파이프라인 후행 훅:
- * - 대화 턴이 끝난 뒤 백그라운드로 사용자의 기억할 만한 사실(선호, 취향, 배경 등)을 JSON으로 추출하여 chat_memory에 추가한다.
- * - 실패는 조용히 무시한다(메모리는 부가 기능 — 채팅 자체를 방해하지 않음).
- * - aiEnabled가 꺼져 있으면 동작하지 않는다.
- * - 50개 캡(CHAT_MEMORY_MAX_ITEMS) 도달 시 오래된 것을 밀어내지 않고 추가를 멈춘다.
- *
- * ponytail: 추출 결과를 저장하기 전 사용자 확인을 거칠지는 추후 사용자 피드백에 따라 결정(현재는 자동 저장 + 설정에서 삭제 가능).
+ * - 턴마다 추출(`extractChatMemoryCandidates`): `ai_chat_memory` 를 켠 사람만, 1인칭 휴리스틱을 지난 턴만 모델 1회 —
+ *   **저장하지 않고** 후보 문장만 돌려준다. 호출자(chatPipeline)가 그 턴 말풍선에 "맥락에 추가" 칩으로 붙인다.
+ * - "이 대화 정리"(`proposeChatTidy`) — 기억/결정 후보, 저장은 사용자가 고른 뒤.
+ * - 저장(`saveChatMemories`)은 노트북 맥락의 한 섹션 끝에 한 줄씩(`notebook_context_append`) — 쓰기는 사람 클릭뿐.
+ * 실패는 조용히 진단에만(메모리는 부가 기능 — 채팅 자체를 방해하지 않음).
  */
+
+/** 기억 한 문장의 글자 상한 — 옛 chat_memory 와 같은 200자. */
+const MEMORY_MAX_CHARS = 200;
 
 const EXTRACT_PROMPT = `Analyze the following conversation turn between User and Assistant.
 If the User explicitly mentions a permanent personal fact, background, preference, habit, or interest (e.g. "I am a designer", "I live in Paris", "I like cats", "My dog's name is Choco"), extract it as a short, standalone factual sentence in the same language as the user (e.g. "사용자는 디자이너로 일하고 있다", "User lives in Paris").
@@ -38,17 +40,72 @@ function parseMemoryItems(text: string): string[] {
 
 const MANUAL_CONTEXT_CHARS = 6000;
 
+/** "이 대화 정리"(PLAN-2026-10-30 W5, GRILL Q6) — 기억(나에 대한 것)과 결정(일·세상에 대한 것)을 한 번에 뽑는다. */
+const TIDY_PROMPT = `Read the following conversation between User and Assistant and list what is worth keeping, in the user's language.
+Two kinds:
+- "memory": a permanent personal fact about the user (background, preference, habit). Short standalone sentence.
+- "decision": something the user decided or concluded about their work or the world (a choice, a plan, a conclusion), with enough context to stand alone later (1-3 sentences).
+Do NOT include questions, temporary requests, or things merely discussed without a conclusion.
+Respond ONLY with a JSON array like [{"kind":"memory","text":"..."},{"kind":"decision","text":"..."}] or [].`;
+
+export interface TidyCandidate {
+  kind: "memory" | "decision";
+  text: string;
+}
+
+/** 노트북 맥락 섹션 키 — Rust repo/notebook_context.rs SECTIONS 와 같다. */
+export type ContextSectionKey = "me" | "standards" | "ongoing";
+
+function parseTidyItems(text: string): TidyCandidate[] {
+  const t0 = text.trim();
+  const jsonStart = t0.indexOf("[");
+  const jsonEnd = t0.lastIndexOf("]");
+  if (jsonStart < 0 || jsonEnd <= jsonStart) return [];
+  const parsed = JSON.parse(t0.slice(jsonStart, jsonEnd + 1));
+  if (!Array.isArray(parsed)) return [];
+  const out: TidyCandidate[] = [];
+  for (const item of parsed) {
+    if (typeof item === "string" && item.trim()) out.push({ kind: "memory", text: item });
+    else if (item && typeof item === "object" && typeof item.text === "string" && item.text.trim()) {
+      out.push({ kind: item.kind === "decision" ? "decision" : "memory", text: item.text });
+    }
+  }
+  return out;
+}
+
+/** 지금 맥락에 이미 있는 줄(앞의 "- " 를 뗀 것) — 같은 문장을 다시 제안하지 않으려고. 읽기 실패는 빈 집합(제안이 조금 겹칠 뿐). */
+async function existingContextLines(): Promise<Set<string>> {
+  try {
+    const ctx = await callSilent<NotebookContext>("notebook_context_get", {});
+    return new Set(
+      (ctx?.sections ?? []).flatMap((s) => s.body.split("\n").map((l) => l.trim().replace(/^- /, "").trim())).filter(Boolean),
+    );
+  } catch {
+    // silent-ok: callSilent 가 진단을 남겼다 — 중복 거르기만 빠진다.
+    return new Set();
+  }
+}
+
 /**
  * 사용자가 "이 대화에서 기억 추출" 을 눌렀을 때 — 대화 **전체**에서 기억할 만한 사실 후보를 뽑아 돌려준다(저장하지 않는다).
- * 자동 추출(턴마다, 1인칭 휴리스틱·확인 없이 저장)과 달리 휴리스틱 게이트가 없고, 저장은 호출자가 사용자 선택 뒤에 한다.
- * 이미 있는 기억과 같은 문장은 걸러낸다.
- * 사용자가 메뉴로 시작한 동작이라 **실패와 "기억할 게 없음"을 구분한다**: 후보가 없으면 `[]`, 모델 호출·설정 조회가
- * 실패하면 `null`(call() 이 토스트를 띄운 뒤라 호출자는 모달을 열지 않으면 된다). 답이 JSON 배열이 아니어서
- * 못 읽은 경우는 진단에 남기고 `[]` — 호출은 성공했고 쓸 후보가 없는 것이다.
+ * 이미 맥락에 있는 문장은 걸러낸다. 실패와 "기억할 게 없음"을 구분한다: 후보가 없으면 `[]`, 모델 호출이 실패하면 `null`
+ * (call() 이 토스트를 띄운 뒤라 호출자는 모달을 열지 않으면 된다). 답이 JSON 배열이 아니면 진단에 남기고 `[]`.
  */
 export async function proposeChatMemories(
   turns: { role: "user" | "assistant"; text: string }[],
 ): Promise<string[] | null> {
+  const out = await proposeChatTidy(turns, { decisions: false });
+  return out && out.map((c) => c.text);
+}
+
+/**
+ * "이 대화 정리" — 후보마다 기억/결정 배지. `decisions:false`(세컨드 브레인 꺼짐)면 기억만 묻는 옛 프롬프트를 쓴다.
+ * 실패/없음 구분은 위 설명과 같다(`null` = 호출 실패, `[]` = 후보 없음).
+ */
+export async function proposeChatTidy(
+  turns: { role: "user" | "assistant"; text: string }[],
+  opts: { decisions: boolean },
+): Promise<TidyCandidate[] | null> {
   if (!useSettingsStore.getState().aiEnabled) return [];
   const transcript = turns
     .filter((m) => m.text.trim())
@@ -60,7 +117,9 @@ export async function proposeChatMemories(
   try {
     // call() = 토스트 + rethrow(함정 8). 키 없음·네트워크·403 이 빈 결과처럼 보이면 안 된다. aiCreds() 도 call() 이다.
     res = await call<AiGenerateFromPromptOutput>("ai_generate_from_prompt", {
-      prompt: EXTRACT_PROMPT.replace("the following conversation turn", "the following conversation"),
+      prompt: opts.decisions
+        ? TIDY_PROMPT
+        : EXTRACT_PROMPT.replace("the following conversation turn", "the following conversation"),
       context_text: transcript,
       ...(await aiCreds()),
     });
@@ -69,14 +128,15 @@ export async function proposeChatMemories(
   }
   if (!res?.generated) return [];
   try {
-    const existing = new Set(useSettingsStore.getState().chatMemory.map((m) => m.text.trim()));
+    const existing = await existingContextLines();
     const seen = new Set<string>();
-    const out: string[] = [];
-    for (const item of parseMemoryItems(res.generated)) {
-      const clean = item.trim().slice(0, CHAT_MEMORY_MAX_LENGTH);
+    const out: TidyCandidate[] = [];
+    for (const item of parseTidyItems(res.generated)) {
+      // 결정은 본문이 길 수 있다 — 기억 상한은 기억에만.
+      const clean = item.kind === "memory" ? item.text.trim().slice(0, MEMORY_MAX_CHARS) : item.text.trim();
       if (clean && !existing.has(clean) && !seen.has(clean)) {
         seen.add(clean);
-        out.push(clean);
+        out.push({ kind: opts.decisions ? item.kind : "memory", text: clean });
       }
     }
     return out;
@@ -86,99 +146,75 @@ export async function proposeChatMemories(
   }
 }
 
-/** 사용자가 고른 후보를 기억 목록 앞에 붙여 저장한다 — 캡(CHAT_MEMORY_MAX_ITEMS)을 넘기지 않는다. 저장한 개수를 돌려준다. */
-export async function saveChatMemories(texts: string[]): Promise<number> {
-  const fresh = useSettingsStore.getState().chatMemory;
-  const slots = CHAT_MEMORY_MAX_ITEMS - fresh.length;
-  const existing = new Set(fresh.map((m) => m.text.trim()));
-  const picked = texts
-    .map((x) => x.trim().slice(0, CHAT_MEMORY_MAX_LENGTH))
-    .filter((x) => x && !existing.has(x))
-    .slice(0, Math.max(0, slots));
-  if (picked.length === 0) return 0;
-  const now = new Date().toISOString();
-  const added = picked.map((text) => ({ id: uniqueId("mem"), text, created_at: now }));
-  await useSettingsStore.getState().setChatMemory([...added, ...fresh]);
-  return added.length;
+/**
+ * 사용자가 고른 문장을 노트북 맥락의 한 섹션(기본 "나와 내 일") 끝에 한 줄씩 붙인다. 이미 있는 줄은 그대로(Rust 가 멱등).
+ * 돌려주는 것: 실제로 늘어난 줄 수 + 붙이기 전 본문(되돌리기 토스트용). 실패는 call() 이 토스트 후 throw.
+ */
+export async function saveChatMemories(texts: string[], section: ContextSectionKey = "me"): Promise<{ added: number; before: string }> {
+  // 노트북 맥락 쓰기는 http:false(매 턴 시스템 프롬프트라 원격이 쓰면 영구 인젝션) — 브라우저(태블릿)에선 미리 알리고 throw.
+  if (isBrowser()) {
+    emitNotice(t("common.desktop_only"));
+    throw new Error("notebook context is desktop-only");
+  }
+  const bodyOf = (c: NotebookContext | undefined) => c?.sections.find((s) => s.section === section)?.body ?? "";
+  const lines = (b: string) => b.split("\n").filter((l) => l.trim()).length;
+  const before = bodyOf(await call<NotebookContext>("notebook_context_get", {}));
+  let after = before;
+  for (const raw of texts) {
+    const text = raw.trim().slice(0, MEMORY_MAX_CHARS);
+    if (!text) continue;
+    after = bodyOf(await call<NotebookContext>("notebook_context_append", { section, text }));
+  }
+  return { added: lines(after) - lines(before), before };
 }
 
-export async function extractAndSaveChatMemory({
+/** 되돌리기 — 붙이기 전 본문으로 섹션을 되돌린다. */
+export async function restoreContextSection(section: ContextSectionKey, body: string): Promise<void> {
+  await call<NotebookContext>("notebook_context_set", { section, body });
+}
+
+/**
+ * 턴마다 기억 후보(저장 없음, R2) — 켠 사람만(`ai_chat_memory`), 1인칭으로 말한 턴만, 이미 맥락에 있는 문장은 뺀다.
+ * 실패·없음은 `[]`.
+ */
+export async function extractChatMemoryCandidates({
   userText,
   assistantText,
 }: {
   userText: string;
   assistantText: string;
-}): Promise<void> {
+}): Promise<string[]> {
   try {
-    const aiEnabled = useSettingsStore.getState().aiEnabled;
-    // 이 게이트가 펫 말풍선(pet-bubble) 창에서 이 함수 전체를 사실상 죽여 둔다: 그 창은 풀 앱
-    // 부팅(useSettingsStore.getState().load())을 안 거치고(main.tsx 의 #/pet-bubble 분기가
-    // 먼저 return 한다) settings_get_all 자체가 PET_ALLOWED_COMMANDS 에도 없어 부를 수도 없다
-    // — 그래서 aiEnabled 는 이 창에서 영원히 초기값 false 다(D1/AUDIT-2026-09-26, 조사 확인).
-    // 즉 이 함수는 pet-bubble 에서 항상 여기서 조용히 끝나고, ai_generate_from_prompt 까지
-    // 못 간다 — pet-bubble 전용 창-라벨 가드가 따로 필요 없는 이유.
-    if (!aiEnabled) return;
-    // PLAN-2026-08-30 §3 W2: 새 킬 스위치 — 대화에서 사실을 뽑아 저장하는 건 사용자가 끌 수 있어야
-    // 한다(기본 ON, settings_schema.rs 기본값과 동일).
-    if (!useSettingsStore.getState().aiChatMemory) return;
+    // 펫 말풍선 창은 풀 앱 부팅을 안 거쳐 aiEnabled 가 늘 초기값 false 다 — 그 창에선 여기서 끝난다(D1/AUDIT-2026-09-26).
+    if (!useSettingsStore.getState().aiEnabled) return [];
+    // 킬 스위치(기본 ON) — 턴마다 모델 1회가 드는 일이라 사용자가 끌 수 있다(GRILL-2026-11-03 오너 결정 (a): 토글 유지).
+    if (!useSettingsStore.getState().aiChatMemory) return [];
+    // 원격(브라우저)은 맥락을 쓸 수 없다 — 칩을 만들어 봐야 누를 수 없다.
+    if (isBrowser()) return [];
 
     const trimmedUser = userText.trim();
-    if (trimmedUser.length < 4) return;
+    if (trimmedUser.length < 4) return [];
 
     // W18 C1: ponytail: 정규식 휴리스틱. 놓치는 사실보다 아끼는 호출이 크다 — 정밀도가 문제되면 N턴 배치로
     const FIRST_PERSON_PATTERN = /(?:나는|내가|제가|내 |나의|나 |\bI am\b|\bI live\b|\bI work\b|\bmy \b|\bI'm\b|\bI have\b|\bI like\b)/i;
-    if (!FIRST_PERSON_PATTERN.test(trimmedUser)) return;
-
-    const currentMemory = useSettingsStore.getState().chatMemory;
-    if (currentMemory.length >= CHAT_MEMORY_MAX_ITEMS) return;
+    if (!FIRST_PERSON_PATTERN.test(trimmedUser)) return [];
 
     const context = `User: ${trimmedUser}\nAssistant: ${assistantText.trim().slice(0, 500)}`;
-
-    // D1(AUDIT-2026-09-26): provider 누락 + api_key/model "omit" 리터럴 — Rust 쪽 provider:
-    // String 필수 인자라 매번 조용히 거부됐다(이 함수가 실제로는 한 번도 성공한 적이 없었다는
-    // 뜻). stores/ai.ts::aiCreds() 로 실제 크리덴셜을 채운다(크리덴셜 로직 중복 금지).
     const res = await callSilent<AiGenerateFromPromptOutput>("ai_generate_from_prompt", {
       prompt: EXTRACT_PROMPT,
       context_text: context,
       ...(await aiCreds()),
     });
-
-    if (!res?.generated) return;
-
-    const items = parseMemoryItems(res.generated);
-
-    if (items.length === 0) return;
-
-    // W18 C1 경합 수정: LLM 왕복(수 초) 사이 다른 턴이나 설정 창이 chatMemory 를 바꿨을 수 있다.
-    // write 직전에 재조회해 그 기준으로 중복·캡을 판정하고 병합한다 — line 43 의 snapshot 은
-    // 호출 여부 판단(조기 return)에만 쓰고, 실제 쓰기에는 절대 쓰지 않는다.
-    const freshMemory = useSettingsStore.getState().chatMemory;
-    const remainingSlots = CHAT_MEMORY_MAX_ITEMS - freshMemory.length;
-    if (remainingSlots <= 0) return;
-
-    // 현재 메모리에 없는 항목만 선별 + 200자 캡 적용
-    const existingSet = new Set(freshMemory.map((m) => m.text.trim()));
-    const toAdd: string[] = [];
-
-    for (const item of items) {
-      const clean = item.trim().slice(0, CHAT_MEMORY_MAX_LENGTH);
-      if (clean && !existingSet.has(clean)) {
-        existingSet.add(clean);
-        toAdd.push(clean);
-        if (toAdd.length >= remainingSlots) break;
-      }
+    if (!res?.generated) return [];
+    const existing = await existingContextLines();
+    const out: string[] = [];
+    for (const item of parseMemoryItems(res.generated)) {
+      const clean = item.trim().slice(0, MEMORY_MAX_CHARS);
+      if (clean && !existing.has(clean) && !out.includes(clean)) out.push(clean);
     }
-
-    if (toAdd.length > 0) {
-      const newItems = toAdd.map((text) => ({
-        id: uniqueId("mem"),
-        text,
-        created_at: new Date().toISOString(),
-      }));
-      await useSettingsStore.getState().setChatMemory([...newItems, ...freshMemory]);
-    }
+    return out.slice(0, 3);
   } catch (e) {
-    // 메모리 추출 실패는 조용히 무시 (채팅 장애 유발 방지)
     reportFallback("chat", "memory_extraction_failed", safeErrorDetail(e));
+    return [];
   }
 }

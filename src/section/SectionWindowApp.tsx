@@ -3,6 +3,7 @@ import { AuxWindowChrome } from "../components/AuxWindowChrome";
 import { EditorPanel } from "../components/EditorPanel";
 import { SectionNameTitle } from "./SectionNameTitle";
 import { useNotesStore, renameSection } from "../stores/notes";
+import { useConflictCloseGuard } from "../stores/useConflictCloseGuard";
 import { call } from "../lib/invoke";
 import { seedSectionTokens } from "../lib/sectionTokens";
 import { useEmojiRenderSync } from "../lib/emojiBase";
@@ -25,6 +26,7 @@ import { t } from "../i18n/t";
  * Rust 가 Destroyed 에서 본 창에 알린다. 본 창은 그때 DB 에서 다시 읽는다.
  */
 export function SectionWindowApp() {
+  useConflictCloseGuard();
   // 데이터가 통째로 바뀌면(초기화·복원·대체 가져오기) 다시 불러온다 — 복원은 같은 노트·섹션 id 를 되살려
   // close_orphans 가 이 창을 닫지 않고, 그대로 두면 다음 자동저장이 들고 있던 옛 본문으로 복원본을 덮는다.
   useEffect(() => listenDataReplaced(), []);

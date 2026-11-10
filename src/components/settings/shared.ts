@@ -6,8 +6,8 @@ import type { CSSProperties } from "react";
 // (카드↔카드, 하위 그룹↔하위 그룹)에만 긋고 그때 쓰는 선은 `--divider` 하나다. 행을 가르던
 // 일은 여백이 대신하므로 세로 패딩이 --space-3 → --space-4 로 올라갔다(SettingsRow 와 같은 값).
 export const groupCardStyle: CSSProperties = {
-  // 제목이 박스 밖으로 나갔으므로(settingsLayout.css) 위쪽 패딩은 아래와 같은 한 단 줄인 값이다.
-  padding: "var(--space-4) var(--space-6)",
+  // 카드 사다리 한 벌(--card-pad, 브리프 카드·통계 타일과 공통 — 검수 2026-11-09 A2).
+  padding: "var(--card-pad)",
   width: "100%",
   boxSizing: "border-box",
 };

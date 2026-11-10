@@ -35,7 +35,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
   });
 
   it("노트북별 페이지에서는 범위 칩이 활성 노트북 이름이다", async () => {
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     const chip = await screen.findByTestId("settings-scope-chip");
     expect(chip.textContent).toBe("첫 노트북");
     expect(chip.getAttribute("data-scope")).toBe("notebook");
@@ -44,21 +44,13 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
 
   it("이름을 모르는 동안은 칩을 그리지 않는다", async () => {
     callSilentMock.mockResolvedValue({ workspaces: [], active_id: "" });
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     await waitFor(() => expect(callSilentMock).toHaveBeenCalled());
     expect(screen.queryByTestId("settings-scope-chip")).toBeNull();
   });
 
-  it("앱 전체 페이지에서는 '앱 전체' 칩과 설명 title 이 선다", () => {
-    render(<SettingsHeader scope="app" busy={false} onClose={() => {}} />);
-    const chip = screen.getByTestId("settings-scope-chip");
-    expect(chip.textContent).toBe(t("workspace.scope_app_label"));
-    expect(chip.getAttribute("data-scope")).toBe("app");
-    expect(chip.getAttribute("title")).toBe(t("workspace.scope_app_hint"));
-  });
-
   it("활성 노트북이 바뀌면 이름을 다시 읽는다", async () => {
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     expect((await screen.findByTestId("settings-scope-chip")).textContent).toBe("첫 노트북");
     act(() => {
       useSettingsStore.setState({ activeWorkspaceId: "ws-2" } as never);
@@ -68,7 +60,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
 
   it("긴 이름은 말줄임으로 자르고 칩이 줄어들 수 있다", async () => {
     callSilentMock.mockResolvedValue({ workspaces: [{ id: "ws-1", name: "아주 ".repeat(40) }], active_id: "ws-1" });
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     const chip = await screen.findByTestId("settings-scope-chip");
     // 말줄임은 메인 창 칩과 같은 CSS(.ws-trigger-name)가 맡는다 — 여기선 그 클래스와 폭 상한만 본다.
     expect(chip.querySelector(".ws-trigger-name")).not.toBeNull();
@@ -79,7 +71,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
     useSettingsStore.setState({ activeWorkspaceId: "ws-1" } as never);
     emitMock.mockClear();
     noticeMock.mockClear();
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     await userEvent.click(await screen.findByTestId("settings-scope-chip"));
     await userEvent.click(await screen.findByTestId("settings-notebook-option-ws-2"));
     expect(emitMock).toHaveBeenCalledWith("workspaces-changed", { activate: "ws-2" });
@@ -109,7 +101,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
       ],
       active_id: "ws-1",
     });
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     const chip = await screen.findByTestId("settings-scope-chip");
     expect(chip.querySelector("svg")!.innerHTML).toBe(crown); // 열지 않았다 — 목록 재조회 없이
     expect(callSilentMock.mock.calls.filter((c) => c[0] === "workspace_list")).toHaveLength(1);
@@ -123,7 +115,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
   });
 
   it("드롭다운은 바깥을 누르면 닫히고 칩 안을 누르면 닫히지 않는다", async () => {
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     await userEvent.click(await screen.findByTestId("settings-scope-chip"));
     const list = await screen.findByRole("listbox");
     fireEvent.mouseDown(list);
@@ -133,7 +125,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
   });
 
   it("Escape 로 닫히고, 열려 있는 동안 오버레이 스택에 올라 창 닫기보다 먼저 이 드롭다운이 닫힌다", async () => {
-    render(<SettingsHeader scope="notebook" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     expect(isOverlayOpen()).toBe(false);
     await userEvent.click(await screen.findByTestId("settings-scope-chip"));
     await screen.findByRole("listbox");
@@ -144,7 +136,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
   });
 
   it("검색 입력은 자리표시·aria-label 을 갖는 combobox 이고 처음엔 닫혀 있다", () => {
-    render(<SettingsHeader scope="app" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     const input = screen.getByTestId("settings-search-input") as HTMLInputElement;
     expect(input.type).toBe("search");
     expect(input.placeholder).toBe(t("settings.search_placeholder"));
@@ -155,7 +147,7 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
   });
 
   it("높이는 --row-chrome, 드래그 속성은 빈 자리에만 있고 입력·닫기에는 없다", () => {
-    render(<SettingsHeader scope="app" busy={false} onClose={() => {}} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} />);
     const header = screen.getByTestId("settings-header");
     expect(header.style.height).toBe("var(--row-chrome)");
     expect(header.hasAttribute("data-tauri-drag-region")).toBe(true);
@@ -165,11 +157,11 @@ describe("SettingsHeader (PLAN-2026-10-24 D1·D5)", () => {
 
   it("닫기를 누르면 onClose, 바쁠 땐 비활성이고 이유를 말한다", () => {
     const onClose = vi.fn();
-    const { rerender } = render(<SettingsHeader scope="app" busy={false} onClose={onClose} />);
+    const { rerender } = render(<SettingsHeader busy={false} onClose={onClose} />);
     (screen.getByTestId("settings-window-close") as HTMLButtonElement).click();
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    rerender(<SettingsHeader scope="app" busy={true} onClose={onClose} />);
+    rerender(<SettingsHeader busy={true} onClose={onClose} />);
     const x = screen.getByTestId("settings-window-close") as HTMLButtonElement;
     expect(x.disabled).toBe(true);
     expect(x.getAttribute("title")).toBe(t("settings.close_blocked_busy"));
@@ -184,7 +176,7 @@ describe("SettingsHeader 검색 (PLAN-2026-10-24 W4)", () => {
 
   const setup = (extra: Partial<React.ComponentProps<typeof SettingsHeader>> = {}) => {
     const onPick = vi.fn();
-    render(<SettingsHeader scope="app" busy={false} onClose={() => {}} pages={PAGES} aiEnabled onPick={onPick} {...extra} />);
+    render(<SettingsHeader busy={false} onClose={() => {}} pages={PAGES} aiEnabled onPick={onPick} {...extra} />);
     return { onPick, input: screen.getByTestId("settings-search-input") as HTMLInputElement };
   };
   const expected = (q: string) =>

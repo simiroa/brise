@@ -1,8 +1,10 @@
 import { call } from "./invoke";
 import { useNotesStore } from "../stores/notes";
 import { randomId } from "./ids";
+import type { PlannedWrite } from "./commands.gen";
 
-export type AiPlanActionType = "create_note" | "update_note" | "delete_note" | "merge_notes";
+/** `chat_write` = 챗 쓰기 묶음 항목(W9) — `ai_apply_plan` 이 아니라 `chat_plan_apply` 로 간다(lib/chatWrites.ts). */
+export type AiPlanActionType = "create_note" | "update_note" | "delete_note" | "merge_notes" | "chat_write";
 
 export interface AiPlanAction {
   id: string;
@@ -17,6 +19,8 @@ export interface AiPlanAction {
     /** App-hydrated source data used for review. Never accepted from model JSON. */
     sourceNotes?: AiPlanSourceNote[];
   };
+  /** type=chat_write 의 원본 제안(도구·인자·from_web). */
+  write?: PlannedWrite;
 }
 
 export interface AiPlanSourceNote {
@@ -26,6 +30,8 @@ export interface AiPlanSourceNote {
 }
 
 export interface AiPlan {
+  /** 생략 = 정리 계획(ai_apply_plan). `write_bundle` = 챗 쓰기 묶음(chat_plan_apply, 웹 아닌 항목 기본 체크). */
+  kind?: "write_bundle";
   title: string;
   summary: string;
   actions: AiPlanAction[];

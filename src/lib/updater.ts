@@ -5,6 +5,8 @@ import { isBrowser } from "./env";
 import { flushAll } from "./invoke";
 import { reportFallback } from "./diag";
 import { t } from "../i18n/t";
+import { useSettingsStore } from "../stores/settings";
+import { encodeReleaseNotes } from "./releaseNotes";
 
 /**
  * 자동 업데이트(docs/RELEASING.md). 상태는 이 다섯 개로 충분하다 — "declined"를 "latest"에
@@ -68,6 +70,13 @@ export async function installUpdate(): Promise<"installed" | "error"> {
   try {
     await update.download();
     await flushAll();
+    // 설치가 앱을 끝내기 전에 변경 로그를 남긴다 — 재시작한 브리프가 "이번 버전에서 바뀐 것"으로 보여 준다.
+    // 저장 실패는 설치를 막지 않는다(구역만 안 뜬다).
+    try {
+      await useSettingsStore.getState().setReleaseNotesPending(encodeReleaseNotes(update.version, update.body));
+    } catch (e) {
+      reportFallback("updater.install", "notes_save_failed", e instanceof Error ? e.message : String(e));
+    }
     await update.install();
     // Windows는 설치 자체가 앱을 종료시키지만, 다른 플랫폼 대비 명시적으로 재시작한다.
     await relaunch().catch(() => {});

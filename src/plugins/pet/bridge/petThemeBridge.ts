@@ -25,7 +25,7 @@ import { acceptSuggestion } from "./petSuggestionsBridge";
 import { listenMany } from "../../../lib/tauriListen";
 import { PET_EVENT } from "./petEvents";
 import { useAiStore } from "../../../stores/ai";
-import { UNTRUSTED_DATA_CLOSE, UNTRUSTED_DATA_OPEN } from "../../../stores/aiAgentActions";
+import { fenceUntrusted } from "../../../lib/untrustedFence";
 import { t } from "../../../i18n/t";
 import type { NoteDetail } from "../../../lib/commands.gen";
 
@@ -57,7 +57,7 @@ function buildPrompt(notes: NoteDetail[]): string {
       return `제목: ${n.note.title || UNTITLED_LABEL}\n${body}`;
     })
     .join("\n\n---\n\n");
-  return `${CHECKLIST_GUIDANCE}\n\n${UNTRUSTED_DATA_OPEN}\n${context}\n${UNTRUSTED_DATA_CLOSE}`;
+  return `${CHECKLIST_GUIDANCE}\n\n${fenceUntrusted(context)}`;
 }
 
 /**

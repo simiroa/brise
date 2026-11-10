@@ -45,7 +45,7 @@ describe("SyncSection", () => {
 
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("sync_status"));
     expect(await screen.findByText("External Connection")).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Turn on sync server" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Sync server" })).toBeTruthy();
   });
 
   // 2026-10-27: 꺼짐일 때 빈 카드 머리만 남던 것을 — 구성은 그대로 두되 흐리게 잠가 보여 준다. 마스터 스위치는 잠금 밖.
@@ -58,14 +58,16 @@ describe("SyncSection", () => {
     expect(locked.querySelector("[inert]")?.contains(screen.getByTestId("settings-sync-port"))).toBe(true);
     const toggle = screen.getByTestId("settings-sync-toggle");
     expect(container.querySelector("[inert]")?.contains(toggle)).toBe(false);
-    // 마스터 행은 박스(.card)가 아니다.
-    expect(screen.getByTestId("settings-sync-master-card").classList.contains("card")).toBe(false);
+    // W9: 마스터는 리드 카드(.card)이고 스위치가 그 안에 있다 — 잠금(inert)은 이 카드 밖만.
+    const lead = screen.getByTestId("settings-sync-master-card");
+    expect(lead.classList.contains("card")).toBe(true);
+    expect(lead.contains(toggle)).toBe(true);
   });
 
   it("켜져 있으면 잠금 래퍼가 없다", async () => {
     callMock.mockResolvedValue(runningStatus);
     render(<SyncSection />);
-    await screen.findByText("Running");
+    await screen.findByText("Connection on");
     expect(screen.queryByTestId("settings-sync-locked")).toBeNull();
   });
 
@@ -73,7 +75,7 @@ describe("SyncSection", () => {
     callMock.mockResolvedValue(runningStatus);
     render(<SyncSection />);
 
-    const runningStatusEl = await screen.findByText("Running");
+    const runningStatusEl = await screen.findByText("Connection on");
     expect(runningStatusEl).toBeTruthy();
     expect(runningStatusEl.textContent).not.toContain("100.90.12.3:7332");
     expect(screen.getByTestId("settings-sync-bind").textContent).toContain("100.90.12.3:7332");
@@ -93,7 +95,7 @@ describe("SyncSection", () => {
     });
     render(<SyncSection />);
 
-    const toggle = await screen.findByRole("switch", { name: "Turn on sync server" });
+    const toggle = await screen.findByRole("switch", { name: "Sync server" });
     await userEvent.click(toggle);
 
     expect(await screen.findByText(/Tailscale required for external access/)).toBeTruthy();
@@ -120,7 +122,7 @@ describe("SyncSection", () => {
     callMock.mockResolvedValue(disabledStatus);
     const { container } = render(<SyncSection />);
 
-    await screen.findByRole("switch", { name: "Turn on sync server" });
+    await screen.findByRole("switch", { name: "Sync server" });
     expect(container.querySelector('[data-testid="qr-svg"]')).toBeFalsy();
   });
 
@@ -132,7 +134,7 @@ describe("SyncSection", () => {
     });
     render(<SyncSection />);
 
-    const toggle = await screen.findByRole("switch", { name: "Turn on sync server" });
+    const toggle = await screen.findByRole("switch", { name: "Sync server" });
     await userEvent.click(toggle);
 
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("sync_set_enabled", { enabled: true }));
@@ -163,7 +165,7 @@ describe("SyncSection", () => {
     expect(await screen.findByTestId("settings-sync-load-failed")).toBeTruthy();
     callMock.mockResolvedValue(runningStatus);
     await userEvent.click(screen.getByTestId("settings-sync-retry"));
-    expect(await screen.findByText("Running")).toBeTruthy();
+    expect(await screen.findByText("Connection on")).toBeTruthy();
     expect(screen.queryByTestId("settings-sync-load-failed")).toBeNull();
   });
 
@@ -253,7 +255,7 @@ describe("SyncSection", () => {
 
     await screen.findByText(runningStatus.url);
     const actions = screen.getByTestId("settings-sync-master-card");
-    expect(actions.contains(screen.getByRole("switch", { name: "Turn on sync server" }))).toBe(true);
+    expect(actions.contains(screen.getByRole("switch", { name: "Sync server" }))).toBe(true);
     expect(actions.textContent).not.toContain("Mobile");
   });
 

@@ -9,6 +9,11 @@ input→output 기대값 + 커버 테스트 연결). 배경/설계 논의는 `do
 `docs/PLAN-2026-09-04-local-import.md`. 이 문서는 그 둘을 사람이 읽기 좋게 통합한 것이며, 코드가
 실제 SSOT다 — 이 문서와 코드가 갈리면 코드를 믿는다.
 
+> **W6(2026-11-10, `PLAN-2026-11-10-brain-roles.md`) — 수집 소스 = 들여오기 역할.** `collect_sources` 표는 V120 에서 없어졌다. 소스 하나 =
+> `automations` 의 `fetch_<어댑터>` 행 하나(surface `collect`, 칸 `ingest`) + `automation_state` 행. 실행 기록(`automation_runs`)·되돌리기
+> 저널(`automation_journal`)·기기 하루 모델 호출 상한은 세컨드 브레인과 **하나**이고, 화면은 그대로 기능별이다(설정 › 수집, GRILL Q4).
+> 아래 본문의 "소스"는 이 행을 말한다 — 화면·러너가 보는 모양(`CollectSource`)은 `repo::collect` 가 행에서 만든다(§3). 바뀐 점은 §2.9.
+
 ## 1. 기능 개요
 
 설정 화면(`설정 > 수집`)에서 소스를 등록하면, 앱 부팅 시 뜬 백그라운드 스레드가 60초마다
@@ -35,7 +40,7 @@ youtube 초안 재작성(`rewrite_youtube_channel_draft`)이 채널 URL을
 링크 항목은 ingest 전에 yt-dlp 자막으로 본문이 보강된다(§2.4a).
 
 소스마다 활성/비활성, 드라이런 모드, 저장 대상 폴더(기본 인박스), 수집 주기(분), AI 후처리
-(`post_process: "none" | "suggest" | "summary"`)를 설정한다. UI는 목록 + 자연어 빠른 등록(AI가 URL/요청을
+(`post_process: "none" | "summary"` — W6 에서 `suggest` 폐지, §2.6)를 설정한다. UI는 목록 + 자연어 빠른 등록(AI가 URL/요청을
 구조화된 소스로 변환) + "지금 실행"/"드라이런(테스트 실행)" 버튼으로 구성된다
 (`src/components/settings/CollectSection.tsx`).
 
@@ -47,7 +52,7 @@ youtube 초안 재작성(`rewrite_youtube_channel_draft`)이 채널 URL을
 이 스레드는 자체 DB 커넥션과 자체 `tokio::runtime`(current-thread)을 들고 `run_loop`을 무한
 반복한다 — 60초(`TICK_INTERVAL`) 자고, `run_cycle` 한 번, 다시 잔다.
 
-`run_cycle`은 `repo::collect::find_due(conn, now)`로 "enabled AND dry_run=0"인 소스 중 주기가
+`run_cycle`은 `repo::collect::find_due(conn, now)`로 켜졌고(`automation_state.enabled`) 드라이런이 아닌(`config_json.dry_run`) 소스 중 주기가
 도래한 것만 골라 `run_one`으로 하나씩 실행한다. due 판정(`repo::collect::is_due`)은:
 - `last_run_at`이 없으면(한 번도 안 돎) 항상 due.
 - 있으면 `last_run_at + interval_minutes <= now`. `interval_minutes`는 컬럼값 우선, 없으면
@@ -86,7 +91,7 @@ youtube 초안 재작성(`rewrite_youtube_channel_draft`)이 채널 URL을
 
 소스에 `dry_run: true`가 설정돼 있으면:
 
-- **백그라운드 러너에서 절대 실행되지 않는다** — `find_due`의 SQL이 `WHERE ... AND dry_run = 0`으로
+- **백그라운드 러너에서 절대 실행되지 않는다** — `find_due`가 `config_json.dry_run` 인 행을
   아예 걸러낸다.
 - **"지금 실행"(`collect_source_run_now`)이 명시적으로 거부한다** — `finish_run_now`가 진입
   직후(어댑터 fetch·ingest 전) `source.dry_run`을 확인해 `RunNowOutcome{ok:false, added:0,
@@ -197,7 +202,7 @@ youtube 초안 재작성(`rewrite_youtube_channel_draft`)이 채널 URL을
   `repo::collect::seen_guids`가 청크당 배치 쿼리 1회로 줄였다(100건 RSS 피드가 100쿼리를 쏘던
   문제).
 - **소스 삭제 시 정리**: `repo::collect::delete`가 같은 트랜잭션에서 `collect_seen` 행도 함께
-  지운다(FK 없음, V40_SQL 주석) — 삭제 후 재등록해도 과거 seen 기록이 남지 않는다.
+  지운다(V120 부터 `collect_seen.automation_id → automations(id) ON DELETE CASCADE`, 수동 삭제도 유지) — 삭제 후 재등록해도 과거 seen 기록이 남지 않는다.
 
 **항목 안 부분(parts) 단위(claude_prompts/codex_prompts/browser_history)** — "로컬 가져오기"
 3종은 항목 하나가 "하루치 노트"를 대표하고(예: "클로드 프롬프트 — brise 2026-09-04"), seen
@@ -243,9 +248,14 @@ pub struct CollectedItem { …, pub parts: Vec<CollectedPart> }  // 비어 있�
   내부 링크가 참조하는 진짜 식별자라 사후에 결정적으로 바꾸면 그 참조가 깨진다. `ingest_item_parts`
   와 `sync_server::ingest.rs::append_visit`이 이 헬퍼를 공유한다.
 
-### 2.6 AI 후처리 제안
+### 2.6 AI 후처리 — `summary` 만 (W6 에서 `suggest` 폐지)
 
-소스의 `post_process`가 `"suggest"`면, `ingest_item`이 노트를 만든 직후
+> **W6**: `suggest`(정리 제안 카드)는 없다 — 같은 일(받은편지함 노트를 판정해 옮기고 메타 채우기)을 세컨드 브레인 **정돈**이 맡는다(GRILL Q3).
+> 저장 관문이 `suggest` 를 거부하고, V120 이 옛 `suggest` 소스를 `none` 으로 바꾸고 대기 카드(`suggestions kind='collect_post_process'`)를 지웠다.
+> 만드는 쪽(`insert_collect_post_process`)은 지웠고, 받는 쪽(펫 카드 렌더·수락 `petCollectBridge`·`ai_organize_note origin` 감사)은 휴면으로 남았다(F-C09, 지우는 건 후속).
+> 아래 두 문단은 폐지 전 기록이다.
+
+(폐지 전) 소스의 `post_process`가 `"suggest"`면, `ingest_item`이 노트를 만든 직후
 `insert_collect_post_process_suggestion`이 `suggestions` 테이블에 `kind='collect_post_process'`
 pending 행을 하나 적재한다. payload는 `{source_id, source_name, post_process_model}`.
 
@@ -294,6 +304,9 @@ action_type으로 기록해 수집 탭 통계 카드(`collect_get_stats`)에 집
 - **락 규율은 §2.2와 동일**: `conn`은 ①크레덴셜+본문 읽기 ②upsert 트랜잭션, 이 두 짧은
   구간만 쥐고 그 사이(AI 네트워크 호출) 동안은 아무 conn도 열려 있지 않는다(`conn_factory`
   클로저가 매번 새 커넥션을 연다).
+- **W6 — 저널·상한 공유**: 요약 블록 쓰기는 그 실행의 되돌리기 저널에 섹션 단위(`update_section`, 같은 트랜잭션)로 남고, 모델 호출 한 번은
+  기기 하루 상한(`brain_daily_call_cap`, `ai_usage action_type='automation'`)에 더해지며 그 실행 기록의 `ai_calls` 를 올린다. 상한에 닿았으면 부르기 전에
+  건너뛰고 `diag::warn(collect, summary_daily_cap)`.
 - **호출 지점 둘**: 백그라운드 러너(`run_one`)는 `finish_run_now_collecting_notes`가 돌려주는
   이번 run에서 실제로 쓴 노트 id들에 곧바로 `summary::maybe_summarize`를 건다. "지금
   실행"(`commands::collect::collect_source_run_now`)도 전역 DB 뮤텍스를 이미 놓은 뒤 별도
@@ -303,9 +316,10 @@ action_type으로 기록해 수집 탭 통계 카드(`collect_get_stats`)에 집
 
 ### 2.7 실패 기록
 
-`finish_run_now`가 어댑터 에러 또는 부분 ingest 실패를 `repo::collect::record_result(conn, id,
-"ok"|"error"|"partial", error_msg)`로 기록한다 — `last_run_at`/`last_status`/`last_error`를 한
-번에 갱신한다. 부분 실패(일부 항목만 실패)는 `ingest_error_message`가 실패한 guid+에러를 join한
+`finish_run_now`가 실행마다 **실행 기록 한 행**(`automation_runs`, `repo::collect::begin_run` → `finish_run`, trigger 'schedule'|'manual')을 남긴다 —
+상태 'ok'|'partial'|'failed'(화면의 "error"), 오류 글은 `report_json.error`, 쓴 노트 수는 `applied_count`. `last_status`/`last_error` 는 이제 열이
+아니라 **그 소스의 마지막 실행 기록**이고, `last_run_at` 은 `automation_state.last_run_at`. 되돌릴 것 없는 지난 실행(쓴 노트 0·모델 호출 0·저널 0)은
+새 실행이 끝날 때 지운다 — 남는 건 쓴 실행 + 마지막 한 행(60분 주기 소스가 하루 24행씩 빈 기록을 쌓지 않게). 부분 실패(일부 항목만 실패)는 `ingest_error_message`가 실패한 guid+에러를 join한
 메시지를 만들고, 성공한 항목은 그대로 `added` 카운트에 반영된다(전부 실패가 아니면 성공분은
 유지 — 롤백하지 않는다).
 
@@ -435,32 +449,45 @@ profile:"Default", min_seconds:15, backfill_days:7}`·`post_process="none"`으�
 기본값. 사용자가 폴더 UI에서 직접 검색 포함으로 되돌리면 이후 `ensure_named_folder_id`가 같은
 이름으로 다시 찾아 써도 그 선택은 건드리지 않는다(기존 폴더는 절대 재설정하지 않음).
 
-**첫 부팅 자동 감지 + 뱃지(§3b, PLAN-2026-09-04-local-import)** — 위 감지를 사용자가 직접
-누르지 않아도, 앱 부팅 5초 후 `App.tsx`의 이펙트(`lib/collectDetectOnce.ts`)가 `collect_detect_seen`
-설정이 아직 false면 `collect_detect_local`을 딱 한 번 무음(`callSilent`, 실패해도 토스트 없음)으로
-불러 `source_id`가 없는 후보 개수를 `collect_detect_pending`에 저장한다. 설정 > 수집 레일
-항목이 그 숫자를 뱃지로 보여준다(0이면 평범한 라벨). 수집 페이지를 한 번이라도 열면
-(`CollectSection` 마운트) `collect_detect_seen=true`·`collect_detect_pending=0`이 되어 뱃지가
-사라지고 이후 부팅에서는 자동 감지 자체가 다시 돌지 않는다 — 감지 결과 목록 위에는 "읽기
-전용으로 훑었을 뿐 아직 아무것도 저장하지 않았다"는 신뢰 문구가 항상 먼저 뜬다.
+**첫 부팅 자동 감지는 제거됐다(2026-10-28)** — 수집은 사용자가 수집 페이지를 열거나 감지 단추를 누르기 전까지
+아무것도 훑지 않는다(오너: 사용자가 뭔가 하기 전까지 수집 기본은 off). `collect_detect_pending`/`collect_detect_seen`
+설정 키는 이미 저장된 값과의 호환을 위해 남아 있고, 새 설치에서는 뱃지가 켜지지 않는다. 감지 결과 목록 위에는
+"읽기 전용으로 훑었을 뿐 아직 아무것도 저장하지 않았다"는 신뢰 문구가 항상 먼저 뜬다.
+
+### 2.9 들여오기 역할 — 실행 기록·되돌리기·스레드 (W6)
+
+- **스레드는 둘**: 수집 tick(`collect::start`, 60초) 그대로 + 자동화 워커(`automation::start`). 정돈의 `block_on`(로컬 모델 45초 단일 호출)이 수집을 막지 않는다.
+  브레인 워커는 `move`·`meta`·`answer` 행만 읽어 들여오기 행을 보지 않고, 수집 스레드는 `find_due`(surface `collect`)만 본다.
+- **일시정지 둘은 섞이지 않는다**: 수집 = `collect_paused_until`(이 스레드), 브레인 = 기기 설정 `brain_enabled`(브레인 행만, 0-B4). 브레인을 꺼도 수집은 돈다.
+- **경로 그대로**: 지금 실행(`collect_source_run_now`, 락 분리 그대로 — 실행 기록은 fetch 뒤 재잠금 구간에서 연다) · 창을 열 때(`{on_open:true}`) · 방문 기록 이어받기
+  (마지막 실행 'partial' = 다음 tick) · 익스텐션 방문(`sync_server::ingest::append_visit`)·링크 제안(`link_suggest`)은 원래 소스 행을 안 쓰는 경로라 그대로다.
+- **되돌리기 저널(0-B1)**: 새 노트 = `create_note`(되돌리면 그 노트만 휴지통) · 하루치 노트에 덧붙이기(claude/codex/방문 기록) = 섹션 단위 `append_to_section`
+  (덧붙이기 전 본문으로 — 그 실행이 붙인 줄만 빠진다) · 요약 블록 = `update_section`. 화면 = 설정 › 수집 › 수집 실행 기록(세컨드 브레인과 같은 조각).
+  - **최근 실행부터**: 뒤 실행이 같은 하루치 노트에 또 붙였으면 앞 실행의 그 줄은 해시가 달라 건너뛴다(충돌로 센다) — 뒤 실행을 먼저 되돌린다.
+  - **seen 은 풀지 않는다**: 되돌린 항목은 다시 들이지 않는다(되돌리기 = "이건 필요 없었다").
+  - **소스를 지우면** 그 실행 기록이 CASCADE 로 사라져 화면에서 되돌릴 수 없다(저널 줄은 90일 만료까지 남는다).
+  - 노트별 "AI가 바꿈" 띠(`automation_run_changes` note_id 조회)는 수집 실행 줄을 뺀다 — 들여온 것은 AI 가 고친 게 아니다.
+- **실패 백오프(R8)는 걸지 않는다**: 들여오기 행은 연속 실패로 `paused` 되지 않는다(예전처럼 다음 주기에 다시 돈다 — 깨진 피드 하나가 조용히 멈추지 않게).
+- **시험 운행 없음**(`trial_left=0`) — 쓰는 건 들여온 노트뿐이고 되돌리기가 받친다.
 
 ## 3. 데이터 모델
 
-`collect_sources` 테이블(핵심 컬럼, `repo/collect.rs::CollectSource`):
+W6(V120, 표 SSOT `specs/db/schemas/automation_fetch.sql`): 소스 = `automations` 행(kind `fetch_*`) + `automation_state`. 화면·러너·커맨드가 보는
+`CollectSource`(`repo/collect.rs`)는 그 행의 보기다:
 
-| 컬럼 | 의미 |
+| `CollectSource` 칸 | 저장 자리 |
 |---|---|
-| `kind` | `rss` \| `web` \| `youtube` \| `claude_prompts` \| `codex_prompts` \| `browser_history` |
-| `config` | kind별 엄격한 JSON 문자열(`deny_unknown_fields`) — 스키마는 `collect/config.rs` |
-| `enabled` | 러너 대상 여부 |
-| `dry_run` | true면 러너/실행 경로 모두 진짜 쓰기를 거부(§2.3) |
-| `target_folder_id` | NULL이면 인박스 |
-| `post_process` | `none` \| `suggest` \| `summary`(§2.6) |
-| `post_process_model` | AI 모델 오버라이드(선택) |
-| `interval_minutes` | NULL이면 config JSON 폴백 → 기본 60분, 최소 15분 |
-| `last_run_at` / `last_status` / `last_error` | `record_result`가 갱신 |
+| `kind` | `automations.kind` 에서 `fetch_` 를 뗀 어댑터 이름(`rss` \| `web` \| `youtube` \| `claude_prompts` \| `codex_prompts` \| `browser_history`). 허용값 = `automation_kinds`(FK) |
+| `config` | `config_json.source` — kind별 엄격한 JSON(`deny_unknown_fields`, 스키마 `collect/config.rs`). 저장 관문(`def::validate_fetch`)이 검증 |
+| `dry_run` · `show_in_briefing` · `post_process` | `config_json.dry_run` · `.briefing` · `.summary`(참 = `"summary"`) |
+| `target_folder_id` | `result_json.into.folders[0]`(없으면 받은편지함) |
+| `interval_minutes` | `trigger_json` — `{every_min:N}`(하한 15) · `{on_open:true}` = 0(창을 열 때). `trigger_kind='repeat'`, 들여오기 유형의 고유 트리거(수집 스레드가 판정, rrule 아님) |
+| `post_process_model` | `automations.model` |
+| `enabled` · `last_run_at` | `automation_state` |
+| `last_status` · `last_error` | 마지막 실행 기록(`automation_runs.status` failed→"error", `report_json.error`) |
 
-`collect_seen(source_id, guid)` 복합 PK — 중복 방지 전용, 다른 컬럼 없음.
+`collect_seen(automation_id, guid)` 복합 PK — 중복 방지 전용(엔진 상태), 부모 `automations` CASCADE. 소스 id 는 V120 이 옛 id 를 그대로 옮겼다
+(`notes.origin_source_id` 가 이어진다). 노트북 복제는 들여오기 행·state(꺼진 채)·seen 을 새 id 로 옮기고, 교체 가져오기는 돌아온 노트북의 들여오기 행을 지킨다.
 
 각 kind의 config 스키마(`collect/config.rs`, 전부 `#[serde(deny_unknown_fields)]`):
 - `RssConfig { url, interval_minutes? }`
@@ -497,8 +524,9 @@ URL 필드는 `validate_url`이 http(s) + 호스트 존재 + loopback/사설 IP 
 | `summary` 후처리(프롬프트 요약 upsert) | `src-tauri/src/collect/summary.rs` |
 | kind별 config 스키마·검증 | `src-tauri/src/collect/config.rs` |
 | CRUD·자연어 추가·지금실행/드라이런·yt-dlp 설치 상태/온디맨드 설치 커맨드(락 분리) | `src-tauri/src/commands/collect.rs` |
-| `collect_sources`/`collect_seen` 테이블 접근 | `src-tauri/src/repo/collect.rs` |
-| 수집 후처리 제안 삽입 | `src-tauri/src/repo/suggestions.rs::insert_collect_post_process` |
+| 들여오기 역할 행 ↔ `CollectSource` 보기 · `collect_seen` · 실행 기록 열고 닫기 | `src-tauri/src/repo/collect.rs` |
+| 저장 관문(들여오기 유형 모양 검증) | `src-tauri/src/repo/automation/def.rs::validate_fetch` · 유형 목록 `automation/registry.rs` |
+| 수집 실행 기록 화면(되돌리기) | `src/components/settings/collect/CollectRunsSection.tsx`(`BrainRunHistory` 재사용, `brain_runs_list surface:'collect'`) |
 | 설정 UI(목록·폼·NL 추가·드라이런 모달) | `src/components/settings/CollectSection.tsx` |
 | 기능 카탈로그(케이스별 기대값) | `specs/features/collect.yaml` |
 

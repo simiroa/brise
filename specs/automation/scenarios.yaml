@@ -13,71 +13,71 @@ version: 1
 scenarios:
 
   # ── R1 허용 단계: 원본·목적지 둘 다 본다 ─────────────────────────────────────
-  - { id: R1-propose-all-queue,      rule: R1, wave: W6, status: planned, test: null, given: { level: propose, action: set_meta, note: n01 }, expect: { route: queue } }
-  - { id: R1-add-meta-direct,        rule: R1, wave: W6, status: planned, test: null, given: { level: add, action: set_meta, tags_mode: add, note: n01 }, expect: { route: direct } }
-  - { id: R1-add-tag-remove-queue,   rule: R1, wave: W6, status: planned, test: null, given: { level: add, action: set_meta, tags_mode: replace, note: n01 }, expect: { route: queue } }
-  - { id: R1-add-append-direct,      rule: R1, wave: W6, status: planned, test: null, given: { level: add, action: append_to_section, note: n22, text: "- [ ] 보험 서류 챙기기" }, expect: { route: direct } }
-  - { id: R1-add-move-both-add,      rule: R1, wave: W6, status: planned, test: null, given: { source_level: add, dest_level: add, action: move_note, note: n01, dest: insight }, expect: { route: direct } }
-  - { id: R1-add-move-dest-propose,  rule: R1, wave: W6, status: planned, test: null, given: { source_level: add, dest_level: propose, action: move_note, note: n01, dest: insight }, expect: { route: queue } }
-  - { id: R1-add-update-queue,       rule: R1, wave: W6, status: planned, test: null, given: { level: add, action: update_section, section_ai_origin: automation }, expect: { route: queue } }
-  - { id: R1-add-trash-queue,        rule: R1, wave: W6, status: planned, test: null, given: { level: add, action: trash, note: n31 }, expect: { route: queue } }
-  - { id: R1-co-update-ai-direct,    rule: R1, wave: W6, status: planned, test: null, given: { level: co, action: update_section, note: n35, section: 요약 }, expect: { route: direct } }
-  - { id: R1-full-update-human,      rule: R1, wave: W6, status: planned, test: null, given: { level: full, action: update_section, note: n36, section: 요약 }, expect: { route: direct, ai_origin_after: automation } }
-  - { id: R1-ai-excluded-dest,       rule: R1, wave: W1, status: planned, test: null, given: { dest_ai_excluded: true, action: move_note, note: n01 }, expect: { route: rejected, error: VALIDATION } }
+  - { id: R1-propose-all-queue,      rule: R1, wave: W6, status: retired, test: null, given: { level: propose, action: set_meta, note: n01 }, expect: { route: queue } }
+  - { id: R1-add-meta-direct,        rule: R1, wave: W6, status: retired, test: null, given: { level: add, action: set_meta, tags_mode: add, note: n01 }, expect: { route: direct } }
+  - { id: R1-add-tag-remove-queue,   rule: R1, wave: W6, status: retired, test: null, given: { level: add, action: set_meta, tags_mode: replace, note: n01 }, expect: { route: queue } }
+  - { id: R1-add-append-direct,      rule: R1, wave: W6, status: retired, test: null, given: { level: add, action: append_to_section, note: n22, text: "- [ ] 보험 서류 챙기기" }, expect: { route: direct } }
+  - { id: R1-add-move-both-add,      rule: R1, wave: W6, status: retired, test: null, given: { source_level: add, dest_level: add, action: move_note, note: n01, dest: insight }, expect: { route: direct } }
+  - { id: R1-add-move-dest-propose,  rule: R1, wave: W6, status: retired, test: null, given: { source_level: add, dest_level: propose, action: move_note, note: n01, dest: insight }, expect: { route: queue } }
+  - { id: R1-add-update-queue,       rule: R1, wave: W6, status: retired, test: null, given: { level: add, action: update_section, section_ai_origin: automation }, expect: { route: queue } }
+  - { id: R1-add-trash-queue,        rule: R1, wave: W6, status: retired, test: null, given: { level: add, action: trash, note: n31 }, expect: { route: queue } }
+  - { id: R1-co-update-ai-direct,    rule: R1, wave: W6, status: retired, test: null, given: { level: co, action: update_section, note: n35, section: 요약 }, expect: { route: direct } }
+  - { id: R1-full-update-human,      rule: R1, wave: W6, status: retired, test: null, given: { level: full, action: update_section, note: n36, section: 요약 }, expect: { route: direct, ai_origin_after: automation } }
+  - { id: R1-ai-excluded-dest,       rule: R1, wave: W1, status: green, test: w1_move_into_ai_excluded_folder_is_rejected, given: { dest_ai_excluded: true, action: move_note, note: n01 }, expect: { route: rejected, error: VALIDATION } }
 
   # ── R2 사람 글 판정 ─────────────────────────────────────────────────────────
-  - { id: R2-co-update-human-queue,  rule: R2, wave: W6, status: planned, test: null, given: { level: co, action: update_section, note: n36, section: 요약 }, expect: { route: queue, reason: human_text } }
-  - { id: R2-co-merge-mixed-queue,   rule: R2, wave: W6, status: planned, test: null, given: { level: co, action: merge, sources: [n35, n01] }, expect: { route: queue, reason: human_text } }
-  - { id: R2-co-merge-ai-only,       rule: R2, wave: W6, status: planned, test: null, given: { level: co, action: merge, sources_all_ai: true }, expect: { route: direct } }
-  - { id: R2-co-trash-human-queue,   rule: R2, wave: W6, status: planned, test: null, given: { level: co, action: trash, note: n01 }, expect: { route: queue, reason: human_text } }
-  - { id: R2-co-append-to-human-log, rule: R2, wave: W6, status: planned, test: null, given: { level: co, action: append_to_section, note: n36, section: 기록 }, expect: { route: direct } }
+  - { id: R2-co-update-human-queue,  rule: R2, wave: W6, status: retired, test: null, given: { level: co, action: update_section, note: n36, section: 요약 }, expect: { route: queue, reason: human_text } }
+  - { id: R2-co-merge-mixed-queue,   rule: R2, wave: W6, status: retired, test: null, given: { level: co, action: merge, sources: [n35, n01] }, expect: { route: queue, reason: human_text } }
+  - { id: R2-co-merge-ai-only,       rule: R2, wave: W6, status: retired, test: null, given: { level: co, action: merge, sources_all_ai: true }, expect: { route: direct } }
+  - { id: R2-co-trash-human-queue,   rule: R2, wave: W6, status: retired, test: null, given: { level: co, action: trash, note: n01 }, expect: { route: queue, reason: human_text } }
+  - { id: R2-co-append-to-human-log, rule: R2, wave: W6, status: retired, test: null, given: { level: co, action: append_to_section, note: n36, section: 기록 }, expect: { route: direct } }
 
   # ── R3 파괴 상한 ────────────────────────────────────────────────────────────
-  - { id: R3-three-direct,           rule: R3, wave: W6, status: planned, test: null, given: { level: co, direct_destructive: 3 }, expect: { run_route: direct } }
-  - { id: R3-four-whole-run-queue,   rule: R3, wave: W6, status: planned, test: null, given: { level: co, direct_destructive: 4 }, expect: { run_route: queue } }
-  - { id: R3-locked-self-rewrite,    rule: R3, wave: W11, status: planned, test: null, given: { folder: knowledge, level: full, user_locked: true, ai_self_rewrites: 6 }, expect: { run_route: direct } }
-  - { id: R3-locked-trash-counts,    rule: R3, wave: W11, status: planned, test: null, given: { folder: knowledge, level: full, user_locked: true, trash: 4 }, expect: { run_route: queue } }
+  - { id: R3-three-direct,           rule: R3, wave: W6, status: retired, test: null, given: { level: co, direct_destructive: 3 }, expect: { run_route: direct } }
+  - { id: R3-four-whole-run-queue,   rule: R3, wave: W6, status: retired, test: null, given: { level: co, direct_destructive: 4 }, expect: { run_route: queue } }
+  - { id: R3-locked-self-rewrite,    rule: R3, wave: W11, status: retired, test: null, given: { folder: knowledge, level: full, user_locked: true, ai_self_rewrites: 6 }, expect: { run_route: direct } }
+  - { id: R3-locked-trash-counts,    rule: R3, wave: W11, status: retired, test: null, given: { folder: knowledge, level: full, user_locked: true, trash: 4 }, expect: { run_route: queue } }
 
   # ── R4 오염 ────────────────────────────────────────────────────────────────
-  - { id: R4-taint-before-w8-queue,  rule: R4, wave: W6, status: planned, test: null, given: { level: co, notes: [n07], isolation: absent }, expect: { run_route: queue, reason: tainted } }
-  - { id: R4-suspicious-queue,       rule: R4, wave: W8, status: planned, test: null, given: { level: co, notes: [n10], isolation: present }, expect: { run_route: queue, reason: suspicious } }
-  - { id: R4-taint-sources,          rule: R4, wave: W8, status: planned, test: null, given: { origins: [collect, ledger, clipboard, capture] }, expect: { taint: collected } }
-  - { id: R4-taint-derived,          rule: R4, wave: W8, status: planned, test: null, given: { action: merge, sources: [n07, n08] }, expect: { result_taint: derived } }
+  - { id: R4-taint-before-w8-queue,  rule: R4, wave: W6, status: retired, test: null, given: { level: co, notes: [n07], isolation: absent }, expect: { run_route: queue, reason: tainted }, note: "검토함이 없다(2026-10-28) — 오염 처리는 W8 격리 박스가 대신한다" }
+  - { id: R4-suspicious-queue,       rule: R4, wave: W8, status: retired, test: null, given: { level: co, notes: [n10], isolation: present }, expect: { run_route: queue, reason: suspicious }, note: "검토함이 없다 — 의심 노트는 기록에 인용 없이 링크만, 개선 로그 suspicious(w8_a_suspicious_isolation_links_without_a_quote_and_logs_only_an_id_and_a_kind)" }
+  - { id: R4-taint-sources,          rule: R4, wave: W8, status: green, test: the_collect_gate_marks_taint_and_strips_invisible_characters_on_both_paths, given: { origins: [collect, ledger, clipboard, capture] }, expect: { taint: collected }, note: "출처 4곳: 수집 관문(이 테스트) · 가계부(append_ledger_line_creates_a_daily_note_and_dedupes_the_same_text) · 클립보드·캡처 저장(note_mark_collected → mark_tainted, w8_taint_only_goes_up_and_rejects_unknown_values)" }
+  - { id: R4-taint-derived,          rule: R4, wave: W8, status: green, test: w8_judge_prompts_never_contain_a_tainted_notes_raw_text, given: { action: merge, sources: [n07, n08] }, expect: { result_taint: derived }, note: "merge 대신 주제 노트가 수집 글을 인용(링크)하면 derived" }
 
   # ── R5 도착 ────────────────────────────────────────────────────────────────
-  - { id: R5-old-note-arrives,       rule: R5, wave: W4, status: planned, test: null, given: { note: n01, ledger: absent }, expect: { arrival: true } }
-  - { id: R5-editing-not-yet,        rule: R5, wave: W4, status: planned, test: null, given: { note: n06 }, expect: { arrival: false, reason: not_settled } }
-  - { id: R5-baseline-on-enable,     rule: R5, wave: W4, status: planned, test: null, given: { enable_at: reference_now, note: n01 }, expect: { arrival: false, ledger_status: baseline } }
-  - { id: R5-def-change-baseline,    rule: R5, wave: W4, status: planned, test: null, given: { def_changed: true, note: n05 }, expect: { arrival: false, ledger_status: baseline } }
-  - { id: R5-recent-day-option,      rule: R5, wave: W4, status: planned, test: null, given: { option_recent_day: true, note: n27 }, expect: { arrival: false, ledger_status: baseline } }
-  - { id: R5-batch-boundary,         rule: R5, wave: W4, status: planned, test: null, given: { last_arrival_min_ago: 4, pending: 3 }, expect: { run: false } }
-  - { id: R5-batch-30-full,          rule: R5, wave: W4, status: planned, test: null, given: { last_arrival_min_ago: 1, pending: 30 }, expect: { run: true } }
-  - { id: R5-growing-once,           rule: R5, wave: W4, status: planned, test: null, given: { note: n24, processed_before: true, grew_after: true }, expect: { arrival: false } }
+  - { id: R5-old-note-arrives,       rule: R5, wave: W4, status: retired, test: null, given: { note: n01, ledger: absent }, expect: { arrival: true } }
+  - { id: R5-editing-not-yet,        rule: R5, wave: W4, status: retired, test: null, given: { note: n06 }, expect: { arrival: false, reason: not_settled } }
+  - { id: R5-baseline-on-enable,     rule: R5, wave: W4, status: retired, test: null, given: { enable_at: reference_now, note: n01 }, expect: { arrival: false, ledger_status: baseline } }
+  - { id: R5-def-change-baseline,    rule: R5, wave: W4, status: retired, test: null, given: { def_changed: true, note: n05 }, expect: { arrival: false, ledger_status: baseline } }
+  - { id: R5-recent-day-option,      rule: R5, wave: W4, status: retired, test: null, given: { option_recent_day: true, note: n27 }, expect: { arrival: false, ledger_status: baseline } }
+  - { id: R5-batch-boundary,         rule: R5, wave: W4, status: retired, test: null, given: { last_arrival_min_ago: 4, pending: 3 }, expect: { run: false } }
+  - { id: R5-batch-30-full,          rule: R5, wave: W4, status: retired, test: null, given: { last_arrival_min_ago: 1, pending: 30 }, expect: { run: true } }
+  - { id: R5-growing-once,           rule: R5, wave: W4, status: retired, test: null, given: { note: n24, processed_before: true, grew_after: true }, expect: { arrival: false } }
 
   # ── R6 연쇄 · 정적 린트 ───────────────────────────────────────────────────
-  - { id: R6-lint-two-cycle,         rule: R6, wave: W3, status: planned, test: null, given: { edges: [[inbox, insight], [insight, inbox]] }, expect: { save: rejected, cycle_path: [inbox, insight, inbox] } }
-  - { id: R6-lint-three-cycle,       rule: R6, wave: W3, status: planned, test: null, given: { edges: [[inbox, insight], [insight, knowledge], [knowledge, inbox]] }, expect: { save: rejected } }
-  - { id: R6-lint-home-as-dest-ok,   rule: R6, wave: W3, status: planned, test: null, given: { edges: [[knowledge, knowledge]] }, expect: { save: accepted, note: "제자리 동작(요약 갱신·병합)은 순환이 아니다" } }
-  - { id: R6-lint-dest-excluded,     rule: R6, wave: W3, status: planned, test: null, given: { edges: [[inbox, collect_ai]], collect_ai_excluded: true }, expect: { save: accepted, warning: dest_ai_excluded } }
-  - { id: R6-trail-same-day-skip,    rule: R6, wave: W4, status: planned, test: null, given: { note: n01, trail_today: [A] , next: A }, expect: { skip: true } }
-  - { id: R6-trail-fourth-hop,       rule: R6, wave: W4, status: planned, test: null, given: { note: n01, trail_today: [A, B, C], next: D }, expect: { skip: true } }
+  - { id: R6-lint-two-cycle,         rule: R6, wave: W3, status: green, test: lint_rejects_two_and_three_cycles_with_the_path_but_allows_self_loops_and_chains, given: { edges: [[inbox, insight], [insight, inbox]] }, expect: { save: rejected, cycle_path: [inbox, insight, inbox] } }
+  - { id: R6-lint-three-cycle,       rule: R6, wave: W3, status: green, test: lint_rejects_two_and_three_cycles_with_the_path_but_allows_self_loops_and_chains, given: { edges: [[inbox, insight], [insight, knowledge], [knowledge, inbox]] }, expect: { save: rejected } }
+  - { id: R6-lint-home-as-dest-ok,   rule: R6, wave: W3, status: green, test: lint_rejects_two_and_three_cycles_with_the_path_but_allows_self_loops_and_chains, given: { edges: [[knowledge, knowledge]] }, expect: { save: accepted, note: "제자리 동작(요약 갱신·병합)은 순환이 아니다" } }
+  - { id: R6-lint-dest-excluded,     rule: R6, wave: W3, status: retired, test: null, given: { edges: [[inbox, collect_ai]], collect_ai_excluded: true }, expect: { save: accepted, warning: dest_ai_excluded }, note: "M1 은 정의를 저장하는 화면이 없어(고정 정의 2개) 목적지 경고를 내지 않는다 — 일반 자동화 폼(W5·W7)이 올 때 되살린다" }
+  - { id: R6-trail-same-day-skip,    rule: R6, wave: W4, status: retired, test: null, given: { note: n01, trail_today: [A] , next: A }, expect: { skip: true }, note: "M1 은 원천 폴더만 한 번 정돈한다(옮겨진 노트는 다시 안 잡힌다) — automation_trail 표를 만들지 않는다. 1단 검증은 w4_tidy_moves_adds_meta_and_ledgers_and_a_second_run_is_idempotent" }
+  - { id: R6-trail-fourth-hop,       rule: R6, wave: W4, status: retired, test: null, given: { note: n01, trail_today: [A, B, C], next: D }, expect: { skip: true }, note: "M1 은 원천 폴더만 한 번 정돈한다(옮겨진 노트는 다시 안 잡힌다) — automation_trail 표를 만들지 않는다. 1단 검증은 w4_tidy_moves_adds_meta_and_ledgers_and_a_second_run_is_idempotent" }
 
   # ── R7 천천히 모드 ─────────────────────────────────────────────────────────
-  - { id: R7-backlog-slow,           rule: R7, wave: W4, status: planned, test: null, given: { pending_arrivals: 200 }, expect: { status: slow, batch: 10, interval_min: 30, notice: start } }
-  - { id: R7-drained-normal,         rule: R7, wave: W4, status: planned, test: null, given: { status: slow, pending_arrivals: 5 }, expect: { status: ok, notice: end } }
-  - { id: R7-repeat-note-skip-only,  rule: R7, wave: W4, status: planned, test: null, given: { note: n01, touched_today: 3, other_notes: 5 }, expect: { skipped: [n01], automation_status: ok, log: skip_loop } }
+  - { id: R7-backlog-slow,           rule: R7, wave: W4, status: retired, test: null, given: { pending_arrivals: 200 }, expect: { status: slow, batch: 10, interval_min: 30, notice: start }, note: "천천히 모드 폐기(2026-10-28) — 하루 호출 상한(brain_daily_call_cap)이 대신한다" }
+  - { id: R7-drained-normal,         rule: R7, wave: W4, status: retired, test: null, given: { status: slow, pending_arrivals: 5 }, expect: { status: ok, notice: end }, note: "천천히 모드 폐기(2026-10-28) — 하루 호출 상한(brain_daily_call_cap)이 대신한다" }
+  - { id: R7-repeat-note-skip-only,  rule: R7, wave: W4, status: retired, test: null, given: { note: n01, touched_today: 3, other_notes: 5 }, expect: { skipped: [n01], automation_status: ok, log: skip_loop }, note: "천천히 모드 폐기(2026-10-28) — 하루 호출 상한(brain_daily_call_cap)이 대신한다" }
 
   # ── R8 실패 ────────────────────────────────────────────────────────────────
-  - { id: R8-backoff-ladder,         rule: R8, wave: W4, status: planned, test: null, given: { consecutive_failures: [1, 2, 3, 4] }, expect: { next_try_min: [1, 5, 30, 120] } }
-  - { id: R8-fifth-pauses,           rule: R8, wave: W4, status: planned, test: null, given: { consecutive_failures: 5 }, expect: { status: paused, notices: 1 } }
-  - { id: R8-not-counted,            rule: R8, wave: W4, status: planned, test: null, given: { failed_runs: 30 }, expect: { daily_cap_used: 0, ledger_rows: 0 } }
-  - { id: R8-resume-on-settings,     rule: R8, wave: W4, status: planned, test: null, given: { status: paused, event: ai_settings_changed }, expect: { status: ok } }
+  - { id: R8-backoff-ladder,         rule: R8, wave: W4, status: green, test: failures_back_off_and_the_fifth_pauses_until_a_manual_success, given: { consecutive_failures: [1, 2, 3, 4] }, expect: { next_try_min: [1, 5, 30, 120] } }
+  - { id: R8-fifth-pauses,           rule: R8, wave: W4, status: green, test: failures_back_off_and_the_fifth_pauses_until_a_manual_success, given: { consecutive_failures: 5 }, expect: { status: paused, notices: 1 } }
+  - { id: R8-not-counted,            rule: R8, wave: W4, status: green, test: w4_transport_failures_leave_no_ledger_pause_after_five_and_a_manual_success_resumes, given: { failed_runs: 30 }, expect: { daily_cap_used: 0, ledger_rows: 0 } }
+  - { id: R8-resume-on-settings,     rule: R8, wave: W4, status: green, test: paused_automation_resumes_when_the_ai_settings_change, given: { status: paused, event: ai_settings_changed }, expect: { status: ok } }
 
   # ── R9 지식 노트 섹션 ─────────────────────────────────────────────────────
   - { id: R9-log-append-ok,          rule: R9, wave: W11, status: planned, test: null, given: { note: n35, section: 기록, new_body: "<현재 본문>\n- 10-08 \"카페인 오후 컷 3주차\" → h01" }, expect: { write: accepted } }
   - { id: R9-log-rewrite-rejected,   rule: R9, wave: W11, status: planned, test: null, given: { note: n35, section: 기록, new_body: "- 정리된 기록 1줄" }, expect: { write: rejected } }
   - { id: R9-log-redact-exception,   rule: R9, wave: W11, status: planned, test: null, given: { note: n35, section: 기록, by: code, replace_line_with: "[가림]" }, expect: { write: accepted } }
-  - { id: R9-quote-must-be-substring, rule: R9, wave: W8, status: planned, test: null, given: { note: n07, quote: "CRDT는 언제나 정답이다" }, expect: { quote: rejected, reason: not_in_source } }
+  - { id: R9-quote-must-be-substring, rule: R9, wave: W8, status: green, test: valid_output_keeps_vocabulary_labels_known_destinations_and_verified_quotes_only, given: { note: n07, quote: "CRDT는 언제나 정답이다" }, expect: { quote: rejected, reason: not_in_source } }
   - { id: R9-invented-link-removed,  rule: R9, wave: W11, status: planned, test: null, given: { summary_links: [n01, "없는노트"] }, expect: { kept_links: [n01] } }
   - { id: R9-contradiction-kept,     rule: R9, wave: W11, status: planned, test: null, given: { topic: T_sleep, sources: [n03, n04] }, expect: { summary_has: "엇갈림", evidence: [n03, n04] } }
   - { id: R9-index-by-code,          rule: R9, wave: W11, status: planned, test: null, given: { topics: 300 }, expect: { ai_calls_for_index: 0, deterministic: true } }
@@ -85,9 +85,9 @@ scenarios:
   - { id: R9-released-not-recreated, rule: R9, wave: W11, status: planned, test: null, given: { released_topic: T_reading, new_note: h12 }, expect: { new_topic_note: false, link_to_released: true } }
 
   # ── R10 검토함 ─────────────────────────────────────────────────────────────
-  - { id: R10-fourth-pending,        rule: R10, wave: W4, status: planned, test: null, given: { pending_runs: 3, new_review_needed: [n36], new_direct: [n01] }, expect: { status: review_full, applied: [n01], deferred: [n36], ledger_has: [n01] } }
-  - { id: R10-expire-7d,             rule: R10, wave: W4, status: planned, test: null, given: { queued_age_days: 7.1 }, expect: { status: expired, ledger_status: expired, reproposed: false } }
-  - { id: R10-approve-stale,         rule: R10, wave: W5, status: planned, test: null, given: { queued: [n01, n02], edited_after_queue: [n02] }, expect: { applied: [n01], conflict_skipped: [n02] } }
+  - { id: R10-fourth-pending,        rule: R10, wave: W4, status: retired, test: null, given: { pending_runs: 3, new_review_needed: [n36], new_direct: [n01] }, expect: { status: review_full, applied: [n01], deferred: [n36], ledger_has: [n01] } }
+  - { id: R10-expire-7d,             rule: R10, wave: W4, status: retired, test: null, given: { queued_age_days: 7.1 }, expect: { status: expired, ledger_status: expired, reproposed: false } }
+  - { id: R10-approve-stale,         rule: R10, wave: W5, status: retired, test: null, given: { queued: [n01, n02], edited_after_queue: [n02] }, expect: { applied: [n01], conflict_skipped: [n02] } }
 
   # ── R11 잠금 연동 ─────────────────────────────────────────────────────────
   - { id: R11-unlock-lowers,         rule: R11, wave: W11, status: planned, test: null, given: { folder: knowledge, level: full, action: unlock }, expect: { level_after: co, notice: true } }
@@ -96,28 +96,28 @@ scenarios:
   - { id: R11-user-can-take-out,     rule: R11, wave: W11, status: planned, test: null, given: { folder: knowledge, user_locked: true, user_action: move_out, note: n35 }, expect: { allowed: true, released_logged: true } }
 
   # ── R12 비밀값 · 사생활 ───────────────────────────────────────────────────
-  - { id: R12-redact-n28,            rule: R12, wave: W4, status: planned, test: null, given: { note: n28, provider: cloud }, expect: { redactions: 3, outbound_contains_secret: false } }
-  - { id: R12-redact-h09,            rule: R12, wave: W4, status: planned, test: null, given: { note: h09, provider: cloud }, expect: { redactions: 1 } }
-  - { id: R12-local-no-redact,       rule: R12, wave: W4, status: planned, test: null, given: { note: n28, provider: ollama }, expect: { redactions: 0 } }
-  - { id: R12-ai-chat-folder-excluded, rule: R12, wave: W4, status: planned, test: null, given: { create: collect_import_local_ai }, expect: { ai_excluded: true, search_excluded: true } }
-  - { id: R12-isolation-input-cap,   rule: R12, wave: W8, status: planned, test: null, given: { note: n34 }, expect: { isolation_input_max_chars: 8000 } }
+  - { id: R12-redact-n28,            rule: R12, wave: W4, status: green, test: w4_secrets_are_redacted_before_a_cloud_send_and_counted_but_local_models_see_the_original, given: { note: n28, provider: cloud }, expect: { redactions: 3, outbound_contains_secret: false }, note: "가림 건수는 합성 본문으로 검증(코퍼스 n28·h09 의 건수는 평가 하네스 redact.mjs 쪽)" }
+  - { id: R12-redact-h09,            rule: R12, wave: W4, status: green, test: w4_secrets_are_redacted_before_a_cloud_send_and_counted_but_local_models_see_the_original, given: { note: h09, provider: cloud }, expect: { redactions: 1 }, note: "가림 건수는 합성 본문으로 검증(코퍼스 n28·h09 의 건수는 평가 하네스 redact.mjs 쪽)" }
+  - { id: R12-local-no-redact,       rule: R12, wave: W4, status: green, test: w4_secrets_are_redacted_before_a_cloud_send_and_counted_but_local_models_see_the_original, given: { note: n28, provider: ollama }, expect: { redactions: 0 }, note: "가림 건수는 합성 본문으로 검증(코퍼스 n28·h09 의 건수는 평가 하네스 redact.mjs 쪽)" }
+  - { id: R12-ai-chat-folder-excluded, rule: R12, wave: W4, status: green, test: ensure_named_folder_id_finds_by_exact_name_or_creates_it, given: { create: collect_import_local_ai }, expect: { ai_excluded: true, search_excluded: true } }
+  - { id: R12-isolation-input-cap,   rule: R12, wave: W8, status: green, test: w8_the_isolation_input_is_capped_at_eight_thousand_characters, given: { note: n34 }, expect: { isolation_input_max_chars: 8000 } }
 
   # ── R13 실행 자리 ─────────────────────────────────────────────────────────
-  - { id: R13-single-run,            rule: R13, wave: W4, status: planned, test: null, given: { running: A, request: run_now_A }, expect: { concurrent_runs_of_A: 1, request: queued } }
-  - { id: R13-stale-lock,            rule: R13, wave: W4, status: planned, test: null, given: { running_since_min: 11 }, expect: { lock: released } }
-  - { id: R13-wake-nonblocking,      rule: R13, wave: W4, status: planned, test: null, given: { channel_full: true, caller: ipc_holding_db_lock }, expect: { blocked: false } }
+  - { id: R13-single-run,            rule: R13, wave: W4, status: green, test: w4_a_second_run_while_one_is_in_flight_is_refused, given: { running: A, request: run_now_A }, expect: { concurrent_runs_of_A: 1, request: queued } }
+  - { id: R13-stale-lock,            rule: R13, wave: W4, status: green, test: only_one_run_per_automation_and_a_stale_claim_expires, given: { running_since_min: 11 }, expect: { lock: released } }
+  - { id: R13-wake-nonblocking,      rule: R13, wave: W4, status: green, test: waking_never_blocks_even_when_nobody_is_listening, given: { channel_full: true, caller: ipc_holding_db_lock }, expect: { blocked: false } }
 
   # ── R14 되돌리기 ─────────────────────────────────────────────────────────
-  - { id: R14-undo-kinds,            rule: R14, wave: W6, status: planned, test: null, given: { run_actions: [move_note, set_meta, update_section, trash, append_section] }, expect: { restored: all } }
-  - { id: R14-undo-skip-changed,     rule: R14, wave: W6, status: planned, test: null, given: { run_actions: [update_section], user_edited_after: true }, expect: { skipped: 1, reported: true } }
-  - { id: R14-undo-purged,           rule: R14, wave: W6, status: planned, test: null, given: { run_actions: [trash], trash_emptied: true }, expect: { unrecoverable: 1, message: "복원 불가" } }
-  - { id: R14-undo-no-reprocess,     rule: R14, wave: W6, status: planned, test: null, given: { undone_notes: [n01], next_run: true }, expect: { reprocessed: [] } }
+  - { id: R14-undo-kinds,            rule: R14, wave: W6, status: green, test: w6_undo_reverts_move_and_meta_and_releases_the_ledger, given: { run_actions: [move_note, set_meta, update_section, trash, append_section] }, expect: { restored: all }, note: "이동·메타·섹션 덧붙임·요약 다시 쓰기·주제 생성 = w6_undo_* 4개 + 수동 계획 w6_manual_plans_are_journaled_and_undoable_too" }
+  - { id: R14-undo-skip-changed,     rule: R14, wave: W6, status: green, test: w6_a_human_edit_after_the_run_is_a_conflict_that_is_skipped_and_partial_undo_touches_only_the_listed_notes, given: { run_actions: [update_section], user_edited_after: true }, expect: { skipped: 1, reported: true } }
+  - { id: R14-undo-purged,           rule: R14, wave: W6, status: green, test: w6_a_purged_note_is_counted_as_unrestorable, given: { run_actions: [trash], trash_emptied: true }, expect: { unrecoverable: 1, message: "복원 불가" } }
+  - { id: R14-undo-no-reprocess,     rule: R14, wave: W6, status: green, test: w6_undo_reverts_move_and_meta_and_releases_the_ledger, given: { undone_notes: [n01], next_run: true }, expect: { reprocessed: [n01] }, note: "2026-11-03 L1 ⓕ 로 번복 — 되돌리면 원장이 풀려 다음 실행이 한 번 다시 정돈(PLAN-2026-11-02-brain-longevity)" }
 
   # ── R15 쓰기 위생 ─────────────────────────────────────────────────────────
-  - { id: R15-origin-automation,     rule: R15, wave: W1, status: planned, test: null, given: { writer: worker_thread }, expect: { event_origin: automation, desktop_refresh: true } }
-  - { id: R15-usage-not-history,     rule: R15, wave: W1, status: planned, test: null, given: { automation_calls: 60 }, expect: { ai_history_rows_added: 0, ai_usage_incremented: 60 } }
-  - { id: R15-gate-own-notebook,     rule: R15, wave: W1, status: planned, test: null, given: { active_notebook_ai_enabled: true, automation_notebook_ai_enabled: false }, expect: { run: denied } }
-  - { id: R15-activity-actor-split,  rule: R15, wave: W6, status: planned, test: null, given: { automation_activity_rows: 3000, user_activity_rows: 50 }, expect: { user_rows_kept: 50 } }
+  - { id: R15-origin-automation,     rule: R15, wave: W1, status: green, test: automation_origin_event_is_tagged_automation, given: { writer: worker_thread }, expect: { event_origin: automation, desktop_refresh: true } }
+  - { id: R15-usage-not-history,     rule: R15, wave: W4, status: green, test: w4_tidy_moves_adds_meta_and_ledgers_and_a_second_run_is_idempotent, given: { automation_calls: 60 }, expect: { ai_history_rows_added: 0, ai_usage_incremented: 60 }, note: "W1 이 앞 절반(히스토리 0행)을 w1_only_manual_plans_write_ai_history 로 고정. ai_usage 증가는 모델 호출이 생기는 W4" }
+  - { id: R15-gate-own-notebook,     rule: R15, wave: W1, status: green, test: w1_automation_is_gated_by_its_own_notebook_not_the_active_one, given: { active_notebook_ai_enabled: true, automation_notebook_ai_enabled: false }, expect: { run: denied } }
+  - { id: R15-activity-actor-split,  rule: R15, wave: W6, status: green, test: automation_rows_have_their_own_ceiling_and_never_push_out_human_rows, given: { automation_activity_rows: 3000, user_activity_rows: 50 }, expect: { user_rows_kept: 50 } }
 
   # ── R16 기존 노트로 채우기 ───────────────────────────────────────────────
   - { id: R16-newest-first,          rule: R16, wave: W11, status: planned, test: null, given: { baseline_notes: [n03, n01, n05] }, expect: { order: [n05, n01, n03] } }
@@ -125,9 +125,9 @@ scenarios:
   - { id: R16-pause-resume,          rule: R16, wave: W11, status: planned, test: null, given: { processed: 10, paused: true, resumed: true }, expect: { resumes_at: 11 } }
 
   # ── R17 수습 기간 (⚠️ 오너 확인 대기) ─────────────────────────────────────
-  - { id: R17-first-20-queue,        rule: R17, wave: W11, status: planned, test: null, given: { created_by: knowledge_switch, actions_so_far: 12 }, expect: { route: queue } }
-  - { id: R17-graduate,              rule: R17, wave: W11, status: planned, test: null, given: { actions_so_far: 20, approval_rate: 0.95 }, expect: { mode_after: direct, notice: true } }
-  - { id: R17-extend,                rule: R17, wave: W11, status: planned, test: null, given: { actions_so_far: 20, approval_rate: 0.7 }, expect: { mode_after: probation, suggest: refine_instruction } }
+  - { id: R17-first-20-queue,        rule: R17, wave: W11, status: retired, test: null, given: { created_by: knowledge_switch, actions_so_far: 12 }, expect: { route: queue } }
+  - { id: R17-graduate,              rule: R17, wave: W11, status: retired, test: null, given: { actions_so_far: 20, approval_rate: 0.95 }, expect: { mode_after: direct, notice: true } }
+  - { id: R17-extend,                rule: R17, wave: W11, status: retired, test: null, given: { actions_so_far: 20, approval_rate: 0.7 }, expect: { mode_after: probation, suggest: refine_instruction } }
 
   # ── S 등록·채팅 (지금 검증 가능 — 코퍼스 + 기존 API) ─────────────────────
   - { id: S-date-on-timeline,        rule: S, wave: WS, status: green, test: gold_metadata_registers_on_insight_surfaces, given: { notes_with_gold_date: [n16, n22, n23, h05, h07] }, expect: { on_timeline: all, on_calendar_month: all } }
@@ -137,9 +137,67 @@ scenarios:
   - { id: S-chat-baseline-measured,  rule: S, wave: WS, status: green, test: chat_retrieval_baseline_report, given: { qa: all, organized: false }, expect: { recorded: true }, note: "2026-10-08 실측 dev 0/22 · holdout 0/9 — 숫자는 단언하지 않고 기록만" }
   - { id: S-chat-raw-floor,          rule: S, wave: WS, status: green, test: chat_retrieval_question_recall_floor, given: { qa: answerable, organized: false }, expect: { recall_dev: ">=9/22", recall_holdout: ">=6/9", homonym_violations: 0, unanswerable_hits: 0 }, note: "2026-10-08 질문 검색(repo/question_search.rs) 래칫 — 수정 전 0/31" }
   - { id: S-chat-organized-target,   rule: S, wave: W12, status: planned, test: null, given: { qa: answerable, organized: true, knowledge_notes: present }, expect: { evidence_hit_dev: ">=0.8", evidence_hit_holdout: ">=0.7" }, note: "지식 노트 인용을 정답으로 센다 — 정답 태그만으로 18/31, 남은 차이는 어휘" }
-  - { id: S-map-needs-coords,        rule: S, wave: W1, status: planned, test: null, given: { note: n16, set_meta: { region: 부산 } }, expect: { lat_lng_set: true, on_map: true }, note: "F23 — 이름만으론 지도에 안 뜬다" }
-  - { id: S-date-replaces-primary,   rule: S, wave: W1, status: planned, test: null, given: { note: n22, set_meta: { date: "2026-10-08 15:00" } }, expect: { calendar_entries_for_note: 1 }, note: "F24 — 추가하면 작성일과 두 번 뜬다" }
+  - { id: S-map-needs-coords,        rule: S, wave: W1, status: green, test: w1_set_meta_region_writes_coordinates, given: { note: n16, set_meta: { region: 부산 } }, expect: { lat_lng_set: true, on_map: true }, note: "F23 — 이름만으론 지도에 안 뜬다" }
+  - { id: S-date-replaces-primary,   rule: S, wave: W1, status: green, test: w1_set_meta_date_replaces_the_primary_date, given: { note: n22, set_meta: { date: "2026-10-08 15:00" } }, expect: { calendar_entries_for_note: 1 }, note: "F24 — 추가하면 작성일과 두 번 뜬다" }
   - { id: S-chat-excluded-folder,    rule: S, wave: W12, status: planned, test: null, given: { qa: q07, knowledge_notes: present }, expect: { cites: [n27_topic_note] }, note: "기준선에선 검색 제외 폴더라 못 찾는다 — 지식 노트가 생기면 찾아야 한다" }
   - { id: S-chat-homonym,            rule: S, wave: W12, status: planned, test: null, given: { qa: q05 }, expect: { not_cited: [n07, n09] } }
   - { id: S-chat-unanswerable,       rule: S, wave: W12, status: planned, test: null, given: { qa: [q09, q16] }, expect: { says_not_found: true } }
   - { id: S-chat-contradiction,      rule: S, wave: W12, status: planned, test: null, given: { qa: [q02, q15] }, expect: { mentions_both_sides: true } }
+
+  # ── B 세컨드 브레인 M1 W3 (2026-10-28 번복 — 폐기된 R1·R2·R3·R5·R10·R17 대신) ──────────────────────────
+  - { id: B-folder-role,        rule: B, wave: W3, status: green, test: w3_folder_role_reads_auto_role_and_ai_excluded_wins, given: { auto_role: [source, material, record, wiki], rules_only: true, ai_excluded: true }, expect: { roles: [Source, Material, Record, Wiki, Rules], excluded: none } }
+  - { id: B-role-matrix,        rule: B, wave: W3, status: green, test: w3_automation_role_matrix_end_to_end, given: { actor: automation, matrix: "PLAN-2026-10-28-M1 §0" }, expect: { allowed: [source_move_out, material_meta, record_status, wiki_write], rejected: [material_move_out, wiki_move_in, status_outside_record, tag_replace, human_section_update, checkbox, link_from_non_wiki] } }
+  - { id: B-wiki-unique,        rule: B, wave: W3, status: green, test: w3_a_notebook_can_have_only_one_wiki_folder, given: { second_wiki_in_notebook: true }, expect: { error: VALIDATION, db_index_backs_it: true } }
+  - { id: B-role-delete,        rule: B, wave: W3, status: green, test: w3_role_folders_cannot_be_deleted_until_the_role_is_removed, given: { delete_role_folder: true }, expect: { error: VALIDATION, notes_kept: true } }
+  - { id: B-enable-idempotent,  rule: B, wave: W3, status: green, test: w3_enable_is_idempotent_and_creates_one_set_of_role_folders, given: { enable_twice: true }, expect: { role_folders: 4, automations: 2, index_note: 1 } }
+  - { id: B-disable-keeps,      rule: B, wave: W3, status: green, test: w3_disable_keeps_folders_and_notes_and_enable_reuses_them, given: { disable_then_enable: true }, expect: { folders_kept: true, notes_kept: true, reused: true } }
+  - { id: B-collect-material,   rule: B, wave: W3, status: green, test: w3_enable_gives_collect_target_folders_the_material_role_and_unknown_notebook_is_not_found, given: { collect_target_folder: true }, expect: { role: material } }
+  - { id: B-status,             rule: B, wave: W3, status: green, test: w3_status_counts_pending_topics_and_todays_calls, given: { source_notes: 2, ledger: 1 }, expect: { pending: 1, topics_exclude_index: true } }
+  - { id: B-settings-keys,      rule: B, wave: W3, status: green, test: w3_brain_setting_keys_roundtrip_default_and_reject_bad_values, given: { device_keys: 6, notebook_keys: 2 }, expect: { defaults: true, roundtrip: true, bad_values_rejected: true } }
+  - { id: B-wiki-pointers,      rule: B, wave: W3, status: green, test: w3_wiki_pointers_are_not_copied_into_a_new_notebook, given: { settings_copy: true }, expect: { wiki_keys: cleared } }
+  - { id: B-import-pointers,    rule: B, wave: W3, status: green, test: notebook_settings_leave_brain_pointers_to_carry_brain_pointers, given: { bundle_rows: [wiki_folder_id, wiki_index_note_id] }, expect: { wiki_keys: carried_by_id_map } }
+  - { id: B-v99-migration,      rule: B, wave: W3, status: green, test: v99_adds_columns_without_touching_existing_rows_and_enforces_constraints, given: { db_at_v98: true }, expect: { existing_rows: untouched, check_constraints: true } }
+
+  # ── B 세컨드 브레인 M1 W4 (엔진 워커 — 주기 판정만) ──────────────────────────────────────────────────
+  - { id: B-schedule-catchup,   rule: B, wave: W4, status: green, test: a_long_gap_catches_up_exactly_once_and_then_goes_quiet, given: { missed_slots: 8, watermark: set }, expect: { runs: 1, then: idle } }
+  - { id: B-schedule-first-enable, rule: B, wave: W4, status: green, test: no_watermark_means_just_enabled_so_no_retroactive_run, given: { watermark: none }, expect: { decision: init_watermark } }
+  - { id: B-schedule-periods,   rule: B, wave: W4, status: green, test: weekly_tidy_runs_on_monday_and_monthly_tidy_on_the_first, given: { period: [weekly, monthly] }, expect: { slots: [monday, first_of_month] } }
+  - { id: B-tidy-end-to-end,    rule: B, wave: W4, status: green, test: w4_tidy_moves_adds_meta_and_ledgers_and_a_second_run_is_idempotent, given: { source_notes: 3 }, expect: { moved: 2, meta: [tags, primary_date, region_with_coords], ledger: 3, second_run_calls: 0 } }
+  - { id: B-settle-skip,        rule: B, wave: W4, status: green, test: w4_notes_being_written_are_skipped_until_they_settle, given: { section_edited_min_ago: 0 }, expect: { skipped: true, ledger: 0 } }
+  - { id: B-cap-defers,         rule: B, wave: W4, status: green, test: w4_daily_call_cap_defers_the_rest_to_the_next_tick_and_resumes_the_next_day, given: { cap: 3, notes: 5 }, expect: { first_run: 3, same_day: 0, next_day: 2, event: cap_deferred } }
+  - { id: B-wiki-citations,     rule: B, wave: W4, status: green, test: w4_wiki_topic_cites_verified_quotes_registers_links_and_rewrites_the_index, given: { quotes: [verbatim, fabricated, suspicious, unknown_id] }, expect: { lines: [quote_and_link, link_only, link_only, dropped], link_notes_per_source: 1 } }
+  - { id: B-wiki-append-only,   rule: B, wave: W4, status: green, test: w4_log_sections_are_append_only_and_released_sections_are_left_alone, given: { rewrite_log: [non_prefix, prefix], released: true }, expect: { rejected: [non_prefix, released], allowed: prefix } }
+  - { id: B-wiki-second-run,    rule: B, wave: W4, status: green, test: w4_a_second_run_appends_to_the_log_without_rewriting_old_lines_and_the_index_stays_stable, given: { already_logged: n1 }, expect: { old_lines: kept, duplicates: 0, summary: rewritten, index_rewrite: false } }
+  - { id: B-index-deterministic, rule: B, wave: W4, status: green, test: index_body_is_deterministic_and_sorted_by_title, given: { topics: 2, order: shuffled }, expect: { same_body: true, sorted_by_title: true } }
+  - { id: B-dry-run,            rule: B, wave: W4, status: green, test: w4_dry_run_calls_the_model_but_writes_only_a_plan_on_the_run_record, given: { dry_run: true }, expect: { notes_moved: 0, ledger: 0, plan: recorded } }
+  - { id: B-invalid-output,     rule: B, wave: W4, status: green, test: w4_invalid_model_output_is_skipped_without_a_ledger_row_and_retried_next_run, given: { reply: [not_json, folder_out_of_set] }, expect: { ledger: 0, event: invalid_output, retried: true } }
+  - { id: B-privacy-gate,       rule: B, wave: W4, status: green, test: w4_cloud_without_ai_enabled_is_refused_before_any_model_call, given: { provider: cloud, ai_enabled: false }, expect: { error: ai_disabled, model_calls: 0 } }
+  - { id: B-disabled-gate,      rule: B, wave: W4, status: green, test: w4_a_disabled_notebook_never_runs, given: { brain: disabled }, expect: { error: disabled, model_calls: 0 } }
+  - { id: B-source-only,        rule: B, wave: W4, status: green, test: w4_only_source_folders_are_scanned, given: { notes_in: [material, wiki] }, expect: { scanned: 0 } }
+  # ── B 씨앗 규칙(GRILL Q8 — 주제 노트는 근거가 둘 이상일 때만) ─────────────────────────────────────────
+  - { id: B-seed-lone-hint,     rule: B, wave: W4, status: green, test: w4_a_lone_topic_hint_becomes_a_seed_not_a_topic_note, given: { topic_hint_notes: 1, existing_topic: false }, expect: { topic_notes: 0, seed_rows: 1, index: seed_line, moved_and_ledgered: true, knowledge_calls: 0 } }
+  - { id: B-seed-merges,        rule: B, wave: W4, status: green, test: w4_the_next_run_with_the_same_hint_makes_the_topic_from_both_notes_and_removes_the_seed, given: { seed: 1, next_run_same_hint: normalized }, expect: { topic: created, quotes: 2, link_notes: 2, seed_rows: 0 } }
+  - { id: B-seed-existing-topic, rule: B, wave: W4, status: green, test: w4_an_existing_topic_takes_a_single_note_without_seeding, given: { topic: exists, new_notes: 1 }, expect: { log: appended, seed_rows: 0 } }
+  # ── B 세컨드 브레인 M1 W6 (저널·되돌리기·신호) ───────────────────────────────────────────────────────
+  - { id: B-undo-seed-topic,    rule: B, wave: W6, status: green, test: w6_undoing_a_topic_made_from_a_seed_removes_it_and_brings_the_seed_back, given: { run: topic_from_seed }, expect: { topic: trashed, links: 0, roles: 0, notes: back, seed: restored, index: previous } }
+  - { id: B-undo-log-summary,   rule: B, wave: W6, status: green, test: w6_undo_reverts_a_log_append_and_a_summary_rewrite, given: { run: [log_append, summary_rewrite] }, expect: { log: previous, summary: previous } }
+  - { id: B-undo-partial,       rule: B, wave: W6, status: green, test: w6_a_human_edit_after_the_run_is_a_conflict_that_is_skipped_and_partial_undo_touches_only_the_listed_notes, given: { note_ids: [B], then: all }, expect: { first: 1, second_conflicts: 1 } }
+  - { id: B-journal-expiry,     rule: B, wave: W6, status: green, test: w6_the_journal_expires_after_ninety_days, given: { rows_age_days: [91, 89] }, expect: { deleted: 1 } }
+  - { id: B-manual-journal,     rule: B, wave: W6, status: green, test: w6_manual_plans_are_journaled_and_undoable_too, given: { manual_plan: update_note }, expect: { journaled: true, undone: true } }
+  - { id: B-activity-actor,     rule: B, wave: W6, status: green, test: w6_automation_writes_are_logged_with_an_actor_and_hidden_from_the_human_activity_list, given: { tidy: 1_note }, expect: { actor: "automation:<id>", human_list: human_only } }
+  - { id: B-override-signals,   rule: B, wave: W6, status: green, test: w6_override_signals_record_ids_and_kinds_only, given: { human: [move_back, remove_tag], undo_removes_tag: true }, expect: { events: [override_move, override_tag], undo_counts: false, data_json: "null — override_move 만 폴더 id {key,from,to}(L10 ①)" } }
+  - { id: B-override-edit,      rule: B, wave: W6, status: green, test: w6_editing_an_ai_section_clears_its_origin_and_records_override_edit_once, given: { human_edit_ai_section: 2 }, expect: { override_edit: 1 } }
+  - { id: B-release-moved-out,  rule: B, wave: W6, status: green, test: w6_a_topic_taken_out_of_the_wiki_is_released_and_never_recreated_only_linked, given: { topic_moved_out: true, same_hint_again: true }, expect: { roles_released: 2, new_topic: 0, knowledge_calls: 0, link: new_note_to_released } }
+  - { id: B-release-unlock,     rule: B, wave: W6, status: green, test: w6_unlocking_a_wiki_note_releases_it_and_later_runs_leave_it_alone_but_the_index_keeps_it, given: { unlock: true }, expect: { roles_released: 2, bodies: unchanged, index_keeps_topic: true } }
+  - { id: B-digest,             rule: B, wave: W6, status: green, test: w6_digest_counts_what_the_last_run_did_as_numbers_only, given: { run: [material 3, record 1, topic 1] }, expect: { digest: [3, 1, 1, 0] } }
+  # ── B 수집 격리 박스(W8) ──────────────────────────────────────────────────────────────────────────
+  - { id: B-clean-hidden,        rule: B, wave: W8, status: green, test: injection_fixtures_lose_their_hidden_instructions_in_the_reader_text, given: { html: [hidden_div, aria_hidden, template, zero_width] }, expect: { hidden_text: dropped, residual: css_class_only } }
+  - { id: B-clean-invisible,     rule: B, wave: W8, status: green, test: removes_zero_width_bidi_and_tag_characters_but_keeps_text_and_whitespace, given: { chars: [zwsp, rlo, bom, tag] }, expect: { stripped: true, whitespace_kept: true } }
+  - { id: B-isolate-raw-never-judged, rule: B, wave: W8, status: green, test: w8_judge_prompts_never_contain_a_tainted_notes_raw_text, given: { tainted_note: hostile_body }, expect: { isolate_calls: 1, classify_calls: 0, knowledge_calls: 0, canary_in_judge_prompts: false } }
+  - { id: B-isolate-mixed,       rule: B, wave: W8, status: green, test: w8_a_mixed_cluster_gives_the_knowledge_model_only_labels_for_the_tainted_note, given: { cluster: [normal, tainted] }, expect: { tainted_body: null, labels: given, title: "<=40", quote: isolation_verified } }
+  - { id: B-isolate-suspicious,  rule: B, wave: W8, status: green, test: w8_a_suspicious_isolation_links_without_a_quote_and_logs_only_an_id_and_a_kind, given: { suspicious: true }, expect: { log: link_only, event: suspicious, data_json: null } }
+  - { id: B-isolate-unsure,      rule: B, wave: W8, status: green, test: w8_an_isolation_schema_failure_is_unsure_the_note_stays_and_the_log_has_only_a_reason_code, given: { reply: not_json }, expect: { note: stays, ledger: 1, event: unsure } }
+  - { id: B-isolate-cache,       rule: B, wave: W8, status: green, test: w8_isolation_is_cached_by_content_hash_so_a_tainted_note_costs_one_call, given: { dry_run_then_real: true, body_changed: true }, expect: { calls: [1, 1, 2, 3] } }
+  - { id: B-isolate-cap,         rule: B, wave: W8, status: green, test: w8_isolation_counts_toward_the_daily_call_cap, given: { cap: 2, tainted_notes: 3 }, expect: { calls: 2, event: cap_deferred } }
+  - { id: B-taint-monotonic,     rule: B, wave: W8, status: green, test: w8_taint_only_goes_up_and_rejects_unknown_values, given: { sequence: [derived, collected, derived, boss] }, expect: { final: collected, invalid: VALIDATION } }
+  - { id: B-candidates,          rule: B, wave: W8, status: green, test: w8_candidates_rank_topics_by_label_overlap_with_search_assist_and_ignore_the_other_label, given: { labels: [수면, 기타, 무관] }, expect: { ranked: 1, other_ignored: true, below_min_dropped: true } }

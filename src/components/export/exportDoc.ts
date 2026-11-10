@@ -21,7 +21,7 @@ import { yieldFrame } from "../../lib/yieldFrame";
 import { isSafeRelPath } from "../editor/imageExtension";
 import { resolveImageDisplaySrc } from "../editor/ImageNodeView";
 import { sheetToTableDoc } from "./exportSheets";
-import { applyFootnotes, collectFootnoteIds, loadFootnoteBodies } from "./exportFootnotes";
+import { applyFootnotes, collectCitationKeys, collectFootnoteIds, loadCitationBodies, loadFootnoteBodies } from "./exportFootnotes";
 
 /** 문서 편집기용 파일 — export_hwpx · export_docx 가 같은 입력(DocExportSection[] + 용지)을 받아 만든다. */
 export type OfficeFormat = "hwpx" | "docx";
@@ -66,7 +66,10 @@ export interface ExportDocs {
   sections: ExportDocSection[];
   /** 관계도 섹션 수 — 노트 전체로 내보낼 때 빠지는 것(캔버스가 떠 있어야 그림이 나와 아직 못 넣는다). */
   excluded: number;
-  /** 각주 첨부 id → 본문 평문(마크다운을 벗긴 글자, 줄은 `\n`). 못 읽은 각주는 키가 없다 — 번호만 나간다. */
+  /**
+   * 각주 첨부 id → 본문 평문(마크다운을 벗긴 글자, 줄은 `\n`). 못 읽은 각주는 키가 없다 — 번호만 나간다.
+   * 출처 인용(K4)도 여기 합류한다: `cite:<열쇠>` → `제목 — 자원`(exportFootnotes.ts). 키가 없는 인용 노드는 지워진다.
+   */
   footnotes: Record<string, string>;
 }
 
@@ -147,6 +150,11 @@ export async function loadExportDocs(
   const seen = new Set<string>();
   for (const s of sections) if (s.kind === "text") collectFootnoteIds(s.doc, ids, seen);
   const footnotes = ids.length ? await loadFootnoteBodies(ids) : {};
+  // 출처 인용(K4) — 같은 표에 합친다. 인용 노드가 없으면 조회하지 않는다.
+  const citeKeys: string[] = [];
+  const citeSeen = new Set<string>();
+  for (const s of sections) if (s.kind === "text") collectCitationKeys(s.doc, citeKeys, citeSeen);
+  Object.assign(footnotes, await loadCitationBodies(noteId, citeKeys));
   return { sections, excluded, footnotes };
 }
 
@@ -242,6 +250,10 @@ function scanDoc(root: unknown, acc: DocCounts): void {
   if (!node || typeof node !== "object") return;
   const attrs = node.attrs ?? {};
   switch (node.type) {
+    case "citation":
+      // 출처 인용(K4)은 내보낼 때 `[n]` + 끝 목록이 된다 — 각주와 같은 줄로 센다(prepareExport 앞의 문서 기준).
+      if (typeof attrs.key === "string" && attrs.key) acc.footnoteIds.add(`cite:${attrs.key}`);
+      break;
     case "taskItem":
       acc.tasks += 1;
       break;

@@ -28,6 +28,18 @@ describe("closeActionForLabel", () => {
       expect(closeActionForLabel(label)).toBe("hide");
     }
   });
+
+  it("routes briefing label to briefing-close", async () => {
+    vi.resetModules();
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+    vi.doMock("@tauri-apps/api/window", () => ({
+      getCurrentWindow: () => {
+        throw new Error("not running under Tauri");
+      },
+    }));
+    const { closeActionForLabel } = await import("./invoke");
+    expect(closeActionForLabel("briefing")).toBe("briefing-close");
+  });
 });
 
 describe("invoke.ts — window close", () => {
@@ -96,6 +108,16 @@ describe("invoke.ts — window close", () => {
       "settings_set",
       expect.objectContaining({ entries: expect.objectContaining({ window_geometry: expect.anything() }) }),
     );
+  });
+
+  it("briefing label: calls briefing_window_close, never hide() or window_close_confirmed", async () => {
+    winMock.label = "briefing";
+    await import("./invoke");
+    await Promise.resolve();
+    await closeHandler!({ preventDefault: () => {} });
+    expect(winMock.hide).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenCalledWith("briefing_window_close", undefined);
+    expect(invokeMock).not.toHaveBeenCalledWith("window_close_confirmed", undefined);
   });
 
   it("section window (section-<id>): flushes pending saves, THEN destroys — never hides", async () => {

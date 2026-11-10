@@ -28,11 +28,13 @@ commands:
       status: "'pending'|'dismissed'|'accepted'"
     output:
       ok: boolean
-    errors: [VALIDATION]   # status가 허용값 밖
+    errors: [VALIDATION, CONFLICT, NOT_FOUND]   # status가 허용값 밖 / 제안 결과를 지금 적용할 수 없음 / 없는 제안·지워진 역할
     notes: |
       repo::suggestions::set_status. 수락(accepted) 자체가 병합 등 실제 액션을 실행하지는
       않는다 — 그건 P2 2단계가 기존 승인 플로우(merge_notes 등)로 이어붙일 몫이고, 이 커맨드는
-      상태 필드만 갱신한다.
+      상태 필드만 갱신한다. 예외: kind='meta_overwrite' 수락은 값 적용까지, kind='role_trial'(사용자 역할 시험 운행, brain-roles W4)
+      수락은 저장된 결과를 그 역할·그 실행으로 적용하고 trial_left 를 하나 줄인다(적용 못 하면 CONFLICT, 상태 그대로).
+      role_trial 수락은 원격(http) 호출이면 VALIDATION(0-B7 — 원격은 역할을 자동 실행으로 넘기지 못한다), 건너뛰기는 된다.
 
   graph_suggestion_accept:
     input: { id: uuid }

@@ -241,7 +241,6 @@ async fn test_invariant_organize_local_ollama_allowed_without_ai_enabled() {
         None,
         None,
         None,
-        None,
         &app_state,
         &common::mock_provider(0.9, "New", 2000, vec!["y"], false),
     )
@@ -262,7 +261,6 @@ async fn test_invariant_organize_cloud_blocked_without_ai_enabled() {
         "openai".to_string(),
         None,
         Some("sk-test".to_string()),
-        None,
         None,
         None,
         &app_state,
@@ -293,7 +291,6 @@ async fn test_invariant_organize_cloud_allowed_once_ai_enabled() {
         Some("sk-test".to_string()),
         None,
         None,
-        None,
         &app_state,
         &common::mock_provider(0.9, "New", 2000, vec!["y"], false),
     )
@@ -313,7 +310,6 @@ async fn test_invariant_organize_remote_ollama_requires_ai_enabled() {
         None,
         "ollama".to_string(),
         Some("http://192.168.1.50:11434".to_string()),
-        None,
         None,
         None,
         None,

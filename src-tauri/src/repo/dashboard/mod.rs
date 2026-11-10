@@ -32,7 +32,7 @@ mod graph;
 mod timeline;
 
 pub use board::{
-    board, board_note_cmp, due_reminders, parse_checkboxes, todo_toggle, toggle_checkbox_in_body,
+    board, board_capped, board_note_cmp, due_reminders, parse_checkboxes, todo_toggle, toggle_checkbox_in_body,
     BoardColumn, BoardNote, BoardResult, BoardTodoItem, ParsedCheckbox, TodoToggleResult,
     BOARD_NOTE_CAP,
 };
@@ -148,28 +148,6 @@ pub fn note_cover_image(
     cover_of_live_note(conn, data_dir, note_id)
 }
 
-/// Upper bound on one `note_cover_images` call — same ceiling as attachment_thumbs_for_ids
-/// (ATTACHMENT_QUERY_MAX_LIMIT). The board only asks for cards that scrolled into view, so a
-/// real batch is a screenful; this just keeps one call from becoming unbounded work.
-pub const NOTE_COVER_BATCH_MAX: usize = 300;
-
-/// Batch form of `note_cover_image` for the kanban (one IPC per visibility batch instead of one
-/// per card). Missing / deleted notes are skipped rather than failing the batch — one stale id
-/// must not blank every other card's cover. Ids past NOTE_COVER_BATCH_MAX are dropped.
-pub fn note_cover_images(
-    conn: &Connection,
-    data_dir: &Path,
-    note_ids: &[String],
-) -> AppResult<Vec<CoverImageResult>> {
-    let mut out = Vec::new();
-    for note_id in note_ids.iter().take(NOTE_COVER_BATCH_MAX) {
-        if note_alive(conn, note_id)? {
-            out.push(cover_of_live_note(conn, data_dir, note_id)?);
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,51 +255,5 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let cover = note_cover_image(&conn, data.path(), &d.note.id).unwrap();
         assert_eq!(cover.rel_path.as_deref(), Some("n/icon.svg"));
-    }
-
-    #[test]
-    fn note_cover_images_batches_and_skips_missing_or_deleted_notes() {
-        let mut conn = setup_db();
-        let (_ws, folder) = ws_and_folder(&conn);
-        let pic = notes::create(&mut conn, &folder, Some("Pic".into()), None).unwrap();
-        let plain = notes::create(&mut conn, &folder, Some("Plain".into()), None).unwrap();
-        let gone = notes::create(&mut conn, &folder, Some("Gone".into()), None).unwrap();
-        conn.execute(
-            "INSERT INTO attachments(id, note_id, name, kind, rel_path, url, size_bytes, position, created_at)
-             VALUES ('a1', ?1, 'img.png', 'image', 'n/img.png', NULL, 1, 0, ?2)",
-            params![pic.note.id, now_iso()],
-        )
-        .unwrap();
-        conn.execute(
-            "UPDATE notes SET deleted_at=?2 WHERE id=?1",
-            params![gone.note.id, now_iso()],
-        )
-        .unwrap();
-
-        let data = tempfile::tempdir().unwrap();
-        let att_root = db::attachments_dir(data.path());
-        std::fs::create_dir_all(att_root.join("n")).unwrap();
-        std::fs::write(att_root.join("n/img.png.thumb.jpg"), b"fake-jpeg").unwrap();
-
-        let ids = vec![
-            pic.note.id.clone(),
-            plain.note.id.clone(),
-            gone.note.id.clone(),
-            "no-such-note".to_string(),
-        ];
-        let covers = note_cover_images(&conn, data.path(), &ids).unwrap();
-        assert_eq!(covers.len(), 2, "deleted + unknown ids are skipped, not an error");
-        assert_eq!(covers[0].note_id, pic.note.id);
-        assert_eq!(covers[0].rel_path.as_deref(), Some("n/img.png.thumb.jpg"));
-        assert_eq!(covers[1].note_id, plain.note.id);
-        assert_eq!(covers[1].rel_path, None);
-
-        let many: Vec<String> = (0..NOTE_COVER_BATCH_MAX + 5)
-            .map(|_| pic.note.id.clone())
-            .collect();
-        assert_eq!(
-            note_cover_images(&conn, data.path(), &many).unwrap().len(),
-            NOTE_COVER_BATCH_MAX
-        );
     }
 }

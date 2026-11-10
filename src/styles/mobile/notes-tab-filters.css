@@ -83,6 +83,9 @@
  * 얹는다. */
 .mobile-tree-row--section { font-weight: 600; }
 .mobile-tree-row--note { align-items: center; }
+/* 하위 폴더(1단) — 하위 폴더 행과 그 안의 노트를 한 칸 안쪽으로 들인다(PLAN-2026-10-29-subfolders S5). */
+.mobile-tree-row--sub,
+.mobile-tree-row--deep { padding-inline-start: calc(var(--space-3) + var(--space-8)); }
 .mobile-tree-row-meta {
   overflow: hidden;
   text-overflow: ellipsis;

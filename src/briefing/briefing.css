@@ -1,46 +1,117 @@
 /* 브리핑 창(#/briefing) — PLAN-2026-10-19 재작성. 토큰만 사용. 굵기 400/600, 위계는 크기(--text-title·--text-section·--text-clock).
-   표면(R1-B·C): 바깥 래퍼 = 메인 창과 같은 틴트 `.content-canvas`, 안의 스크롤러 = `.brf-root`. 카드 = 공용 `.card`(칠 없음).
+   표면(2026-11-08): 프레임(`.content-canvas`) 없이 창 바탕 위에 카드만 뜬다 — 카드 = 공용 `.card` + `.brf-card`(면 토큰 --surface-card 를 이 규칙 하나가 갖는다). 안의 스크롤러 = `.brf-root`.
    in-flow 컨트롤은 바탕을 칠하지 않는다 — 호버만 --hover. 떠 있는 것은 축·달력 쪽 기존 .overlay 를 그대로 쓴다. */
 
-.brf-canvas { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.brf-root { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6) var(--space-7) var(--space-5); overflow: hidden; color: var(--text); }
+.brf-canvas { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; container: brf / inline-size; }
+/* 좁은 폭 판정은 창이 아니라 브리프가 놓인 칸의 폭이다(W10) — 메인 창에서는 사이드바가 폭을 먹어 창 1000px 이어도 칸은 700px 이다.
+   예전엔 창 폭 미디어 쿼리(639px 이하)라서 창 760~1000px(사이드바 열림)에서 3구역 배치가 500~700px 칸에 그대로 들어가
+   시간축 칩·습관 카드가 잘리고 클릭 표적이 0px 로 눌렸다. 임계값(759px)은 Brief.tsx 의 PANE_NARROW_PX 와 같아야 한다. */
+.brf-root { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-6); padding: var(--space-7); overflow: hidden; color: var(--text); }
 
-/* 2열: 왼쪽 오늘 축 ≈58%(남은 높이를 다 쓴다), 오른쪽 ≈42%(자기 스크롤). */
-.brf-cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 58fr) minmax(0, 42fr); gap: var(--space-6); }
-.brf-side { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-5); padding-right: var(--space-1); }
+/* 레이아웃 C — 왼쪽(히어로 + 타임라인|목표·습관) · 오른쪽 레일(알림·일정 → 변경 검토 덱 → 최근 노트). */
+.brf-main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(16rem, 26%, 22rem); gap: var(--space-6); }
+.brf-left { min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-6); }
+.brf-rail { min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-6); padding-right: var(--space-1); }
+/* 2열: 왼쪽 오늘 축 ≈44%(남은 높이를 다 쓴다 — 2026-11-04 58→44, 오른쪽 목표 및 습관 카드가 넓어야 한 줄 카드·띠가 읽힌다), 오른쪽 ≈56%(자기 스크롤). */
+.brf-cols.is-solo { grid-template-columns: minmax(0, 1fr); } /* 시간축이 없는 호스트(폰) — 습관 카드가 한 열 전체를 쓴다(W10: 640px+ 에서 56% 칸에 갇혀 제목이 잘리던 것) */
+.brf-cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 44fr) minmax(0, 56fr); gap: var(--space-6); }
+.brf-side { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-6); }
+/* 목표·습관 카드 = 열 높이(창 높이를 따라간다) — 내용이 길면 카드 안에서 구르고, 바닥선이 시간축 카드와 맞는다(오너 2026-11-09 "반응형 높이").
+   전엔 내용만큼 늘어 열 전체가 굴렀다. 좁은 칸(한 열)에서는 아래 규칙이 자연 높이로 되돌린다. */
+.brf-side > .brf-card { flex: 1 1 auto; min-height: 0; }
 
-/* 좁은 창(<640px, §3.2): 한 열 · 문서 전체가 구른다 · 축은 화면 높이의 대부분. */
-@media (max-width: 639px) {
+/* 좁은 칸(<760px, §3.2): 한 열 · 문서 전체가 구른다 · 축은 화면 높이의 대부분. */
+@container brf (max-width: 759px) {
   .brf-root { overflow-y: auto; padding: var(--space-5); }
+  .brf-main { flex: none; grid-template-columns: minmax(0, 1fr); }
+  .brf-rail { overflow: visible; padding-right: 0; }
+  .brf-agenda, .brf-deck-empty, .brf-recent-notes { height: auto; max-height: none; }
   .brf-cols { flex: none; grid-template-columns: minmax(0, 1fr); }
   .brf-today { height: 72vh; min-height: 420px; }
   .brf-side { overflow: visible; padding-right: 0; }
+  .brf-side > .brf-card { flex: none; }
+  .brf-card.is-scroll { overflow: visible; }
+  .brf-card.is-scroll > .brf-card-body { overflow: visible; }
 }
 
+/* 오른쪽 레일 고정 칸(G4) — 알림·일정 / 변경 검토 / 최근 노트. 비어도 자리를 지키고, 길면 칸 안에서 구른다. 최근 노트가 남은 높이. */
+.brf-agenda, .brf-deck-empty { flex: none; height: 14rem; }
+.brf-deck-empty { overflow-y: auto; }
+.brf-deck-empty { height: 9rem; }
+.brf-recent-notes { flex: 1 1 8rem; min-height: 8rem; }
+.brf-update-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.brf-update-line { font-size: var(--text-sm); color: var(--text); }
+.brf-update-notes { display: flex; flex-direction: column; gap: var(--space-2); }
+.brf-update-body { max-height: 9rem; overflow-y: auto; font-size: var(--text-sm); color: var(--text-muted); white-space: pre-line; overflow-wrap: anywhere; }
+
 /* 카드 — 공용 .card 위에 안쪽 여백과 머리만. */
-.brf-card { padding: var(--space-5) var(--space-6); display: flex; flex-direction: column; gap: var(--space-3); }
+.brf-card { background: var(--surface-card); padding: var(--card-pad); display: flex; flex-direction: column; gap: var(--space-3); }
+/* 본문 스크롤 카드(CardShell scroll) — 머리는 고정, 본문만 카드 안에서 구른다. 스크롤바 자리는 늘 잡아 둔다(scrollbar-gutter) — 넘칠 때만 폭이 줄어
+   여백이 카드마다 달라 보이던 것을 막는다. 바깥 열은 더 이상 구르지 않으므로 오른쪽 여유 여백도 없다(오너 2026-11-09 "스크롤이 카드 밖"). */
+.brf-card.is-scroll { overflow: hidden; }
+.brf-card.is-scroll > .brf-card-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: var(--space-3); }
 .brf-card-head { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .brf-card-title { margin: 0; font-family: var(--font-heading); font-size: var(--text-section); font-weight: 600; color: var(--text); }
 .brf-card-aside { margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
-.brf-gear { opacity: 0.4; transition: opacity var(--dur-fast) ease-out; }
+/* 카드 톱니는 카드에 마우스를 올렸을 때만 보인다(오너 2026-11-09) — 키보드 포커스·터치 기기(hover 없음)에서는 늘 보인다. */
+.brf-gear { opacity: 0; transition: opacity var(--dur-fast) ease-out; }
+@media (hover: none) { .brf-gear { opacity: 1; } }
 .brf-card:hover .brf-gear, .brf-gear:focus-visible { opacity: 1; }
 .brf-collapse-head { width: 100%; border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.brf-quick-note { display: block; width: 100%; resize: none; field-sizing: content; max-height: 8em; margin-bottom: var(--space-3); }
 .brf-state { font-size: var(--text-sm); color: var(--text-muted); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 .brf-link-btn { border: 0; background: transparent; color: var(--accent-text); font: inherit; font-size: var(--text-sm); cursor: pointer; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
 .brf-link-btn:hover { color: var(--text); }
 .brf-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* 머리줄 A — 날짜 · 시각 · 날씨 · 인사 */
-.brf-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3) var(--space-7); min-width: 0; }
-.brf-head-date { font-family: var(--font-heading); font-size: var(--text-title); font-weight: 600; }
-.brf-head-clock { font-size: var(--text-clock); font-variant-numeric: tabular-nums; color: var(--text); line-height: var(--lh-tight); }
-.brf-head-weather { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-md); color: var(--text); }
-.brf-head-weather svg { align-self: center; }
-.brf-head-temp { font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
-.brf-head-range { font-variant-numeric: tabular-nums; }
-.brf-head-rain { font-size: var(--text-sm); color: var(--text-muted); }
+/* 브리프 히어로(K3) — 날짜 위/시각 · 지역 위/날씨 · 작은 곡선, 아래 문구·인사·우산 경고. 하늘 톤은 인라인(--on-sky*)으로 들어온다. */
+.brf-hero { container: brf-hero / inline-size; min-width: 0; padding: var(--card-pad); border: 1px solid var(--divider); border-radius: var(--radius-md); background: var(--surface-card); color: var(--text); }
+.brf-hero-body { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.brf-hero-left { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.brf-hero-main { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-7); min-width: 0; }
+.brf-hero-when { display: flex; flex-direction: column; gap: var(--space-1); flex: none; }
+.brf-hero-date { font-size: var(--text-sm); color: var(--text-muted); }
+.brf-hero-clock { font-size: var(--text-clock); font-weight: 600; font-variant-numeric: tabular-nums; line-height: var(--lh-tight); color: var(--text); }
+.brf-hero-wx { display: flex; flex-direction: column; gap: var(--space-1); flex: none; min-width: 0; padding-left: var(--space-7); border-left: 1px solid var(--divider); }
+.brf-hero-place { font-size: var(--text-sm); color: var(--text-muted); }
+.brf-hero-now-row { display: flex; align-items: center; gap: var(--space-3); }
+.brf-hero-icon { flex: none; }
+.brf-hero-temp { font-size: var(--text-2xl); font-weight: 600; font-variant-numeric: tabular-nums; line-height: var(--lh-tight); }
+.brf-hero-cond { display: flex; flex-direction: column; font-size: var(--text-sm); color: var(--text-muted); line-height: var(--lh-tight); }
+.brf-hero-range { font-variant-numeric: tabular-nums; }
+.brf-hero-setup { font-size: var(--text-md); }
 .brf-muted { color: var(--text-muted); }
-.brf-head-greeting { margin-left: auto; font-size: var(--text-md); color: var(--text-muted); min-width: 0; }
+/* 곡선 — 폭은 남는 만큼(최소·최대로 묶어 너무 넓지 않게). 바닥의 막대는 강수, 점선 띠는 비 구간, 점은 지금. */
+.brf-hero-graph { flex: 1 1 14rem; min-width: 12rem; max-width: 20rem; display: flex; flex-direction: column; gap: var(--space-1); }
+.brf-hero-plot { position: relative; height: 3.5rem; }
+.brf-hero-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.brf-hero-line { fill: none; stroke: var(--weather-warm); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.brf-hero-area { stroke: none; }
+.brf-hero-fade-top { stop-color: var(--weather-warm); stop-opacity: 0.32; }
+.brf-hero-fade-bottom { stop-color: var(--weather-warm); stop-opacity: 0; }
+.brf-hero-bar { fill: var(--weather-rain-strong); opacity: 0.85; }
+.brf-hero-wet { fill: var(--weather-rain); opacity: 0.16; }
+.brf-hero-now { position: absolute; width: 0.6rem; height: 0.6rem; border-radius: var(--radius-pill); background: var(--danger); box-shadow: 0 0 0 0.2rem color-mix(in srgb, var(--danger) 30%, transparent); transform: translate(-50%, -50%); pointer-events: none; }
+.brf-hero-axis { position: relative; height: 1rem; font-size: var(--text-2xs); color: var(--text-tertiary); }
+/* 지나간 시간 = 같은 곡선을 흑백으로(오너 2026-11-09). 최고·최저는 곡선 위 라벨, 지금은 옅은 세로 점선 — 격자·바닥선은 두지 않는다. */
+.brf-hero-past { filter: grayscale(1); opacity: 0.55; }
+.brf-hero-peak { position: absolute; transform: translate(-50%, calc(-100% - var(--space-1))); font-size: var(--text-2xs); font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.brf-hero-nowline { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed color-mix(in srgb, var(--danger) 55%, transparent); transform: translateX(-50%); pointer-events: none; }
+.brf-hero-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.brf-hero-foot { display: flex; align-items: center; min-width: 0; padding-top: var(--space-3); border-top: 1px solid var(--divider); }
+/* 한마디는 줄 수 상한 — 넘치면 말줄임(전문은 마우스를 올리면, QuoteLine 의 title). 좁은 칸 2줄, 넓은 칸(오른쪽 칸) 4줄. */
+.brf-hero-foot .brf-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+@container brf-hero (min-width: 44rem) {
+  .brf-hero-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 20rem); gap: var(--space-7); align-items: center; }
+  .brf-hero-foot { align-self: stretch; padding-top: 0; border-top: 0; padding-left: var(--space-7); border-left: 1px solid var(--divider); }
+  .brf-hero-foot .brf-quote-text { -webkit-line-clamp: 4; }
+}
+.brf-hero-foot .brf-quote { flex: 1 1 18rem; margin-top: 0; }
+.brf-hero-alert { align-self: flex-start; padding: var(--space-1) var(--space-4); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--danger-soft) 22%, transparent); color: var(--text); font-size: var(--text-sm); font-weight: 600; }
+@container brf (max-width: 759px) {
+  .brf-hero-wx { padding-left: 0; border-left: 0; }
+  .brf-hero-graph { max-width: none; flex-basis: 100%; }
+}
 
 /* 머리줄 B — 문구 */
 .brf-quote { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2) var(--space-4); min-width: 0; margin-top: calc(-1 * var(--space-2)); }
@@ -52,71 +123,62 @@
 .brf-quote:hover .brf-quote-meta .icon-btn, .brf-quote-meta .icon-btn:focus-visible { opacity: 1; }
 
 /* 왼쪽 — 오늘 축 */
-.brf-today { min-height: 0; }
+.brf-today { min-height: 0; container: brf-axis / inline-size; }
 .brf-today:focus { outline: none; } /* tabIndex=-1 — 포커스 받이일 뿐, 링은 안의 버튼·칩이 그린다 */
-.brf-nav { display: flex; align-items: center; gap: var(--space-2); flex: none; min-width: 0; }
-.brf-nav-day { margin: 0; display: inline-flex; align-items: baseline; gap: var(--space-3); font-family: var(--font-heading); font-size: var(--text-section); font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brf-nav-rel { font-size: var(--text-sm); color: var(--accent-text); }
-.brf-nav-today { margin-left: var(--space-2); min-height: var(--ctrl-h); padding: 0 var(--space-4); font-size: var(--text-sm); }
-.brf-nav-add { margin-left: auto; min-height: var(--ctrl-h); padding: 0 var(--space-4); font-size: var(--text-sm); }
-.brf-draft { display: flex; align-items: center; gap: var(--space-3); flex: none; padding: var(--space-2) var(--space-3); border: 1px dashed var(--accent); border-radius: var(--radius-sm); }
-.brf-draft-range { font-size: var(--text-sm); color: var(--accent-text); font-variant-numeric: tabular-nums; flex: none; }
-.brf-draft-input { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--text-md); outline: none; }
-.brf-draft-hint { font-size: var(--text-2xs); color: var(--text-tertiary); flex: none; }
-@media (max-width: 639px) { .brf-draft-hint { display: none; } }
+/* 시간축 조작 줄(오너 2026-11-09): 한 줄 = ‹ 날짜 › …… [오늘][달력][+]. 상태가 바뀌어도(오늘↔다른 날, 달력 열림) 폭·자리가 그대로다 —
+   날짜 칸은 폭 고정(상대 표기 없음), 오른쪽 세 버튼은 같은 크기의 아이콘 버튼, [오늘]은 오늘이면 비활성일 뿐 사라지지 않는다. */
+.brf-nav { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--space-1); flex: none; min-width: 0; }
+.brf-nav-step { display: flex; align-items: center; gap: 0; flex: none; }
+.brf-nav-day { margin: 0; display: inline-flex; justify-content: center; font-family: var(--font-heading); font-size: var(--text-section); font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; min-width: 8.5em; }
+.brf-nav-day.is-today { color: var(--accent-text); }
+.brf-nav-gap { flex: 1 1 0; min-width: 0; }
+.brf-nav-daywrap { flex: none; display: flex; }
+.brf-nav-btn { flex: none; width: var(--ctrl-h); height: var(--ctrl-h); min-height: var(--ctrl-h); padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.brf-cal-pop { width: 280px; padding: 0; }
+.brf-nav-day-short { display: none; }
+/* 좁은 열 — 날짜를 짧게("11.9 (월)", 폭 고정). 폭으로만 바뀌고 상태로는 안 바뀐다. */
+@container brf-axis (max-width: 24rem) {
+  .brf-nav-day { min-width: 5.5em; }
+  .brf-nav-day-long { display: none; }
+  .brf-nav-day-short { display: inline; }
+}
+/* 아주 좁은 열(760px 창의 왼쪽 열, 안쪽 ~170px) — 한 줄에 다 안 들어가므로 오른쪽 세 버튼이 통째로 다음 줄 오른쪽으로 간다(상태와 무관한 폭 규칙). */
+@container brf-axis (max-width: 15rem) {
+  .brf-nav { flex-wrap: wrap; row-gap: var(--space-1); }
+  .brf-nav-step { flex: 1 1 100%; justify-content: space-between; }
+}
 
-/* 오른쪽 — 작은 월 달력 */
-.brf-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-2xs); }
-.brf-cal-head { text-align: center; font-size: var(--text-2xs); color: var(--text-tertiary); padding-bottom: var(--space-1); }
-/* 칸 높이 압축(가로:세로 2:1, 달력 전체 ≈220px). 아래 여백(--space-2)이 점 자리 — 칸이 아무리 좁아져도
-   숫자 상자(line-height 1)와 점(bottom 1px, 4px)이 겹치지 않는다: aspect-ratio 는 내용보다 작아지지 않는다. */
-.brf-cal-day { position: relative; aspect-ratio: 2; padding: 0 0 var(--space-2); display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: var(--text-xs); line-height: 1; font-variant-numeric: tabular-nums; cursor: pointer; }
-.brf-cal-day:hover { background: var(--hover); }
-.brf-cal-day:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-.brf-cal-day.is-holiday { color: var(--danger); }
-.brf-cal-day.is-today { color: var(--accent-text); font-weight: 600; }
-.brf-cal-day.is-selected { background: var(--sel); }
-.brf-cal-dot { position: absolute; bottom: 1px; left: 50%; width: 4px; height: 4px; transform: translateX(-50%); border-radius: var(--radius-pill); background: var(--accent); }
+/* 시간축 [달력] 팝오버 — 달력 자체는 공용 MonthCalendar(components/calendar/monthCalendar.css), 여기는 여백뿐. */
+.brf-mini-cal { padding: var(--space-4); }
 
 /* 오른쪽 — 습관 */
-.brf-habit-nudge { font-size: var(--text-sm); color: var(--accent-text); }
+/* 저녁 "오늘 정리"의 남은 습관 — 체크 + 제목 한 줄 */
 .brf-habit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.brf-habit-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 2.5em; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--line); }
+.brf-habit-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--line); }
 .brf-habit-row:first-child { border-top: 0; }
-.brf-habit-row.is-compact { grid-template-columns: auto minmax(0, 1fr); }
 .brf-habit-title { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--text-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.brf-habit-icon { flex: none; }
 .brf-habit-box { width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 1.5px solid var(--divider); border-radius: var(--radius-xs); background: transparent; color: var(--on-accent); cursor: pointer; }
 .brf-habit-box.is-done { background: var(--accent); border-color: var(--accent); }
 .brf-habit-box:disabled { opacity: 0.35; cursor: default; }
-.brf-habit-dots { display: inline-flex; gap: var(--space-1); }
-.brf-dot { width: 10px; height: 10px; border-radius: var(--radius-pill); border: 1.5px solid var(--divider); background: transparent; padding: 0; cursor: pointer; transition: background var(--dur-fast) ease-out; }
-.brf-dot.is-done { background: var(--habit-color, var(--accent)); border-color: var(--habit-color, var(--accent)); }
-.brf-dot.is-off { opacity: 0.35; border-style: dashed; cursor: default; }
-.brf-habit-streak { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-2xs); font-size: var(--text-xs); color: var(--accent-text); font-variant-numeric: tabular-nums; }
-.brf-habit-add-btn { display: inline-flex; align-items: center; gap: var(--space-1); align-self: flex-start; text-decoration: none; }
-.brf-habit-add-input { align-self: stretch; min-width: 0; padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: var(--text-sm); outline: none; }
-.brf-habit-add-input:focus-visible { border-color: var(--accent); }
-.brf-state .brf-habit-add-input { flex: 1 1 100%; }
 
-/* 습관 12주 히트맵 — 7행(주 시작 요일부터) × 12열. 진하기 = 그날 끝낸 비율, 강조색 한 색의 단계(color-mix).
-   빈칸(그날 해당 습관 없음) = 테두리만, 미래 칸 = 자리만 지키고 안 보임, 오늘 = 윤곽선. */
-.brf-heat { --heat-cell: 12px; display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-2); }
-.brf-heat-body { display: flex; gap: var(--space-1); }
-.brf-heat-rows { display: grid; grid-template-rows: repeat(7, var(--heat-cell)); row-gap: var(--space-2xs); }
-.brf-heat-rowlabel { font-size: var(--text-2xs); line-height: var(--heat-cell); color: var(--text-tertiary); white-space: nowrap; }
-.brf-heat-grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, var(--heat-cell)); grid-auto-columns: var(--heat-cell); gap: var(--space-2xs); }
-.brf-heat-cell { display: inline-block; width: var(--heat-cell); height: var(--heat-cell); border-radius: 2px; box-sizing: border-box; }
-.brf-heat-cell.is-loff { border: 1px solid var(--line); background: transparent; }
-.brf-heat-cell.is-l0 { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.brf-heat-cell.is-l1 { background: color-mix(in srgb, var(--accent) 35%, transparent); }
-.brf-heat-cell.is-l2 { background: color-mix(in srgb, var(--accent) 60%, transparent); }
-.brf-heat-cell.is-l3 { background: color-mix(in srgb, var(--accent) 80%, transparent); }
-.brf-heat-cell.is-l4 { background: var(--accent); }
-.brf-heat-cell.is-future { visibility: hidden; }
-.brf-heat-cell.is-today { outline: 1.5px solid var(--text); outline-offset: 1px; }
-.brf-heat-legend { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-2xs); color: var(--text-tertiary); }
-.brf-heat-legend .brf-heat-cell { width: 10px; height: 10px; }
+/* 시간축의 습관 알림 표지 — 오른쪽 가장자리 알약, 칩 레인을 안 차지하고 칩 위에 겹친다. 오늘 보는 중에만. */
+.brf-axis-habit { position: absolute; right: var(--space-1); z-index: 3; max-width: 42%; height: 18px; display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-3); border: 1px solid var(--habit-color); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--habit-color) 14%, var(--surface)); color: var(--text); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.brf-axis-habit.is-done { opacity: 0.55; border-color: var(--divider); }
+.brf-axis-habit:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+/* 칩과 겹치는 시각의 마커 — 제목을 접고 점(아이콘)만 남겨 칩의 이동·리사이즈 영역을 거의 가리지 않는다(칩 우선). */
+.brf-axis-habit.is-compact { max-width: 26px; padding: 0 var(--space-1); justify-content: center; }
+.brf-axis-habit.is-compact .brf-axis-habit-title { display: none; }
+.brf-axis-habit-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brf-axis-habit-dot { flex: none; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--habit-color); }
+
+/* 습관 한 줄 카드 목록(GRILL-2026-11-03) — 한 열. 카드 모양(표지·제목·체크 버튼·잔디)은 cards/habitRow.css(습관 폼 미리보기와 공용),
+   여기는 목록·끝 줄만(월 달력은 습관 편집 모달 — habitRow.css). 색은 카드가 인라인으로 정하는 --habit-color 한 가지 + 토큰뿐. */
+.brf-habit-grid { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+/* 끝의 "+ 습관 추가" 줄 */
+.brf-habit-add-tile { display: flex; min-width: 0; border: 1px dashed var(--divider); border-radius: var(--radius-inner); }
+.brf-habit-add-btn { display: inline-flex; align-items: center; gap: var(--space-1); align-self: flex-start; text-decoration: none; }
+.brf-habit-add-tile .brf-habit-add-btn { flex: 1 1 auto; align-self: stretch; justify-content: center; padding: var(--space-2) var(--space-3); border-radius: inherit; color: var(--text-muted); }
+.brf-habit-add-tile .brf-habit-add-btn:hover { background: var(--hover); color: var(--text); }
 
 /* 오른쪽 — 지난 알림 · 저녁 정리 */
 .brf-overdue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -134,4 +196,103 @@
 .brf-recap-sub { font-size: var(--text-sm); color: var(--text-muted); margin-top: var(--space-2); }
 
 /* 바닥 한 줄 */
-.brf-foot { flex: none; display: flex; justify-content: flex-end; }
+
+/* 오른쪽 — 알림·일정 한 카드(D12) */
+.brf-agenda { display: flex; flex-direction: column; gap: var(--space-4); }
+.brf-agenda > .brf-card-body { gap: var(--space-4); }
+.brf-agenda-section { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.brf-agenda-section:first-child { padding-top: 0; border-top: 0; }
+.brf-agenda-sub { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); font-size: var(--text-sm); font-weight: 600; color: var(--text-muted); }
+.brf-agenda-aside { font-size: var(--text-xs); color: var(--text-tertiary); font-weight: 400; }
+.brf-agenda-digest { font-size: var(--text-sm); color: var(--text-muted); }
+.brf-agenda-collect-lead { font-size: var(--text-sm); }
+
+/* 변경 검토 — 세컨드 브레인 제안 덱(W5). 프레임 없이 레일에 놓이고, 맨 위 한 장만 읽히는 겹친 카드. */
+.brf-deck { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.brf-deck-stack { position: relative; padding-bottom: var(--space-4); }
+.brf-deck-card { position: relative; display: flex; flex-direction: column; gap: var(--space-2); min-height: 9rem; padding: var(--card-pad); border: 1px solid var(--divider); border-radius: var(--radius-md); background: var(--surface-card); transition: transform var(--dur-med) ease-out, opacity var(--dur-med) ease-out; }
+/* 앞 카드는 불투명 바탕 위에 같은 카드 틴트를 얹는다 — 반투명 그대로면 겹친 뒤 카드 윤곽·배지가 비친다(2026-11-09 점검).
+   뒤 카드는 아래로 비어져 나온 가장자리만 보이므로 반투명 그대로 둔다. */
+.brf-deck-card.k0 { z-index: 3; background: linear-gradient(var(--surface-card), var(--surface-card)), var(--app-sheet-base); }
+.brf-deck-back { position: absolute; inset: 0 0 auto 0; height: 100%; pointer-events: none; background: var(--surface-card); }
+.brf-deck-back.k1 { z-index: 2; transform: translateY(0.45rem) scale(0.96); opacity: 0.85; }
+.brf-deck-back.k2 { z-index: 1; transform: translateY(0.9rem) scale(0.92); opacity: 0.6; }
+.brf-deck-card.is-leaving.is-later { transform: translateX(-1.5rem) rotate(-4deg); opacity: 0; }
+.brf-deck-card.is-leaving.is-done { transform: translateX(2rem) rotate(4deg); opacity: 0; }
+.brf-deck-meta { display: flex; align-items: center; gap: var(--space-2); }
+.brf-deck-kind { display: inline-flex; align-items: center; min-height: var(--ctrl-h-sm); box-sizing: border-box; padding: 0 var(--space-4); border-radius: var(--radius-pill); background: var(--sel); color: var(--accent-text); font-size: var(--text-xs); font-weight: 600; }
+.brf-deck-title { font-size: var(--text-md); font-weight: 600; color: var(--text); text-align: left; line-height: 1.35; overflow-wrap: anywhere; }
+.brf-deck-sub { font-size: var(--text-sm); color: var(--text-muted); }
+.brf-deck-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: auto; padding-top: var(--space-2); }
+.brf-deck-actions .btn { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); }
+.brf-deck-primary { border-color: var(--accent-ink); color: var(--accent-text); font-weight: 600; }
+.brf-deck-dots { display: flex; justify-content: center; gap: var(--space-1); }
+.brf-deck-dots i { width: 0.3rem; height: 0.3rem; border-radius: var(--radius-pill); background: var(--divider); }
+.brf-deck-dots i.is-on { background: var(--accent-text); }
+@media (prefers-reduced-motion: reduce) { .brf-deck-card { transition: none; } }
+
+/* 모션 4종(transitions.dev 값을 우리 토큰으로 다시 표현) — 전부 reduce-motion 에서 꺼진다. */
+/* ① 로딩 → 내용: 본문이 흐림 2px 에서 또렷하게 (CardShell data-reveal — loading 을 거친 카드만) */
+.brf-card[data-reveal] > :not(.brf-card-head) { animation: brf-reveal var(--dur-reveal) ease-in-out; }
+@keyframes brf-reveal { from { opacity: 0; filter: blur(2px); } }
+/* ② 값이 바뀌면 제자리에서 교차 페이드(이동 없음) — 요소를 값으로 key 해 다시 마운트 */
+.brf-hero-temp { animation: brf-swap var(--dur-slow) ease-out; }
+@keyframes brf-swap { from { opacity: 0; filter: blur(2px); } }
+/* ③ 빠른 노트 저장 확인 — 입력 오른쪽 위에 떴다 사라진다(1.6s; 타이머가 DOM 에서 거둠) */
+.brf-quick-wrap { position: relative; }
+.brf-quick-saved { position: absolute; top: var(--space-2); right: var(--space-3); display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-xs); color: var(--text-muted); pointer-events: none; }
+.brf-quick-saved > * { animation: brf-saved 1.6s ease-in-out both; }
+@keyframes brf-saved { 0% { opacity: 0; filter: blur(2px); } 15%, 85% { opacity: 1; filter: none; } 100% { opacity: 0; } }
+/* ④ 빈 상태 문구 — 12px 떠오르며 또렷해지고, 둘째 줄(버튼 등)은 80ms 늦게 */
+.brf-state { animation: brf-rise .5s var(--ease-out-smooth) both; }
+.brf-state > :nth-child(n+2) { animation: brf-rise .5s var(--ease-out-smooth) 80ms both; }
+@keyframes brf-rise { from { opacity: 0; transform: translateY(12px); filter: blur(3px); } }
+@media (prefers-reduced-motion: reduce) {
+  .brf-card[data-reveal] > :not(.brf-card-head), .brf-hero-temp, .brf-quick-saved > *, .brf-state, .brf-state > :nth-child(n+2) { animation: none; }
+}
+
+/* 히어로 날씨 — 움직이는 글리프(WeatherGlyph)·곡선 뒤 분위기 층(WeatherAmbience). 전부 CSS 키프레임, 2~4px 안쪽으로 느리게.
+   숨김 탭이면 BriefHero 가 data-paused 를 달아 멈추고, 동작 줄이기 설정이면 통째로 끈다(정지 프레임도 자연스럽다). */
+.wxg { overflow: visible; flex: none; }
+.wxg * { transform-box: fill-box; transform-origin: center; }
+.wxg-rays { animation: wxg-spin 40s linear infinite; }
+.wxg[data-kind="clear"] .wxg-core, .wxg[data-kind="partly"] .wxg-core { animation: wxg-breathe 6s ease-in-out infinite; }
+.wxg-star { animation: wxg-twinkle 3.4s ease-in-out infinite; }
+.wxg-star-b { animation-delay: -1.7s; }
+.wxg-cloud { animation: wxg-drift 7s ease-in-out infinite alternate; }
+.wxg-cloud-b { animation-duration: 9s; animation-direction: alternate-reverse; }
+.wxg-drops path { animation: wxg-fall 1.4s linear infinite; }
+.wxg[data-kind="heavy"] .wxg-drops { transform: skewX(-14deg); }
+.wxg[data-kind="heavy"] .wxg-drops path { animation-duration: .85s; }
+.wxg-flakes circle { fill: currentColor; stroke: none; animation: wxg-snow 3.6s ease-in-out infinite; }
+.wxg-bolt { animation: wxg-flash 4.6s linear infinite; }
+.wxg-slide { animation: wxg-slide 8s ease-in-out infinite alternate; }
+@keyframes wxg-spin { to { transform: rotate(360deg); } }
+@keyframes wxg-breathe { 50% { transform: scale(1.04); } }
+@keyframes wxg-twinkle { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+@keyframes wxg-drift { from { transform: translateX(-1.5px); } to { transform: translateX(1.5px); } }
+@keyframes wxg-fall { 0% { transform: translateY(-2px); opacity: 0; } 25% { opacity: 1; } 100% { transform: translateY(3px); opacity: 0; } }
+@keyframes wxg-snow { 0% { transform: translate(0, -2px); opacity: 0; } 20% { opacity: 1; } 50% { transform: translate(1.2px, 1px); } 100% { transform: translate(-.4px, 3.5px); opacity: 0; } }
+@keyframes wxg-flash { 0%, 80% { opacity: .45; } 82% { opacity: 1; } 85% { opacity: .5; } 88% { opacity: 1; } 95%, 100% { opacity: .45; } }
+@keyframes wxg-slide { from { transform: translateX(-2px); } to { transform: translateX(2px); } }
+
+.brf-amb { position: absolute; inset: calc(-1 * var(--space-3)) calc(-1 * var(--space-4)); overflow: hidden; pointer-events: none; border-radius: var(--radius-md); color: var(--text-muted); -webkit-mask-image: radial-gradient(ellipse at center, currentColor 35%, transparent 100%); mask-image: radial-gradient(ellipse at center, currentColor 35%, transparent 100%); }
+.brf-amb i { position: absolute; display: block; }
+.brf-amb-p { left: var(--l); top: -20%; }
+.brf-amb[data-kind="rain"] .brf-amb-p, .brf-amb[data-kind="heavy"] .brf-amb-p, .brf-amb[data-kind="thunder"] .brf-amb-p {
+  width: 1px; height: 1.1rem; opacity: .3; background: linear-gradient(transparent, color-mix(in srgb, var(--weather-rain) 80%, transparent));
+  animation: brf-amb-rain calc(1.3s / var(--s)) linear var(--d) infinite; }
+.brf-amb[data-kind="heavy"] .brf-amb-p { animation-duration: calc(.8s / var(--s)); }
+.brf-amb[data-kind="snow"] .brf-amb-p { width: 3px; height: 3px; border-radius: var(--radius-pill); opacity: .4; background: var(--weather-snow-strong); animation: brf-amb-snow calc(7s / var(--s)) linear var(--d) infinite; }
+.brf-amb[data-kind="clear"][data-night] .brf-amb-p { top: var(--y); width: 2px; height: 2px; border-radius: var(--radius-pill); background: currentColor; animation: wxg-twinkle calc(4s / var(--s)) ease-in-out var(--d) infinite; opacity: .25; }
+.brf-amb-glow { inset: 0; background: radial-gradient(circle at 78% 15%, color-mix(in srgb, var(--weather-warm) 26%, transparent), transparent 65%); animation: brf-amb-glow 9s ease-in-out infinite; }
+.brf-amb-blob { top: calc(10% + var(--k) * 25%); left: calc(var(--k) * 28% - 10%); width: 55%; height: 35%; border-radius: var(--radius-pill); background: color-mix(in srgb, currentColor 20%, transparent); filter: blur(10px); opacity: .6; animation: brf-amb-blob calc(38s + var(--k) * 11s) ease-in-out calc(var(--k) * -9s) infinite alternate; }
+.brf-amb[data-kind="fog"] .brf-amb-blob { height: 18%; width: 80%; filter: blur(7px); }
+@keyframes brf-amb-rain { from { transform: translate(0, 0) rotate(12deg); } to { transform: translate(-1.3rem, 6rem) rotate(12deg); } }
+@keyframes brf-amb-snow { 0% { transform: translate(0, 0); } 25% { transform: translate(.6rem, 1.1rem); } 50% { transform: translate(-.4rem, 2.3rem); } 75% { transform: translate(.5rem, 3.5rem); } 100% { transform: translate(0, 5rem); } }
+@keyframes brf-amb-glow { 50% { opacity: .55; } }
+@keyframes brf-amb-blob { from { transform: translateX(-12%); } to { transform: translateX(14%); } }
+.brf-hero[data-paused] .wxg *, .brf-hero[data-paused] .brf-amb * { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+  .wxg *, .brf-amb * { animation: none !important; }
+}

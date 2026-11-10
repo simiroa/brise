@@ -8,6 +8,11 @@
  *   - 마지막 고른 섹션 끝에 제목(제목 3) + 각주마다 `[n] 본문` 문단.
  * 마크 자체는 남긴다(HTML 에선 아무 일도 안 하는 span, 작성기는 글자만 쓴다) — "달라지는 점"이 바꾼 문서에서도 같은 수를 센다.
  *
+ * **출처 인용(지식 봉투 K4)도 같은 목록에 합류한다**: 본문의 `citation` 노드(`<span data-cite>` 칩)는 `[n]` 글자가 되고, 끝 목록에
+ * `[n] 제목 — 자원` 이 붙는다 — 파일 마크다운·OKF·MCP 가 만드는 `[^key]` + `[^key]: 제목 — 자원`(Rust render.rs `cites_to_footnotes`)과 같은
+ * 내용·같은 출처 조회(note_citations_list = knowledge::citations)다. 출처 목록에 없는 열쇠의 노드는 Rust 와 같이 그냥 지운다. 사용자가 쓴
+ * `[^…]` 는 노드가 아니라 글자라 여기를 지나도 그대로다. 번호는 각주와 한 줄로 이어진다(문서 순서). 열쇠 형식을 바꾸면 Rust 쪽도 같이.
+ *
  * 이 파일은 문서 JSON 만 바꾼다(순수 — 원본은 건드리지 않고 바뀐 길만 새로 만든다). HTML 은 부르는 쪽(exportDoc.ts
  * prepareExport)이 바꾼 JSON 에서 다시 뽑는다 — 미리보기와 파일이 같은 문서에서 나오게.
  */
@@ -36,6 +41,48 @@ function footnoteIdOf(node: PmNode | null | undefined): string | null {
     if (typeof id === "string" && id) return id;
   }
   return null;
+}
+
+/** 인용 노드의 목록 키 접두사 — 각주 첨부 id(uuid)와 같은 표(bodies·번호)에 섞여도 겹치지 않게. */
+export const CITE_PREFIX = "cite:";
+
+/** 인용 노드(`citation`)의 출처 열쇠. 인용이 아니거나 열쇠가 비면 null. */
+function citationKeyOf(node: PmNode | null | undefined): string | null {
+  if (!node || node.type !== "citation") return null;
+  const key = node.attrs?.key;
+  return typeof key === "string" && key ? key : null;
+}
+
+/** 문서에 든 인용 열쇠 — 문서 순서대로, 중복 없이. `out`/`seen` 을 넘기면 여러 문서에 걸쳐 이어 모은다. */
+export function collectCitationKeys(root: unknown, out: string[] = [], seen: Set<string> = new Set()): string[] {
+  const node = root as PmNode | null;
+  if (!node || typeof node !== "object") return out;
+  const key = citationKeyOf(node);
+  if (key && !seen.has(key)) {
+    seen.add(key);
+    out.push(key);
+  }
+  for (const child of node.content ?? []) collectCitationKeys(child, out, seen);
+  return out;
+}
+
+/**
+ * 인용 열쇠 → 끝 목록 본문(`제목 — 자원`, 제목이 없으면 자원만), 키는 `cite:<열쇠>`. 그 노트의 출처 목록(note_citations_list — Rust 가 `[^key]: …` 정의 줄을 만드는
+ * 것과 같은 행)에서 읽고, 목록에 없는 열쇠는 키가 없다(= 그 노드는 지워진다). 조용한 조회 — 실패하면 인용 노드가 모두 지워질 뿐
+ * 내보내기는 계속된다(기록은 남긴다, 함정 11).
+ */
+export async function loadCitationBodies(noteId: string, keys: readonly string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (keys.length === 0) return out;
+  try {
+    const res = await callSilent<{ citations: { key: string; resource: string; title: string | null }[] }>("note_citations_list", { note_id: noteId });
+    for (const c of res?.citations ?? []) {
+      if (keys.includes(c.key)) out[`${CITE_PREFIX}${c.key}`] = c.title?.trim() ? `${c.title.trim()} — ${c.resource}` : c.resource; // 제목이 없으면 자원만(Rust cites_to_footnotes 와 같다)
+    }
+  } catch (e) {
+    reportFallback("export", "citation_read_failed", safeErrorDetail(e));
+  }
+  return out;
 }
 
 /** 문서에 걸린 각주 id — 문서 순서대로, 중복 없이. `out`/`seen` 을 넘기면 여러 문서에 걸쳐 이어 모은다. */
@@ -93,10 +140,13 @@ export async function loadFootnoteBodies(ids: readonly string[]): Promise<Record
   return out;
 }
 
-/** 번호 매김 상태 — 고른 섹션들에 걸쳐 하나. */
+/** 번호 매김 상태 — 고른 섹션들에 걸쳐 하나. `bodies` 는 인용 노드가 출처 목록에 있는지 가르는 데도 쓴다. */
 interface Numbering {
   byId: Map<string, number>;
   order: string[];
+  bodies: Readonly<Record<string, string>>;
+  /** 출처 목록에 없어 지운 인용 노드 수 — 번호가 하나도 없어도 문서가 바뀌었는지 알려 준다. */
+  removed: number;
 }
 
 function numberOf(id: string, nb: Numbering): number {
@@ -120,6 +170,14 @@ function withMarkers(node: PmNode, nb: Numbering): PmNode {
   const next: PmNode[] = [];
   for (let i = 0; i < kids.length; i++) {
     const child = kids[i];
+    if (child.type === "citation") {
+      // 인용 칩 → `[n]`(출처 목록에 있을 때) 또는 지움. 같은 열쇠가 다시 나오면 같은 번호(각주와 같은 규칙).
+      const cid = `${CITE_PREFIX}${citationKeyOf(child) ?? ""}`;
+      changed = true;
+      if (citationKeyOf(child) && nb.bodies[cid] !== undefined) next.push({ type: "text", text: `[${numberOf(cid, nb)}]` });
+      else nb.removed += 1;
+      continue;
+    }
     const id = footnoteIdOf(child);
     if (id) {
       const n = numberOf(id, nb); // 이어지는 조각의 첫 노드에서 번호가 정해진다(문서 순서)
@@ -159,14 +217,16 @@ export function applyFootnotes(
   bodies: Readonly<Record<string, string>>,
   heading: string,
 ): { docs: unknown[]; changed: boolean[] } | null {
-  const nb: Numbering = { byId: new Map(), order: [] };
+  const nb: Numbering = { byId: new Map(), order: [], bodies, removed: 0 };
   const out = docs.map((d) => (d && typeof d === "object" ? withMarkers(d as PmNode, nb) : d));
-  if (nb.order.length === 0) return null;
+  if (nb.order.length === 0 && nb.removed === 0) return null;
   const changed = out.map((d, i) => d !== docs[i]);
-  const last = out.length - 1;
-  const tail = (out[last] ?? { type: "doc" }) as PmNode;
-  const list = footnoteList(nb, bodies, heading) as PmNode[];
-  out[last] = { ...tail, type: tail.type ?? "doc", content: [...(tail.content ?? []), ...list] };
-  changed[last] = true;
+  if (nb.order.length > 0) {
+    const last = out.length - 1;
+    const tail = (out[last] ?? { type: "doc" }) as PmNode;
+    const list = footnoteList(nb, bodies, heading) as PmNode[];
+    out[last] = { ...tail, type: tail.type ?? "doc", content: [...(tail.content ?? []), ...list] };
+    changed[last] = true;
+  }
   return { docs: out, changed };
 }

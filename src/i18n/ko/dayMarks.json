@@ -57,7 +57,7 @@
   "source_enable": "{{name}} 켜기",
   "source_refresh": "다시 불러오기",
   "source_delete": "캘린더 삭제",
-  "source_delete_title": "불러온 캘린더 삭제",
+  "source_delete_title": "'{{name}}' 캘린더를 삭제할까요?",
   "source_delete_confirm": "'{{name}}'와(과) 그 날 {{n}}개를 지웁니다.",
   "import_title": "공휴일·기념일 불러오기",
   "import_from": "가져올 곳",

@@ -140,6 +140,9 @@ commands:
       workspace_regions/eras/statuses(워크스페이스 전역이라 폴더 스코프 밖).
       폴더 밖 노트를 가리키는 internal 위키링크는 번들 안에서 dangling — import_bundle이
       이미 조용히 정리한다(prune_dangling_internal), 데이터 손실 아님(의도된 동작).
+      하위 폴더(PLAN-2026-10-29-subfolders 0-6): 부모 폴더를 고르면 하위 폴더와 그 노트가 함께 가고(folders.parent_id 보존), 하위 폴더 하나만
+      고르면 부모가 번들에 없어 parent_id 를 NULL 로 비운다 — 받는 쪽에서 최상위로 들어간다. 가져오기는 중첩 위반으로 멈추지 않는다
+      (bundle::sanitize_nesting · import::resolve_parent, 비운 일은 diag 에 남는다).
 
   export_workspace_bundle:        # 노트북(= workspace) 단위 번들 내보내기 — QA8 3C
     http: false   # dest_dir는 로컬 폴더 다이얼로그가 고른 경로
@@ -152,6 +155,16 @@ commands:
       복원 가능해야 한다. settings 는 기기 전역이라 비움. soft-deleted 노트 제외.
       산출물은 export_folder_bundle 과 동일하게 slug 하위 디렉토리의 brise-bundle.json +
       attachments/. 가져오기는 import_bundle 의 add_notebook / hash_merge 모드.
+
+  export_okf:                     # 노트북을 OKF v0.2 폴더로(지식 봉투 K5) — 설정 > 데이터 "OKF로 내보내기"
+    http: false   # dest_dir는 로컬 폴더 다이얼로그가 고른 경로
+    input:  { id: uuid, dest_dir: string }   # id = workspace_id (= 노트북)
+    output: { path: string }
+    errors: [NOT_FOUND, DB, IO]
+    notes: |
+      dest_dir/<노트북 slug>/ 에 디스크 미러와 같은 모양(repo/transfer/mirror.rs export_okf): index.md(okf_version 0.2) · log.md(30일) ·
+      폴더마다 index.md · 노트마다 OKF 머리말 + 본문(render.rs render_okf — MCP knowledge_get 과 같은 렌더러). AI 제외 폴더는 뺀다.
+      async + block_in_place(노트 수만큼 렌더 — 메인 스레드를 막지 않게).
 
   import_bundle:                  # 설정 모달 "Import…" — export_all/export_folder_bundle/export_workspace_bundle 왕복
     http: false   # bundle_path는 데스크톱에서 고른 로컬 경로 — 폰에는 애초에 그 번들 파일이 없음

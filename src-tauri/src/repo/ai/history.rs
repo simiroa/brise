@@ -38,14 +38,6 @@ pub enum AiAuditEvent {
     GenerateFailed,
     OrganizeApplied,
     PlanApplied,
-    /// `ai_organize_note(origin: "collect_post_process")` — the collect post-process card's
-    /// "accept" action re-uses the ordinary organize call, but must be counted separately in
-    /// commands::collect::COLLECT_ACTION_TYPES/collect_get_stats and labeled distinctly in
-    /// AiHistoryPanel. Unlike Organize{Proposed,Failed} this one flat action_type covers BOTH
-    /// outcomes — the stats card and the label map key already assume the exact literal
-    /// "collect_post_process" with no `.succeeded`/`.failed` suffix; success/failure remains
-    /// distinguishable via result_text alone (same split as organize.proposed/failed's input).
-    CollectPostProcess,
 }
 
 impl AiAuditEvent {
@@ -61,7 +53,6 @@ impl AiAuditEvent {
             Self::GenerateFailed => "generate.failed",
             Self::OrganizeApplied => "organize.applied",
             Self::PlanApplied => "plan.applied",
-            Self::CollectPostProcess => "collect_post_process",
         }
     }
 }

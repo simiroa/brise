@@ -30,7 +30,6 @@ async fn test_invariant_ai_organize() {
         None,
         None,
         None,
-        None,
         &app_state,
         &common::mock_provider(0.9, "New", 1443, vec!["hangul"], false),
     ).await.unwrap();
@@ -82,7 +81,6 @@ async fn test_invariant_ai_organize() {
         None,
         None,
         None,
-        None,
         &app_state,
         &common::mock_provider(0.9, "New2", 1444, vec!["hangul2"], false),
     ).await.unwrap();
@@ -118,7 +116,6 @@ async fn test_invariant_ai_organize() {
         note_id.clone(),
         None,
         "ollama".to_string(),
-        None,
         None,
         None,
         None,
@@ -177,7 +174,6 @@ async fn test_invariant_ai_organize() {
         huge_id.clone(),
         None,
         "ollama".to_string(),
-        None,
         None,
         None,
         None,
@@ -275,7 +271,7 @@ async fn test_folder_inference_propose_resolves_and_apply_moves_via_shared_updat
 
     let target_folder = {
         let mut conn = app_state.db.lock();
-        brise_lib::repo::folders::create(&mut conn, "Archive", None, None, None, None).unwrap()
+        brise_lib::repo::folders::create(&mut conn, "Archive", None, None, None, None, None).unwrap()
     };
     let note_id = {
         let mut conn = app_state.db.lock();
@@ -286,7 +282,6 @@ async fn test_folder_inference_propose_resolves_and_apply_moves_via_shared_updat
         note_id.clone(),
         None,
         "ollama".to_string(),
-        None,
         None,
         None,
         None,
@@ -365,8 +360,7 @@ async fn test_folder_inference_no_proposal_is_valid_outcome() {
     };
 
     let res = ai::ai_organize_note_inner(
-        note_id, None, "ollama".to_string(), None, None, None, None, None,
-        &app_state,
+        note_id, None, "ollama".to_string(), None, None, None, None, &app_state,
         &FolderMock { folder: None },
     ).await.unwrap();
 
@@ -385,8 +379,7 @@ async fn test_folder_inference_unmatched_name_is_dropped_not_guessed() {
     };
 
     let res = ai::ai_organize_note_inner(
-        note_id, None, "ollama".to_string(), None, None, None, None, None,
-        &app_state,
+        note_id, None, "ollama".to_string(), None, None, None, None, &app_state,
         &FolderMock { folder: Some("Totally Made Up Folder".to_string()) },
     ).await.unwrap();
 
@@ -441,7 +434,6 @@ async fn test_custom_prompt_is_composed_as_guidance_not_a_schema_replacement() {
         None,
         None,
         Some("연대기적 사실을 최우선으로 판단해줘".to_string()),
-        None,
         &app_state,
         &mock,
     ).await.unwrap();
@@ -478,7 +470,6 @@ async fn test_tag_vocabulary_injected_into_organize_system_prompt() {
         note_id.clone(),
         None,
         "ollama".to_string(),
-        None,
         None,
         None,
         None,
@@ -521,7 +512,6 @@ async fn test_empty_tag_vocab_still_builds_organize_prompt() {
         None,
         None,
         None,
-        None,
         &app_state,
         &mock,
     )
@@ -551,8 +541,7 @@ async fn test_ai_excluded_folder_rejects_organize_before_calling_the_model() {
     let mock = PromptCapturingMock { seen: std::sync::Mutex::new(None) };
 
     let err = ai::ai_organize_note_inner(
-        note_id, None, "ollama".to_string(), None, None, None, None, None,
-        &app_state,
+        note_id, None, "ollama".to_string(), None, None, None, None, &app_state,
         &mock,
     ).await.unwrap_err();
 
@@ -573,8 +562,7 @@ async fn test_absent_custom_prompt_sends_only_the_fixed_contract() {
     let mock = PromptCapturingMock { seen: std::sync::Mutex::new(None) };
 
     ai::ai_organize_note_inner(
-        note_id, None, "ollama".to_string(), None, None, None, None, None,
-        &app_state,
+        note_id, None, "ollama".to_string(), None, None, None, None, &app_state,
         &mock,
     ).await.unwrap();
 

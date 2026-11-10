@@ -21,6 +21,9 @@ pub(super) fn is_remote_blocked_settings_key(k: &str) -> bool {
                 | "ai_api_key"
                 // 비활성 프로바이더 키 보관함 — 전환 한 번이면 ai_api_key/ai_endpoint 로 올라온다.
                 | "ai_provider_creds"
+                // 웹 검색(W7) — 키는 비밀이고, 제공자를 원격이 돌리면 검색어가 가는 곳이 바뀐다.
+                | "web_search_provider"
+                | "web_search_creds"
                 | "ai_enabled"
                 | "capture_clip_enabled"
                 | "capture_ingest_port"
@@ -29,11 +32,30 @@ pub(super) fn is_remote_blocked_settings_key(k: &str) -> bool {
                 | "capture_screenshot_dir"
                 // 내보내기 기본 폴더 — 저장 대화상자가 시작하는 이 기기의 경로. 원격이 돌리면 안 된다(capture_screenshot_dir 와 같은 급).
                 | "export_default_dir"
+                // 세컨드 브레인 — 켜는 것·호출 상한은 이 기기에서 백그라운드로 AI(유료일 수 있다)를 돌리는 스위치다.
+                | "brain_enabled"
+                | "brain_daily_call_cap"
+                | "brain_light_model"
+                | "ai_judge_modes"
+                | "ai_judge_baseline"
                 // 이 기기에서 **실행되는 프로그램 경로** — slide_preview_render 가 pptx/odp 미리보기 때
                 // 이 경로를 그대로 spawn 한다(repo/slide_render.rs::soffice_path, override 가 우선).
                 // 첨부 업로드는 확장자를 거르지 않으므로 토큰 하나로 exe 를 올리고 여기를 그 경로로
                 // 돌리면 오너가 노트를 여는 순간 오너 세션에서 실행된다(AUDIT-2026-10-23 R1).
                 | "soffice_path"
+                // 매 턴 시스템 프롬프트에 들어가는 글 — 토큰이 새면 영구 프롬프트 인젝션이 되고, 토큰을 재발급해도 남는다.
+                | "ai_internal_instructions"
+                | "pet_persona_prompt"
+                | "chat_memory"
+                | "ai_chat_memory"
+                // AI 쓰기·읽기·확인 게이트 — 원격이 풀면 위 인젝션이 실제 쓰기로 이어진다.
+                | "chat_write_enabled"
+                | "chat_read_files"
+                | "ai_policy_level"
+                | "ai_confirm_before_apply"
+                | "assist_preset_autorun"
+                // 이 기기의 방문 기록 수집 스위치 — 원격이 몰래 켜면 감시가 된다.
+                | "capture_ledger_enabled"
         )
 }
 
@@ -56,8 +78,9 @@ pub(super) fn strip_secret_settings_from_response(cmd: &str, v: &mut serde_json:
 /// `ai_cancel_call` 은 유료 호출이 아니라 **이미 나간 호출을 끊는** 제어 커맨드라 제외한다 — 폰의 [중단]이
 /// rate limit 에 막히면 45초짜리 호출이 계속 돈다(AUDIT-2026-10-10 X-6). 취소 대상은 호출자가 넘기는
 /// id / request_id 로만 좁혀진다(커맨드 본문이 둘 다 없으면 VALIDATION).
+/// pet_chat(챗 한 턴 = 도구 루프 포함 유료 호출)·link_preview(외부 fetch + AI 요약)도 접두가 아닐 뿐 같은 급이다.
 pub(super) fn is_ai_command(cmd: &str) -> bool {
-    cmd != "ai_cancel_call" && (cmd.starts_with("ai_") || cmd == "audio_transcribe")
+    cmd != "ai_cancel_call" && (cmd.starts_with("ai_") || matches!(cmd, "audio_transcribe" | "pet_chat" | "link_preview"))
 }
 
 /// 요청 헤더 `X-Brise-Client` — 폰이 자기 쓰기의 메아리를 알아보는 식별자(인증 아님). 형식이 어긋나면 None.
@@ -94,12 +117,24 @@ mod tests {
     // 기능 카탈로그(specs/features/sync.yaml)가 handlers.rs 를 verify 경로로 이름 인용하므로
     // handlers.rs 의 tests 에 남아 있다 — 아래는 그 짝(반대 방향·경계) 테스트.
 
+    /// 프롬프트·게이트 키는 원격에서 못 바꾼다 — 토큰 유출이 영구 인젝션이 되지 않게(보안 검수 2026-11-02).
+    #[test]
+    fn prompt_and_gate_settings_are_remote_blocked() {
+        for k in ["ai_internal_instructions", "pet_persona_prompt", "chat_memory", "chat_write_enabled", "ai_policy_level", "capture_ledger_enabled"] {
+            assert!(is_remote_blocked_settings_key(k), "{k}");
+        }
+        assert!(!is_remote_blocked_settings_key("ui_lang"));
+    }
+
     /// X-6: 취소 커맨드는 rate limit 대상이 아니다(다른 ai_* 와 audio_transcribe 는 그대로 유료 호출).
     #[test]
     fn ai_cancel_call_is_exempt_from_the_ai_rate_limit() {
         assert!(!is_ai_command("ai_cancel_call"));
         assert!(is_ai_command("ai_organize_note"));
         assert!(is_ai_command("audio_transcribe"));
+        assert!(is_ai_command("pet_chat"));
+        assert!(is_ai_command("link_preview"));
+        assert!(!is_ai_command("pet_chat_history"));
     }
 
     #[test]

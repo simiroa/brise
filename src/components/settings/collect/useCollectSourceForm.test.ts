@@ -105,7 +105,7 @@ describe("useCollectSourceForm", () => {
         { dry_run: true },
         { target_folder_id: "f1" },
         { interval_minutes: 180 },
-        { post_process: "suggest" },
+        { post_process: "summary" },
         { post_process_model: "m" },
         { config: JSON.stringify({ prompt: "x" }) },
       ]) {
@@ -204,7 +204,7 @@ describe("useCollectSourceForm", () => {
       expect(callSilentMock).toHaveBeenCalledWith("collect_source_create", {
         kind: "rss",
         name: "Tech",
-        config: JSON.stringify({ url: "https://t.example/rss", interval_minutes: 60 }),
+        config: JSON.stringify({ url: "https://t.example/rss" }),
         dry_run: false,
         show_in_briefing: true,
         target_folder_id: null,
@@ -243,7 +243,7 @@ describe("useCollectSourceForm", () => {
 
       const args = callSilentMock.mock.calls.find((c) => c[0] === "collect_source_update")?.[1] as { config: string };
       const saved = JSON.parse(args.config);
-      expect(saved).toEqual({ url: "https://a/f.xml", interval_minutes: 60, etag: "W/1", custom: { a: 1 } });
+      expect(saved).toEqual({ url: "https://a/f.xml", etag: "W/1", custom: { a: 1 } });
     });
 
     it("저장된 config 를 읽지 못하면 진단에 남기고, 저장 때 config 를 덮어쓰지 않는다", async () => {

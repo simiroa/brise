@@ -6,21 +6,12 @@ import { t } from "../../i18n/t";
 import { isBrowser } from "../../lib/env";
 import { call, callSilent, emitNotice } from "../../lib/invoke";
 import { reportFallback } from "../../lib/diag";
-import type { DbStatsOutput } from "../../lib/commands.gen";
 import { IconAction } from "./IconAction";
 import { SettingsRow } from "./SettingsRow";
 import { Select } from "../Select";
-import {
-  IconSettings,
-  IconCalendar,
-  IconNote,
-  IconPaperclip,
-  IconFolderOpen,
-  IconRepeat,
-} from "../icons";
+import { IconSettings, IconFolderOpen, IconRepeat } from "../icons";
 import { ProductUpdateCard } from "./ProductUpdateCard";
 import { SwitchGrid } from "./SwitchGrid";
-import { MetricTileGroup } from "./MetricTileGroup";
 import { NotificationsCard } from "./NotificationsCard";
 import { FolderShortcutsCard } from "./FolderShortcutsCard";
 import { SettingsCard } from "./SettingsCard";
@@ -32,9 +23,8 @@ interface GeneralSectionProps {
 /**
  * 설정 > 일반 (PLAN-2026-09-12 §8 W2-ⓓ, 오너 결정 D3·D7·D9. 재편: 설정 리뷰 2026-09-13 / 2026-09-14 M3 디자인 시스템 개편).
  *
- * 1. 맨 위 제품·업데이트 카드(페이지 히어로는 PLAN-2026-10-24 D3 로 없앴다).
- * 2. 페이지 위 통계 띠: 3열 MetricTileGroup — 카드 밖(R1: 통계 띠는 박스에 넣지 않는다).
- * 3. 카드(`settings-app-behavior`): 앱 동작 — 언어 선택, SwitchGrid(시작/트레이/캡처; 한 열),
+ * 1. 맨 위 "앱 정보" 카드(ProductUpdateCard — 이름·버전·업데이트). 통계 타일은 2026-11-09 철회.
+ * 2. 카드(`settings-app-behavior`): 앱 동작 — 언어 선택, SwitchGrid(시작/트레이/캡처; 한 열),
  *    화면 저장 폴더, 온보딩 다시 시작 행. 그 아래 알림 카드(NotificationsCard, 2026-10-27 이사).
  *    날짜·지역 제안과 원본 처리는 "에디터"(EditorSection)에 있다.
  *
@@ -56,7 +46,6 @@ export function GeneralSection({ onClose }: GeneralSectionProps) {
   // repo/screenshot.rs::capture_dir(DEFAULT_CAPTURE_SUBDIR) — 여기선 보여 주기만 같은 규칙으로 만든다.
   const [captureDir, setCaptureDir] = useState("");
   const [defaultCaptureDir, setDefaultCaptureDir] = useState<string | null>(null);
-  const [stats, setStats] = useState<DbStatsOutput | null>(null);
   const browser = isBrowser();
 
   useEffect(() => {
@@ -73,12 +62,6 @@ export function GeneralSection({ onClose }: GeneralSectionProps) {
         .catch((e: unknown) => reportFallback("capture", "picture_dir_unavailable", String(e)));
     }
   }, [browser]);
-
-  useEffect(() => {
-    void callSilent<DbStatsOutput>("db_stats")
-      .then(setStats)
-      .catch(() => setStats(null));
-  }, []);
 
   // 화면 저장 토글·폴더는 둘 다 사용자 행동이라 같은 정책이다 — call() 이 실패 토스트를 띄우고,
   // 여기서는 화면만 이전 값으로 되돌린다(함정 9).
@@ -142,34 +125,8 @@ export function GeneralSection({ onClose }: GeneralSectionProps) {
 
   return (
     <>
-      {/* 히어로 — 제품·업데이트 카드(PLAN-2026-10-24 D2): 이름·버전·업데이트·변경 로그·자동 확인. 첫 페이지라 통계 띠보다 위(PLAN-2026-10-27 §1). */}
+      {/* 앱 정보 카드(PLAN-2026-10-24 D2): 이름·버전·업데이트·변경 로그·자동 확인. */}
       <ProductUpdateCard />
-
-      {/* 1. 저장소 통계 — 오너 규칙 R1(2026-09-15 QA): 통계 띠는 카드에 넣지 않고
-          페이지 최상위 형제로 세운다. 저장 공간 게이지는 데이터 관리로 갔다(PLAN-2026-10-24 D6). */}
-      <MetricTileGroup
-        testId="settings-storage-stats"
-        tiles={[
-          {
-            id: "days",
-            icon: <IconCalendar size={16} />,
-            value: stats?.distinct_note_days ?? 0,
-            label: t("settings.stat_days"),
-          },
-          {
-            id: "notes",
-            icon: <IconNote size={16} />,
-            value: stats?.note_count ?? 0,
-            label: t("settings.stat_notes"),
-          },
-          {
-            id: "attachments",
-            icon: <IconPaperclip size={16} />,
-            value: stats?.attachment_count ?? 0,
-            label: t("settings.stat_attachments"),
-          },
-        ]}
-      />
 
       {/* 앱 동작 — 언어 · 토글 2열 격자(시작/트레이/캡처) · 온보딩. 브라우저(태블릿)에는
           데스크톱 전용 셋의 대응물이 없어 격자가 통째로 빠진다. */}

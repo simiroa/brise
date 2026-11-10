@@ -6,6 +6,14 @@ import { useUiStore } from "../stores/ui";
 import { useSettingsStore } from "../stores/settings";
 
 const callMock = vi.fn();
+// 설정 창의 "지침 열기" 신호 — 구독한 핸들러를 잡아 둔다.
+let openRules: ((e: { payload?: { folder_id?: string } }) => void) | null = null;
+vi.mock("../lib/tauriListen", () => ({
+  listenMany: (specs: ReadonlyArray<readonly [string, (e: any) => void]>) => {
+    for (const [ev, h] of specs) if (ev === "brain-open-folder-rules") openRules = h;
+    return () => {};
+  },
+}));
 
 vi.mock("../lib/invoke", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/invoke")>();
@@ -164,6 +172,36 @@ describe("FolderOrganizeModal", () => {
     expect(screen.getByText(/AI 읽기 금지가 켜져 있어 잠겼습니다/)).toBeTruthy();
   });
 
+  it("저장이 거부되면(역할 폴더 등) 스위치가 저장된 값으로 되돌아간다", async () => {
+    callMock.mockImplementation((cmd: string) => {
+      if (cmd === "note_query") return Promise.resolve({ notes: [], total: 0 });
+      if (cmd === "folder_set_exclusions") return Promise.reject({ code: "VALIDATION", message: "folder_ai_role: x" });
+      return Promise.resolve({});
+    });
+    render(<FolderOrganizeModal />);
+    const toggle = screen.getByTestId("folder-ai-excluded-toggle");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("folder_set_exclusions", expect.anything()));
+    await waitFor(() => expect((screen.getByTestId("folder-rules") as HTMLTextAreaElement).disabled).toBe(false));
+    await waitFor(() => expect(screen.getByTestId("folder-ai-excluded-toggle").getAttribute("aria-checked")).toBe("false"));
+  });
+
+  it("부모가 AI 읽기 금지면(상속) 자기 칸이 꺼져 있어도 AI 버튼·규칙이 잠긴다", async () => {
+    useNotesStore.setState({
+      folders: [{
+        id: "f1", workspace_id: "ws", name: "Notes", position: 0, is_open: true, note_count: 1, color_hue: null, icon: null,
+        rules: "r", search_excluded: false, ai_excluded: false, parent_id: "p", effective_ai_excluded: true,
+      }],
+      loadTree: vi.fn(),
+    } as never);
+    render(<FolderOrganizeModal />);
+    await screen.findByText("Alpha");
+    expect((screen.getByTestId("folder-rules") as HTMLTextAreaElement).disabled).toBe(true);
+    const plan = screen.getByRole("button", { name: "정리·병합 제안" }) as HTMLButtonElement;
+    expect(plan.disabled).toBe(true);
+    expect(plan.title).toMatch(/상위 폴더/);
+  });
+
   it("flipping the switch on locks the editor right away and keeps the text", async () => {
     render(<FolderOrganizeModal />);
     await screen.findByText("Alpha");
@@ -176,5 +214,31 @@ describe("FolderOrganizeModal", () => {
       expect((screen.getByTestId("folder-rules") as HTMLTextAreaElement).disabled).toBe(true);
     });
     expect((screen.getByTestId("folder-rules") as HTMLTextAreaElement).value).toBe("keep titles short");
+  });
+
+  it("설정 창이 보낸 brain-open-folder-rules 신호가 그 폴더의 설정 모달을 연다(모달이 닫혀 있어도 구독은 살아 있다)", async () => {
+    useUiStore.setState({ folderFilesOpen: null });
+    render(<FolderOrganizeModal />);
+    expect(screen.queryByText("폴더 설정")).toBeNull();
+    expect(openRules).toBeTruthy();
+    openRules!({ payload: { folder_id: "f1" } });
+    expect(await screen.findByText("폴더 설정")).toBeTruthy();
+    expect(useUiStore.getState().folderFilesOpen).toBe("f1");
+  });
+
+  // 세컨드 브레인 역할(WB1) — 값은 스토어의 폴더가 들고 있고, 위키는 노트북당 하나다.
+  it("역할을 고르면 folder_set_auto_role 로 저장한다", async () => {
+    render(<FolderOrganizeModal />);
+    fireEvent.click(await screen.findByTestId("folder-role"));
+    fireEvent.click(screen.getByRole("option", { name: "자료" }));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("folder_set_auto_role", { folder_id: "f1", role: "material" }));
+  });
+
+  it("다른 폴더가 이미 위키면 위키 역할은 비활성이다", async () => {
+    const folders = useNotesStore.getState().folders;
+    useNotesStore.setState({ folders: [...folders, { ...folders[0], id: "f2", name: "Wiki", auto_role: "wiki" }] } as never);
+    render(<FolderOrganizeModal />);
+    fireEvent.click(await screen.findByTestId("folder-role"));
+    expect(screen.getByRole("option", { name: "위키" }).getAttribute("aria-disabled")).toBe("true");
   });
 });

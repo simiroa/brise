@@ -11,6 +11,8 @@ import { InternalNotePicker } from "../attachments/InternalNotePicker";
 import { AskAiContextStrip, type CtxListItem, type DescribeRef } from "../ai/AskAiContextStrip";
 import type { CtxRef } from "../ai/composer/types";
 import { readNoteForContext } from "../ai/noteContext";
+import { fenceUntrusted } from "../../lib/untrustedFence";
+import { FormError } from "../common/FormError";
 import {
   applyTableAiPlan,
   extractTableAiSnapshot,
@@ -57,10 +59,8 @@ export type TableAiGrounding = { title: string; body: string };
 
 const GROUND_CUT_MARK = "\n…(길이 제한으로 이하 생략)";
 
-/** 데이터 블록을 닫는 글자열이 표 칸·노트 본문에 들어 있어도 블록이 일찍 닫히지 않게 한다.
- *  `\/` 는 JSON 문자열 안에서도 같은 `/` 라 표 JSON 에 써도 의미가 변하지 않는다. */
-const dataBlock = (content: string) =>
-  `<untrusted_data>\n${content.replace(/<\/(untrusted_data)/gi, "<\\/$1")}\n</untrusted_data>`;
+/** 데이터 블록을 닫는 글자열이 표 칸·노트 본문에 들어 있어도 블록이 일찍 닫히지 않게 한다(fenceUntrusted). */
+const dataBlock = fenceUntrusted;
 
 /**
  * 모델에게 보이는 표 스냅샷. 문서 지문(docFingerprint = 섹션 문서 전체의 JSON)·표 지문(tableFingerprint = 표 전체의
@@ -550,7 +550,7 @@ export function TableAiModal({ editor, onClose }: { editor: Editor; onClose: () 
           </div>
         )}
 
-        {error && <p role="alert" style={{ margin: 0, color: "var(--danger)", fontSize: "var(--text-md)" }}>{error}</p>}
+        {error && <FormError>{error}</FormError>}
 
         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
           <button type="button" onClick={cancelAndClose} className="btn">

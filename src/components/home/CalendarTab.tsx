@@ -28,10 +28,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { call, emitNotice } from "../../lib/invoke";
 import type { CalendarItem, CalendarResult } from "../../lib/commands.gen";
-import { createNoteForRange as createNoteForRangeLib, patchDateRow } from "../../lib/primaryDate";
+import { createNoteForRange as createNoteForRangeLib } from "../../lib/primaryDate";
 import { useSettingsStore } from "../../stores/settings";
 import { useNotesStore } from "../../stores/notes";
-import { useUiStore } from "../../stores/ui";
+import { useFolderFilter } from "../../lib/useFolderFilter";
+import { useDdayDays } from "../../lib/ddayDays";
 import { ensureAiAskGate, useAiStore } from "../../stores/ai";
 import { t } from "../../i18n/t";
 import { noteRecordHistogram, useNoteQueryVersion } from "../../lib/noteQuery";
@@ -40,8 +41,6 @@ import {
   parseIsoDay,
   collapseOccurrencesForDay,
   buildCalendarGridCustom,
-  formatHhmm,
-  clampStoredEndMin,
 } from "./calendarLayout";
 import { todayLocal, yearMonthPrefix, weekdayShortLabels, monthLongLabel } from "./dateFmt";
 import { MonthGrid } from "./calendar/MonthGrid";
@@ -68,7 +67,12 @@ import { exportCalendarIcs, importIcsToDatabase, pickAndReadIcsFile } from "../.
 export type { CalendarScheduleProposal };
 export { addDaysIso, parseCalendarScheduleProposal, buildCalendarSchedulePrompt };
 
-export function CalendarTab() {
+/**
+ * `active` = 이 탭이 지금 보이는가(HomeTab 이 방문한 탭을 숨겨서 마운트해 두므로). 숨은 동안 노트가 바뀌어도(`noteQueryVersion`) 다시
+ * 읽지 않고 마지막으로 본 버전을 붙들었다가, 다시 보이는 순간 한 번만 읽는다 — 연 보기는 한 번 읽기가 36번 호출이라 편집마다 숨은 채 돌면 비싸다.
+ * 기본값 true = 단독 렌더(테스트)와 같다.
+ */
+export function CalendarTab({ active = true }: { active?: boolean } = {}) {
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
   const uiLang = useSettingsStore((s) => s.uiLang);
   const weekStart = useSettingsStore((s) => s.weekStart);
@@ -76,7 +80,7 @@ export function CalendarTab() {
 
   // `today` is a mount-time snapshot, kept for the initial viewed month / goToday — those don't
   // need to react to a live rollover. The grid's *highlighted* day does: useTodayIso rides
-  // HomeHeader's existing minute tick (dashboard audit P2 #4, now shared by every calendar).
+  // HomeTab's existing minute tick (dashboard audit P2 #4, now shared by every calendar).
   const today = useMemo(todayLocal, []);
   const todayIso = useTodayIso();
   const [viewYear, setViewYear] = useState(today.year);
@@ -95,8 +99,6 @@ export function CalendarTab() {
     setYearScroll({ year, month0, align, seq: yearScrollSeq.current });
   }, []);
   const [items, setItems] = useState<CalendarItem[]>([]);
-  const [itemsMonth, setItemsMonth] = useState<{ year: number; month: number } | null>(null);
-  const monthItems = useMemo(() => (itemsMonth ? { ...itemsMonth, items } : null), [itemsMonth, items]);
   const [recordCounts, setRecordCounts] = useState<Map<string, number>>(() => new Map());
   const [loading, setLoading] = useState(false);
   // Dashboard audit P1 #3: a fetch failure used to fall into the same empty state as "genuinely
@@ -117,7 +119,10 @@ export function CalendarTab() {
   // (HomeTab.tsx) and otherwise only refetches on workspace/month/reloadToken changes, so without
   // this dep a note deleted while Calendar is the visible tab stays stuck on screen until the user
   // happens to navigate months (2026-09-03 owner repro).
-  const noteQueryVersion = useNoteQueryVersion();
+  const liveNoteQueryVersion = useNoteQueryVersion();
+  const seenNoteQueryVersion = useRef(liveNoteQueryVersion);
+  if (active) seenNoteQueryVersion.current = liveNoteQueryVersion; // ponytail: 렌더 중 ref 쓰기 — 같은 값이면 멱등. 숨은 동안엔 옛 값 그대로라 effect 가 안 돈다.
+  const noteQueryVersion = seenNoteQueryVersion.current;
   const weatherLoc = useWeatherLocation();
   // 하루 칸이 있는 뷰(월)에서만 예보를 받는다 — 창 게이트와 fetch 는 사이드바 미니 달력과
   // **같은 훅**이 쥔다(useMonthForecast). 연 보기는 `enabled:false` 로 꺼서 예보를 비운다.
@@ -135,20 +140,21 @@ export function CalendarTab() {
   // Dashboard-wide folder filter (nav row dot control, stores/ui.ts) — replaces the old local
   // useState + the cal-legend rail. Dim-not-remove semantics below (MonthGrid/DayDetailPanel's
   // data-search-dim) are unchanged from before the move.
-  const folderFilter = useUiStore((s) => s.dashboardFolderFilter);
+  const { scope: folderScope } = useFolderFilter();
+  const ddayDays = useDdayDays(todayIso, active); // D-day 목표일 표지(W12 D4)
 
   // Toggling the filter used to also clear a stale focusedNoteId inline (same click handler).
-  // The click now happens in a sibling component (FolderDotFilter, nav row), so replicate the
-  // side effect declaratively: react only when folderFilter itself actually changes (prevFilterRef
+  // The click now happens in a sibling component (the sidebar search folder filter), so replicate the
+  // side effect declaratively: react only when folderScope itself actually changes (prevFilterRef
   // guard — a same-value re-render, e.g. from items reloading, must not re-fire this).
-  const prevFolderFilterRef = useRef(folderFilter);
+  const prevFolderFilterRef = useRef(folderScope);
   useEffect(() => {
-    if (prevFolderFilterRef.current === folderFilter) return;
-    prevFolderFilterRef.current = folderFilter;
-    if (!folderFilter || !focusedNoteId) return;
+    if (prevFolderFilterRef.current === folderScope) return;
+    prevFolderFilterRef.current = folderScope;
+    if (!folderScope || !focusedNoteId) return;
     const item = items.find((i) => i.note_id === focusedNoteId);
-    if (item && item.folder_id !== folderFilter) setFocusedNoteId(null);
-  }, [folderFilter, items, focusedNoteId]);
+    if (item && !folderScope.has(item.folder_id)) setFocusedNoteId(null);
+  }, [folderScope, items, focusedNoteId]);
 
   // Wave E reveal handler: move to note date + select day + focus note. Consumption/tab-guard
   // ordering lives in useDashboardReveal (see that file — fixes stale replay on tab switch).
@@ -232,14 +238,11 @@ export function CalendarTab() {
         ]);
         if (cancelled) return;
         setItems(calResults.flatMap((r) => r.items));
-        // 이 items 가 **어느 달**의 것인지 함께 기억한다 — 시간축 익일 구간이 같은 달이면 이 데이터를 그대로 쓴다(DayDetailPanel.monthItems).
-        setItemsMonth(viewMode === "month" ? { year: viewYear, month: apiMonth } : null);
         setRecordCounts(new Map(Object.entries(recordCounts)));
       } catch {
         if (!cancelled) {
           setError(true);
           setItems([]);
-          setItemsMonth(null);
           setRecordCounts(new Map());
         }
       } finally {
@@ -465,33 +468,6 @@ export function CalendarTab() {
     if (id) closeAiProposal();
   }, [aiProposal, creating, createNoteForRange, closeAiProposal]);
 
-  // 시간축(DayDetailPanel)의 빈 곳 드래그 → 그 자리에 노트. **두 번째 생성 경로를 만들지
-  // 않는다** — 그리드의 드래그·"+"·AI 확정이 쓰는 createNoteForRange 그대로 만들고, 시각만
-  // 그 위에 얹는다(patchDateRow = "행 읽고 전량 교체" 한 지점, lib/primaryDate).
-  const onCreateTimedNote = useCallback(
-    (day: string, startMin: number, endMin: number) => {
-      if (creating) return;
-      void (async () => {
-        try {
-          const id = await createNoteForRange(day, day);
-          if (!id) return;
-          await patchDateRow(id, null, {
-            start_time: formatHhmm(startMin),
-            // 축 바닥까지 끌면 endMin 이 1440 이고 formatHhmm 은 그걸 "00:00" 으로 준다 —
-            // I3 가 거절해 **시각 없는 노트**가 조용히 남았다. clamp 규칙은 drop 과 공유한다.
-            end_time: formatHhmm(clampStoredEndMin(endMin)),
-          });
-          setReloadToken((n) => n + 1);
-          setFocusedNoteId(id);
-        } catch {
-          // invoke already surfaced the failure. 노트는 남아 있고(시각만 못 얹었다) 위 reload 가
-          // 없으므로 화면은 다음 갱신 때 진실을 그린다.
-        }
-      })();
-    },
-    [creating, createNoteForRange],
-  );
-
   // Hover "+" on an empty day cell → straight to note_create for that date, no confirm popover
   // (reuses createNoteForRange's body — same command sequence the drag path uses).
   const onQuickCreate = useCallback(
@@ -622,7 +598,7 @@ export function CalendarTab() {
             holidays={holidays}
             dayLabels={dayLabels}
             searchHits={searchHits}
-            folderFilter={folderFilter}
+            folderScope={folderScope}
             scrollRequest={yearScroll}
             onCenterYearChange={onCenterYearChange}
             onPickDay={onPickYearDay}
@@ -646,11 +622,12 @@ export function CalendarTab() {
           forecast={forecast}
           weekStart={weekStart}
           searchHits={searchHits}
-          folderFilter={folderFilter}
+          folderScope={folderScope}
           focusedNoteId={focusedNoteId}
           onFocusNote={onFocusNote}
           holidays={holidays}
           dayLabels={dayLabels}
+          ddayDays={ddayDays}
         />
         )}
       </div>
@@ -662,13 +639,11 @@ export function CalendarTab() {
         markLabel={selectedDay ? (dayLabels.get(selectedDay) ?? null) : null}
         forecast={forecast}
         detailNotes={detailNotes}
-        monthItems={monthItems}
         onOpen={onOpenNote}
         onFocus={onFocusNote}
-        onCreateTimedNote={onCreateTimedNote}
         focusedNoteId={focusedNoteId}
         searchHits={searchHits}
-        folderFilter={folderFilter}
+        folderScope={folderScope}
       />
 
       <CalendarEventDialog

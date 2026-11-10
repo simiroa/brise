@@ -16,7 +16,7 @@ import type { ComponentType } from "react";
 import { t } from "../../i18n/t";
 import type { AiActionKind, AiActionPreset, AskAiKind, AskAiProposal, AskAiWhere } from "../../stores/aiPrompts";
 import type { CtxKind } from "./composer/types";
-import { DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TO_ARTICLE_ID, DIAGRAM_TO_TASKS_ID, PROOFREAD_ID } from "../../stores/aiPrompts";
+import { DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TIDY_ID, DIAGRAM_TO_ARTICLE_ID, DIAGRAM_TO_TASKS_ID, PROOFREAD_ID } from "../../stores/aiPrompts";
 import { noteIconComp } from "../../lib/noteIcons";
 import {
   IconAi,
@@ -256,7 +256,7 @@ const DEFS: TileDef[] = [
     needs: BODY,
   },
 
-  // ── 관계도: 전개·할 일·보고서·정렬·단순화·노드 추가·번역 ─────────────────────────────
+  // ── 관계도: 전개·할 일·보고서·정렬·단순화·노드 추가·번역·전체 정리 ─────────────────────────────
   {
     id: DIAGRAM_EXPAND_BRANCH_ID,
     labelKey: "ai.tile_diagram_expand_branch",
@@ -328,10 +328,11 @@ const DEFS: TileDef[] = [
     prompt: "다이어그램 내의 모든 노드 라벨과 텍스트를 {{lang}}로 번역해줘",
   },
   {
-    id: "diagram_progress",
-    labelKey: "ai.tile_diagram_progress",
-    nameKey: "ai.chip_diagram_progress",
-    icon: "network",
+    // 전체 정리(O3 ③) — 요청 입력 없이 바로 실행하는 도구 타일. 실행은 askAiDispatch → runAiAction(diagram_tidy).
+    id: DIAGRAM_TIDY_ID,
+    labelKey: "ai.tile_diagram_tidy",
+    nameKey: "ai.action_default_name_diagram_tidy",
+    icon: "sparkles",
     kind: "tool",
     targets: ["diagram"],
     where: "replace",
@@ -481,7 +482,7 @@ export function askAiBuiltinTiles(): AiActionPreset[] {
 export const ASKAI_TILE_ORDER: Record<AskAiKind, readonly string[]> = {
   selection: [PROOFREAD_ID, "sel_concise", "sel_tone", "translate", "summarize", "keywords", "list", "table"],
   note: ["start_text", "metadata", "tags", "summarize", "translate", "agent_split", "diagram", "restructure", "polish", "proofread", "keywords", "table", "list", "todo", "auto_footnote", "ask"],
-  diagram: [DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TO_TASKS_ID, DIAGRAM_TO_ARTICLE_ID, "diagram_align", "diagram_simplify", "diagram_add_node", "diagram_translate", "diagram_progress"],
+  diagram: [DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TO_TASKS_ID, DIAGRAM_TO_ARTICLE_ID, "diagram_align", "diagram_simplify", "diagram_add_node", "diagram_translate", DIAGRAM_TIDY_ID],
   sheet: ["start_sheet", "sheet_sum", "sheet_formula", "sheet_format", "sheet_outliers", "sheet_headers", "sheet_pivot", "sheet_table", "sheet_translate", "sheet_translate_headers"],
   section: ["summarize", "translate", "diagram", "polish", "proofread", "list", "section_restructure", "auto_footnote"],
 };
@@ -546,9 +547,7 @@ export function resolveTemplateForPreset(p: AiActionPreset, _kind: AskAiKind): s
     if (p.id === "auto_footnote") {
       return t("ai.auto_footnote_desc") || "본문의 용어에 각주를 답니다.";
     }
-    if (p.id === "diagram_progress") {
-      return t("aiCapabilities.diagram_progress_reads") || "노트 본문(로그)을 읽어 관계도의 상태(state)를 갱신합니다.";
-    }
+    if (p.id === DIAGRAM_TIDY_ID) return t("aiCapabilities.diagram_tidy_reads");
   }
   return p.prompt;
 }

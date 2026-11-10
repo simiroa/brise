@@ -1010,7 +1010,7 @@ features:
           kind: diagram
           blank: true
         expect:
-          visible: "diagram-type-groups"
+          visible: "diagram-starters"
         covered_by: "diagram × blank=true renders the right assist rows"
 
       - id: diagram-work
@@ -1023,34 +1023,10 @@ features:
 
   - id: F-AS02
     name: 관계도 배치 바꾸기(베타, 작업 어시스트)
-    status: shipped
-    verify:
-      vitest: src/components/assist
-    cases:
-      - id: diagram-layout-hidden-without-focus
-        given:
-          kind: diagram
-          blank: false
-          diagramFocus: null
-        expect:
-          hidden: "diagram-layout-group"
-        covered_by: "diagram-layout-* 는 diagramFocus 가 있을 때만 존재한다"
-
-      - id: diagram-layout-visible-with-focus
-        given:
-          kind: diagram
-          blank: false
-          diagramFocus: "sec-d1"
-        expect:
-          visible: "diagram-layout-radial"
-        covered_by: "diagram-layout-* 는 diagramFocus 가 있을 때만 존재한다"
-
-      - id: diagram-layout-click-calls-setlayout
-        given:
-          row: "diagram-layout-radial"
-        expect:
-          setLayoutArg: "radial"
-        covered_by: "행 클릭 → diagramFocus.setLayout 한 번, 인자는 그 행의 배치명"
+    status: removed
+    notes: |
+      관계도 v2 재작성(PLAN-2026-10-30)으로 폐기 — 배치는 관계도 안의 보기 전환(마인드맵/흐름/자유)이 맡는다.
+      DiagramAssist 의 배치 그룹·stores/diagramFocus 삭제.
 
   - id: F-AS03
     name: 텍스트 작업 어시스트 · 파생 그룹 (오너 제안 #6)

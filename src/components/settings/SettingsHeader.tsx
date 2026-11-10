@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useDismiss } from "../../lib/ui";
 import { t } from "../../i18n/t";
 import { IconClose } from "../icons";
+import { FeatureIntroHelpButton } from "../common/FeatureIntro";
 import { WindowCloseButton } from "../common/WindowCloseButton";
 import { useActiveNotebook } from "./useActiveNotebookName";
 import { NotebookChip } from "./NotebookChip";
@@ -8,25 +10,9 @@ import { useSettingsStore } from "../../stores/settings";
 import { searchSettings, type SettingsSearchResult } from "./searchSettings";
 import { SETTINGS_SEARCH_INDEX } from "./settingsSearchIndex";
 
-export type SettingsScope = "notebook" | "app";
-
-const chipStyle = {
-  minWidth: 0,
-  maxWidth: 240,
-  whiteSpace: "nowrap",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  fontSize: "var(--text-xs)",
-  color: "var(--muted)",
-  border: "1px solid var(--divider)",
-  borderRadius: "var(--radius-pill)",
-  padding: "0 var(--space-3)",
-  lineHeight: "var(--lh-ui)",
-} as const;
-
 /**
  * 설정 창 맨 위 한 줄 (PLAN-2026-10-24 D1, B3 → 2026-10-27 개편) — 두 칸을 **패널 그리드에 직접** 내놓는다(프래그먼트):
- * 1행 1열(레일 위) = 범위 칩(노트북별 페이지는 노트북 드롭다운, 앱 전체 페이지는 "앱 전체"), 1행 2열(본문 위) = 검색창 + 닫기.
+ * 1행 1열(레일 위) = 노트북 드롭다운(모든 페이지 공통 — 앱 전체 범위 칩은 2026-11-09 삭제, 오너), 1행 2열(본문 위) = 검색창 + 닫기.
  * 설정 톱니 아이콘은 뺐다. 검색창의 왼쪽은 레일과 본문 사이 세로 구분선(본문 캔버스의 왼쪽 가장자리)에 맞춘다(2026-10-27 C1).
  * 기본 폭은 좁게 두고(나머지는 창 드래그 자리) 포커스·입력 중에만 넓힌다 — settingsLayout.css 의 .settings-search-box.
  * 창 타이틀 스트립이 없는 이 창(D10 ①)의 드래그 손잡이와 닫기 X 를 맡는다. Tauri 2 는 `data-tauri-drag-region` 을
@@ -34,17 +20,18 @@ const chipStyle = {
  * 높이는 메인 창 스트립과 같은 --row-chrome.
  */
 export function SettingsHeader({
-  scope,
   busy,
   onClose,
   pages = [],
   aiEnabled = false,
   browser = false,
   onPick,
+  onHelp,
 }: {
-  scope: SettingsScope;
   busy: boolean;
   onClose: () => void;
+  /** 지금 페이지에 기능 안내가 있으면 — 닫기 X 왼쪽에 `?`(그릴 2026-10-30: 다시 보기는 × 왼쪽 한 자리). */
+  onHelp?: () => void;
   /** 검색이 돌 페이지(브라우저 모드면 이미 걸러진 목록)와 그 라벨. */
   pages?: ReadonlyArray<{ id: string; label: string }>;
   aiEnabled?: boolean;
@@ -96,14 +83,8 @@ export function SettingsHeader({
   }, []);
 
   // 바깥을 누르면 닫는다.
-  useEffect(() => {
-    if (!showList) return;
-    const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [showList]);
+  // Esc 는 입력칸(onInputKey)이 단계별로 맡는다 — escape:false.
+  useDismiss(showList, [boxRef], () => setOpen(false), { escape: false });
 
   const onInputKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -144,18 +125,7 @@ export function SettingsHeader({
           padding: "0 var(--space-4)",
         }}
       >
-        {scope === "app" ? (
-          <span
-            data-testid="settings-scope-chip"
-            data-scope="app"
-            title={t("workspace.scope_app_hint")}
-            style={chipStyle}
-          >
-            {t("workspace.scope_app_label")}
-          </span>
-        ) : (
-          notebookName && <NotebookChip name={notebookName} icon={notebookIcon} activeId={activeWorkspaceId} disabled={busy} block />
-        )}
+        {notebookName && <NotebookChip name={notebookName} icon={notebookIcon} activeId={activeWorkspaceId} disabled={busy} block />}
       </div>
       {/* 본문 쪽 한 줄(그리드 1행 2열) — 안쪽 열이 아래 본문 열(settings-page-body)과 **같은 좌우 기하**를 쓴다:
           같은 maxWidth·같은 안쪽 여백·같은 캔버스 왼쪽 인셋·같은 스크롤바 자리(--settings-sb-w). 그래서 검색 카드는 정중앙이 아니라
@@ -278,7 +248,8 @@ export function SettingsHeader({
         )}
       </div>
         </div>
-      <div style={{ position: "absolute", right: "var(--space-4)", top: 0, bottom: 0, display: "flex", alignItems: "center" }}>
+      <div style={{ position: "absolute", right: "var(--space-4)", top: 0, bottom: 0, display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
+        {onHelp ? <FeatureIntroHelpButton onClick={onHelp} /> : null}
         {busy ? (
           // 되돌릴 수 없는 작업 중엔 닫지 못한다 — WindowCloseButton 은 disabled·title 을 받지 않아
           // 같은 클래스·아이콘의 비활성 버튼을 이 자리에만 둔다(ponytail: 그 부품이 disabled 를

@@ -36,13 +36,6 @@ export interface PetChatItem {
   sectionTitle?: string;
   sectionBody?: string;
   sectionInserted?: boolean;
-  /** U3(AUDIT-2026-09-26): true when PetBubbleApp already emitted the create-section request to
-   *  the (often hidden) main window automatically, but — unlike `sectionInserted` — WITHOUT
-   *  knowing whether it actually landed there (no round trip over the pet event bridge exists for
-   *  this). Never set alongside a true `sectionInserted`: this is deliberately a weaker,
-   *  "sent, not confirmed" state, rendered as inert status copy instead of a clickable chip so the
-   *  UI stops claiming success it cannot know. */
-  sectionAutoSent?: boolean;
 }
 
 /** 후행 제안(docs/PLAN-2026-08-07-second-brain.md Q5) — 채팅 카드용 표시 데이터. kind로 갈린다:
@@ -62,11 +55,7 @@ export type PetSuggestionCard =
     }
   /** 테마(docs/PLAN-2026-08-08-presets-schedule.md Q1~Q3) — 겹치지는 않지만 비슷한 노트가
    *  여러 개. noteTitle 은 앵커(방금 저장된) 노트, othersCount 는 나머지 클러스터 멤버 수. */
-  | { kind: "theme"; id: string; noteTitle: string; othersCount: number }
-  /** collect_post_process(docs/SUGGESTIONS.md §3) — 수집 소스가 노트를 만들며 "AI로 정리할까요?"
-   *  를 제안. 수락은 기존 organize propose/apply 계약(ai_organize_note → lastProposal →
-   *  AiConfirmModal)을 그 노트에 대해 실행한다(petCollectBridge.ts). */
-  | { kind: "collect"; id: string; noteTitle: string; sourceName: string };
+  | { kind: "theme"; id: string; noteTitle: string; othersCount: number };
 
 export interface PetChatProps {
   items: PetChatItem[];
@@ -95,8 +84,6 @@ export interface PetChatProps {
   onAcceptLink?: () => void;
   /** kind='theme' 카드의 "모으기". */
   onAcceptTheme?: () => void;
-  /** kind='collect' 카드의 "정리하기". */
-  onAcceptCollect?: () => void;
   onDismissSuggestion?: () => void;
 }
 
@@ -109,7 +96,6 @@ const AI_OFF_HINT = "AI가 꺼져 있어 대답할 수 없어요. 설정 > AI에
 const REVIEW_LABEL = "검토하기";
 const ADD_LABEL = "추가하기";
 const COLLECT_LABEL = "모으기";
-const ORGANIZE_LABEL = "정리하기";
 const DISMISS_LABEL = "무시";
 const UNTITLED = "(제목 없음)";
 const SAVE_CONVERSATION_PROMPT = "이 대화를 노트에 정리할까요?";
@@ -132,13 +118,9 @@ function linkSuggestionText(s: Extract<PetSuggestionCard, { kind: "link" }>): st
 function themeSuggestionText(s: Extract<PetSuggestionCard, { kind: "theme" }>): string {
   return `"${s.noteTitle || UNTITLED}" 외 ${s.othersCount}개가 비슷해요 — 하나의 목록으로 모을까요?`;
 }
-function collectSuggestionText(s: Extract<PetSuggestionCard, { kind: "collect" }>): string {
-  return `"${s.sourceName}"에서 수집한 "${s.noteTitle || UNTITLED}" — AI로 정리할까요?`;
-}
 function suggestionText(s: PetSuggestionCard): string {
   if (s.kind === "link") return linkSuggestionText(s);
   if (s.kind === "theme") return themeSuggestionText(s);
-  if (s.kind === "collect") return collectSuggestionText(s);
   return overlapSuggestionText(s);
 }
 
@@ -158,7 +140,6 @@ export function PetChat({
   onReviewSuggestion,
   onAcceptLink,
   onAcceptTheme,
-  onAcceptCollect,
   onDismissSuggestion,
 }: PetChatProps) {
   const [draft, setDraft] = useState("");
@@ -266,9 +247,7 @@ export function PetChat({
               ? ADD_LABEL
               : suggestion.kind === "theme"
                 ? COLLECT_LABEL
-                : suggestion.kind === "collect"
-                  ? ORGANIZE_LABEL
-                  : REVIEW_LABEL
+                : REVIEW_LABEL
           }
           onDismiss={() => onDismissSuggestion?.()}
           onAcceptOrReview={
@@ -276,9 +255,7 @@ export function PetChat({
               ? () => onAcceptLink?.()
               : suggestion.kind === "theme"
                 ? () => onAcceptTheme?.()
-                : suggestion.kind === "collect"
-                  ? () => onAcceptCollect?.()
-                  : () => onReviewSuggestion?.()
+                : () => onReviewSuggestion?.()
           }
         />
       ) : null}

@@ -59,19 +59,6 @@
 /* .icon-swatch 의 기본 38px 은 팔레트 격자용이다. 여기서는 옆의 .field/.btn 과 같은 줄에 서므로
    같은 컨트롤 높이를 쓴다 — 3px 차이가 두 열의 첫 줄을 어긋나 보이게 했다. */
 .folder-organize-identity .icon-swatch { min-height: var(--ctrl-h-lg); }
-.folder-organize-swatches { display: flex; gap: var(--space-2); flex-wrap: wrap; }
-.folder-organize-swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--divider);
-  padding: 0;
-  cursor: pointer;
-  background: transparent;
-}
-.folder-organize-swatch[data-on="true"] {
-  box-shadow: 0 0 0 2px var(--accent);
-}
 
 /* 제외 스위치 두 줄을 한 그리드로 묶는다 — 라벨 열은 max-content, 스위치는 그 바로 뒤.
    행마다 space-between 으로 벌리던 예전 방식은 열이 넓어질수록 라벨과 스위치가 멀어져서

@@ -1,0 +1,261 @@
+/* 관계도 v2 캔버스 — MapCanvas / MapNode. 색은 전부 전역 토큰에서(리터럴 없음).
+   가지색 6개는 treeLayout.ts 의 BRANCH_COLORS 와 같은 순서여야 한다(엣지는 인라인 stroke, 노드는 아래 data-branch). */
+.map-canvas{
+  position:relative;flex:1;min-height:0;width:100%;height:100%;outline:none;
+}
+/* 포커스 링 없음 — 키 동사가 먹으려면 호스트에 포커스가 있어야 하고(Shift+Enter 확정 등), 포커스 표시는 선택된 노드 링이 대신한다 */
+.map-canvas .react-flow{background:transparent}
+.map-bg{--xy-background-pattern-dots-color-default:var(--divider)}
+
+.map-node{
+  --node-line:color-mix(in srgb,var(--text) 24%,transparent);
+  --node-fill:color-mix(in srgb,var(--surface) 88%,transparent);
+  position:relative;box-sizing:border-box;min-height:36px;
+  display:flex;align-items:center;justify-content:center;
+  padding:var(--space-1) var(--space-3);
+  border:1px solid var(--node-line);border-radius:var(--radius-md);
+  background:var(--node-fill);color:var(--text);
+  font-size:var(--text-sm);line-height:1.3;text-align:center;
+  --halo:transparent;
+  box-shadow:0 0 0 2px var(--halo),var(--shadow-sm);
+  transition:border-color var(--dur-fast),box-shadow var(--dur-fast),background-color var(--dur-fast);
+}
+.map-node[data-root]{font-weight:600;--node-line:color-mix(in srgb,var(--text) 40%,transparent)}
+.map-node[data-branch="0"]{--node-line:var(--accent)}
+.map-node[data-branch="1"]{--node-line:var(--info)}
+.map-node[data-branch="2"]{--node-line:var(--ok)}
+.map-node[data-branch="3"]{--node-line:var(--warn)}
+.map-node[data-branch="4"]{--node-line:var(--danger)}
+.map-node[data-branch="5"]{--node-line:var(--muted)}
+.map-node:where([data-branch]:not([data-selected])){--node-fill:color-mix(in srgb,var(--node-line) 10%,var(--surface))}
+.map-node[data-tone="accent"]{--node-line:var(--accent);--node-fill:color-mix(in srgb,var(--accent) 14%,var(--surface))}
+.map-node[data-tone="warn"]{--node-line:var(--warn);--node-fill:color-mix(in srgb,var(--warn) 14%,var(--surface))}
+.map-node[data-tone="done"]{--node-line:var(--ok);--node-fill:color-mix(in srgb,var(--ok) 14%,var(--surface))}
+.map-node[data-tone="muted"]{--node-line:var(--muted);color:var(--muted)}
+/* 호버·선택·끌어 놓을 대상 — 가지색·톤 규칙 뒤에 둬서 덮이지 않는다. 호버는 테두리 색을 건드리지 않고 후광만(톤을 지키려고). */
+.map-node:hover{--halo:color-mix(in srgb,var(--accent) 16%,transparent)}
+.map-node[data-selected]{--node-line:var(--accent);--halo:color-mix(in srgb,var(--accent) 30%,transparent)}
+.map-node[data-drop]{--node-line:var(--accent);--node-fill:color-mix(in srgb,var(--accent) 18%,var(--surface));--halo:color-mix(in srgb,var(--accent) 50%,transparent)}
+
+.map-node__label{
+  display:inline-flex;align-items:center;gap:var(--space-1);
+  min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.map-node__empty{color:var(--muted)}
+.map-node__input{
+  width:100%;min-width:0;border:0;outline:none;background:transparent;
+  font:inherit;color:inherit;text-align:center;padding:0;
+}
+.map-node__link{
+  display:inline-flex;align-items:center;flex:none;border:0;background:transparent;
+  color:var(--accent-ink);padding:0;cursor:pointer;
+}
+.map-node__fold{
+  position:absolute;right:calc(-1 * var(--space-2));top:calc(-1 * var(--space-2));
+  min-width:18px;height:18px;padding:0 var(--space-1);border-radius:999px;
+  border:1px solid var(--node-line);background:var(--surface);color:var(--text);
+  font-size:var(--text-2xs);line-height:1;cursor:pointer;
+}
+
+/* `+` 손잡이: 선택·호버 때만 보인다. xyflow Handle 이라 끌면 연결선이 나온다. */
+/* 핸들 박스는 2px 로 노드 테두리에 붙이고(연결선 끝점이 박스 가장자리라서), 보이는 동그라미는 자식 .map-node__plus-dot 이 바깥으로 그린다. */
+.map-node .map-node__plus{
+  position:absolute;right:-1px;top:50%;transform:translate(0,-50%);
+  width:2px;height:2px;min-width:0;min-height:0;border:0;background:transparent;overflow:visible;
+}
+.map-node__plus-dot{
+  position:absolute;left:-7px;top:-9px;
+  width:20px;height:20px;border-radius:999px;
+  display:flex;align-items:center;justify-content:center;
+  border:1px solid var(--accent);background:var(--surface);color:var(--accent-ink);
+  font-size:var(--text-sm);line-height:1;cursor:crosshair;
+  opacity:0;transition:opacity var(--dur-fast);
+}
+.map-node:hover .map-node__plus-dot,
+.map-node[data-selected] .map-node__plus-dot{opacity:1}
+.map-node .map-node__in{
+  width:6px;height:6px;min-width:0;min-height:0;border:0;background:transparent;left:0;
+}
+
+.map-edge .react-flow__edge-path{stroke:color-mix(in srgb,var(--text) 38%,transparent);stroke-width:1.5}
+.map-edge--cross .react-flow__edge-path{stroke:var(--muted)}
+.map-edge--dash .react-flow__edge-path{stroke-dasharray:5 4}
+.map-edge--thick .react-flow__edge-path{stroke-width:3}
+.map-edge--cross.selected .react-flow__edge-path{stroke:var(--accent);stroke-width:2.5}
+.map-edge.selected .react-flow__edge-path{filter:drop-shadow(0 0 3px var(--accent))}
+/* 선 라벨 = 캡슐. SVG rect 는 rx·ry 를 가로/세로 절반으로 따로 잘라 999px 이면 타원이 된다 — 높이(~글자+세로 패딩)의 절반쯤인 --radius-md 로 양끝을 반원에 가깝게. 글자는 스케일의 가장 작은 단계. */
+.map-edge .react-flow__edge-text{fill:var(--text);font-size:var(--text-2xs)}
+.map-edge .react-flow__edge-textbg{fill:var(--surface);rx:var(--radius-md);ry:var(--radius-md)}
+.map-edge-input{
+  position:absolute;z-index:3;transform:translate(-50%,-50%);width:160px;
+  padding:var(--space-1) var(--space-3);border:1px solid var(--accent);border-radius:999px;text-align:center;
+  background:var(--surface);color:var(--text);font-size:var(--text-2xs);
+}
+
+.map-empty{
+  position:absolute;inset:0;z-index:2;pointer-events:none;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-3);
+}
+.map-empty__input{
+  pointer-events:auto;width:min(360px,80%);
+  padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:var(--radius-md);
+  background:var(--surface);color:var(--text);font-size:var(--text-md);text-align:center;outline:none;
+}
+.map-empty__hint{color:var(--muted);font-size:var(--text-xs)}
+
+.map-section{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;position:relative}
+.map-stage{display:flex;flex:1;min-height:0;position:relative;overflow:hidden}
+/* height:100% 는 높이가 확정되지 않은 flex 부모(폰: min-height 만 있는 호스트) 안에서 0 이 돼 캔버스가 안 보인다 — 늘이기(stretch)는 확정 높이로 친다 */
+.map-stage>.map-canvas{height:auto;align-self:stretch}
+.map-toolbar-spacer{flex:1}
+
+/* 선택 노드 동사(도구줄) — 색 점 */
+.map-tone-dots{display:inline-flex;align-items:center;gap:var(--space-1);padding:0 var(--space-1)}
+.map-tone-dot{
+  width:14px;height:14px;padding:0;border-radius:999px;cursor:pointer;
+  border:1px solid color-mix(in srgb,var(--text) 40%,transparent);
+}
+.map-tone-dot[data-tone="default"]{border-style:dashed}
+.map-tone-dot[data-selected]{outline:2px solid var(--accent);outline-offset:1px}
+
+/* 텍스트 패널 */
+.map-text{
+  display:flex;flex-direction:column;flex:none;width:min(320px,42%);min-height:0;
+  border-left:1px solid var(--line);
+}
+.map-text__head{
+  padding:var(--space-1) var(--space-3);border-bottom:1px solid var(--line);
+  font-size:var(--text-xs);color:var(--muted);
+}
+.map-text__body{position:relative;flex:1;min-height:0}
+.map-text__mirror,.map-text__area{
+  position:absolute;inset:0;margin:0;box-sizing:border-box;
+  padding:var(--space-2) var(--space-3);
+  font-family:var(--font-mono);font-size:var(--text-sm);line-height:1.5;
+  white-space:pre;overflow:auto;border:0;tab-size:2;
+}
+.map-text__mirror{color:var(--text);pointer-events:none;overflow:hidden}
+.map-text__id{color:var(--muted);opacity:.55}
+.map-text__area{
+  resize:none;outline:none;background:transparent;
+  color:transparent;caret-color:var(--text);
+}
+.map-text__area::placeholder{color:var(--muted)}
+.map-text__area::selection{background:color-mix(in srgb,var(--accent) 35%,transparent)}
+.map-text__error{
+  padding:var(--space-1) var(--space-3);border-top:1px solid var(--line);
+  color:var(--danger);font-size:var(--text-xs);
+}
+
+/* xyflow 기본 컨트롤은 라이트 고정 — 앱 테마 토큰으로 */
+.map-canvas .react-flow__controls{box-shadow:var(--shadow-sm);border-radius:var(--radius-sm);overflow:hidden}
+.map-canvas .react-flow__controls-button{
+  background:var(--surface);color:var(--text);border-bottom:1px solid var(--line);
+}
+.map-canvas .react-flow__controls-button:hover{background:color-mix(in srgb,var(--accent) 14%,var(--surface))}
+.map-canvas .react-flow__controls-button svg{fill:currentColor}
+
+/* AI 유령 제안 — 추가(점선·옅게)/변경(점선 밑줄)/삭제 예정(흐리게·취소선) */
+.map-node[data-ghost="add"]{border-style:dashed;--node-line:var(--accent);opacity:.8}
+.map-node[data-ghost="change"]{--node-line:var(--warn);border-style:dashed}
+.map-node[data-ghost="remove"]{opacity:.4}
+/* 노드 검색: 불일치 노드 흐림 */
+.map-node[data-dim]{opacity:.3}
+.map-node[data-ghost="remove"] .map-node__label{text-decoration:line-through}
+.map-edge--ghost-add .react-flow__edge-path{stroke:var(--accent);stroke-dasharray:4 3}
+.map-edge--ghost-remove .react-flow__edge-path{opacity:.35}
+.map-proposal{
+  position:absolute;top:var(--space-3);left:50%;transform:translateX(-50%);z-index:3;
+  display:flex;align-items:center;gap:var(--space-3);
+  padding:var(--space-1) var(--space-3);border:1px solid var(--accent);border-radius:var(--radius-md);
+  background:var(--surface);box-shadow:var(--shadow-md);font-size:var(--text-sm);
+}
+.map-proposal__sum{color:var(--muted);font-size:var(--text-xs)}
+
+.map-text__import{margin:var(--space-2) var(--space-3)}
+/* 폰: 캔버스는 보기 전용이라 텍스트 패널이 편집 수단 — 스테이지를 덮는다 */
+.map-text[data-touch]{position:absolute;inset:0;width:auto;z-index:3;background:var(--surface);border-left:0}
+
+/* W6 — 노드 모양(c). 기본은 상자. */
+.map-node[data-shape="round"]{border-radius:999px}
+.map-node[data-shape="store"]{
+  border-radius:0;border-inline-color:transparent;border-block-width:2px;
+}
+.map-node[data-shape="external"]{
+  box-shadow:0 0 0 3px var(--node-fill),0 0 0 4px var(--node-line),0 0 0 7px var(--halo);margin:4px;
+}
+/* 마름모: 테두리 색 판 위에 안쪽 판을 1.5px 줄여 얹는다(clip-path 는 border 를 자르므로). */
+.map-node[data-shape="decision"]{
+  border:0;background:var(--node-line);box-shadow:none;border-radius:0;
+  clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);
+}
+.map-node[data-shape="decision"]::before{
+  content:"";position:absolute;inset:2px;background:var(--node-fill);background-color:color-mix(in srgb,var(--surface) 92%,var(--node-line));
+  clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);
+}
+.react-flow__node:has(> .map-node[data-shape="decision"]:hover){filter:drop-shadow(0 0 2px color-mix(in srgb,var(--accent) 60%,transparent))}
+.react-flow__node:has(> .map-node[data-shape="decision"][data-selected]){filter:drop-shadow(0 0 3px var(--accent))}
+.react-flow__node:has(> .map-node[data-shape="decision"][data-drop]){filter:drop-shadow(0 0 4px var(--accent))}
+.map-node[data-shape="decision"] .map-node__label,
+.map-node[data-shape="decision"] .map-node__input{position:relative;max-width:70%}
+.map-node[data-shape="decision"] .map-node__plus,.map-node[data-shape="decision"] .map-node__plus-dot{clip-path:none}
+
+/* W6 — 방향(a): `+` 손잡이·들어오는 점 위치 */
+.map-node[data-dir="down"] .map-node__plus{right:auto;top:auto;left:50%;bottom:-1px;transform:translate(-50%,0)}
+.map-node[data-dir="down"] .map-node__plus-dot{left:-9px;top:-7px}
+.map-node[data-flip] .map-node__plus{right:auto;left:-1px}
+.map-node[data-flip] .map-node__plus-dot{left:-11px}
+.map-node[data-dir="down"] .map-node__in{left:50%;top:0;transform:translate(-50%,0)}
+/* 연결선 끝점 = 핸들 박스 가장자리(xyflow) — 핸들을 노드 테두리에 딱 붙여야 선이 끊겨 보이지 않는다. */
+.map-node .map-node__in[data-handleid="tr"],.map-node .map-node__in[data-handleid="sr"]{left:auto;right:0}
+.map-node .map-node__in[data-handleid="tl"],.map-node .map-node__in[data-handleid="sl"]{left:0;right:auto}
+
+/* W6 — 이미지 노드(e) */
+.map-node[data-image]{flex-direction:column;gap:var(--space-1);padding:var(--space-1)}
+.map-node__img{
+  display:block;width:100%;flex:1;min-height:0;object-fit:cover;border-radius:var(--radius-sm);cursor:pointer;
+}
+.map-node__missing{
+  flex:1;display:flex;align-items:center;justify-content:center;color:var(--danger);font-size:var(--text-xs);
+}
+.map-node[data-image] .map-node__label{font-size:var(--text-xs)}
+
+/* W6 — 도구줄: 방향·모양 */
+.map-dir-btns,.map-shape-btns{display:inline-flex;align-items:center;gap:var(--space-1)}
+.map-shape-btn{
+  min-width:24px;height:24px;padding:0;border:1px solid transparent;border-radius:var(--radius-sm);
+  background:transparent;color:var(--text);cursor:pointer;font-size:var(--text-sm);line-height:1;
+}
+.map-shape-btn:hover{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.map-shape-btn[data-selected]{border-color:var(--accent)}
+
+/* 우클릭 메뉴 안의 색·모양 줄 */
+.map-menu-line{display:flex;align-items:center;padding:var(--space-1) var(--space-2)}
+
+/* W9 — 선택 버블: 선택한 노드·선의 위(모양/선 종류)와 아래(색/화살표) 따로 뜨는 작은 플로팅 줄 */
+.map-bubble{
+  position:absolute;z-index:3;
+  display:flex;align-items:center;gap:var(--space-2);
+  padding:var(--space-1) var(--space-2);
+  border:1px solid var(--line);border-radius:var(--radius-md);
+  background:var(--surface);box-shadow:var(--shadow-md);
+}
+/* 위 줄은 left/top 이 아래변 기준, 아래 줄은 윗변 기준 */
+.map-bubble[data-side="top"]{transform:translate(-50%,-100%)}
+.map-bubble[data-side="bottom"]{transform:translate(-50%,0)}
+.map-bubble__group{display:inline-flex;align-items:center;gap:var(--space-1)}
+
+/* W11 — 노드 검색(도구줄) */
+.map-search{display:inline-flex;align-items:center;gap:var(--space-2)}
+.map-search__input{
+  width:160px;padding:var(--space-1) var(--space-3);
+  border:1px solid var(--accent);border-radius:var(--radius-sm);
+  background:var(--surface);color:var(--text);font-size:var(--text-sm);outline:none;
+}
+.search-stepper{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--muted);font-size:var(--text-xs)}
+.search-stepper__btn{
+  min-width:22px;height:22px;padding:0;border:1px solid transparent;border-radius:var(--radius-sm);
+  background:transparent;color:var(--text);cursor:pointer;font-size:var(--text-2xs);line-height:1;
+}
+.search-stepper__btn:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.search-stepper__btn:disabled{opacity:.4;cursor:default}

@@ -1,19 +1,28 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ModalShell } from "../ModalShell";
 import { useSettingsStore } from "../../stores/settings";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { useOnboardingSession } from "../../stores/onboardingSession";
 import { OnboardingImportStep } from "./OnboardingImportStep";
-import { OnboardingDataStep, useDataLocation } from "./OnboardingDataStep";
-import { OnboardingRegionStep, type RegionSelection } from "./OnboardingRegionStep";
+import { OnboardingDataStep } from "./OnboardingDataStep";
+import { OnboardingRegionStep } from "./OnboardingRegionStep";
 import { OnboardingAiStep } from "./OnboardingAiStep";
 import { OnboardingConnectStep, ConnectQr } from "./OnboardingConnectStep";
 import { DataArt, RegionArt, AiArt, ConnectArt, ImportArt } from "./OnboardingArt";
 import { OnboardingFirstScreen } from "./OnboardingFirstScreen";
 import { OnboardingThemePage } from "./OnboardingThemePage";
 import { OnboardingDoneScreen } from "./OnboardingDoneScreen";
-import { OnboardingFooter } from "./OnboardingFooter";
-import { commitNotebookName, completeAfterImport, finishOnboarding, resolveNotebookName } from "./onboardingFlow";
+import { OnboardingFooter, type FooterPrimary } from "./OnboardingFooter";
+import {
+  commitNotebookName,
+  commitPage,
+  completeAfterImport,
+  discardPage,
+  finishOnboarding,
+  resolveNotebookName,
+  settleAi,
+} from "./onboardingFlow";
 import "./onboarding.css";
 import { t } from "../../i18n/t";
 
@@ -33,8 +42,8 @@ const WIZARD_HEIGHT = 560;
  * (useOnboardingSession.dismissed + onboardingCompleted). 이동 상태는 스토어에 있다 — 언어를 바꾸면
  * `.app`(key={uiLang}) 이 리마운트되어 컴포넌트 state 가 날아가기 때문(stores/onboardingSession.ts).
  *
- * 여기는 셸/조율만 맡는다: 화면 전환 · 머리 진행 표시 · 쪽 사이에 걸친 상태(지역·AI·기기 연결).
- * 각 화면은 Onboarding*Screen/Page, 꼬리는 OnboardingFooter, 저장 순서는 onboardingFlow.ts.
+ * 여기는 셸/조율만 맡는다: 화면 전환 · 머리 진행 표시 · 이동 잠금(busy). 쪽의 입력(초안)과 확정값은 세션 스토어에 있고
+ * (stores/onboardingSession.ts 의 초안/확정 계약), 확정·폐기·마무리의 저장 순서는 onboardingFlow.ts 다.
  */
 export function OnboardingWizard() {
   const onboardingCompleted = useSettingsStore((s) => s.onboardingCompleted);
@@ -50,28 +59,59 @@ export function OnboardingWizard() {
     nameIdeaIdx,
     nameShuffled,
     pendingDataPath,
+    regionDraft,
+    confirmedRegion,
+    aiAdopted,
+    connect,
     dismiss,
     setScreen,
     setSetupPage,
     setNotebookDraft,
     shuffleNameIdea,
-    setPendingDataPath,
-  } = useOnboardingSession();
-  const { current: currentDataLocation } = useDataLocation();
+  } = useOnboardingSession(
+    // 필요한 필드만 얕게 비교해 구독한다 — 전체를 구독하면 지역 검색어 한 글자마다 위저드와 숨은 다섯 쪽이 다시 그려진다.
+    useShallow((st) => ({
+      dismissed: st.dismissed,
+      screen: st.screen,
+      setupPage: st.setupPage,
+      notebookDraft: st.notebookDraft,
+      nameIdeaIdx: st.nameIdeaIdx,
+      nameShuffled: st.nameShuffled,
+      pendingDataPath: st.pendingDataPath,
+      regionDraft: st.regionDraft,
+      confirmedRegion: st.confirmedRegion,
+      aiAdopted: st.aiAdopted,
+      connect: st.connect,
+      dismiss: st.dismiss,
+      setScreen: st.setScreen,
+      setSetupPage: st.setSetupPage,
+      setNotebookDraft: st.setNotebookDraft,
+      shuffleNameIdea: st.shuffleNameIdea,
+    })),
+  );
 
-  const [regionSelection, setRegionSelection] = useState<RegionSelection | null>(null);
-  // 요약에 보이는 지역은 "확정해서 저장한" 것뿐 — 고르기만 하고 건너뛰면 저장되지 않았으므로 "설정 안 함".
-  const [confirmedRegion, setConfirmedRegion] = useState<RegionSelection | null>(null);
-  const [aiAdopted, setAiAdopted] = useState<{ provider: string; model: string | null } | null>(null);
   // AI 쪽(4/5) 연결 테스트가 성공한 동안만 채워진다 — 비어 있지 않으면 셸의 주 버튼이
   // "이 연결로 켜고 다음"으로 바뀌어 이 함수를 부른다(오너 2026-09-29, OnboardingAiStep.tsx 참고).
   const [aiAdopt, setAiAdopt] = useState<(() => Promise<boolean>) | null>(null);
-  const [adopting, setAdopting] = useState(false);
-  const [connectStatus, setConnectStatus] = useState<{ enabled: boolean; qrSvg: string | null }>({
-    enabled: false,
-    qrSvg: null,
-  });
-  const [starting, setStarting] = useState(false);
+
+  // 이동 잠금 — 저장·채택·마무리가 도는 동안 뒤로/건너뛰기/다음/X 가 전부 막힌다. 끝나기 전에 다른 쪽으로
+  // 가면 저장이 끝난 뒤 `setSetupPage` 가 사용자를 엉뚱한 쪽으로 끌고 가던 문제(검토 2026-10-28)의 한 곳 해결.
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const holdBusyRef = useRef(false); // 재시작이 창을 대신할 때는 잠금을 풀지 않는다
+  const guarded = async (fn: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      if (!holdBusyRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    }
+  };
 
   if (onboardingCompleted || dismissed) return null;
 
@@ -83,50 +123,44 @@ export function OnboardingWizard() {
     shuffled: nameShuffled,
   });
 
-  const goFrom = async (next: () => void) => {
-    if (await commitNotebookName(notebookName)) next();
-  };
-
   // 바로 시작하기 / 요약 화면의 마지막 — 저장 순서(새 노트 초안 · 저장 위치 이동 D4)는 onboardingFlow.finishOnboarding.
-  // 여기는 중복 클릭 방지(starting)만 맡는다.
-  const finishWithNewNote = async () => {
-    if (starting) return;
-    setStarting(true);
-    const result = await finishOnboarding({ pendingDataPath, clearPendingDataPath: () => setPendingDataPath(null) });
-    if (result === "restarting") return; // 재시작이 이 창을 대신할 것 — 더 이상 로컬 state 를 바꾸지 않는다.
-    setStarting(false);
+  const runFinish = async () => {
+    const result = await finishOnboarding();
+    if (result === "restarting") holdBusyRef.current = true; // 재시작이 이 창을 대신할 것 — 더 이상 로컬 state 를 바꾸지 않는다.
   };
 
-  // AI 쪽(4/5) 셸 주 버튼 — 채택 함수가 준비돼 있으면 그걸 먼저 부르고, 켜졌을 때만 다음 쪽으로.
-  const handleAiFooterNext = async () => {
-    if (!aiAdopt) {
-      setSetupPage(5);
-      return;
-    }
-    setAdopting(true);
-    try {
-      if (await aiAdopt()) setSetupPage(5);
-    } finally {
-      setAdopting(false);
-    }
-  };
+  // 첫 화면의 세 경로 모두 노트북 이름을 먼저 확정한다 — 이름 저장이 실패하면 첫 화면에 남는다.
+  const goFrom = (next: () => Promise<void> | void) =>
+    void guarded(async () => {
+      if (await commitNotebookName(notebookName)) await next();
+    });
 
-  // 지역은 이제 3/5(테마 → 데이터 → 지역 → AI → 기기 연결) — 확정하면 4/5(AI)로 간다.
-  // 위치 저장이 실패하면(스토어가 되돌리고 call() 이 토스트를 띄웠다) 이 쪽에 머문다.
-  const commitRegionAndNext = async () => {
-    if (!regionSelection) return;
-    const s = useSettingsStore.getState();
-    const saved = await s.setDefaultMapLocation({ ...s.defaultMapLocation, lat: regionSelection.lat, lng: regionSelection.lng });
-    if (!saved) return;
-    if (!s.regionEnabled) await s.setRegionEnabled(true);
-    setConfirmedRegion(regionSelection);
-    setSetupPage(4);
-  };
-
-  // 4쪽부터는 "다음"/"건너뛰기" 모두 요약 화면으로 간다 — 마무리(newNote)는 요약 화면의 주 행동뿐.
-  const skipPage = () => {
+  const advance = () => {
     if (setupPage < SETUP_PAGE_COUNT) setSetupPage(setupPage + 1);
     else setScreen("done");
+  };
+
+  // "다음/확인" — 이 쪽의 초안을 확정하고(실패하면 이 쪽에 머문다) 넘어간다. 4쪽은 테스트가 통과해 채택 함수가
+  // 준비돼 있으면 그걸 먼저 부르고, 켜졌을 때만 간다.
+  const goNext = () =>
+    void guarded(async () => {
+      const ok = setupPage === 4 && aiAdopt ? await aiAdopt() : await commitPage(setupPage);
+      if (ok) advance();
+    });
+
+  // "건너뛰기" — 이 쪽의 초안을 버리고(설정에는 아무것도 하지 않는다) 넘어간다. 5쪽은 요약 화면으로 간다.
+  const skip = () =>
+    void guarded(async () => {
+      await discardPage(setupPage);
+      advance();
+    });
+
+  const back = () => (setupPage === 1 ? setScreen("first") : setSetupPage(setupPage - 1));
+
+  // X — 채택하지 않은 AI 테스트 흔적은 되돌리고 닫는다(나머지 초안은 확정된 적이 없으니 저장된 것도 없다).
+  const close = () => {
+    void settleAi();
+    dismiss();
   };
 
   const pageNames = [
@@ -169,21 +203,33 @@ export function OnboardingWizard() {
     titleText
   );
 
+  const primary: FooterPrimary = (() => {
+    const base = { onClick: goNext };
+    switch (setupPage) {
+      case 1:
+        return { ...base, label: t("onboarding.next") };
+      case 2:
+        return { ...base, label: t("onboarding.next"), testId: "onboarding-setup-page2-next" };
+      case 3:
+        return { ...base, label: t("onboarding.setup_region_confirm"), disabled: !regionDraft, testId: "onboarding-setup-page3-confirm" };
+      case 4:
+        return { ...base, label: aiAdopt ? t("onboarding.aistep_adopt_next") : t("onboarding.next"), testId: "onboarding-setup-page4-next" };
+      default:
+        return { ...base, label: t("onboarding.next"), testId: "onboarding-setup-page5-next" };
+    }
+  })();
+
   const footer =
     screen === "first" ? undefined : (
       <OnboardingFooter
         screen={screen}
         setupPage={setupPage}
-        starting={starting}
-        adopting={adopting}
-        regionSelected={!!regionSelection}
-        aiAdoptReady={!!aiAdopt}
+        busy={busy}
+        primary={primary}
         onScreen={setScreen}
-        onSetupPage={setSetupPage}
-        onSkip={skipPage}
-        onRegionConfirm={() => void commitRegionAndNext()}
-        onAiNext={() => void handleAiFooterNext()}
-        onFinish={() => void finishWithNewNote()}
+        onBack={back}
+        onSkip={skip}
+        onFinish={() => void guarded(runFinish)}
       />
     );
 
@@ -191,7 +237,8 @@ export function OnboardingWizard() {
     <ModalShell
       title={title}
       ariaLabel={titleText}
-      onClose={dismiss}
+      onClose={close}
+      busy={busy}
       width={WIZARD_WIDTH}
       height={WIZARD_HEIGHT}
       footer={footer}
@@ -203,14 +250,15 @@ export function OnboardingWizard() {
               notebookName={notebookName}
               notebookNameLive={notebookNameLive}
               hasOwnName={hasOwnName}
-              starting={starting}
+              starting={busy}
               onNameChange={setNotebookDraft}
               onShuffleName={shuffleNameIdea}
               onKeepName={() => setNotebookDraft(notebookNameLive)}
-              onStartBlank={() => void goFrom(() => void finishWithNewNote())}
-              onImport={() => void goFrom(() => setScreen("import"))}
+              // 확정된 새 저장 위치가 있으면 "시작"이 복사 + 재시작이다 — 안내가 있는 요약 화면을 거친다.
+              onStartBlank={() => goFrom(pendingDataPath ? () => setScreen("done") : runFinish)}
+              onImport={() => goFrom(() => setScreen("import"))}
               onSetup={() =>
-                void goFrom(() => {
+                goFrom(() => {
                   setSetupPage(1);
                   setScreen("setup");
                 })
@@ -230,7 +278,14 @@ export function OnboardingWizard() {
                 <ImportArt />
               </div>
               <div className="ob-setup-fields">
-                <OnboardingImportStep onImported={() => void completeAfterImport()} onCancel={() => {}} />
+                <OnboardingImportStep
+                  // 가져오기가 도는 중에 이전/X 로 떠났으면 그 뒤에 도착한 성공이 온보딩을 닫지 않는다.
+                  onImported={() => {
+                    const st = useOnboardingSession.getState();
+                    if (!st.dismissed && st.screen === "import") void completeAfterImport();
+                  }}
+                  onCancel={() => {}}
+                />
               </div>
             </div>
           )}
@@ -251,7 +306,7 @@ export function OnboardingWizard() {
               <div className="ob-setup-row" hidden={setupPage !== 3}>
                 <div className="ob-setup-art">{setupPage === 3 && <RegionArt />}</div>
                 <div className="ob-setup-fields">
-                  <OnboardingRegionStep onSelectionChange={setRegionSelection} />
+                  <OnboardingRegionStep />
                 </div>
               </div>
 
@@ -262,18 +317,18 @@ export function OnboardingWizard() {
                   {/* setAiAdopt(fn) 로 바로 넘기면 안 된다 — useState 세터에 함수를 넘기면 React 가
                       "updater 함수"로 해석해 fn(prevState) 를 불러 그 반환값을 저장한다(값이 아니라
                       함수를 들고 있어야 하는 경우의 고전적 함정). () => fn 으로 감싸 fn 자체를 저장한다. */}
-                  <OnboardingAiStep onAdopted={setAiAdopted} onAdoptReady={(fn) => setAiAdopt(() => fn)} />
+                  <OnboardingAiStep onAdoptReady={(fn) => setAiAdopt(() => fn)} />
                 </div>
               </div>
 
               <div className="ob-setup-row" hidden={setupPage !== 5}>
                 <div className="ob-setup-art">
                   <div className="ob-panel">
-                    {setupPage === 5 && (connectStatus.qrSvg ? <ConnectQr svg={connectStatus.qrSvg} /> : <ConnectArt />)}
+                    {setupPage === 5 && (connect.qrSvg ? <ConnectQr svg={connect.qrSvg} /> : <ConnectArt />)}
                   </div>
                 </div>
                 <div className="ob-setup-fields">
-                  <OnboardingConnectStep onStatusChange={setConnectStatus} />
+                  <OnboardingConnectStep />
                 </div>
               </div>
             </>
@@ -283,9 +338,8 @@ export function OnboardingWizard() {
             <OnboardingDoneScreen
               confirmedRegion={confirmedRegion}
               aiAdopted={aiAdopted}
-              connectEnabled={connectStatus.enabled}
+              connectEnabled={connect.enabled}
               pendingDataPath={pendingDataPath}
-              currentDataRoot={currentDataLocation?.root}
             />
           )}
       </>

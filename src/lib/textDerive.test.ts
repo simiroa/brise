@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { findMarkdownTables, listToDiagramText } from "./textDerive";
-import { parseDiagramText } from "../components/diagram/diagramText";
+import { parseText } from "../components/diagram/text";
 
 describe("findMarkdownTables", () => {
   it("헤더+구분+데이터 행이 있는 GFM 표 하나를 행렬(헤더 포함)로 돌려준다", () => {
@@ -38,7 +38,7 @@ describe("listToDiagramText", () => {
     expect(listToDiagramText("- 하나\n- 둘")).toBeNull();
   });
 
-  it("들여쓰기 트리를 diagramText 문법(공백 2칸)으로 변환한다", () => {
+  it("들여쓰기 트리를 text.ts 문법(공백 2칸)으로 변환한다", () => {
     const md = ["- 회사", "  - 개발팀", "  - 디자인팀"].join("\n");
     expect(listToDiagramText(md)).toBe(["회사", "  개발팀", "  디자인팀"].join("\n"));
   });
@@ -48,11 +48,11 @@ describe("listToDiagramText", () => {
     expect(listToDiagramText(md)).toBe(["첫째", "둘째", "셋째"].join("\n"));
   });
 
-  it("변환 결과가 parseDiagramText 로 항상 파싱된다(연결자 기호가 섞인 라벨 포함)", () => {
-    const md = ["- 처리 -> 완료", "- 그룹 [베타]", "- ###메모"].join("\n");
+  it("변환 결과가 parseText 로 항상 파싱된다(연결자 기호가 섞인 라벨 포함)", () => {
+    const md = ["- 처리 -> 완료", "- 그룹 [베타]", "- ###메모", "- [[링크]]", "- 끝 ^n9"].join("\n");
     const text = listToDiagramText(md);
     expect(text).not.toBeNull();
-    const result = parseDiagramText(text!);
+    const result = parseText(text!);
     expect(result.ok).toBe(true);
   });
 });

@@ -26,12 +26,14 @@ import { useFabScrollMargin } from "./useFabScrollMargin";
 import { useMobileNoteSave } from "./useMobileNoteSave";
 import { useMobileUnsavedStash } from "./useMobileUnsavedStash";
 import { useMobileSectionOps } from "./useMobileSectionOps";
+import { useWikiNoteRole } from "../components/editor/useWikiNoteRole";
 import { useMobileCapturePreset } from "./useMobileCapturePreset";
 import { useMobileInputChips } from "./useMobileInputChips";
 import { useMobileVoiceTranscript } from "./useMobileVoiceTranscript";
 import { useMobileAttachUpload } from "./useMobileAttachUpload";
 import { useMobileNudgeChips } from "./useMobileNudgeChips";
 import { getVoicePosition } from "./mobileNoteInputActions";
+import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 interface MobileNoteProps {
   /** 머리의 ← (MobileApp: 입력이면 leaveCapture, 노트면 saveAndLeaveNote — 둘 다 flush 뒤 나간다). 저장하기 버튼은 없다
@@ -177,6 +179,8 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
   const { editor } = ed;
   const save = useMobileNoteSave(ed);
   const ops = useMobileSectionOps(ed);
+  // 세컨드 브레인 목차 노트면 잠금 띠 대신 "자동으로 만들어지는 목차" 띠(데스크톱 TitleBar 와 같은 커맨드, 장기 유지 L2 ⓓ).
+  const wiki = useWikiNoteRole(activeNote?.note.id ?? null);
   const capturePreset = useMobileCapturePreset(ed);
   const { inputChips, addChip } = useMobileInputChips({ capture, activeNote });
   const voice = useMobileVoiceTranscript({
@@ -271,7 +275,7 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
           <div className="mobile-note-title-row">
             <input
               className="mobile-note-title-input"
-              value={note.title === "Untitled Note" ? "" : note.title}
+              value={storedTitleOrEmpty(note.title)}
               placeholder={t("note.untitled_note")}
               onChange={(e) => setTitle(e.target.value)}
             />
@@ -351,7 +355,20 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
 
       <MobileInputChips chips={inputChips} />
 
-      {ed.readOnly && <div className="mobile-readonly-banner">{t("mobile.readonly_hint")}</div>}
+      {/* 사람이 고쳐 요약 갱신이 멈춘 위키 주제 — 데스크톱 더보기 메뉴와 같은 훅·커맨드(useWikiNoteRole.resume). 실패는 call() 이 토스트. */}
+      {wiki.stalled && (
+        <div className="mobile-remote-banner card" data-testid="mobile-summary-resume">
+          <button type="button" className="mobile-remote-banner-action" onClick={() => void wiki.resume()}>
+            {t("brain.summary_resume")}
+          </button>
+        </div>
+      )}
+
+      {ed.readOnly && (
+        <div className="mobile-readonly-banner">
+          {t(wiki.isIndex ? "brain.index_band" : activeNote.note.content_locked ? "editor.content_locked_tooltip" : "mobile.readonly_hint")}
+        </div>
+      )}
 
       {/* Positioning root for the FAB: the scrolling body-wrap (MobileNoteBody) can't be it — the FAB must not
           scroll away with the text. Both fill the column the body used to fill on its own.

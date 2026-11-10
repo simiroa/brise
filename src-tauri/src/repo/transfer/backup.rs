@@ -350,6 +350,23 @@ pub fn pre_delete_backup(data_dir: &Path) -> AppResult<BackupResult> {
     Ok(r)
 }
 
+const PRE_AUTOMATION_PREFIX: &str = "pre-automation-";
+const PRE_AUTOMATION_KEEP: usize = 3;
+
+/// 자동화(세컨드 브레인) 첫 실행 직전 전체 백업(pre-automation-*.zip, 최신 3개 회전). 접두사가 달라
+/// pre-delete-/auto- 회전과 서로를 밀어내지 않는다(PLAN-2026-10-08 F15) — 노트북 삭제 사본이 자동화 백업에
+/// 밀려 사라지면 안 된다. 계약은 `pre_delete_backup` 과 같다(독립 커넥션, 실패하면 호출자는 중단).
+pub fn pre_automation_backup(data_dir: &Path) -> AppResult<BackupResult> {
+    let conn = db::open(&db::db_path(data_dir))?;
+    let backups = db::backups_dir(data_dir);
+    std::fs::create_dir_all(&backups).map_err(io)?;
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%6f");
+    let dest = backups.join(format!("{PRE_AUTOMATION_PREFIX}{stamp}.zip"));
+    let r = backup_create(&conn, data_dir, &dest)?;
+    rotate_prefixed_zips(&backups, PRE_AUTOMATION_PREFIX, PRE_AUTOMATION_KEEP)?;
+    Ok(r)
+}
+
 /// backup_auto_last_error 설정 키에 마지막 자동 백업 실패를 기록(또는 성공 시 비움).
 /// 쓰기 실패는 호출자에겐 삼킨다(이 기록 자체가 백업 성패를 좌우해선 안 된다, best-effort
 /// 진단 정보) — 대신 diag::warn 으로 남겨 완전히 새지는 않게 한다(U7).
@@ -615,6 +632,32 @@ mod tests {
             params![crate::util::new_id(), id],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn restore_drops_reference_attachments_pointing_at_network_shares() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut conn = db::bootstrap(data_dir.path()).unwrap();
+        seed_note(&conn, "note1", "With refs");
+        for (id, ext) in [("a-unc", r"\\attacker\share\x.png"), ("a-fwd", "//attacker/share/x.png"), ("a-mix", r"\/attacker/share/x.png"), ("a-local", "C:/Users/me/big.pptx")] {
+            conn.execute(
+                "INSERT INTO attachments(id, note_id, name, kind, rel_path, url, position, created_at, ext_path)
+                 VALUES (?1,'note1','x','doc',NULL,NULL,0,'2026-11-02T00:00:00Z',?2)",
+                params![id, ext],
+            )
+            .unwrap();
+        }
+        let zip_path = data_dir.path().join("backup.zip");
+        backup_create(&conn, data_dir.path(), &zip_path).unwrap();
+        backup_restore(&mut conn, data_dir.path(), &zip_path, "RESTORE").unwrap();
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM attachments ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ids, vec!["a-local".to_string()], "UNC 참조만 버리고 로컬 참조는 남긴다");
     }
 
     #[test]
@@ -1009,6 +1052,24 @@ mod tests {
         assert!(auto_backup_due(Some(eight_days_ago), "weekly", now), "8d >= 7 days");
 
         assert!(!auto_backup_due(Some(six_hours_ago), "off", now));
+    }
+
+    /// pre-automation-* 회전은 pre-delete-*·auto-* 를 건드리지 않는다(F15 — 노트북 삭제 사본 보호).
+    #[test]
+    fn pre_automation_rotation_leaves_pre_delete_and_auto_zips_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 1..=5 {
+            for prefix in [PRE_AUTOMATION_PREFIX, PRE_DELETE_PREFIX, AUTO_BACKUP_PREFIX] {
+                std::fs::write(dir.path().join(format!("{prefix}2026010{i}T000000000000.zip")), b"z").unwrap();
+            }
+        }
+        rotate_prefixed_zips(dir.path(), PRE_AUTOMATION_PREFIX, PRE_AUTOMATION_KEEP).unwrap();
+        let count = |prefix: &str| {
+            std::fs::read_dir(dir.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(prefix)).count()
+        };
+        assert_eq!(count(PRE_AUTOMATION_PREFIX), PRE_AUTOMATION_KEEP);
+        assert_eq!(count(PRE_DELETE_PREFIX), 5, "pre-delete 사본은 그대로");
+        assert_eq!(count(AUTO_BACKUP_PREFIX), 5, "auto 사본은 그대로");
     }
 
     #[test]

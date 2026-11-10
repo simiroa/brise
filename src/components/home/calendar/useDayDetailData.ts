@@ -1,80 +1,24 @@
 /**
  * 날짜 상세 패널(DayDetailBody)의 **데이터 조회 계층** — 화면이 아니라 "이 날에 무엇이 있나"를
- * 답하는 두 조회가 여기 산다. 순수 이동(동작 변경 0): 아래 두 훅의 본문은 DayDetailPanel.tsx 에
- * 있던 블록 그대로이고, 주석도 그 자리의 것을 옮겨 왔다.
- *
- * 둘을 한 훅으로 합치지 않았다 — 입력도 출처도 다르다. 루틴은 **설정**에서 오는 요일 반복이고
- * (노트에 안 묶인 배경 장식), 아래쪽은 그 날 **노트들의 본문**에서 오는 발췌·체크리스트다.
+ * 답하는 조회가 여기 산다: 그 날 **노트들의 본문**에서 오는 발췌·인라인 할 일(·체크리스트).
+ * (W7: 시간축 배경 루틴 `useDayRoutines`·익일 구간 `useNextDayPlan` 은 달력 상세에서 시간축이 빠지며 지웠다 —
+ * 시간축은 브리프(src/briefing)에만 있고 거기는 자기 조회(useDayItems)를 쓴다.)
  */
 import { useEffect, useMemo, useState } from "react";
 import type {
-  CalendarResult,
   NoteDetail,
   NoteGetManyOutput,
-  TimelineRoutine,
-  TimelineRoutineListOutput,
   TodoToggleResult,
   CalendarItem,
 } from "../../../lib/commands.gen";
-import { call, callSilent } from "../../../lib/invoke";
+import { call } from "../../../lib/invoke";
 import { useNotesStore, displayTitle } from "../../../stores/notes";
-import { isoWeekdayBit } from "../dateFmt";
-import { useTimelineRoutineVersion } from "../../../lib/timelineRoutines";
-import { useSettingsStore } from "../../../stores/settings";
 import {
   type InlineTaskItem,
   getTasksForDate,
   parseTasksFromSections,
 } from "../../../lib/inlineSchedule";
 import { extractChipChecklist, type ChipChecklist } from "./TimeChip";
-import { useNoteQueryVersion } from "../../../lib/noteQuery";
-import { parseIsoDay, planTimedDay, type TimedDayPlan } from "../calendarLayout";
-import { addDaysIso } from "../dateFmt";
-
-/**
- * 시간축 배경 루틴(그릴 2026-09-13 W3) — 노트에 안 묶이는 "출퇴근"류 반복 일정 중 **그 날**에
- * 걸리는 것만.
- *
- * 마운트/workspace 전환 시, 그리고 Settings에서 루틴을 추가/수정/삭제할 때마다
- * (routineVersion) 다시 불러온다 — 화면을 벗어났다 돌아올 필요 없이 곧바로 반영된다
- * (그릴 2026-09-13 후속, lib/timelineRoutines.ts — noteQuery.ts의 bump 관례와 같은 모양).
- * 실패는 조용히 빈 목록으로 — 배경 장식이라 토스트로 사용자를 방해할 값이 없다(callSilent +
- * catch, CLAUDE.md 함정 8 ⓐ).
- */
-export function useDayRoutines(
-  selectedDay: string | null,
-  holidayName: string | null,
-): TimelineRoutine[] {
-  const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
-  const [timelineRoutines, setTimelineRoutines] = useState<TimelineRoutine[]>([]);
-  const routineVersion = useTimelineRoutineVersion();
-  useEffect(() => {
-    let cancelled = false;
-    void callSilent<TimelineRoutineListOutput>("timeline_routine_list", {})
-      .then((res) => {
-        if (!cancelled) setTimelineRoutines(res?.routines ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) setTimelineRoutines([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceId, routineVersion]);
-
-  /** 그 날의 요일 비트에 걸리는 루틴만 — position asc(서버가 이미 그 순서로 준다). 그 날이
-   *  공휴일이면(부모가 이미 계산해 내려주는 holidayName, useHolidayMap 기준) skip_holidays 를
-   *  켠 루틴은 뺀다 — v83 후속, 서버는 공휴일 날짜를 모르니 이 판정은 항상 프론트 몫이다. */
-  return useMemo(() => {
-    if (!selectedDay) return [];
-    const bit = isoWeekdayBit(selectedDay);
-    if (bit === 0) return [];
-    const isHoliday = !!holidayName;
-    return timelineRoutines.filter(
-      (r) => (r.weekday_mask & bit) !== 0 && !(isHoliday && r.skip_holidays),
-    );
-  }, [timelineRoutines, selectedDay, holidayName]);
-}
 
 export type DayNoteBodies = {
   /** note_id → 본문 발췌(두 줄). 종일 카드와 축 칩의 3행째가 같이 쓴다. */
@@ -313,58 +257,4 @@ function firstLines(body: string | undefined): string {
     .filter(Boolean)
     .slice(0, 2)
     .join("\n");
-}
-
-/** 부모가 이미 읽어 둔 한 달치 일정(대시보드 달력 탭의 월 조회). 다음 날이 이 달이면 익일 구간은 이것을 그대로 쓴다 — 같은 `dashboard_calendar` 를 또 부르지 않는다. */
-export type ParentMonthItems = { year: number; month: number; items: CalendarItem[] };
-
-/**
- * 시간축 익일 구간의 데이터 — `day` 다음 날의 plan(없으면 null). 기존 `dashboard_calendar` 를 그대로 재사용한다(새 IPC 없음):
- * 다음 날이 속한 달 한 번. 세 마운트 중 대시보드·사이드바(DayDetailBody)가 쓰고, 브리핑 창은 useDayItems 가 같은 달 조회를
- * 이미 하고 있어 거기서 같은 plan 을 만든다(`TimeAxis` 의 `tailPlan` 입력 하나로 모인다).
- *
- * 조회 키는 **(연, 월)** 이다 — 예전엔 다음 날(nextDay)이 키라 날짜를 누를 때마다 같은 달 전체를 다시 받았다. 지금은 달이 바뀔 때만 받고,
- * 같은 달 안에서 날을 옮기면 받아 둔 월 데이터에서 plan 만 다시 만든다. 부모가 그 달 데이터를 이미 들고 있으면(`parentMonth`, 대시보드 달력
- * 탭) 조회 자체를 하지 않는다 — 그 달이 다음 날의 달과 같을 때만이다(월말이라 다음 날이 다음 달이면 스스로 받는다). 부모가 데이터를 안
- * 넘기는 마운트(사이드바)는 예전처럼 스스로 받는다.
- * 노트가 바뀌면(noteQueryVersion) 다시 읽는다 — 익일 구간에서 옮긴 일정이 곧바로 반영된다(부모 데이터를 쓰는 달은 부모가 다시 읽는다).
- * 실패는 조용히 빈 구간(callSilent).
- */
-export function useNextDayPlan(
-  day: string | null,
-  tailHours: number,
-  parentMonth: ParentMonthItems | null = null,
-): TimedDayPlan | null {
-  const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
-  const version = useNoteQueryVersion();
-  const nextDay = day && tailHours > 0 ? addDaysIso(day, 1) : null;
-  const parsed = nextDay ? parseIsoDay(nextDay) : null;
-  const year = parsed?.year ?? null;
-  const month = parsed?.month ?? null;
-  const monthKey = year !== null && month !== null ? `${year}-${month}` : null;
-  const fromParent = parentMonth !== null && parentMonth.year === year && parentMonth.month === month;
-  const [loaded, setLoaded] = useState<{ key: string; items: CalendarItem[] } | null>(null);
-  useEffect(() => {
-    if (year === null || month === null || !workspaceId || fromParent) {
-      setLoaded(null);
-      return;
-    }
-    let cancelled = false;
-    void callSilent<CalendarResult>("dashboard_calendar", {
-      workspace_id: workspaceId,
-      year,
-      month,
-    })
-      .then((res) => {
-        if (!cancelled) setLoaded({ key: `${year}-${month}`, items: res?.items ?? [] });
-      })
-      .catch(() => {
-        if (!cancelled) setLoaded(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [year, month, workspaceId, version, fromParent]);
-  const items = fromParent ? parentMonth.items : loaded?.key === monthKey ? loaded.items : null;
-  return useMemo(() => (nextDay && items ? planTimedDay(items, nextDay) : null), [nextDay, items]);
 }

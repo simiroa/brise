@@ -3,7 +3,7 @@
  *
  * PLAN-2026-10-19 브리핑 재작성 W1(§4.3) — DayDetailPanel.tsx 에서 **순수 이동**했다(동작·props·
  * testid·클래스·i18n 키 변화 0). 브리핑 창이 달력과 같은 축을 마운트할 수 있게 export 한다.
- * 축이 쓰는 이력(W3~W17·축 확대·하루 전체 보기 등)은 각 자리의 주석과 DayDetailPanel.tsx 상단
+ * 축이 쓰는 이력(W3~W17·축 확대·하루 전체 보기 등)은 각 자리의 주석과 LegacyAxisHost.tsx(옛 DayDetailPanel 상단 주석 보존) 상단
  * 주석에 그대로 있다.
  */
 import {
@@ -283,8 +283,7 @@ export function TimeAxis({
   onOpen,
   focusedNoteId,
   searchHits,
-  folderFilter = null,
-  folderById,
+  folderScope = null,
   onRequestConfirm,
   routines,
   toolbarHint = null,
@@ -292,11 +291,13 @@ export function TimeAxis({
   tailHours = 0,
   hourWeather,
   tailPlan = null,
+  overlay,
 }: {
   /** W8 ②: 부모의 카드 드롭이 "이 좌표는 몇 분인가"를 묻는 자리. 축이 자기 DOM 을 안 내보낸다. */
   handleRef?: RefObject<AxisHandle | null>;
-  /** W7: 끌고 있는(또는 저장을 기다리는) 종일 카드가 놓일 자리. */
-  dropPreview?: { title: string; startMin: number } | null;
+  /** W7: 끌고 있는(또는 저장을 기다리는) 종일 카드가 놓일 자리 — 브리핑은 열려 있는 새 일정 초안(제목칸과 짝)도 이걸로 그린다.
+   *  endMin 이 없으면 30분(MIN_SLOT_MIN), label 이 없으면 "시작 제목". 좌표는 당일 00:00 기준(익일 구간 = +24:00). */
+  dropPreview?: { title: string; startMin: number; endMin?: number; label?: string } | null;
   plan: TimedDayPlan;
   /** 보고 있는 날(ISO) — ② 의 생성 콜백과 ③ 의 "오늘인가" 판정에 쓴다. */
   day: string | null;
@@ -322,8 +323,7 @@ export function TimeAxis({
   onOpen: (noteId: string) => void;
   focusedNoteId: string | null;
   searchHits: Set<string> | null;
-  folderFilter?: string | null;
-  folderById?: Map<string, { color_hue: number | null }>;
+  folderScope?: ReadonlySet<string> | null;
   /** D4·D5 — 반복 적용/삭제는 축 자신이 결정하지 않는다. 확인이 필요하면 이 콜백으로 부모
    *  (DayDetailPanel)에 요청만 하고, 부모가 하나뿐인 모달 state 를 갖는다(GRILL §3). */
   onRequestConfirm: (state: ConfirmState) => void;
@@ -343,6 +343,9 @@ export function TimeAxis({
   tailPlan?: TimedDayPlan | null;
   /** 시 눈금 라벨 아래에 얹는 시간별 날씨(키 = 0~23 시, 오늘만) — 브리핑 창이 준다. useMemo 로 안정화해 넘길 것(HourRuler memo). */
   hourWeather?: ReadonlyMap<number, { code: number; tempC: number }>;
+  /** 캔버스 위에 얹는 읽기 전용에 가까운 표지 슬롯(브리핑의 습관 알림 시각 표지) — 기본은 없음(대시보드 달력은 안 넘긴다, 출력 불변).
+   *  y 좌표 = 분 × pxPerMin(자정 기준). 칩 레인을 차지하지 않고 칩 위(zIndex 3)에 겹쳐 그린다. */
+  overlay?: (ctx: { pxPerMin: number }) => ReactNode;
 }) {
   // 스크롤러(보이는 창)와 캔버스(672px 전체) — 둘 다 **축 안에서만** 산다(W8 ②).
   const axisRef = useRef<HTMLDivElement>(null);
@@ -358,7 +361,7 @@ export function TimeAxis({
   // ponytail: 여백은 배율을 따라간다. 창 높이를 ResizeObserver 로 따라 재정렬하지는 않는다.
   const tailRows = compact && tailMinutes === 0 ? 3 : 0;
   const firstMin = plan.timed[0]?.startMin ?? null; // 익일 구간이 아니라 당일 첫 일정
-  // ③ 현재 시각 눈금 — 1분 틱. 공용 훅을 새로 만들지 않는다(HomeHeader.tsx 가 같은 일을 지역
+  // ③ 현재 시각 눈금 — 1분 틱. 공용 훅을 새로 만들지 않는다(HomeTab.tsx 의 분 틱이 같은 일을 지역
   // setInterval 로 한다). uiStore.todayIso 는 **날짜**만 있어 분 위치를 못 주므로 여기서 읽는다.
   // 자정을 넘어가면 todayLocal().day 가 바뀌어 눈금이 알아서 사라진다 — 분기 코드가 따로 없다.
   const [nowTick, setNowTick] = useState(readNowTick);
@@ -390,6 +393,8 @@ export function TimeAxis({
    *  W15 — **칩 하나가 아니라 목록이다.** 맞닿은 이웃이 같이 움직이므로(연동 이동) 한 제스처가
    *  여러 칩의 자리를 바꾼다. 빈 배열 = 미리보기 없음(예전의 null). 보통의 경우는 길이 1 이다. */
   const [pendingMove, setPendingMove] = useState<MovePreview[]>([]);
+  /** 스크린리더용 결과 안내 — 끌기·손잡이·키보드 미세조정이 끝나면 "제목 — 시작–끝" 한 줄(공용 축이라 대시보드·사이드바·브리핑 모두). */
+  const [moveLive, setMoveLive] = useState("");
   const [newRange, setNewRange] = useState<{ startMin: number; endMin: number } | null>(null);
   /** 칩 드래그가 열려 있는 동안만 — 어느 칩을 어느 모드로 끄는가(손잡이 라벨·15분 격자 표시용). 시작·끝에만
    *  바뀐다. 칩 자체는 pendingMove(스냅 값)로 그려진다 — 2026-10-27 기하 통일: 손 따라가는 칩 + 고스트 두 벌이
@@ -450,6 +455,17 @@ export function TimeAxis({
       // (useAxisAutoScroll 머리 주석).
       trackDragAt: (clientY, resync) => trackAutoScroll(clientY, resync),
       stopAutoScroll: () => stopAutoScroll(),
+      // 이 분 구간이 보이는 창 밖이면 안으로 — 방금 만든 일정이 화면 밖일 때. hourRowH 는 얼린 클로저에서 ref 로 읽는다.
+      revealRange: (startMin, endMin) => {
+        const el = axisRef.current;
+        if (!el) return;
+        const ppm = hourRowHRef.current / 60;
+        const top = startMin * ppm;
+        const bottom = endMin * ppm;
+        const pad = 15 * ppm;
+        if (top < el.scrollTop) el.scrollTop = Math.max(0, top - pad);
+        else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight + pad;
+      },
     }),
     [],
   );
@@ -518,6 +534,7 @@ export function TimeAxis({
     for (const w of rest) {
       await commitDateRow(w.noteId, w.dateId, (row) => w.patch(row)?.fields ?? null, undefined, collect);
     }
+    setMoveLive(t("home.cal_time_moved_live", { title: e.item.title, range: formatHhmm(next.startMin) + "–" + formatHhmm(next.endMin) }));
     if (reverts.length > 0) {
       showUndoToast(label, () => {
         for (const revert of reverts) revert();
@@ -551,19 +568,21 @@ export function TimeAxis({
   /** 점선 미리보기 블록 하나 — W7 의 드롭이 있으면 그것, 없으면 ② 의 새 범위. 둘이 동시에 뜨는
    *  일은 없다(하나는 카드에서, 하나는 축의 빈 곳에서 시작하는 제스처다). 칩 끌기에는 고스트가 없다 — 칩
    *  자신이 스냅된 자리에 선다. */
-  const ghost = dropPreview
+  // 손으로 지금 끌고 있는 새 범위(newRange)가 늘 이긴다 — 초안이 열려 있는 채 다시 끌어도 라이브 미리보기가 보여야 한다(예전엔
+  // 열린 초안의 정지 고스트가 이겨서 끄는 동안 아무것도 안 움직였다). 그 밖에는 카드 드롭/초안의 고정 고스트.
+  const ghost = newRange
     ? {
-        testid: "cal-time-drop",
-        startMin: dropPreview.startMin,
-        endMin: dropPreview.startMin + MIN_SLOT_MIN,
-        label: `${formatHhmm(dropPreview.startMin)} ${dropPreview.title}`,
+        testid: "cal-time-new-range",
+        startMin: newRange.startMin,
+        endMin: newRange.endMin,
+        label: `${formatHhmm(newRange.startMin)}–${formatHhmm(newRange.endMin)}`,
       }
-    : newRange
+    : dropPreview
       ? {
-          testid: "cal-time-new-range",
-          startMin: newRange.startMin,
-          endMin: newRange.endMin,
-          label: `${formatHhmm(newRange.startMin)}–${formatHhmm(newRange.endMin)}`,
+          testid: "cal-time-drop",
+          startMin: dropPreview.startMin,
+          endMin: dropPreview.endMin ?? dropPreview.startMin + MIN_SLOT_MIN,
+          label: dropPreview.label ?? `${formatHhmm(dropPreview.startMin)} ${dropPreview.title}`,
         }
       : null;
 
@@ -844,7 +863,8 @@ export function TimeAxis({
           {...createDrag.handlers}
           // touchAction 은 여기서 걸지 않는다 — 평소엔 터치로 축을 스크롤할 수 있어야 한다.
           // W9 ③: 터치는 길게 눌러야 드래그가 열리고, **그 순간** 훅이 touch-action 을 막는다.
-          style={{ position: "relative", height: dayAxisH }}
+          // 빈 곳을 끌어 만들 수 있는 축이면 십자 커서 — 칩·손잡이는 자기 커서가 이긴다.
+          style={{ position: "relative", height: dayAxisH, cursor: onCreateTimedNote ? "crosshair" : undefined }}
         >
           <HourRuler hourRowH={hourRowH} endMin={axisEndMin} hourWeather={hourWeather} />
           {/* 익일 구간 — 자정에 눈에 띄는 구분선(일반 눈금선보다 굵게) + 다음 날 날짜 라벨, 구간 전체는 옅은 면으로 구분한다.
@@ -914,6 +934,7 @@ export function TimeAxis({
               {ghost.label}
             </div>
           )}
+          {overlay?.({ pxPerMin })}
           {timed.map((e, i) => (
             <TimeChip
               key={e.key}
@@ -923,9 +944,8 @@ export function TimeAxis({
               pending={pendingByKey.get(e.key) ?? null}
               linePx={linePx}
               searchHits={searchHits}
-              folderFilter={folderFilter}
+              folderScope={folderScope}
               focusedNoteId={focusedNoteId}
-              folderById={folderById}
               excerpts={excerpts}
               checklists={checklists}
               uiLang={uiLang}
@@ -981,6 +1001,9 @@ export function TimeAxis({
         </div>
         {tailRows > 0 && <div aria-hidden style={{ height: tailRows * hourRowH }} />}
       </div>
+      <span role="status" aria-live="polite" data-testid="cal-time-live" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}>
+        {moveLive}
+      </span>
       {editing && (
         <ChipEventModal
           item={editing.item}

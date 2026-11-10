@@ -56,13 +56,24 @@ pub fn briefing_block_create(
     start_time: String,
     end_time: String,
     title: String,
+    folder_id: Option<String>,
+    memo: Option<String>,
+    remind_offset_min: Option<i64>,
 ) -> Result<BlockCreated, AppError> {
     let mut conn = state.db.lock();
     let ws = match workspace_id {
         Some(w) => w,
         None => folders::active_workspace_id(&conn)?,
     };
-    let created = briefing::block_create(&mut conn, &ws, &day, &start_time, &end_time, &title)?;
+    let created = briefing::block_create(
+        &mut conn,
+        &ws,
+        &day,
+        &start_time,
+        &end_time,
+        &title,
+        briefing::BlockOpts { folder_id: folder_id.as_deref(), memo: memo.as_deref(), remind_offset_min },
+    )?;
     drop(conn);
     crate::events::publish(Some(&created.note_id), true);
     Ok(created)

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 let responses: Record<string, unknown> = {};
 const callMock = vi.fn((...args: unknown[]) => Promise.resolve(responses[args[0] as string] ?? {}));
@@ -68,6 +68,16 @@ describe("TrashModal — 섹션 구역", () => {
     expect(screen.getByText(t("trash.section_restore_blocked"))).toBeTruthy();
     fireEvent.click(btn);
     expect(callMock).not.toHaveBeenCalledWith("section_restore", expect.anything());
+  });
+
+  // 2026-10-30: 컴포넌트는 닫혀도 마운트된 채라 확인 대화상자가 다음 열기까지 살아남았다.
+  it("확인이 열린 채 휴지통을 닫았다 열면 확인은 사라져 있다", async () => {
+    await renderWith([entry()]);
+    fireEvent.click(screen.getByTestId("section-trash-purge-sec-1"));
+    expect(screen.getAllByRole("button", { name: t("trash.delete_forever") }).length).toBeGreaterThan(1);
+    act(() => useUiStore.setState({ trashOpen: false } as never));
+    act(() => useUiStore.setState({ trashOpen: true } as never));
+    expect(screen.getAllByRole("button", { name: t("trash.delete_forever") })).toHaveLength(1);
   });
 
   it("완전 삭제는 노트 행과 같은 확인을 거쳐 section_purge 를 부른다", async () => {

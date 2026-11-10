@@ -5,6 +5,23 @@
 // 라이트 6.03/6.48/5.71 — 2026-07-21 재검증, 전부 4.5:1 이상). 새 색상을 tokens.css에
 // 추가하지 않는다.
 import type { StatusEntry } from "./commands.gen";
+import { useSettingsStore } from "../stores/settings";
+import { STATUS_COLOR_VARS, statusKind, type StatusStyle } from "./statusStyle";
+import { t } from "../i18n/t";
+
+export { STATUS_COLORS, STATUS_COLOR_VARS, STATUS_KINDS, STATUS_NAME_MAX, normalizeStatusStyle, statusKind } from "./statusStyle";
+export type { StatusColor, StatusKind, StatusStyleEntry, StatusStyle } from "./statusStyle";
+
+/** 완료류 열인가 — 핀(빨간 점) 면제의 유일한 판정('완료' 키 비교를 쓰지 않는다, GRILL-2026-11-10 Q4). */
+export function isDoneLikeStatus(key: string | null | undefined, style: StatusStyle = currentStyle()): boolean {
+  return statusKind(key, style) === "done";
+}
+
+/** 구독용 훅 — 상태 색·이름을 그리는 컴포넌트는 이걸 한 번 불러 스타일이 바뀌면 다시 그린다. */
+export function useStatusStyle(): StatusStyle {
+  return useSettingsStore((s) => s.statusStyle);
+}
+const currentStyle = (): StatusStyle => useSettingsStore.getState().statusStyle;
 
 export type BuiltInStatusKey = "in_progress" | "exported" | "done";
 
@@ -24,10 +41,28 @@ export function isBuiltInStatus(key: string): key is BuiltInStatusKey {
   return BUILT_IN_STATUSES.some((s) => s.key === key);
 }
 
-/** 상태 키(내장 또는 커스텀 id)의 표시색 — 커스텀 상태는 accent를 공유한다(개별 색상 선택 UI 없음). */
-export function statusColorVar(key: string | null | undefined): string {
+/** 상태 키(내장 또는 커스텀 id)의 표시색 — 사용자가 고른 색(status_style) → 내장 기본색 → accent 순. */
+export function statusColorVar(key: string | null | undefined, style: StatusStyle = currentStyle()): string {
+  const picked = key ? style[key]?.color : undefined;
+  if (picked) return STATUS_COLOR_VARS[picked];
   const builtIn = BUILT_IN_STATUSES.find((s) => s.key === key);
   return builtIn ? builtIn.colorVar : "var(--accent)";
+}
+
+/** 내장 상태의 표시 이름 — 사용자가 바꾼 이름이 있으면 그것, 없으면 i18n. */
+export function builtInStatusLabel(key: BuiltInStatusKey, style: StatusStyle = currentStyle()): string {
+  return style[key]?.name || t(`status.${key}`);
+}
+
+/** 아무 상태 키(내장·커스텀 id·null)를 표시 이름으로 — 이동 토스트처럼 키만 쥔 호출부용. */
+export function statusLabel(
+  key: string | null | undefined,
+  custom: StatusEntry[],
+  style: StatusStyle = currentStyle(),
+): string {
+  if (!key) return t("note.no_status");
+  if (isBuiltInStatus(key)) return builtInStatusLabel(key, style);
+  return customStatusName(key, custom) ?? key;
 }
 
 /** 상태 키를 사람이 읽는 이름으로 — 내장은 호출부가 t(def.labelKey)로, 커스텀은 이 함수로. */
@@ -49,23 +84,28 @@ export type StatusOption =
   | { key: BuiltInStatusKey; labelKey: string; colorVar: string }
   | { key: string; name: string; colorVar: string };
 
-export function statusOptions(customStatuses: StatusEntry[]): StatusOption[] {
+export function statusOptions(customStatuses: StatusEntry[], style: StatusStyle = currentStyle()): StatusOption[] {
   return [
     { key: null, labelKey: "note.no_status", colorVar: null },
     ...BUILT_IN_STATUSES.map((def) => ({
       key: def.key,
       labelKey: def.labelKey,
-      colorVar: def.colorVar,
+      colorVar: statusColorVar(def.key, style),
     })),
     ...customStatuses.map((s) => ({
       key: s.id,
       name: s.name,
-      colorVar: "var(--accent)",
+      colorVar: statusColorVar(s.id, style),
     })),
   ];
 }
 
 /** Display label for a StatusOption — built-in / none via i18n, custom via stored name. */
-export function statusOptionLabel(opt: StatusOption, translate: (key: string) => string): string {
-  return "name" in opt ? opt.name : translate(opt.labelKey);
+export function statusOptionLabel(
+  opt: StatusOption,
+  translate: (key: string) => string,
+  style: StatusStyle = currentStyle(),
+): string {
+  if ("name" in opt) return opt.name;
+  return (opt.key && style[opt.key]?.name) || translate(opt.labelKey);
 }

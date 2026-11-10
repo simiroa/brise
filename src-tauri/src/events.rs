@@ -105,6 +105,16 @@ pub fn set_app_handle(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
 
+/// 백그라운드 워커가 본 창의 관리 상태(`AppState`)에 닿는 길 — 예약 실행(automation::scheduled)이 챗 엔진을 그대로 쓰려고. 부팅 전·테스트엔 None.
+pub fn app_handle() -> Option<&'static tauri::AppHandle> {
+    APP.get()
+}
+
+/// 지금 이 호출이 원격(HTTP `/api/v1/invoke`)에서 왔는가 — 동기 커맨드 본문에서 부른다(scope_remote 의 task_local).
+pub fn is_remote_call() -> bool {
+    REMOTE.try_with(|_| ()).is_ok()
+}
+
 /// 데스크톱 전용 무페이로드 브로드캐스트 — SSE 버스(원격 폰)로는 안 나가고 로컬 웹뷰 창에만
 /// emit 한다. pet-theme-changed(W8-h) 같은, 원격에 존재하지 않는 대상(펫 창은 데스크톱 로컬 전용
 /// 창)에게만 알리면 되는 이벤트용. mock 런타임 테스트에선 set_app_handle 이 불리지 않으므로
@@ -184,7 +194,7 @@ pub fn publish_remote(note_id: Option<&str>, created: bool) {
     publish_with_origin("remote", note_id, created);
 }
 
-fn publish_with_origin(origin: &str, note_id: Option<&str>, created: bool) {
+pub(crate) fn publish_with_origin(origin: &str, note_id: Option<&str>, created: bool) {
     // 하나의 신호, 두 소비자. SSE payload 만 "event" 필드를 더 갖는다(기존 셰이프 유지 —
     // 웹 클라이언트는 SSE 프레임 이름으로 라우팅하지만 payload 의 필드도 계약의 일부다).
     let window = ambient_window();
@@ -227,6 +237,20 @@ mod tests {
         };
         assert_eq!(payload["origin"], "local");
         assert_eq!(payload["event"], "remote-note-write", "SSE frame payload shape must stay backward compatible");
+    }
+
+    /// R15-origin-automation — 워커 스레드의 쓰기는 origin "automation" 이라 데스크톱이 메아리로 버리지 않는다(F3).
+    #[tokio::test]
+    async fn automation_origin_event_is_tagged_automation() {
+        let mut rx = subscribe();
+        publish_with_origin("automation", Some("evt-auto-1"), false);
+        let payload = loop {
+            let p: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+            if p["note_id"] == "evt-auto-1" {
+                break p;
+            }
+        };
+        assert_eq!(payload["origin"], "automation");
     }
 
     #[tokio::test]

@@ -57,7 +57,7 @@
   "source_enable": "Turn on {{name}}",
   "source_refresh": "Import again",
   "source_delete": "Delete calendar",
-  "source_delete_title": "Delete imported calendar",
+  "source_delete_title": "Delete the calendar \"{{name}}\"?",
   "source_delete_confirm": "Deletes '{{name}}' and its {{n}} days.",
   "import_title": "Import holidays & special days",
   "import_from": "Import from",

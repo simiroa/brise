@@ -4,6 +4,7 @@ import { ActiveFilterChips } from "./ActiveFilterChips";
 import { useSearchStore } from "../../stores/search";
 import { useTaxonomyStore } from "../../stores/taxonomy";
 import { useUiStore } from "../../stores/ui";
+import { useNotesStore } from "../../stores/notes";
 import { t } from "../../i18n/t";
 
 vi.mock("../../lib/invoke", () => ({
@@ -25,6 +26,7 @@ function baseState() {
     statusFilter: [],
     dateRange: null,
     regionFilter: null,
+    folderFilter: null,
   };
 }
 
@@ -88,5 +90,20 @@ describe("ActiveFilterChips", () => {
     render(<ActiveFilterChips />);
     fireEvent.click(screen.getByText(t("status.done")));
     expect(useUiStore.getState().filtersOpen).toBe(true);
+  });
+
+  it("폴더 필터 칩(W9) — 폴더 이름이 맨 앞에 뜨고, × 는 그 폴더 필터만 푼다", () => {
+    useNotesStore.setState({
+      folders: [
+        { id: "f1", workspace_id: "w", name: "Folder 1", position: 1, is_open: true, note_count: 0, icon: null, color_hue: 120, rules: null, search_excluded: false, ai_excluded: false },
+      ],
+    } as never);
+    useSearchStore.setState({ ...baseState(), folderFilter: "f1", selectedTags: ["fantasy"] });
+    const { container } = render(<ActiveFilterChips />);
+    const labels = Array.from(container.querySelectorAll("button")).map((b) => b.textContent);
+    expect(labels.indexOf("Folder 1")).toBeLessThan(labels.indexOf("#fantasy"));
+    fireEvent.click(screen.getByLabelText(t("search.era_remove_custom", { name: "Folder 1" })));
+    expect(useSearchStore.getState().folderFilter).toBeNull();
+    expect(useSearchStore.getState().selectedTags).toEqual(["fantasy"]);
   });
 });

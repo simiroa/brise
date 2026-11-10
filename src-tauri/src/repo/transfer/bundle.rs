@@ -78,6 +78,107 @@ pub struct Bundle {
     pub calendar_marks: Vec<crate::models::CalendarMark>,
     #[serde(default)]
     pub calendar_mark_hides: Vec<CalendarMarkHideRow>,
+    // 세컨드 브레인 주제 노트의 섹션 역할(automation_section_roles) — specs/db/schemas/automation.sql 은 자동화 표를 "기기 로컬"로
+    // 두지만 이 표만은 노트 콘텐츠의 일부다: 안 실으면 가져온 위키의 주제 노트가 역할을 잃어(`has_roles=false`) 다시는 갱신되지
+    // 않는다. 자동화 id 는 싣지 않는다 — 받는 노트북의 정돈 정의 id 로 다시 단다(import::insert_section_roles).
+    #[serde(default)]
+    pub section_roles: Vec<SectionRoleRow>,
+    // 지식 봉투(V107, PLAN-2026-11-02-knowledge-envelope K1) — 노트 소유 세 표. 노트 id 는 가져오기 경로마다 바뀌므로
+    // 넣을 때 노트 맵으로 옮긴다(import::insert_knowledge). #[serde(default)] — 이전 번들은 비어 있다.
+    #[serde(default)]
+    pub knowledge: KnowledgeRows,
+    // 노트북 맥락(V108, 장기 유지 L4) — 노트북 소유. 노트북 id 는 가져오기 경로마다 옮긴다(import::insert_notebook_context).
+    #[serde(default)]
+    pub notebook_context: Vec<NotebookContextRow>,
+    // 습관·D-day(habits, habit_checks) — 노트북 소유 사용자 기록이라 안 실으면 노트북을 옮길 때 체크 이력이 사라진다.
+    // 습관 id 는 넣을 때 정한다(import::insert_habits). #[serde(default)] — 이전 번들은 비어 있다.
+    #[serde(default)]
+    pub habits: HabitRows,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HabitRows {
+    #[serde(default)]
+    pub habits: Vec<crate::models::Habit>,
+    #[serde(default)]
+    pub checks: Vec<HabitCheckRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HabitCheckRow {
+    pub habit_id: String,
+    pub day: String,
+    pub done_at: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotebookContextRow {
+    pub workspace_id: String,
+    pub section: String,
+    pub body: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KnowledgeRows {
+    #[serde(default)]
+    pub notes: Vec<NoteKnowledgeRow>,
+    #[serde(default)]
+    pub verifications: Vec<NoteVerificationRow>,
+    #[serde(default)]
+    pub citations: Vec<NoteCitationRow>,
+    /// 위키 주제 별명(V110, 장기 유지 L7) — 주제 노트 소유라 여기 함께 싣는다.
+    #[serde(default)]
+    pub aliases: Vec<TopicAliasRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopicAliasRow {
+    pub topic_note_id: String,
+    pub alias: String,
+    pub alias_key: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteKnowledgeRow {
+    pub note_id: String,
+    pub kind_override: Option<String>,
+    pub description: Option<String>,
+    pub lifecycle: Option<String>,
+    pub superseded_by: Option<String>,
+    pub stale_after: Option<String>,
+    pub generated_by: Option<String>,
+    pub generated_at: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteVerificationRow {
+    pub note_id: String,
+    pub verified_by: String,
+    pub at: String,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteCitationRow {
+    pub note_id: String,
+    pub key: String,
+    pub resource: String,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub last_modified: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectionRoleRow {
+    pub section_id: String,
+    pub role: String,
+    #[serde(default)]
+    pub user_released: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -117,10 +218,55 @@ pub struct FolderRow {
     pub search_excluded: bool,
     #[serde(default)]
     pub ai_excluded: bool,
+    /// 하위 폴더의 부모(migration v102, 깊이 1). None = 최상위. 구 번들엔 없는 칸이라 `default` — 없으면 최상위로 읽는다.
+    /// **가져오기는 이 칸이 DB 트리거 규칙을 못 지켜도 멈추지 않는다**: 번들 안의 위반은 [`sanitize_nesting`], DB 의 기존 폴더와의 충돌은
+    /// `import::resolve_parent` 가 NULL 로 비운다.
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    /// 세컨드 브레인 역할(source·material·record·wiki, migration v99). None = 사용자 폴더. 구 번들엔 없는 칸이라 `default`.
+    /// 2026-10-29 개정: 실어 보낸다 — 안 실으면 가져온 노트북의 "세컨드 브레인 > 자료·기록·위키"가 역할 없는 폴더가 되어, 켜기가
+    /// 묶음 폴더와 역할 폴더를 한 벌 더 만들었다. 가져오기는 이 칸이 대상 노트북과 충돌하면(이미 그 역할이 있음·잘못된 값) 역할만 버린다(`import::admit_role`).
+    #[serde(default)]
+    pub auto_role: Option<String>,
+}
+
+/// 번들 안에서 중첩 불변식(specs/db/schemas/folders_nesting.sql)을 만족하도록 `parent_id` 를 고친다 — 자기 자신이 부모 · 부모가 번들에 없음 ·
+/// 부모가 다른 노트북 · 부모 자신이 하위 폴더인 경우 NULL(최상위). 자식 가진 폴더가 또 하위 폴더인 사슬(a→b→c)은 맨 아래 연결이 끊긴다. 비운 개수를 돌려준다.
+/// 부모 폴더 단위 번들에서 부모가 안 실린 하위 폴더(`dump_folder(자식)`)와 손으로 만든·낡은 번들이 여기서 정리된다.
+/// 끊을 때 부모가 번들 안에 있으면 그 부모의 제외 표식을 자식 행에 OR 로 굳힌다 — 상속(자기 OR 부모)이 끊긴 연결과 함께 사라지지 않게.
+/// 부모가 번들 밖이면(하위 폴더만 내보냄) 여기선 알 수 없다 — 내보내는 쪽(`dump_folder`)이 DB 에서 유효값을 읽어 먼저 굳힌다.
+pub fn sanitize_nesting(folders: &mut [FolderRow]) -> usize {
+    #[allow(clippy::type_complexity)]
+    let snapshot: std::collections::HashMap<String, (String, Option<String>, bool, bool)> = folders
+        .iter()
+        .map(|f| (f.id.clone(), (f.workspace_id.clone(), f.parent_id.clone(), f.search_excluded, f.ai_excluded)))
+        .collect();
+    let mut fixed = 0;
+    for f in folders.iter_mut() {
+        let Some(p) = f.parent_id.as_deref() else { continue };
+        let parent = snapshot.get(p).filter(|_| p != f.id);
+        let ok = parent.is_some_and(|(ws, grand, _, _)| *ws == f.workspace_id && grand.is_none());
+        if !ok {
+            if let Some((_, _, search, ai)) = parent {
+                f.search_excluded |= *search;
+                f.ai_excluded |= *ai;
+            }
+            f.parent_id = None;
+            fixed += 1;
+        }
+    }
+    fixed
+}
+
+/// 삽입 순서 — 부모(최상위)가 먼저, 하위 폴더가 나중이다(FK·트리거가 부모 행을 먼저 요구한다). 같은 쪽 안에서는 번들 순서를 지킨다.
+pub fn parents_first(folders: &[FolderRow]) -> Vec<&FolderRow> {
+    let mut v: Vec<&FolderRow> = folders.iter().collect();
+    v.sort_by_key(|f| f.parent_id.is_some());
+    v
 }
 impl FolderRow {
     /// SELECT id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules,
-    /// search_excluded, ai_excluded FROM folders [...]
+    /// search_excluded, ai_excluded, parent_id, auto_role FROM folders [...] — 열 목록은 [`FOLDER_COLS`].
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
@@ -134,9 +280,14 @@ impl FolderRow {
             rules: r.get(8)?,
             search_excluded: r.get::<_, i64>(9)? != 0,
             ai_excluded: r.get::<_, i64>(10)? != 0,
+            parent_id: r.get(11)?,
+            auto_role: r.get(12)?,
         })
     }
 }
+
+/// `FolderRow::from_row` 가 읽는 열 — export 의 SELECT 세 곳이 이 한 목록을 쓴다.
+pub const FOLDER_COLS: &str = "id, workspace_id, name, position, is_open, created_at, color_hue, icon, rules, search_excluded, ai_excluded, parent_id, auto_role";
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NoteRow {
     pub id: String,
@@ -208,11 +359,21 @@ pub struct NoteRow {
     // 아니다(add_notebook::remap_bundle_ids 는 다른 타임스탬프들과 마찬가지로 그대로 clone).
     #[serde(default)]
     pub archived_at: Option<String>,
+    /// 수집 오염 표식(V99, 'collected'|'derived') — 안 실으면 가져온 수집 글이 W8 격리를 건너뛴다. 구 번들엔 없는 칸이라 `default`.
+    #[serde(default)]
+    pub taint: Option<String>,
+    /// 내용잠금(V84) — 위키 주제·목차 노트가 잠긴 채로 오가야 한다. 구 번들엔 없는 칸이라 0.
+    #[serde(default)]
+    pub content_locked: i64,
+    /// 상태가 마지막으로 바뀐 시각(V116, 칸반 열 노출 정책의 기준). 가져오기는 이 값을 그대로 써 재도장하지 않는다.
+    /// 구 번들엔 없는 칸이라 None — 그러면 INSERT 트리거가 updated_at 으로 채운다.
+    #[serde(default)]
+    pub status_at: Option<String>,
 }
 impl NoteRow {
     /// SELECT id, folder_id, title, year, is_favorite, exported_at, created_at, updated_at,
     /// region, status, month, day, remind, end_year, end_month, end_day, icon, lat, lng,
-    /// start_time, end_time, remind_offset_min, rrule, archived_at FROM notes [...]
+    /// start_time, end_time, remind_offset_min, rrule, archived_at, taint, content_locked, status_at FROM notes [...] — 열 목록은 [`NOTE_COLS`].
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
@@ -239,8 +400,20 @@ impl NoteRow {
             remind_offset_min: r.get(21)?,
             rrule: r.get(22)?,
             archived_at: r.get(23)?,
+            taint: r.get(24)?,
+            content_locked: r.get(25)?,
+            status_at: r.get(26)?,
         })
     }
+}
+
+/// `NoteRow::from_row` 가 읽는 열 — export 의 SELECT 세 곳이 이 한 목록을 쓴다(별칭 접두가 필요한 곳은 [`note_cols`]).
+pub fn note_cols(prefix: &str) -> String {
+    ["id", "folder_id", "title", "year", "is_favorite", "exported_at", "created_at", "updated_at", "region", "status", "month", "day", "remind", "end_year", "end_month", "end_day", "icon", "lat", "lng", "start_time", "end_time", "remind_offset_min", "rrule", "archived_at", "taint", "content_locked", "status_at"]
+        .iter()
+        .map(|c| format!("{prefix}{c}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SectionRow {
@@ -249,9 +422,20 @@ pub struct SectionRow {
     pub name: String,
     pub body_md: String,
     pub position: i64,
+    /// 섹션 종류(text·sheet·diagram …) — 안 실으면 시트·관계도 섹션이 텍스트로 들어왔다. 구 번들엔 없는 칸이라 "text".
+    #[serde(default = "text_kind")]
+    pub kind: String,
+    /// AI 출처(NULL = 사람이 씀) — 위키 주제 노트의 `automation:<id>` 표식 등. 구 번들엔 없는 칸이라 None.
+    #[serde(default)]
+    pub ai_origin: Option<String>,
 }
+fn text_kind() -> String {
+    "text".to_string()
+}
+/// `SectionRow::from_row` 가 읽는 열.
+pub const SECTION_COLS: &str = "id, note_id, name, body_md, position, kind, ai_origin";
 impl SectionRow {
-    /// SELECT id, note_id, name, body_md, position FROM sections [...]
+    /// SELECT [`SECTION_COLS`] FROM sections [...]
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
@@ -259,6 +443,8 @@ impl SectionRow {
             name: r.get(2)?,
             body_md: r.get(3)?,
             position: r.get(4)?,
+            kind: r.get(5)?,
+            ai_origin: r.get(6)?,
         })
     }
 }

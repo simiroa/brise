@@ -13,6 +13,8 @@ pub struct NoteSummary {
     // (V84 ALTER TABLE, repo::notes::toggle_content_lock, note_toggle_content_lock 커맨드).
     // App.tsx의 uiLock("UI 잠금", IconLock 사용)과는 이름·개념 모두 무관 — 혼동 주의.
     pub content_locked: bool,
+    // 지난 노트(지식 봉투 수명 지난 · 만료 시점 지남, 장기 유지 L8) — 트리가 흐리게. note_summary_row.rs 인덱스 24.
+    pub past: bool,
     pub exported_at: Option<String>,
     pub has_image: bool,
     pub tag_names: Vec<String>,
@@ -177,6 +179,19 @@ pub struct Folder {
     pub search_excluded: bool,
     /// ai_organize_note와 에이전트 스캔(폴더/노트북 일괄 계획)의 입력 후보에서 이 폴더의 노트를 뺀다.
     pub ai_excluded: bool,
+    /// 세컨드 브레인 역할 폴더(`source`/`material`/`record`/`wiki`). None = 사용자 폴더. W9 전까지 내보내지 않는다.
+    pub auto_role: Option<String>,
+    /// 하위 폴더의 부모 폴더 id(깊이 1). None = 최상위. 불변식은 DB 트리거가 지킨다(specs/db/schemas/folders_nesting.sql).
+    pub parent_id: Option<String>,
+    /// 세컨드 브레인 묶음 폴더("세컨드 브레인" — 자료·기록·위키를 담는 일반 폴더)인가. 노트북 설정 포인터 `brain_folder_id` 가 이 폴더를 가리킬 때만 true —
+    /// 포인터가 끊겼으면(폴더가 지워짐) 어느 폴더도 아니다. 칸이 아니라 읽을 때 접는 값이라 내보내지 않는다.
+    #[serde(default)]
+    pub brain_bundle: bool,
+    /// 유효 제외 표식 = 자기 OR 부모(`folders::effective_exclusions` 와 같은 식). 읽을 때 접는 값 — 화면이 상속을 다시 계산하지 않게 싣는다.
+    #[serde(default)]
+    pub effective_search_excluded: bool,
+    #[serde(default)]
+    pub effective_ai_excluded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -426,6 +441,28 @@ pub struct Habit {
     pub created_at: String,
     /// 'any'|'morning'|'evening' — 브리핑 카드의 시간대 그룹(migration v91).
     pub time_of_day: String,
+    /// 주 N회 목표(weekday_mask 요일 안에서 센다), None = 요일 지정만(migration v104).
+    pub target_per_week: Option<i64>,
+    /// 월 N회 목표(마스크 요일 안에서 센다, target_per_week 와 배타), None = 없음(migration v105).
+    pub target_per_month: Option<i64>,
+    /// 알림 시각 'HH:MM'(로컬), None = 알림 없음(migration v106) — 일정 알림 틱이 "오늘 해야 하는데 안 한" 날만 보낸다.
+    pub remind_at: Option<String>,
+    /// 기한 로컬일 'YYYY-MM-DD'(그날 포함), None = 무기한(migration v104). kind 'dday' 에서는 그 목표일 자체다.
+    pub ends_on: Option<String>,
+    /// 'habit'(체크하는 습관) | 'dday'(제목 + 목표일, 체크 없음) — migration v111.
+    pub kind: String,
+    /// 횟수형(하루 N회 이상/이하) — 목표 횟수 1..=99, None = 체크형(migration v112). count_dir 와 함께만 있다.
+    pub count_target: Option<i64>,
+    /// 'min'(이상) | 'max'(이하).
+    pub count_dir: Option<String>,
+    /// 단위 글자(잔·번·분 …, ≤8자), None = 단위 없음.
+    pub count_unit: Option<String>,
+    /// 기간 상한형(주 N회 이하·월 N회 이하) — 'week'|'month', count_target 이 그 기간 합계의 상한(count_dir='max' 와 함께). None = 하루 기준(migration v113).
+    pub count_period: Option<String>,
+    /// D-day 알림을 며칠 전에 보낼지 CSV "2,1,0"(0 = 당일). None = 당일만(기존 동작, migration v113).
+    pub remind_days_before: Option<String>,
+    /// 유효 시작일 'YYYY-MM-DD'(그날 포함) — 이 날 이전은 체크할 수 없고 집계에 안 든다. None = 만든 날(기존 동작, migration v114).
+    pub starts_on: Option<String>,
 }
 
 /// 브리핑 "최근 수집 노트" 한 줄(PLAN-2026-09-30-briefing W7). NoteSummary 를 늘리지 않으려고 따로 둔다.
@@ -461,7 +498,10 @@ pub struct RecentCollected {
 pub struct HabitDay {
     pub day: String,
     pub scheduled: bool,
+    /// 체크형 = 체크함, 횟수형 = 그날 달성(day_achieved — 이하는 기록 없는 지난 날도 달성).
     pub done: bool,
+    /// 횟수형 = 그날 횟수, 체크형 = 0|1.
+    pub count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -473,6 +513,16 @@ pub struct HabitWeekRow {
     pub rate: Option<f64>,
     /// 현재 연속 일수(기준일부터 거슬러, 쉬는 요일은 건너뜀, 미체크 오늘은 끊지 않음, 상한 365).
     pub streak: i64,
+    /// 평생 달성 — 만든 로컬일..기준일의 해당 요일 중 체크한 날 / 그 요일 수(미체크 오늘은 분모 제외).
+    pub lifetime_done: i64,
+    pub lifetime_due: i64,
+    pub lifetime_rate: Option<f64>,
+    /// 이번 목표 주(goal_week_start 기준)의 체크 수 — 오늘 포함, 마스크 요일만.
+    pub goal_done: i64,
+    /// 오늘 갚아야 하는가 — 오늘 체크할 수 있는 날이고, 주 N회면 이번 주 오늘 전 체크가 N 미만(오늘 체크로는 안 바뀐다).
+    pub due_today: bool,
+    /// 목표 습관의 이번 기간(주 7일 / 달 1일~말일) 전체 — 미래 날은 scheduled=false. 목표 없으면 빈 배열.
+    pub goal_days: Vec<HabitDay>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -486,12 +536,53 @@ pub struct HabitWeek {
     pub rate: Option<f64>,
 }
 
+/// habit_today — 챗 도구가 읽는 오늘의 습관 한 줄(GRILL-2026-11-03). 노트 본문이 아니라 습관 제목·집계뿐이다.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HabitTodayItem {
+    pub habit_id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    /// 오늘 체크했다.
+    pub done: bool,
+    /// 오늘 해야 하는가 — week() 의 due_today 와 같은 판정(주·월 목표를 채웠으면 false).
+    pub due_today: bool,
+    /// "주 3회" | "월 2회" | None(요일 지정만).
+    pub goal: Option<String>,
+    /// 이번 목표 기간의 체크 수(목표 없으면 0).
+    pub goal_done: i64,
+    pub streak: i64,
+    pub lifetime_rate: Option<f64>,
+    pub remind_at: Option<String>,
+    pub ends_on: Option<String>,
+    /// 횟수형 — 오늘 횟수·목표·방향·단위(체크형은 None). done = 오늘 달성.
+    pub count: Option<i64>,
+    pub count_target: Option<i64>,
+    pub count_dir: Option<String>,
+    pub count_unit: Option<String>,
+}
+
 /// habit_history 의 하루 한 칸 — 그날 예정된 습관 수와 그중 체크된 수(브리핑 12주 히트맵).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HabitHistoryDay {
     pub day: String,
     pub scheduled: i64,
     pub done: i64,
+    /// 습관 하나를 고른 조회에서만 의미 있다 — 그날 횟수(체크형 0|1). 합산 조회는 0.
+    pub count: i64,
+}
+
+/// 주·월 N회 목표 습관의 한 기간 — habit_history(habit_id + week_start)의 periods. from/to 는 실제로 걸친 날(생성일·기한으로 자른다).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HabitPeriod {
+    pub from: String,
+    pub to: String,
+    /// min(체크한 날 수, n).
+    pub done: i64,
+    pub n: i64,
+    /// done >= n — 진행 중인 기간도 채웠으면 true.
+    pub met: bool,
+    /// 지금 진행 중인 기간(오늘이 속한 기간).
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -499,4 +590,10 @@ pub struct HabitHistory {
     pub from: String,
     pub to: String,
     pub days: Vec<HabitHistoryDay>,
+    /// 목표형 습관 하나를 week_start 와 함께 조회했을 때만 — 최근 기간들(오래된 것 먼저). 아니면 빈 배열.
+    #[serde(default)]
+    pub periods: Vec<HabitPeriod>,
+    /// 연속으로 목표를 채운 기간 수(진행 중 기간은 채웠을 때만 더하고, 못 채웠어도 끊지 않는다). periods 가 비면 0.
+    #[serde(default)]
+    pub streak: i64,
 }

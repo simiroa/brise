@@ -87,7 +87,8 @@ export function chipStyle(active: boolean): React.CSSProperties {
     alignItems: "center",
     fontSize: "var(--text-xs)",
     lineHeight: 1.3,
-    padding: "var(--space-1) var(--space-2)",
+    minHeight: "var(--ctrl-h-sm)", // 칩 사다리(tokens.css .chip)
+    padding: "0 var(--space-4)",
     border: `1px solid ${active ? "var(--accent)" : "var(--divider)"}`,
     borderRadius: "var(--radius-sm)",
     cursor: "pointer",
@@ -106,7 +107,8 @@ export const addChipStyle: React.CSSProperties = {
   alignItems: "center",
   fontSize: "var(--text-xs)",
   lineHeight: 1.3,
-  padding: "var(--space-1) var(--space-2)",
+  minHeight: "var(--ctrl-h-sm)",
+  padding: "0 var(--space-4)",
   border: "1px dashed var(--divider)",
   borderRadius: "var(--radius-sm)",
   cursor: "pointer",
@@ -148,7 +150,7 @@ export function RemovableChip({
   removeLabel: string;
 }) {
   return (
-    <span style={{ ...chipStyle(active), display: "inline-flex", alignItems: "center", gap: 3, paddingRight: 4 }}>
+    <span style={{ ...chipStyle(active), display: "inline-flex", alignItems: "center", gap: "var(--space-1)", paddingRight: "var(--space-3)" }}>
       <button
         type="button"
         onClick={onSelect}

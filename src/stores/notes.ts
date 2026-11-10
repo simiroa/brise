@@ -6,10 +6,12 @@ import { create } from "zustand";
 // 파일들 — notesTree.ts/notesActive.ts/lib/noteAutosave.ts/lib/noteSnapshots.ts — 도 전부 이
 // 규칙을 따른다.)
 import type { Section, SectionUpdateOutput } from "../lib/commands.gen";
+import { useSearchStore } from "./search";
 import { createNotesTreeSlice, type NotesTreeSlice } from "./notesTree";
 import { createNotesActiveSlice, type NotesActiveSlice } from "./notesActive";
 import { wireSnapshotScheduler, markSnapshotDirty } from "../lib/noteSnapshots";
-import { call, emitNotice } from "../lib/invoke";
+import { call, callSilent, emitNotice } from "../lib/invoke";
+import { folderColorCss } from "../lib/ui";
 import { setSectionToken } from "../lib/sectionTokens";
 import { t } from "../i18n/t";
 
@@ -76,4 +78,49 @@ export function isNoteContentLocked(id: string): boolean {
   const s = useNotesStore.getState();
   if (s.activeNote?.note.id === id) return !!s.activeNote.note.content_locked;
   return !!s.noteIndex.get(id)?.content_locked;
+}
+
+// 폴더가 삭제·정리돼 목록에서 사라지면 그 폴더로 건 대시보드 폴더 필터도 치운다(W11). 읽는 쪽(useFolderFilter)도 낡은 id 를 null 로 보지만,
+// 사이드바 활성 표시(countActiveFilterAxes)가 보이지 않는 필터를 세지 않게 쓰는 쪽에서도 비운다. 폴더 목록이 비어 있는(적재 전) 동안은 건드리지 않는다.
+useNotesStore.subscribe((s, prev) => {
+  if (s.folders === prev.folders || s.folders.length === 0) return;
+  const id = useSearchStore.getState().folderFilter;
+  if (id && !s.folders.some((f) => f.id === id)) useSearchStore.setState({ folderFilter: null });
+});
+
+/** 폴더 색이 없을 때의 폴백 — 앱 전체에서 이 한 값(오너 2026-11-09, PLAN-2026-11-09 S2). */
+export const FOLDER_COLOR_FALLBACK = "var(--muted)";
+
+/**
+ * 폴더 색의 **한 관문**. 칩·달력·그래프는 folder_id 만 들고 여기서 색을 받는다 — `folderById` prop 체인을 넘기다
+ * 잊으면 조용히 회색이 되던 사고(브리프 종일 칩, F3)가 구조에서 사라진다. 색이 없거나 폴더를 못 찾으면 --muted.
+ * 반환은 문자열이라 폴더 목록이 바뀌어도 색이 같으면 다시 그리지 않는다.
+ */
+export function useFolderColor(folderId: string | null | undefined): string {
+  return useNotesStore((s) => folderColorOf(s.folders, folderId));
+}
+
+/** 훅을 못 쓰는 자리(반복문·Map 구성·이미 폴더 객체를 든 곳)용 순수 형제 — 폴백이 같은 한 값이다. */
+export function folderColorOfHue(hue: number | null | undefined): string {
+  return hue == null ? FOLDER_COLOR_FALLBACK : folderColorCss(hue);
+}
+export function folderColorOf(
+  folders: readonly { id: string; color_hue?: number | null }[],
+  folderId: string | null | undefined,
+): string {
+  return folderColorOfHue(folderId ? folders.find((f) => f.id === folderId)?.color_hue : null);
+}
+
+/**
+ * 트리를 안 싣는 창(브리프)의 폴더 목록 채우기 — `folder_list_meta` 한 번(폴더만, 노트 행 없음). 이미 있으면 건너뛴다.
+ * 실패는 callSilent 가 진단에 남기고, 색은 폴백(--muted)으로 그려진다.
+ */
+export async function seedFoldersForColor(): Promise<void> {
+  if (useNotesStore.getState().folders.length > 0) return;
+  try {
+    const r = await callSilent<{ folders: NotesState["folders"] }>("folder_list_meta", {});
+    if (Array.isArray(r?.folders) && useNotesStore.getState().folders.length === 0) useNotesStore.setState({ folders: r.folders });
+  } catch {
+    // silent-ok: callSilent 가 이미 진단에 남겼다 — 색만 폴백으로 그려진다.
+  }
 }

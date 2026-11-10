@@ -7,6 +7,7 @@ import { IconFolder } from "../components/icons";
 import { useSettingsStore } from "../stores/settings";
 import { useAiStore, selectAiAvailability, getAiDisabledHint } from "../stores/ai";
 import { AiBatchOrganizeModal } from "../lazySurfaces";
+import { dropAiExcluded, isAiExcluded, pickableFolders } from "../lib/folderScope";
 
 
 
@@ -63,12 +64,12 @@ export function MobileFolderAiSheet({ inboxId, folders, aiReady, onClose }: Mobi
   const inboxCount = inbox?.note_count ?? 0;
   const inboxReason = !inbox
     ? t("mobileFolderAi.inbox_missing")
-    : inbox.ai_excluded
+    : isAiExcluded(inbox)
       ? t("folderOrganize.ai_excluded_disabled_tooltip")
       : inboxCount === 0
         ? t("mobileFolderAi.inbox_empty")
         : null;
-  const pickable = folders.filter((f) => f.id !== inboxId);
+  const pickable = pickableFolders(folders, inboxId);
 
   /** 폴더의 노트 id 를 모아 배치 모달로 넘긴다. 실패·빈 폴더면 시트에 머문다. */
   const startBatch = async (folderId: string, limit = FOLDER_AI_DEFAULT_LIMIT) => {
@@ -76,10 +77,12 @@ export function MobileFolderAiSheet({ inboxId, folders, aiReady, onClose }: Mobi
     try {
       const res = await callSilent<NoteQueryOutput>("note_query", {
         folder_ids: [folderId],
+        include_children: true,
         sort: "updated_desc",
         limit,
       });
-      const ids = res.notes.map((n) => n.id);
+      // 하위 폴더까지 펼쳐 받는다 — AI 제외(부모 상속 포함) 하위 폴더의 노트는 넘기지 않는다.
+      const ids = dropAiExcluded(folders, res.notes).map((n) => n.id);
       if (ids.length === 0) {
         emitNotice(t("mobileFolderAi.folder_no_notes"));
         return;
@@ -163,8 +166,12 @@ export function MobileFolderAiSheet({ inboxId, folders, aiReady, onClose }: Mobi
               key={f.id}
               type="button"
               className="menu-row mobile-ai-action mobile-folder-ai-pick"
-              disabled={loading || f.ai_excluded}
-              title={f.ai_excluded ? t("folderOrganize.ai_excluded_disabled_tooltip") : undefined}
+              disabled={loading || isAiExcluded(f)}
+              title={
+                isAiExcluded(f)
+                  ? t(f.ai_excluded ? "folderOrganize.ai_excluded_disabled_tooltip" : "folderOrganize.ai_excluded_inherited")
+                  : undefined
+              }
               data-testid={`mobile-folder-ai-pick-${f.id}`}
               onClick={() => void startBatch(f.id)}
             >

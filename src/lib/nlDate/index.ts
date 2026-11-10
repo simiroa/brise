@@ -30,3 +30,8 @@ export function parseNlDate(
       return parseFrench(text, referenceDate);
   }
 }
+
+/** 앱 UI 언어 → 파서 로케일(ko/fr 외엔 en). */
+export function uiLangToNlDateLocale(uiLang: string): NlDateLocale {
+  return uiLang === "ko" || uiLang === "fr" ? uiLang : "en";
+}

@@ -87,7 +87,7 @@ describe("CalendarTab grid (Wave 5)", () => {
     useSettingsStore.setState({ activeWorkspaceId: "ws1", uiLang: "en" });
     // Shared dashboard-wide state (stores/ui.ts) — reset so a filter left over from another
     // test in this file never leaks into an unrelated one.
-    useUiStore.setState({ dashboardFolderFilter: null });
+    useSearchStore.setState({ folderFilter: null } as never);
     // Module-level singleton shared with the dashboard search box — reset so a query left over
     // from another test in this file never leaks into an unrelated one.
     useSearchStore.setState({ query: "", searchResults: [] });
@@ -159,6 +159,29 @@ describe("CalendarTab grid (Wave 5)", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("W13 4b — 숨은 동안 노트가 바뀌어도 다시 읽지 않고, 다시 보이는 순간 한 번만 읽는다", async () => {
+    const { bumpNoteQueryVersion } = await import("../../lib/noteQuery");
+    const calls = () => callMock.mock.calls.filter((c) => c[0] === "dashboard_calendar").length;
+    const { rerender } = render(<CalendarTab active />);
+    await waitFor(() => expect(calls()).toBe(1));
+    rerender(<CalendarTab active={false} />);
+    await act(async () => {
+      bumpNoteQueryVersion();
+      bumpNoteQueryVersion();
+    });
+    await act(async () => {});
+    expect(calls()).toBe(1); // 숨은 채 두 번 바뀌었어도 재조회 0
+    rerender(<CalendarTab active />);
+    await waitFor(() => expect(calls()).toBe(2)); // 보이는 순간 한 번
+    await act(async () => {});
+    expect(calls()).toBe(2);
+    // 대조군: 보이는 동안의 변경은 예전처럼 즉시 다시 읽는다.
+    await act(async () => {
+      bumpNoteQueryVersion();
+    });
+    await waitFor(() => expect(calls()).toBe(3));
   });
 
   it("loads dashboard_calendar for the active workspace and renders the grid", async () => {
@@ -528,82 +551,6 @@ describe("CalendarTab grid (Wave 5)", () => {
     expect(screen.queryByTestId("cal-create-pop")).toBeNull();
   });
 
-  // PLAN-2026-09-10 달력 W5 ② — 시간축의 빈 곳 드래그. 노트는 **그 순간** 생기고, 생성 경로는
-  // 그리드의 드래그/"+"/AI 가 쓰는 createNoteForRange 하나뿐이다(두 번째 경로를 만들지 않는다).
-  it("시간축 빈 곳 드래그 → note_create 뒤 시각만 얹는다 (탭은 열지 않는다)", async () => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = now.getMonth() + 1;
-    const iso = `${y}-${String(m).padStart(2, "0")}-20`;
-    callMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "dashboard_calendar") {
-        return { year: y, month: m, items: [] } satisfies CalendarResult;
-      }
-      if (cmd === "note_record_histogram") return { counts: [] };
-      if (cmd === "note_create") {
-        return {
-          note: { id: "timed1", folder_id: "inbox1", title: "", year: y, month: m, day: 20 },
-          sections: [],
-          sources: [],
-          attachments: [],
-        };
-      }
-      if (cmd === "note_dates_list") {
-        return {
-          dates: [
-            {
-              id: "p0",
-              note_id: "timed1",
-              position: 0,
-              year: y,
-              month: m,
-              day: 20,
-              end_year: null,
-              end_month: null,
-              end_day: null,
-              remind: false,
-              created_at: "2026-01-01T00:00:00Z",
-              start_time: null,
-              end_time: null,
-              remind_offset_min: null,
-              rrule: null,
-            },
-          ],
-        };
-      }
-      if (cmd === "note_date_update") return { ...(args ?? {}) };
-      return {};
-    });
-
-    render(<CalendarTab />);
-    await waitFor(() => expect(callMock).toHaveBeenCalled());
-    // 날짜를 골라야 우측 패널에 시간축이 뜬다.
-    clickDay(screen.getByTestId(`home-cal-day-${iso}`));
-    const canvas = await waitFor(() => screen.getByTestId("cal-time-axis-canvas"));
-
-    // 09:00 → 10:00 (축은 28px/시간, jsdom 의 rect 는 0 이라 clientY 가 곧 축 좌표다)
-    await act(async () => {
-      fireEvent.pointerDown(canvas, { button: 0, pointerId: 3, clientY: 9 * 28 });
-      fireEvent.pointerMove(canvas, { pointerId: 3, clientY: 10 * 28 });
-      fireEvent.pointerUp(canvas, { pointerId: 3, clientY: 10 * 28 });
-    });
-
-    await waitFor(() =>
-      expect(callMock).toHaveBeenCalledWith(
-        "note_create",
-        expect.objectContaining({ folder_id: "inbox1", year: y, month: m, day: 20 }),
-      ),
-    );
-    await waitFor(() =>
-      expect(callMock).toHaveBeenCalledWith(
-        "note_date_update",
-        expect.objectContaining({ id: "p0", start_time: "09:00", end_time: "10:00" }),
-      ),
-    );
-    // 만든 노트는 포커스만 한다 — 탭은 열지 않는다(그리드의 "+"와 같은 결).
-    expect(selectNoteMock).not.toHaveBeenCalled();
-  });
-
   it("dashboard search dims non-matching span bars and event chips in place", async () => {
     render(<CalendarTab />);
     await waitFor(() => expect(screen.getAllByText("Point event").length).toBeGreaterThan(0));
@@ -684,8 +631,9 @@ describe("CalendarTab grid (Wave 5)", () => {
     expect(screen.getByTestId(`home-cal-span-sp1-${startDay}`).getAttribute("data-search-dim")).toBeNull();
 
     // Set the shared filter to "f1" (Work) — same effect a FolderDotFilter click has.
+    useNotesStore.setState({ folders: [{ id: "f1", workspace_id: "w", name: "f1", position: 1, is_open: true, note_count: 0, icon: null, color_hue: null, rules: null, search_excluded: false, ai_excluded: false, parent_id: null }, { id: "f2", workspace_id: "w", name: "f2", position: 1, is_open: true, note_count: 0, icon: null, color_hue: null, rules: null, search_excluded: false, ai_excluded: false, parent_id: null }] } as never); // 폴더 필터는 실제 폴더에만 걸린다(useFolderFilter)
     act(() => {
-      useUiStore.getState().toggleDashboardFolderFilter("f1");
+      useSearchStore.getState().toggleFolderFilter("f1");
     });
 
     // Work event (f1) stays visible, Personal span (f2) is dimmed — not removed.
@@ -694,9 +642,9 @@ describe("CalendarTab grid (Wave 5)", () => {
 
     // Toggling the same id again clears it.
     act(() => {
-      useUiStore.getState().toggleDashboardFolderFilter("f1");
+      useSearchStore.getState().toggleFolderFilter("f1");
     });
-    expect(useUiStore.getState().dashboardFolderFilter).toBeNull();
+    expect(useSearchStore.getState().folderFilter).toBeNull();
     expect(screen.getByTestId("home-cal-event-ev1").getAttribute("data-search-dim")).toBeNull();
     expect(screen.getByTestId(`home-cal-span-sp1-${startDay}`).getAttribute("data-search-dim")).toBeNull();
   });

@@ -5,15 +5,17 @@ The application's visual identity is built on the "Three Materials Principle" (3
 
 1. **Background = Hanji (한지)**
    - **Light Mode**: Warm Hanji white (`#f4efe3` base) with low saturation.
-   - **Dark Mode**: Night Hanji (`#171b1a` warm-grey-green base), synthesizing with the existing `bg-dim` slider.
+   - **Dark Mode**: Night Hanji (`#191919` neutral grey base — the green tilt `#171b1a` was removed 2026-10-28 so only the accent colors the UI), synthesizing with the existing `bg-dim` slider.
    - **Texture**: We use an inline SVG `feTurbulence` data-URI overlay with a very low opacity (4% for light, 2.5% for dark) to give a subtle, tactile paper feel without external file dependencies.
 
 2. **Accent = Celadon (청자)**
    - Used strictly for buttons, selections, and active states. **Structure (hairlines) is not an
      accent job** — it belongs to the theme color `--theme`; see "색 세 층" below.
    - **Prohibited**: Excessive use of celadon (옥색) for large backgrounds.
-   - **Default Accent Color**: `#7da98c` for light mode, `#9cc5a4` for dark mode. Celadon is the
-     *default*, no longer the only option — see below.
+   - **Default Accent Color** (2026-11-09, owner-tuned): stored `#aabbcb` (pale blue-grey), drawn
+     `#aabbcb` dark / `#8e9faf` light. Until 2026-11-09 the default was Celadon `#9cc5a4`
+     (`#7da98c` light). New-install colour defaults move together: `bg_tone` 10 · `bg_sat` 100 ·
+     `content_tint` 14 (theme stays "system"; surface, sheet alpha and fonts are per-device).
    - **The accent is generated, not enumerated** (2026-09-12, PLAN-2026-09-12 §4/D4). The old
      5-swatch Celadon whitelist (`VALID_ACCENTS`) is gone; `src/lib/accentPalette.ts` computes the
      palette in **OKLCH** and emits sRGB hex (the stored value stays hex, so Rust
@@ -21,7 +23,7 @@ The application's visual identity is built on the "Three Materials Principle" (3
      the user's: **H** = a hue slider (0–360°), **C** = a 5-chip chroma ladder
      (`[0, .03, .064, .1, .145]` — step 0 is truly achromatic and greys out the hue chip, since hue
      cannot affect a C=0 result), and **L = a per-theme constant** (`ACCENT_L`: dark `.7847`,
-     light `.6947`). L is not a user axis on purpose: a lightness that reads on `#171b1a` is not the
+     light `.6947`). L is not a user axis on purpose: a lightness that reads on `#191919` is not the
      one that reads on `#f4efe3`, so letting the user pick it means the accent drowns or stabs the
      moment the theme flips. OKLCH rather than HSL because HSL's yellow looks far brighter than its
      blue at the same L — turning the hue slider would make the accent's visual weight slosh.
@@ -52,7 +54,11 @@ The application's visual identity is built on the "Three Materials Principle" (3
 무채색(`--text` 계열)으로 돌렸더니 이번엔 "라인 전부가 무채색이라 탁하다"(오너 QA)가 됐다.
 `--theme` 은 회피가 아니라 분리다 — 선은 다시 청자로 물들되, 사용자의 hue 선택과 **무관**하다.
 
-**값.** 다크 `#9cc5a4` (역사적 청자 그대로 — 옛 다크 구분선 `rgba(156,197,164,…)` 의 RGB 가 바로
+**값(2026-11-09~).** 정적 값 = `themeColorFor(기본 강조색 #aabbcb)` 의 계산 결과 — 다크 `#abb7c2`,
+라이트 `#3a444d`. 기본값도 예외 분기 없이 같은 계산을 탄다(JS 전 첫 페인트 = JS 후). 아래는 옛
+기본(청자) 시절의 근거이고, `BG_SAT_MAX_CHROMA`(0.0208) 는 그 옛 테마색에서 역산한 값 그대로 고정이다.
+
+**옛 값.** 다크 `#9cc5a4` (역사적 청자 그대로 — 옛 다크 구분선 `rgba(156,197,164,…)` 의 RGB 가 바로
 이 색이었다), 라이트 `#33573a` (같은 hue·채도 HSL 131.7°/26.1%, 밝기만 69.2% → 27.0%).
 라이트의 27% 는 취향이 아니라 계산 결과다 — **양 테마 공통 알파** 26%/13% 가 한지 캔버스 위에서
 오늘과 같은 선 무게(CR 1.502 / ΔL\* −14.95)를 내는 밝기를 이분탐색으로 찾았다. 옛날에는 다크가
@@ -84,6 +90,11 @@ Canvas, panels, cards and modals all resolve to the exact same **base** tone, `-
 (derived from `--app-canvas` and the dark-only `bg-dim` slider). `--surface` is the only remaining
 alias of `--surface-base` — structure comes from visible hairlines (`--divider`/`--line`) and
 selection tints (`--sel`/`--hover`), not from stacking multiple opaque tones.
+
+**카드 면 개정 (오너 2026-11-08, PLAN-2026-11-08-brief-window-design-feedback P1).** 위 "한 기준면" 원칙은
+설정 창에 그대로 유효하다. 단 **대시보드 계열**(대시보드 탭·브리프 창·칸반 카드)에는 면 단계가 **하나** 더 있다 —
+`--surface-card`(반투명 중성 회색, 아크릴에서 비친다)를 칠한다(인라인 금지). **브리프 카드는 `.brf-card` 규칙 하나(briefing.css)가 면을 갖는다**(2026-11-09 M1 — 컴포넌트마다 클래스를 붙이던 방식에서 시간축 카드가 빠져 맨바닥이던 것을 근본에서 닫았다). 칸반 카드는 `.board-card`. `.card-raised` 는 브리프·칸반 밖에서 같은 면이 필요할 때만. 농도는 글자 대비 때문에 한 단 올렸다(다크 .18 · 라이트 .10). 설정 창
+`.card`·칸반 열은 단일 면 유지. "색이 필요해 보이면 위계 설계가 잘못"이라는 말은 "면 단계는 `--surface-card` 하나"로 읽는다.
 
 **본문 안에서는 기준면이 갈아끼워진다** (2026-09-12, PLAN-2026-09-12 §3/E5). `.content-canvas`
 (본문 래퍼)는 `--content-tint` 반투명 틴트를 **자기 한 장에만** 칠하는데, 표면 토큰은 전부
@@ -206,7 +217,7 @@ values, and font sizes across 14 (with near-duplicates like `10.5px`/`11px`/`11.
 | **Line Height** | • `--lh-tight` (1.2)<br>• `--lh-ui` (1.45)<br>• `--lh-read` (1.45) | • 1.2: 헤딩, 카드 헤더, 뱃지, **에디터 h1/h2**<br>• 1.45: 기본 UI 컨트롤, 메뉴 행, **에디터 h3**, 그리고 본문·에디터 리딩 (1.7 → 1.5 → 1.45, 2026-09-09·09-10 오너 지시)<br>**원칙 1: 글자가 커질수록 배율은 작아진다** — 무단위라 배율이 그대로 절대 간격이 되므로, 큰 글자는 같은 배율에서 줄이 흩어진다. 본문(15px)과 UI(13px)에 이 원칙을 그대로 적용한 결과 두 값이 1.45 에서 만났다 — 사다리가 두 단이 된 것은 우연이 아니다.<br>**원칙 2: 단락 사이 간격 > 줄 사이 간격.** 행간만 줄이면 단락이 덩어리로 안 읽힌다. 그래서 `--lh-read` 를 1.45 로 줄이면서 에디터 단락 margin 을 `.5em` → `.7em` 으로 키웠다(이전에는 줄 간극과 단락 간극이 둘 다 ≈7.5px 로 **정확히 같았다** — 오너가 느낀 "다른 노트앱보다 넓다"의 실제 원인).<br>**원칙 3: 행간은 행 길이(measure)와 같은 방향으로 움직인다.** 에디터 컬럼은 800px(한글 ~50자)로 넓은 편이라 1.45 가 하한선이다 — 더 조밀하게 가려면 행간이 아니라 `max-width` 를 먼저 좁혀야 한다.<br>새 리딩 표면은 이 사다리에서 고르고 생값을 쓰지 않는다. |
 | **Opacity / Dim** | • `--dim-disabled` (0.45)<br>• `--dim-ghost` (0.6)<br>• `--dim-faint` (0.35) | • 0.45: 비활성화 컨트롤/행<br>• 0.6: 뮤트된 힌트, 고스트 요소<br>• 0.35: 미세 아이콘, 배경 구분선 |
 | **Transition Duration** | • `--dur-fast` (0.12s)<br>• `--dur-med` (0.16s)<br>• `--dur-slow` (0.22s) | • 0.12s: 색상/투명도 호버 마이크로 인터랙션<br>• 0.16s: 그립/토글/팝오버 등장<br>• 0.22s: 오버레이 확대 등장 |
-| **Z-Index Layer** | • `--z-overlay` (10)<br>• `--z-sidebar` (25)<br>• `--z-popover` (40)<br>• `--z-dropdown` (50)<br>• `--z-modal` (80)<br>• `--z-toast` (9000) | 전역 스택 계층 SSOT. 컴포넌트 지역 스태킹(0~3, auto) 외 생값 사용 금지 |
+| **Z-Index Layer** | • `--z-overlay` (10)<br>• `--z-sidebar` (25)<br>• `--z-popover` (40)<br>• `--z-dropdown` (20)<br>• `--z-modal` (80)<br>• `--z-toast` (9000) | 전역 스택 계층 SSOT. 컴포넌트 지역 스태킹(0~3, auto) 외 생값 사용 금지 |
 
 Every type token is `calc(<base-px> * var(--fs))` — see the font-scale note below for why that
 matters beyond just "consistent sizing."
@@ -230,6 +241,7 @@ per component:
 | `.card` | In-flow panel/card surface: no background (single-sheet contract — the `.app` sheet shows through), `--divider` border, `--radius-md` |
 | `.overlay` | Floating panel surface (modal/menu/dropdown/toast/popover): **always opaque** under both presets, `background: var(--app-sheet-base)` (no acrylic variant, no CSS blur). `--divider` border, `--radius-md` |
 | `.card-reading` | Pairs with `.card` or `.overlay` (`className="card card-reading"`) — 2px border instead of the default 1px, for long-form reading surfaces. Used by the editor body wrapper and preview pane (`App.tsx`, `SourcePanel.tsx`) |
+| `.chip` (+ `.card-raised`) | **칩 사다리**(2026-11-08 P2): 높이 `--ctrl-h-sm`(24px) · 가로 안쪽 `--space-4`(10px) · 아이콘↔글자 `--space-1` · 글자 `--text-xs` · 모서리 `--radius-sm`. `.chip-btn`·`.preset-chip`·`.graph-filter-chip`·`.timeline-range-chip`·좌측 패널 `chipStyle` 이 같은 값을 쓴다. 대시보드 계열 칩은 `.card-raised`(--surface-card 바탕), 설정 창 칩은 바탕 없는 선 칩. 촘촘한 표지는 `.badge`(`2px --space-3`). 세로 0 + 6~8px 가로 칩을 새로 만들지 않는다. 캘린더 시간 블록(`TimeChip`)은 칩이 아니라 시간 블록이라 이 사다리 밖이다 |
 | `.icon-btn` (+ `--sm` / `--lg` / `--static` / `--danger`) | Square icon buttons (toolbar/header actions). `--static` removes hover for non-interactive status slots; `--danger` gives a red hover fill (used by the window-strip close button) |
 | `.btn` / `.btn-primary` | Text buttons (secondary hairline / primary fill). Wave 2 migrates `btnSecondary`/`btnAccent` call sites; do not add a second button face |
 | `.menu-row` | Rows in choice dialogs, context menus, tree rows — hover/focus/selected states |
@@ -263,7 +275,8 @@ another `onMouseEnter` handler.
 밝기만 그 캔버스에 맞게 고르고, 구분선 알파(26%/13%)는 **건드리지 않는다**.
 
 > **본문 틴트는 색과 세기가 두 변수다** (2026-09-12, PLAN-2026-09-12 §5/D6). `content_tint` 는
-> 절대값이 아니라 **부호 있는 오프셋**이고(실효 = 테마 기준값 다크 16 / 라이트 7 + 값), 음수면
+> 절대값이 아니라 **부호 있는 오프셋**이고(실효 = 테마 기준값 다크 16 / 라이트 7 + 값, 기본 14 →
+> 다크 30% / 라이트 21%, 2026-11-09), 음수면
 > 색이 `#000` → `#fff` 로 뒤집혀 본문이 사이드바보다 밝아진다. 부호를 색이 표현하므로 세기는
 > 항상 양수 퍼센트다 — **`%` 를 빼먹으면 `color-mix` 가 통째로 무효가 되어 본문 배경이 조용히
 > 사라진다.** 사이드바는 이 값을 따라가지 않는다(전역 `--bg-dim` 담당). 노트북 스위처 칩도
@@ -292,6 +305,19 @@ another `onMouseEnter` handler.
 설정 UI + `validate_setting` 의 `theme` 허용. 표면과 동일한 패턴.
 
 배경 규칙은 항상 아래 계약을 지킨다:
+
+## 카드 모서리·여백 사다리 (검수 2026-11-09 A1·A2)
+
+카드의 모서리와 안쪽 여백은 토큰 한 벌이다 — 생값·새 단계를 만들지 않는다(`tokens.css`).
+
+| 층 | 모서리 | 안쪽 여백 | 쓰는 곳 |
+|---|---|---|---|
+| 바깥 카드 | `--radius-md`(10px) | `--card-pad`(12/14) | 브리프 카드·히어로·덱 카드, 설정 그룹 카드(`groupCardStyle`), 설정 통계 타일 |
+| 카드 안의 카드 | `--radius-inner`(=`--radius-sm` 6px) | `--card-pad-inner`(8/10) | 브리프 목표·습관 카드(`.brf-habit-card`), 추가 타일 |
+| 버튼·칩 | `--radius-sm` | 칩 사다리(높이 `--ctrl-h-sm`, 가로 `--space-4`) | |
+| 알약 | `--radius-pill` | | |
+
+중첩은 한 단 작게(10 → 6). 히어로도 바깥 카드라 10px(16px 쓰지 않음).
 
 ## SURFACE PRESET CONTRACT — backgrounds live on classes, never inline
 
@@ -433,18 +459,18 @@ relied on for Korean. Editor prose stays `--font-editor` (Pretendard by default)
 | Token Variable | Description | Light Value | Dark Value |
 |----------------|-------------|-------------|------------|
 | `--paper-texture` | Inline SVG noise data-URI | `url(...)` (4% opacity) | `url(...)` (2.5% opacity) |
-| `--app-canvas` | Base hanji tone (before `bg-dim`) | `#f4efe3` | `#171b1a` |
+| `--app-canvas` | Base hanji tone (before `bg-dim`) | `#f4efe3` | `#191919` |
 | `--surface-base` | `--app-canvas` mixed with `bg-dim`. **Re-based inside `.content-canvas`** to "sheet + body tint" so every surface in the body sits on the tone the body actually paints (§Single-Surface) | `color-mix(--app-canvas, bg-dim% black)` | same formula |
 | `--app-sheet-base` | `= --surface-base`, named once more so `.content-canvas` can read the **pre-tint** sheet without a self-reference cycle. Never re-define it outside `:root` | same | same |
 | `--surface` | Alias of `--surface-base` — single-surface principle. Re-declared verbatim in `.content-canvas` (substitution freezes at the declaration site, so the alias does not follow a re-based `--surface-base` on its own) | same tone | same tone |
 | `--sheet-alpha` | SINGLE-SHEET ACRYLIC CONTRACT knob — `.app`'s own sheet opacity (0–1, default 0.85, acrylic-only). The only sheet knob: the old `--surface-blur` was removed with CSS blur (2026-08-16) — see tokens.css contract comment | same | same |
-| `--theme` | ① Theme color — the app's identity color, fixed per theme, **not a user knob**. Paints structure: hairlines, background saturation, the OS acrylic tint | `#33573a` | `#9cc5a4` |
+| `--theme` | ① Theme color — the app's identity color, fixed per theme, **not a user knob**. Paints structure: hairlines, background saturation, the OS acrylic tint. Static value = computed from the default accent | `#3a444d` | `#abb7c2` |
 | `--divider` / `--line` | Hairlines that create structure now that surfaces are one tone. **Theme-derived, never accent-derived** (2026-09-12): a red/blue accent must not turn every line pink, and a chroma-0 accent must not grey them out. One rule for both themes — same formula, same two alpha steps; only `--theme` differs | `color-mix(--theme 26%, transparent)` / `13%` | same formula |
 | `--sel` / `--hover` | The only backgrounds: accent-tinted selection / hover | `color-mix(accent 16%/8%, transparent)` | same formula |
 | `--bg` | `.app`'s own canvas: texture + accent glows + solid canvas fallback under `flat`; overridden to a single `color-mix(--surface-base × --sheet-alpha)` tint under `:root[data-surface='acrylic']` so `.app` itself is the one translucent sheet, sitting over the real Windows Acrylic material behind the (`transparent:true`) window — see tokens.css SINGLE-SHEET ACRYLIC CONTRACT | Hanji warm white gradient (flat) / sheet tint (acrylic) | Night Hanji grey-green gradient (flat) / sheet tint (acrylic) |
 | `--ink` | Primary text color for editor | `#3b3833` | `#e0deda` |
 | `--text` | Primary UI text color | `#3b3833` | `#e0deda` |
-| `--accent` | Primary brand/interaction color | `#7da98c` (Celadon) | `#9cc5a4` (Bright Celadon) |
+| `--accent` | Primary brand/interaction color (static = default `#aabbcb` at the theme's L) | `#8e9faf` | `#aabbcb` |
 | `--font-editor` | Prose/editor stack (Settings > Appearance > Font overrides it at runtime) | `'Pretendard', 'Source Sans 3', system-ui, sans-serif` | `'Pretendard', 'Source Sans 3', system-ui, sans-serif` |
 | `--font-body` | UI sans-serif. Hangul is self-hosted Noto Sans KR — `system-ui` is Latin-only fallback, not a Hangul fallback | `'Source Sans 3', 'Noto Sans KR', system-ui, sans-serif` | `'Source Sans 3', 'Noto Sans KR', system-ui, sans-serif` |
 | `--font-heading` | Alias of `--font-body` — heading is weight, not a second face | `var(--font-body)` | `var(--font-body)` |
@@ -511,6 +537,43 @@ relied on for Korean. Editor prose stays `--font-editor` (Pretendard by default)
 요소(칸반 점, 미니 스파크 등)에 한해 1–3px 미세 라운드를 리터럴로 허용한다 — 토큰을 더
 만들지 않기 위한 의도적 바닥이다.
 
+## 폼 모달 (Form modal) — 2026-11-09, PLAN-2026-11-09 S4·S6
+
+습관·일정(칩 ⚙)·일정 드래그 창·반복 일정·내 기념일 폼이 같은 문법을 쓴다. 코드는 `src/components/settings/FormField.tsx`(+ `formModal.css`).
+
+| 항목 | 계약 |
+|---|---|
+| 폭 | `FORM_MODAL_WIDTH` = `min(440px, calc(100vw - 32px))` 한 값. ModalShell `width` 와 CreatePopover 안 본문 모두 이걸 쓴다 |
+| 배치 | `FormGrid` — **라벨 왼쪽 고정 열(72px) + 컨트롤 열** 2열 grid. 한 행 = `FormRow`(라벨 + 컨트롤 묶음), 라벨이 없는 줄(미리보기·힌트·오류)은 `FormSpan` |
+| 컨트롤 높이 | 32px 한 값(`.form-grid .field/.field-select/.btn`). 폼 안에서 높이를 따로 주지 않는다 |
+| 푸터 | ModalShell `footer` 에 `FormFooter` — **왼쪽 `start` = 파괴·되돌림([삭제][초기화]), 오른쪽 `end` = [취소][저장]**. 칸 이름이 곧 자리라 폼마다 달라지지 않는다 |
+| 스타일 출처 | `FormField.tsx` 의 컴포넌트 + `formModal.css` 한 곳. 폼마다 인라인 style·전용 그리드 클래스를 두지 않는다(`hf-*` 는 습관 폼 고유 컨트롤 — 세그먼트·스테퍼 — 만) |
+| 세로 쌓기 | `FormStack`/`FormField` 는 설정 카드 안의 짧은 폼용으로만 남는다 |
+
+### 선택 UI 규칙 (2026-11-09 오너 승인)
+
+폼 안에서 값을 고르는 방법은 **이 다섯 가지뿐**이다. 같은 일을 하는 컴포넌트를 둘 두지 않는다.
+
+| 고를 것 | 쓰는 것 | 코드 |
+|---|---|---|
+| ① 선택지 **4개 이하**(고정 목록) | 세그먼트 | `common/SegmentedControl` — 단일(`value`/`onChange`)·다중 토글(`multiple`)·설정 행 고정 폭(`width`)·폼 높이(`compact`). 옛 `SegGroup`·`briefing/Segmented` 는 흡수돼 없다 |
+| ② 선택지 **5개 이상**이거나 목록이 바뀐다(폴더 등) | 드롭다운 | `Select` |
+| ③ 켜기/끄기 | 토글 | `settings/Toggle`. **알림만 예외** — ReminderField |
+| ④ 숫자(작은 정수) | `[− n +]` 스테퍼 | `common/Stepper` (습관 완료 조건·반복 간격). 숫자 입력칸을 따로 두지 않는다 |
+| ⑤ 날짜 | `DateField` — 텍스트 "2026.11.09" + 달력 버튼 | `common/DateField`. 파싱은 `lib/dateUtils.parseDay`, 버튼은 `MonthCalendar`(single) 팝오버를 `data-float-layer` 층 안에 연다. OS `type=date` 금지 |
+| 시각 | 텍스트 24시간 | `components/TimeField` (`immediate` = 완성 즉시 반영) |
+
+**알림 = `common/ReminderField` 하나.** 한 줄에 왼쪽 종 버튼(켜면 채움) + 오른쪽 값 칸. 일정은 값이 "몇 분 전"(`OFFSET_PRESETS`), 습관은 시각(`TimeField`).
+꺼져 있으면 값 칸 자리에 흐린 "알림 없음" — 같은 자리·같은 크기. 켜고 끄는 건 종 버튼뿐이다(드롭다운의 "없음" 항목·별도 토글·접힌 두 단계 없음).
+모바일 시트(`MobileReminderSheet` 등)는 모양이 다른 표면이라 로직(OFFSET_PRESETS·parseHhmm)만 공용으로 쓴다.
+
+### 떠 있는 층 (`data-float-layer`)
+
+떠 있는 표면(ModalShell 스크림 · `CreatePopover` · 습관 폼의 `FormPopover` · 드래프트 백드롭)은 모두 `data-float-layer` 표식을 단다.
+`popoverRoot(anchor)` 는 `anchor.closest("[data-float-layer]") ?? document.body` — 그 안에서 여는 `Select`·팝오버는 층 **안**에 포털해 층의 쌓임
+맥락을 따른다(body 로 나가면 `--z-dropdown`(20)에 깔려 z 80 인 층 뒤로 열린다 — 일정 드래그 창의 "위치" 드롭다운 사고). 새 떠 있는 표면을
+만들면 표식부터 단다. 테스트: `lib/ui.test.ts`.
+
 ## 설정 레이아웃 (Settings layout)
 
 **⓪ 창 프레임은 메인 창과 같은 관계다**(GRILL-2026-10-19 R1-D/E — PLAN-2026-09-15 D10 ②③ 대체).
@@ -527,6 +590,7 @@ relied on for Korean. Editor prose stays `--font-editor` (Pretendard by default)
 | 그룹 | 카드 하나 = 관심사 하나 | `SectionHeader`(`--text-section` / `font-weight: 600` / `var(--text)`) |
 | 행 | 값 하나 = 컨트롤 하나 | 라벨 `--text-md` + 힌트 `--text-xs muted` |
 
+- **설정 페이지 = `SettingsCard` 스택(그룹 제목 + 행)이다. 리드 카드·요약 타일 같은 프레임은 없다**(2026-11-09, PLAN-2026-11-08 §7 정정 — `SettingsLeadCard`·`MetricTileGroup` 삭제). 마스터 스위치·페이지 대표 단추는 카드 `actions`(제목 줄 오른쪽)에 둔다.
 - 그룹 안에 하위 그룹이 필요하면 제목은 `--text-md / weight 600 / --text`이고 그 위에 `--divider` 헤어라인을 둔다(②와 같은 선 — 하위 그룹 경계도 영역 경계다). `--text-xl`·`--text-lg`로 손수 키우지 않는다.
 - 행이 4개를 넘고 성격이 갈리면 카드를 쪼갠다(하위 제목을 만들지 않는다).
 - **카드 최상단의 트레일링 액션**(design-review 2026-09-14 §4-A)도 `SectionHeader`의 `actions` 슬롯

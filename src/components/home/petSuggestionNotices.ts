@@ -40,9 +40,6 @@ function toCard(s: PendingSuggestion): PetSuggestionCard {
   if (s.kind === "theme") {
     return { kind: "theme", id: s.id, noteTitle: displayTitle(s.noteTitle), othersCount: s.othersCount };
   }
-  if (s.kind === "collect") {
-    return { kind: "collect", id: s.id, noteTitle: displayTitle(s.noteTitle), sourceName: s.sourceName };
-  }
   return {
     kind: "overlap",
     id: s.id,
@@ -54,15 +51,6 @@ function toCard(s: PendingSuggestion): PetSuggestionCard {
 /** 이 제안을 메인 창에서 수락한다. 알림은 **이 제안의 것만** 지운다. */
 function acceptSuggestion(s: PendingSuggestion): void {
   removeNotice(keyOf(s));
-  if (s.kind === "collect") {
-    // C(AUDIT-2026-09-26): 알림을 먼저 지운 뒤 acceptCollectSuggestion 이 실패하면(내부 세 단계 중 acceptSuggestion 은 callSilent 라
-    // 조용하다) 사용자는 실패 사실을 모른 채 알림만 사라진다 — 되돌려 재시도할 수 있게 한다. 메인 창이라 이벤트를 돌지 않고 직접 부른다(펫 창은
-    // 이벤트로 메인에 부탁한다). 부팅 번들에 AI 경로를 싣지 않으려고 누를 때 불러온다.
-    void import("../../plugins/pet/bridge/petCollectBridge")
-      .then((m) => m.acceptCollectSuggestion({ id: s.id, noteId: s.noteId, model: s.postProcessModel }))
-      .catch(() => restoreIfNoNewer(s));
-    return;
-  }
   void emitSuggestionAccept(s);
   if (s.kind === "overlap") void useNotesStore.getState().selectNote(s.noteId);
 }
@@ -81,12 +69,6 @@ function publish(s: PendingSuggestion): void {
     // 닫기 = 펫 쪽에 무시를 알린다. 지우는 것은 dismissNotice 가 한다.
     onDismiss: () => dismissSuggestion(s),
   });
-}
-
-/** 수락이 실패했을 때 알림을 되살린다 — 그 사이 더 새 제안이 올라와 있으면 그대로 둔다. */
-function restoreIfNoNewer(s: PendingSuggestion): void {
-  const hasNewer = useFrameNotices.getState().notices.some((n) => n.key.startsWith(KEY_PREFIX));
-  if (!hasNewer) publish(s);
 }
 
 /** 브로드캐스트가 고른 제안 하나로 알림을 맞춘다 — 다른 제안의 알림은 지운다. */

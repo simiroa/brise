@@ -63,8 +63,6 @@
 .settings-search-box:focus-within,
 .settings-search-box[data-filled] { width: 420px; }
 
-/* ── 페이지 맨 위 단일 컨트롤 줄(PageLead) ───────────────────────────────────────────────── */
-.settings-page-lead { padding: 0 var(--space-6); }
 
 /* AI 기능 등급 머리줄 — SectionHeader(제목·개수 뱃지·펼침 화살표) + 한 줄 설명을 한 단추로 묶는다(접기/펼치기 전체가 클릭 영역). */
 .ai-tier-head { display: flex; flex-direction: column; width: 100%; background: transparent; border: none; padding: 0; cursor: pointer; text-align: left; }

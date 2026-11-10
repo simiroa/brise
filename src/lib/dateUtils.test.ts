@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compareDates,
   daysInMonth,
   doRangesOverlap,
-  formatDateString,
+  isoLocal,
+  todayIso,
+  parseDay,
+  formatDateTime,
+  localeForUi,
   formatRelativeTime,
   isDateInRange,
   isLeapYear,
@@ -77,14 +81,6 @@ describe("dateUtils", () => {
     });
   });
 
-  describe("formatDateString", () => {
-    it("formats year, year-month, year-month-day", () => {
-      expect(formatDateString(2024)).toBe("2024");
-      expect(formatDateString(2024, 5)).toBe("2024-05");
-      expect(formatDateString(2024, 5, 9)).toBe("2024-05-09");
-    });
-  });
-
   describe("formatRelativeTime", () => {
     const base = new Date("2026-08-24T12:00:00Z").getTime();
 
@@ -108,6 +104,57 @@ describe("dateUtils", () => {
 
     it("returns empty string for invalid date input", () => {
       expect(formatRelativeTime("invalid-date", "en", base)).toBe("");
+    });
+  });
+  describe("isoLocal / todayIso (X1: 파일명 UTC 버그)", () => {
+    it("로컬 날짜를 쓴다 — UTC 날짜가 아니다", () => {
+      // 로컬 자정 직후: UTC 로는 전날일 수 있는 시각(KST 00~09시와 같은 상황)
+      expect(isoLocal(new Date(2026, 6, 31, 0, 30))).toBe("2026-07-31");
+      expect(isoLocal(new Date(2026, 0, 1, 8, 59))).toBe("2026-01-01");
+    });
+    it("todayIso 는 isoLocal(now)", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 2, 5, 0, 10));
+      expect(todayIso()).toBe("2026-03-05");
+      vi.useRealTimers();
+    });
+    it("KST 00~09시 케이스: UTC 로는 전날인 순간에도 로컬 날짜(2026-03-05)", () => {
+      // 2026-03-04T16:00Z = KST 03-05 01:00. TZ 가 KST 일 때만 UTC 와 갈린다 — 어느 TZ 든 로컬 접근자와는 항상 같다.
+      const d = new Date(2026, 2, 5, 1, 0); // 로컬 03-05 01:00
+      expect(isoLocal(d)).toBe("2026-03-05");
+      if (d.getTimezoneOffset() <= -120) {
+        expect(d.toISOString().slice(0, 10)).toBe("2026-03-04"); // 옛 구현이 내던 값
+      }
+    });
+  });
+
+  describe("parseDay", () => {
+    it("구분자 3종과 YYYYMMDD", () => {
+      expect(parseDay("2026-1-5")).toBe("2026-01-05");
+      expect(parseDay("2026.01.05")).toBe("2026-01-05");
+      expect(parseDay("2026/01/05")).toBe("2026-01-05");
+      expect(parseDay(" 20260105 ")).toBe("2026-01-05");
+    });
+    it("없는 날·섞인 구분자·모양 깨짐은 null", () => {
+      expect(parseDay("2026-02-30")).toBeNull();
+      expect(parseDay("2026-02-29")).toBeNull();
+      expect(parseDay("2024-02-29")).toBe("2024-02-29");
+      expect(parseDay("2026-01.05")).toBeNull();
+      expect(parseDay("2026-13-01")).toBeNull();
+      expect(parseDay("hello")).toBeNull();
+    });
+  });
+
+  describe("formatDateTime / localeForUi", () => {
+    it("UI 언어를 따른다", () => {
+      expect(localeForUi("ko")).toBe("ko-KR");
+      expect(localeForUi("xx")).toBe("en-US");
+      const d = new Date(2026, 6, 31, 14, 5);
+      expect(formatDateTime(d, "en", { month: "short", day: "numeric" })).toBe("Jul 31");
+    });
+    it("파싱 불가·빈 값은 빈 문자열", () => {
+      expect(formatDateTime("garbage", "en")).toBe("");
+      expect(formatDateTime(null, "en")).toBe("");
     });
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { FormError, FormField, FormToggleRow, WeekdayMaskField } from "./FormField";
+import { FORM_MODAL_WIDTH, FormError, FormField, FormFooter, FormGrid, FormRow, FormToggleRow, WeekdayMaskField } from "./FormField";
 
 describe("FormField primitives", () => {
   it("네이티브 입력은 <label> 로, 버튼형 컨트롤은 <div> 로 감싼다", () => {
@@ -43,5 +43,25 @@ describe("FormField primitives", () => {
   it("FormError 는 alert 역할", () => {
     render(<FormError data-testid="e">잘못됨</FormError>);
     expect(screen.getByRole("alert").textContent).toBe("잘못됨");
+  });
+});
+
+describe("폼 모달 계약 (PLAN-2026-11-09 S4)", () => {
+  it("FormRow 는 라벨 칸 + 컨트롤 칸 두 열, FormFooter 는 start/end 칸 이름이 자리다", () => {
+    const { container } = render(
+      <>
+        <FormGrid>
+          <FormRow label="제목">
+            <input aria-label="t" />
+          </FormRow>
+        </FormGrid>
+        <FormFooter start={<button>삭제</button>} end={<button>저장</button>} />
+      </>,
+    );
+    expect(container.querySelector(".form-grid .form-row > .form-row__label")?.textContent).toBe("제목");
+    expect(container.querySelector(".form-row__ctl input")).toBeTruthy();
+    expect(container.querySelector(".form-foot__start")?.textContent).toBe("삭제");
+    expect(container.querySelector(".form-foot__end")?.textContent).toBe("저장");
+    expect(FORM_MODAL_WIDTH).toBe("min(440px, calc(100vw - 32px))");
   });
 });

@@ -301,6 +301,9 @@ const YAML_FILE_TO_MODULE = {
   'pet.yaml': 'pet',  // 채팅 코어만 http:true (2026-10-06)
   'transcribe.yaml': 'audio_transcribe',  // 오디오 전사 (S2-3b, 2026-10-06)
   'snapshots.yaml': 'snapshots',  // capture 만 http:true — 폰 편집에도 스냅샷 (2026-10-07)
+  'automation.yaml': 'automation',  // brain_note_role·brain_summary_resume 만 http:true — 폰 목차 띠 (2026-11-03)
+  'habits.yaml': 'habits',  // habit_today(챗 읽기 도구·MCP, 2026-11-04) + list/week/check/history(폰 습관 탭, W8 2026-11-08)
+  'briefing.yaml': 'briefing',  // recent_collected/recent_notes/note_quote 만 http:true — 폰 습관 탭(W8); block_create 는 false(D22)
 };
 const MODULE_OVERRIDES = {
   workspace_region_list: 'taxonomy', workspace_region_add: 'taxonomy', workspace_region_remove: 'taxonomy',
@@ -350,6 +353,8 @@ const ASYNC_COMMANDS = new Set([
   'search_notes',
   // 배치 note_get(commands/notes.rs) — 노트 수백 개의 본문을 읽으므로 동기(메인 스레드)로 두지 않는다.
   'note_get_many',
+  // 브리핑 인용(commands/briefing.rs) — state.with_read 로 읽기 전용 연결을 쓰는 async. 폰 습관 탭(W8) 때문에 http:true.
+  'briefing_note_quote',
 ]);
 
 // A handful of fields where the spec DSL's type string doesn't determine the exact Rust

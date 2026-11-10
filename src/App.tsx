@@ -11,9 +11,9 @@ import { checkStorageAlertOnce } from "./lib/storageAlert";
 import { noteHasSaveFailure, retryFailedSaves } from "./lib/sectionSaveFailures";
 import { applyThemeGeometryAndShow, trackWindowGeometry } from "./lib/bootWindow";
 import { bootMark } from "./lib/bootMark";
+import { reportFallback } from "./lib/diag";
 import { startIdlePreload } from "./lib/lazyPreload";
 import { checkForUpdates } from "./lib/updater";
-import { runCollectDetectOnce } from "./lib/collectDetectOnce";
 
 /**
  * 설정 열기 — 2026-08-14 부터 모달이 아니라 **별도 OS 창**이다(이유: src-tauri/src/settings_window.rs
@@ -24,7 +24,7 @@ import { runCollectDetectOnce } from "./lib/collectDetectOnce";
  * 필요해지면 브라우저에서만 예전처럼 인앱 패널로 SettingsPanel 을 띄우면 된다(컴포넌트는 그대로다).
  */
 function openSettingsWindow() {
-  void callSilent("settings_window_open", {}).catch(() => {});
+  void openSettings(undefined, { silent: true });
 }
 
 
@@ -39,8 +39,8 @@ import { listenPetClipboardBridge } from "./plugins/pet/bridge/petClipboardBridg
 import { listenPetScreenshotBridge } from "./plugins/pet/bridge/petScreenshotBridge";
 import { listenPetLinkBridge } from "./plugins/pet/bridge/petLinkBridge";
 import { listenPetThemeBridge } from "./plugins/pet/bridge/petThemeBridge";
-import { listenPetCollectBridge } from "./plugins/pet/bridge/petCollectBridge";
 import { useEmojiRenderSync } from "./lib/emojiBase";
+import { useConflictCloseGuard } from "./stores/useConflictCloseGuard";
 import { LeftPanel } from "./components/leftpanel/index";
 import { TabBar } from "./components/TabBar";
 import { TitleBar } from "./components/TitleBar";
@@ -60,9 +60,10 @@ import { PetSuggestionReviewBridge } from "./components/PetSuggestionReviewBridg
 import { PetChatPlanReviewBridge } from "./components/PetChatPlanReviewBridge";
 import { useTrashStore } from "./stores/trash";
 import { useArchiveStore } from "./stores/archive";
-import { IconSettings, IconMinimize, IconMaximize, IconCaret, IconLock, IconFocus, IconExitFocus, IconPin, IconSmile } from "./components/icons";
+import { IconSettings, IconCaret, IconLock, IconFocus, IconExitFocus, IconSmile } from "./components/icons";
 import { ReminderBell } from "./components/home/ReminderBell";
 import { BriefingButton } from "./briefing/BriefingButton";
+import { WindowPinButton, WindowMinimizeButton, WindowMaximizeButton } from "./components/WindowControls";
 import { WindowCloseButton } from "./components/common/WindowCloseButton";
 import { listenMany } from "./lib/tauriListen";
 import { onAttachmentMetaApplied, type AttachmentMetaApplied } from "./lib/attachmentMetaToast";
@@ -75,6 +76,7 @@ import { useEscapeConsumer } from "./lib/overlayStack";
 import type { SavedState } from "./stores/notes";
 import type { DiagNotice } from "./lib/commands.gen";
 import { EditorPanel } from "./lazySurfaces";
+import { openSettings } from "./lib/openSettings";
 
 // Frame-top activity button doubles as the save-state indicator (moved off TitleBar — see
 // docs/AI.md-adjacent note.* i18n keys, reused here rather than duplicated). No active note =
@@ -142,6 +144,17 @@ export function diagNoticeMessage(notice: DiagNotice): string {
       return t("common.diag_notice_db_connection_lost", { snapshot: notice.params.snapshot ?? "" });
     case "swap_recovery_failed":
       return t("common.diag_notice_swap_recovery_failed", { snapshot: notice.params.snapshot ?? "" });
+    case "unsaved_edits_lost":
+      return t("common.diag_notice_unsaved_edits_lost");
+    case "tray_create_failed":
+      return t("common.diag_notice_tray_create_failed");
+    // 세컨드 브레인 정돈이 기기 하루 상한의 80% 에 닿음(L1 ⓘ, run.rs) — 하루 한 번.
+    case "brain_cap_near":
+      return t("common.diag_notice_brain_cap_near", {
+        used: notice.params.used ?? "",
+        cap: notice.params.cap ?? "",
+        backlog: notice.params.backlog ?? "",
+      });
     default:
       return t("common.diag_notice_generic", { feature: notice.feature, code: notice.code });
   }
@@ -230,6 +243,10 @@ function App() {
   // `!browser` 로 가려 데스크톱 OS 창 전용으로 되돌아갔다.
   const [browserSettingsOpen, setBrowserSettingsOpen] = useState(false);
   const [booted, setBooted] = useState(false);
+  // 부팅 실패(설정·트리를 못 읽음)는 빈 껍데기로 두지 않고 최상위 ErrorBoundary(main.tsx)로 넘긴다 — 그 [재시도]가
+  // App 을 다시 마운트해 부팅이 처음부터 다시 돈다.
+  const [bootError, setBootError] = useState<Error | null>(null);
+  if (bootError) throw bootError;
   // 온보딩 모달 표시 게이트 — X(이번 실행만 닫기)는 세션 스토어가 기억한다(stores/onboardingSession.ts).
   const onboardingDismissed = useOnboardingSession((s) => s.dismissed);
   const onboardingShown = booted && !onboardingCompleted && !onboardingDismissed;
@@ -306,9 +323,11 @@ function App() {
   const [splitDragCollapsing, setSplitDragCollapsing] = useState(false);
 
   useEmojiRenderSync(browser);
+  useConflictCloseGuard();
 
   useEffect(() => {
     let cancelled = false;
+    let treeLoaded = false;
     (async () => {
       const rawSettings = await loadSettings();
       bootMark("settings");
@@ -333,6 +352,7 @@ function App() {
         await useSettingsStore.getState().applySurfaceEffectAfterShow();
       }
       await loadTree(rawSettings);
+      treeLoaded = true;
       bootMark("tree");
       await loadSidebarCollapsed();
       // Trash badge: intentionally NOT in the boot window. note_trash_list used to pay a
@@ -392,7 +412,14 @@ function App() {
         // W7-f: archive badge count — same deferred-until-first-paint posture (v36 idx_notes_archived).
         void useArchiveStore.getState().loadArchiveCount();
       }
-    })();
+    })().catch((e: unknown) => {
+      const message = (e as { message?: string } | null)?.message ?? String(e);
+      reportFallback("boot", treeLoaded ? "boot_restore_failed" : "boot_failed", message);
+      if (cancelled) return;
+      // 트리까지 읽었으면 앱은 쓸 수 있다 — 탭 복원 같은 뒷단계 실패로 전체 화면을 막지 않고 부팅을 끝낸다.
+      if (treeLoaded) setBooted(true);
+      else setBootError(new Error(message));
+    });
     return () => {
       cancelled = true;
     };
@@ -412,19 +439,6 @@ function App() {
     }, 15000);
     return () => clearTimeout(timer);
   }, [browser, booted, updateCheckAuto]);
-
-  // 로컬 소스 자동 감지(PLAN-2026-09-04-local-import §3b) — 부팅 후 5초 지연, 세션(런타임)당
-  // 1회(lib/collectDetectOnce.ts 의 모듈 가드), collect_detect_seen 이 아직 false 일 때만 조용히
-  // 훑어 설정 > 수집 레일 뱃지 숫자를 남긴다. 5초는 위 업데이트 확인(15초)보다 짧게 잡았다 —
-  // 로컬 파일 몇 개를 읽는 가벼운 훑기라 네트워크를 타는 업데이트 확인만큼 부팅 경쟁을 피할
-  // 이유가 크지 않다.
-  useEffect(() => {
-    if (browser || !booted) return;
-    const timer = setTimeout(() => {
-      void runCollectDetectOnce();
-    }, 5000);
-    return () => clearTimeout(timer);
-  }, [browser, booted]);
 
   // 전역 단축키(앱 레벨). 모달이 열려 있으면 억제한다 — 열린 ModalShell 은 role="dialog" 를
   // 달고 있으므로 그 존재로 감지한다(모달은 자체 Escape/Tab 을 소유). Ctrl(Win/Linux)·⌘(mac)
@@ -456,8 +470,8 @@ function App() {
   //    Q9) 라우팅 + 저장.
   //  - listenPetScreenshotBridge: 펫 우클릭 "화면 저장"(docs/PLAN-2026-08-09-pet-capture.md
   //    Phase 1) 캡처 + 요약 + 저장 — 클립보드 다리와 같은 모양, 입구만 다르다.
-  //  - listenPetLinkBridge / listenPetThemeBridge / listenPetCollectBridge: 펫 채팅 카드의
-  //    "추가하기"/"모으기"/"정리하기" 수락 처리.
+  //  - listenPetLinkBridge / listenPetThemeBridge: 펫 채팅 카드의
+  //    "추가하기"/"모으기" 수락 처리(수집 후처리 카드 "정리하기"는 W6 에서 폐지).
   // 펫이 꺼져 있으면(petEnabled=false) 아무도 안 들을 방송이니 마운트조차 하지 않는다 — "펫이
   // 꺼진 사용자는 제안을 못 본다"(의도된 v1 한계)가 자연히 성립한다.
   useEffect(() => {
@@ -468,7 +482,6 @@ function App() {
       listenPetScreenshotBridge(),
       listenPetLinkBridge(),
       listenPetThemeBridge(),
-      listenPetCollectBridge(),
     ];
     return () => cleanups.forEach((fn) => fn());
   }, [browser, petEnabled]);
@@ -750,7 +763,8 @@ function App() {
           style={{
             display: "flex",
             alignItems: "center",
-            height: "var(--row-chrome)",
+            // 집중 모드는 본문 박스에 위 여백이 없다 — 줄에 합쳐 둔 그 간격(--space-3)을 뺀다(tokens.css --row-chrome).
+            height: focusMode ? "calc(var(--row-chrome) - var(--space-3))" : "var(--row-chrome)",
             flex: "none",
           }}
         >
@@ -880,21 +894,11 @@ function App() {
             )}
             {/* 항상 위에 표시(핀) — Tauri 창 API 전용, 브라우저 탭엔 대응 개념이 없다. */}
             {!browser && (
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => void toggleAlwaysOnTop()}
-                disabled={alwaysOnTopBusy}
-                title={t("window.always_on_top")}
-                aria-pressed={alwaysOnTop}
-                aria-busy={alwaysOnTopBusy}
-                style={{
-                  color: alwaysOnTop ? "var(--accent)" : undefined,
-                  opacity: alwaysOnTopBusy ? 0.6 : 1,
-                }}
-              >
-                <IconPin size={16} strokeWidth={1.8} />
-              </button>
+              <WindowPinButton
+                isPinned={alwaysOnTop}
+                isPinBusy={alwaysOnTopBusy}
+                onTogglePin={() => void toggleAlwaysOnTop()}
+              />
             )}
             {/* QA8 Wave 4A — app-wide activity history (moved from TitleBar note-favorite area).
                 Same "global toggles that work without active note" contract as the lock button.
@@ -941,22 +945,8 @@ function App() {
             {!browser && (
               <>
                 <div style={{ width: 1, height: 20, background: "var(--divider)", margin: "0 var(--space-2)" }} />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => void minimizeWindow()}
-                  title={t("window.minimize")}
-                >
-                  <IconMinimize size={14} strokeWidth={2} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => void toggleMaximizeWindow()}
-                  title={t("window.maximize")}
-                >
-                  <IconMaximize size={12} strokeWidth={2} />
-                </button>
+                <WindowMinimizeButton onMinimize={minimizeWindow} />
+                <WindowMaximizeButton onMaximize={toggleMaximizeWindow} />
                 <WindowCloseButton onClose={() => void closeWindow()} />
               </>
             )}

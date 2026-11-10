@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MobileCapturePresets } from "./MobileCapturePresets";
-import { usePresetsStore, TRAVEL_PRESET_BODY_MD, type CustomPreset } from "../stores/presets";
+import { usePresetsStore, travelPresetBodyMd, type CustomPreset } from "../stores/presets";
 import { t } from "../i18n/t";
 
 const CUSTOM: CustomPreset[] = [{ id: "p1", name: "My Preset", bodyMd: "<p>hi</p>" }];
@@ -55,7 +55,7 @@ describe("MobileCapturePresets", () => {
     expect(screen.getByText(t("presets.travel_name"))).toBeTruthy();
     expect(screen.getByText(t("presets.retro_name"))).toBeTruthy();
     fireEvent.click(screen.getByText(t("presets.travel_name")));
-    expect(onApply).toHaveBeenCalledWith({ title: null, bodyMd: TRAVEL_PRESET_BODY_MD });
+    expect(onApply).toHaveBeenCalledWith({ title: null, bodyMd: travelPresetBodyMd() });
   });
 
   it("applies a custom preset with its own title + body", () => {

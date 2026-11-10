@@ -3,8 +3,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 import { t } from "../../../i18n/t";
-import { displayTitle } from "../../../stores/notes";
-import { folderColorCss } from "../../../lib/ui";
+import { displayTitle, useFolderColor } from "../../../stores/notes";
 import { IconSettings } from "../../icons";
 import { scheduleLabels } from "../../titlebar/scheduleRrule";
 import { GFM_CHECKBOX_REGEX } from "../../../lib/inlineSchedule";
@@ -102,9 +101,8 @@ export interface TimeChipProps {
   /** 칩 한 줄의 픽셀 높이(chipLinePx) — 축이 렌더마다 한 번 재서 내려준다. 없으면 여기서 잰다. */
   linePx?: number;
   searchHits?: Set<string> | null;
-  folderFilter?: string | null;
+  folderScope?: ReadonlySet<string> | null;
   focusedNoteId?: string | null;
-  folderById?: Map<string, { color_hue: number | null }>;
   excerpts?: Record<string, string>;
   checklists?: Record<string, ChipChecklist | null>;
   uiLang: string;
@@ -153,9 +151,8 @@ export function TimeChip(props: TimeChipProps) {
     pending: pendingProp,
     linePx: linePxProp,
     searchHits,
-    folderFilter,
+    folderScope,
     focusedNoteId,
-    folderById,
     excerpts,
     checklists,
     uiLang,
@@ -173,12 +170,11 @@ export function TimeChip(props: TimeChipProps) {
 
   const dim =
     (searchHits !== null && searchHits !== undefined && !searchHits.has(e.item.note_id)) ||
-    (folderFilter !== null && folderFilter !== undefined && e.item.folder_id !== folderFilter);
+    (folderScope != null && !folderScope.has(e.item.folder_id));
 
   const focused = e.item.note_id === focusedNoteId;
 
-  const folder = folderById?.get(e.item.folder_id);
-  const color = folder?.color_hue != null ? folderColorCss(folder.color_hue) : "var(--accent)";
+  const color = useFolderColor(e.item.folder_id);
 
   // 기하 통일(2026-10-27): top 은 언제나 시각이다(겹쳐도 밀지 않는다). 드래그 중이거나 저장을 기다리는 칩은
   // 미리보기(스냅 값) 시각으로 **그 자리에** 그린다 — 손잡이·라벨·저장 값이 전부 같은 수에서 나온다.

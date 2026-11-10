@@ -146,6 +146,9 @@ commands:
     input:
       workspace_id: "uuid|omit=active"
       folder_ids: "uuid[]?"         # omit=전 폴더, []=빈 결과, 그 외=해당 폴더만(열린 폴더 창)
+      # true = folder_ids 를 하위 폴더까지 펼친다(folders::with_children, PLAN-2026-10-29-subfolders 0-6). 기본 false.
+      # 사용자가 고른 폴더 범위를 보는 호출자(폴더 정돈·지도 폴더 필터)만 켠다 — 트리 적재(폴더 창)는 켜지 않는다.
+      include_children: "boolean|omit=false"
       year_from: "integer?"         # 포함 하한. omit=하한 없음
       year_to: "integer?"           # 포함 상한. omit=상한 없음. from>to → VALIDATION
       # 기록 축(updated_at) 범위 — year_from/year_to(사건 축, notes.year)와는 다른 축이니 혼동
@@ -201,7 +204,7 @@ commands:
         sort: "정렬 순서"
         offset: "건너뛸 개수"
         limit: "가져올 최대 개수. 결과 크기를 줄이기 위해 필요한 만큼 작은 값을 넘기십시오 (최대 1000)"
-      hide: [query, region, coords]
+      hide: [query, region, coords, include_children]
     notes: |
       사이드바 뷰 상태 전체를 받아 해당 창(offset/limit)과 total 만 반환한다.
       구현된 축: folder / year / updated(기록 축 범위) / created(기록 축 범위) / favourites /
@@ -456,9 +459,29 @@ commands:
     errors: [NOT_FOUND, DB]
 
   folder_create:
-    input:  { name: string, workspace_id: "uuid|omit=active", color_hue: "integer|null|omit", icon: "string|null|omit", rules: "string|null|omit" }
+    input:  { name: string, workspace_id: "uuid|omit=active", color_hue: "integer|null|omit", icon: "string|null|omit", rules: "string|null|omit", parent_id: "string|null|omit" }
     output: Folder
-    errors: [VALIDATION]
+    errors: [VALIDATION]    # parent_id = 하위 폴더로 만들 때의 부모. 깊이 1·같은 노트북·부모는 최상위여야 한다(DB 트리거, folder_nesting:)
+
+  folder_set_parent:              # 하위 폴더(1단 중첩, PLAN-2026-10-29-subfolders) — 다른 폴더 안으로 / 밖으로
+    input:  { id: uuid, parent_id: "string|null" }   # null = 최상위로 빼기
+    output: Folder
+    errors: [NOT_FOUND, VALIDATION]
+    notes: |
+      VALIDATION(DB 트리거 `folder_nesting:`): 자기 자신 · 부모가 이미 하위 폴더 · 다른 노트북의 폴더 · 부모가 없는 id · 하위 폴더를 가진 폴더를
+      다른 폴더 안으로. 부모가 바뀌면 새 형제들 맨 뒤로 가고 updated_at 이 찍힌다. 같은 부모로 다시 부르면 아무것도 안 바꾼다.
+      VALIDATION(`folder_ai_role:`): 역할 폴더(auto_role)를 AI 제외 폴더 아래로 — 부모 제외가 상속돼 역할이 조용히 멈추므로.
+      folder_delete 는 하위 폴더가 있는 폴더를 거부한다(VALIDATION).
+
+  folder_move:                    # 트리에서 폴더 끌어 옮기기 — 순서 바꾸기 + 안으로/밖으로(1단 중첩)
+    input:  { id: uuid, parent_id: "string|null", before_id: "string|null" }   # parent_id null = 최상위 · before_id null = 새 형제들 맨 뒤
+    output: Folder
+    errors: [NOT_FOUND, VALIDATION]
+    notes: |
+      한 트랜잭션. 부모가 바뀌면 parent_id 를 쓰고(DB 트리거 `folder_nesting:` 이 folder_set_parent 와 같은 규칙으로 검사 → VALIDATION),
+      before_id 는 새 부모 아래의 형제여야 한다(아니거나 자기 자신이면 VALIDATION). position 은 노트북 전역이므로 옮긴 뒤 노트북 전체를
+      트리 순서(최상위 순서대로, 각 부모 바로 뒤에 그 하위 폴더)로 0..N 다시 매긴다. updated_at 은 position·부모가 실제로 바뀐 행에만 찍는다.
+      트리 순서가 그대로(제자리)면 아무것도 쓰지 않는다. 역할 폴더를 AI 제외 폴더 아래로 옮기면 folder_set_parent 와 같은 `folder_ai_role:` VALIDATION.
 
   folder_rename:
     input:  { id: uuid, name: string }
@@ -488,7 +511,10 @@ commands:
   folder_set_exclusions:            # 폴더 단위 일괄 제외 — search_excluded: 전역 검색(search_notes)
     input:  { id: uuid, search_excluded: boolean, ai_excluded: boolean }  # 노출 차단(트리/그래프는 그대로 보임).
     output: Folder                  # ai_excluded: AI 정리(ai_organize_note)와 에이전트 스캔(폴더/노트북)의
-    errors: [NOT_FOUND]             # 입력 후보에서 이 폴더의 노트를 제외.
+    errors: [NOT_FOUND, VALIDATION] # 입력 후보에서 이 폴더의 노트를 제외. 하위 폴더는 부모 제외를 상속(Folder.effective_*).
+    notes: |
+      VALIDATION(`folder_ai_role:`): ai_excluded 를 **켤 때** 자기나 하위 폴더에 역할(auto_role)이 있으면 거부.
+      이미 제외+역할인 옛 데이터는 막지 않는다(검색 칸은 계속 바꿀 수 있어야 하므로) — 그 경우 제외가 이긴다.
 
   note_region_add:
     input: { note_id: uuid, name: string, lat: "number", lng: "number", position: integer }
@@ -741,7 +767,105 @@ commands:
       주석) 이동만은 예외 — 삭제+재생성은 id 가 바뀌어 프론트 낙관적 갱신/드래그 참조가 끊긴다.
       note_region_reorder 와 동일하게 소속 노트의 updated_at 도 같은 트랜잭션에서 올린다.
 
+  # ── 지식 봉투(PLAN-2026-11-02-knowledge-envelope K1, repo/knowledge.rs) ──
+  note_knowledge_get:
+    input:  { note_id: uuid }
+    output: NoteKnowledge
+    errors: [NOT_FOUND]   # 없거나 휴지통인 노트
+    notes: |
+      노트의 봉투 — 행이 없으면 기본값(생성자 = 섹션 ai_origin 에서 계산, 수명 = current). 신뢰 등급(trust)은
+      AI·에이전트·프로세스가 만든 노트에만 매기고 사람이 쓴 노트는 "authored". 화면에 칩으로 띄우지 않는다(R7) —
+      더보기 메뉴의 [확인]·수명 바꾸기와 대체 링크 줄만 이걸 읽는다.
+
+  note_verify:
+    input:  { note_id: uuid, verified: boolean }
+    output: NoteKnowledge
+    errors: [NOT_FOUND]
+    notes: |
+      사람 검토됨 찍기(true)/지우기(false). 확인 대상 해시를 함께 남긴다 — 위키 주제는 요약 섹션만, 그 밖은 전체 본문.
+      그 뒤 대상이 바뀌면 changed_since_verify(확인은 유지). 승인 등급 사람 행동(장기 유지 §1 "주제 확인").
+
+  note_lifecycle_set:
+    input:  { note_id: uuid, lifecycle: "string?|omit=current", superseded_by: "uuid?|omit=없음", stale_after: "string?|omit=그대로" }
+    output: NoteKnowledge
+    errors: [NOT_FOUND, VALIDATION]   # lifecycle 이 draft|current|past 밖 · superseded_by 가 past 아닐 때 · 자기 자신 · 다른 노트북
+    notes: |
+      수명 바꾸기(초안·현재·지난). "지난"일 때만 대체한 노트(최종본)를 고를 수 있다 — 같은 노트북의 살아 있는 노트.
+      칸반 상태(notes.status)와 다른 축. stale_after(RFC 3339)를 주면 만료 시점도 바꾼다(L8 — 기본은 위키 주제 갱신 + 180일을
+      코드가 매 갱신에 다시 계산, 더 늦게 잡은 값은 지킨다).
+
+  note_citations_list:
+    input:  { note_id: uuid }
+    output: { citations: "NoteCitation[]" }
+    errors: [NOT_FOUND]
+    notes: |
+      출처 목록(created_at, key 순). note:// 출처는 내부 링크 첨부와 한 경로로 생기고 빠진다(LinkNotes · 첨부 삭제).
+
+  # ── 바깥 에이전트 표면(PLAN-2026-11-02-knowledge-envelope K3, repo/okf.rs) — OKF v0.2 모양, 현재 노트북만 ──
+  knowledge_index:
+    input:  { folder_id: "uuid?|omit=노트북 최상위" }
+    output: { markdown: string }
+    errors: [NOT_FOUND]   # 다른 노트북·AI 제외 폴더
+    agent:
+      kind: read
+      description: |
+        노트북 목차를 한 단계씩 연다(OKF index.md 꼴). folder_id 없이 부르면 최상위 폴더 목록(+세컨드 브레인 위키 목차 링크),
+        폴더 id 를 주면 그 폴더의 하위 폴더와 노트(제목 · 한 줄 설명). 링크의 folder://<id> 는 다시 knowledge_index 로,
+        note://<id> 는 knowledge_get 으로 연다. AI 제외 폴더와 그 노트는 나오지 않는다.
+      args:
+        folder_id: "열 폴더 id(앞선 knowledge_index 결과의 folder://<id>). 생략하면 최상위"
+    notes: |
+      AI 제외(부모 상속 포함) 폴더는 목록에서 빠지고 직접 열면 NOT_FOUND. 대체된 노트는 숨긴다(새 판이 자기 폴더 목차에 있다).
+      목차 쪽 노트(kind_override index_page)도 숨긴다. 폴더당 노트 200개까지(최근 갱신 순).
+
+  knowledge_get:
+    input:  { note_id: uuid }
+    output: { markdown: string }
+    errors: [NOT_FOUND]   # 없는·휴지통·다른 노트북·AI 제외 폴더의 노트
+    agent:
+      kind: read
+      description: |
+        노트 하나를 OKF 문서로 읽는다 — 머리말(type·title·description·tags·generated·verified·status·superseded_by·stale_after·sources)
+        + 본문 마크다운. 시트는 표, 관계도 같은 섹션은 요약 줄. status 가 deprecated 면 superseded_by 의 새 판을 읽는다.
+      args:
+        note_id: "읽을 노트 id(knowledge_index 결과의 note://<id>)"
+    notes: |
+      렌더러는 내보내기·디스크 미러와 하나(repo/transfer/render.rs render_okf, K5).
+
+  knowledge_log:
+    input:  { since: string, until: "string?|omit=지금까지" }
+    output: { markdown: string }
+    errors: [VALIDATION]
+    agent:
+      kind: read
+      description: "기간(since 포함 ~ until 제외, RFC 3339) 동안 만들거나 고친 노트를 날짜별로(OKF log.md 꼴). 최대 200줄."
+      args:
+        since: "시작 시각(RFC 3339, 예 2026-11-01T00:00:00Z)"
+        until: "끝 시각(제외). 생략하면 지금까지"
+    notes: |
+      AI 제외 폴더 노트는 뺀다. 휴지통 노트는 없다.
+
+  knowledge_drop:
+    input:  { client: string, body: string, title: "string?|omit=본문 첫 줄" }
+    output: { note_id: uuid }
+    errors: [VALIDATION]   # client 형식 · 빈 본문 · 그 에이전트의 오늘 상한(50) 초과
+    agent:
+      kind: write
+      description: |
+        Brise 받은편지함에 새 메모 하나를 남긴다(이 표면의 유일한 쓰기). 다음 세컨드 브레인 정돈이 분류한다 — 위키나 다른 폴더에
+        직접 쓰지 않는다. client 는 너의 이름(예 claude-code, 영문·숫자·.-_ 32자 이내). 같은 이름으로 하루 50건까지.
+      args:
+        client: "에이전트 이름(영문·숫자·.-_, 32자 이내)"
+        body: "메모 본문(마크다운)"
+        title: "제목(생략하면 본문 첫 줄)"
+    notes: |
+      생성자 = agent:<client>(지식 봉투), 바깥 글이라 오염 표식 collected(정돈이 격리 경로로 읽는다). 하루(로컬) 상한은 에이전트 이름별
+      DROP_DAILY_CAP=50(repo/okf.rs). 원격 호출이면 기존 원격 쓰기 알림(remote-note-write)이 그대로 간다.
+
 shared_types:
+  # 지식 봉투(K1) — repo/knowledge.rs::NoteKnowledge / NoteCitation 1:1.
+  NoteKnowledge: "{ note_id: uuid, kind: string, description: string|null, lifecycle: string, superseded_by: uuid|null, superseded_by_title: string|null, stale_after: timestamp|null, generated_by: string, generated_at: timestamp|null, trust: string, verified_at: timestamp|null, changed_since_verify: boolean }"
+  NoteCitation: "{ id: uuid, key: string, resource: string, title: string|null, author: string|null, last_modified: string|null, created_at: timestamp }"
   # folder_files 전용 뷰 셰이프 — repo/folders.rs::NoteFiles 1:1 (gen-commands.mjs는 인라인
   # "[{...}]" 배열 리터럴을 튜플 타입으로 오해석하므로 반드시 이름 있는 shared_type을 거친다).
   NoteFiles: "{ note_id: uuid, title: string, attachments: Attachment[] }"

@@ -165,6 +165,7 @@ pub fn note_query(
     state: State<AppState>,
     workspace_id: Option<String>,
     folder_ids: Option<Vec<String>>,
+    include_children: Option<bool>,
     year_from: Option<i64>,
     year_to: Option<i64>,
     updated_from: Option<String>,
@@ -229,6 +230,7 @@ pub fn note_query(
     let q = NoteQuery {
         workspace_id,
         folder_ids,
+        include_children: include_children.unwrap_or(false),
         year_from,
         year_to,
         updated_from,
@@ -582,9 +584,37 @@ pub fn folder_create(
     color_hue: Option<i64>,
     icon: Option<String>,
     rules: Option<String>,
+    parent_id: Option<String>,
 ) -> Result<Folder, AppError> {
     let mut conn = state.db.lock();
-    let folder = folders::create(&mut conn, &name, workspace_id, color_hue, icon, rules)?;
+    let folder = folders::create(&mut conn, &name, workspace_id, color_hue, icon, rules, parent_id)?;
+    crate::events::publish(None, false);
+    Ok(folder)
+}
+
+// sync-ok: 폴더 행 하나의 UPDATE(+트리거 검사 몇 번) — folder_set_color 와 같은 무게
+#[tauri::command(rename_all = "snake_case")]
+pub fn folder_set_parent(
+    state: State<AppState>,
+    id: String,
+    parent_id: Option<String>,
+) -> Result<Folder, AppError> {
+    let conn = state.db.lock();
+    let folder = folders::set_parent(&conn, &id, parent_id.as_deref())?;
+    crate::events::publish(None, false);
+    Ok(folder)
+}
+
+// sync-ok: 한 노트북의 폴더 행(수십 개 규모) position UPDATE — 한 트랜잭션
+#[tauri::command(rename_all = "snake_case")]
+pub fn folder_move(
+    state: State<AppState>,
+    id: String,
+    parent_id: Option<String>,
+    before_id: Option<String>,
+) -> Result<Folder, AppError> {
+    let mut conn = state.db.lock();
+    let folder = folders::move_to(&mut conn, &id, parent_id.as_deref(), before_id.as_deref())?;
     crate::events::publish(None, false);
     Ok(folder)
 }
@@ -811,6 +841,106 @@ pub fn note_region_move(
     drop(conn);
     crate::events::publish(Some(&note_id), false);
     Ok(Okay { ok: true })
+}
+
+// ── 지식 봉투 (PLAN-2026-11-02-knowledge-envelope K1) — 판정·쓰기는 repo::knowledge 한 관문 ──
+
+// sync-ok: 노트 하나의 봉투 행·확인 몇 줄 읽기
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_knowledge_get(state: State<AppState>, note_id: String) -> Result<crate::repo::knowledge::NoteKnowledge, AppError> {
+    let conn = state.db.lock();
+    crate::repo::knowledge::get(&conn, &note_id)
+}
+
+// sync-ok: 노트 하나의 확인 행 하나 쓰기
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_verify(state: State<AppState>, note_id: String, verified: bool) -> Result<crate::repo::knowledge::NoteKnowledge, AppError> {
+    let conn = state.db.lock();
+    let out = crate::repo::knowledge::set_human_verified(&conn, &note_id, verified)?;
+    drop(conn);
+    crate::events::publish(Some(&note_id), false);
+    Ok(out)
+}
+
+// sync-ok: 노트 하나의 봉투 행 하나 쓰기
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_lifecycle_set(
+    state: State<AppState>,
+    note_id: String,
+    lifecycle: Option<String>,
+    superseded_by: Option<String>,
+    stale_after: Option<String>,
+) -> Result<crate::repo::knowledge::NoteKnowledge, AppError> {
+    let conn = state.db.lock();
+    let mut out = crate::repo::knowledge::set_lifecycle(&conn, &note_id, lifecycle.as_deref(), superseded_by.as_deref())?;
+    if let Some(at) = stale_after.as_deref().filter(|s| !s.trim().is_empty()) {
+        out = crate::repo::knowledge::set_stale_after(&conn, &note_id, at)?;
+    }
+    drop(conn);
+    crate::events::publish(Some(&note_id), false);
+    Ok(out)
+}
+
+#[derive(serde::Serialize)]
+pub struct NoteCitations {
+    pub citations: Vec<crate::repo::knowledge::NoteCitation>,
+}
+
+// sync-ok: 노트 하나의 출처 몇 줄 읽기
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_citations_list(state: State<AppState>, note_id: String) -> Result<NoteCitations, AppError> {
+    let conn = state.db.lock();
+    Ok(NoteCitations { citations: crate::repo::knowledge::citations(&conn, &note_id)? })
+}
+
+// ── 바깥 에이전트 표면(K3) — repo::okf 한 곳, 현재 노트북만 ──
+
+#[derive(serde::Serialize)]
+pub struct KnowledgeMarkdown {
+    pub markdown: String,
+}
+
+// sync-ok: 폴더 한 단계 목록(상한 200)
+#[tauri::command(rename_all = "snake_case")]
+pub fn knowledge_index(state: State<AppState>, folder_id: Option<String>) -> Result<KnowledgeMarkdown, AppError> {
+    let conn = state.db.lock();
+    let ws = crate::repo::folders::active_workspace_id(&conn)?;
+    Ok(KnowledgeMarkdown { markdown: crate::repo::okf::index(&conn, &ws, folder_id.as_deref())? })
+}
+
+// sync-ok: 노트 하나 렌더
+#[tauri::command(rename_all = "snake_case")]
+pub fn knowledge_get(state: State<AppState>, note_id: String) -> Result<KnowledgeMarkdown, AppError> {
+    let conn = state.db.lock();
+    let ws = crate::repo::folders::active_workspace_id(&conn)?;
+    Ok(KnowledgeMarkdown { markdown: crate::repo::okf::get(&conn, &ws, &note_id)? })
+}
+
+// sync-ok: 기간 목록(상한 200줄)
+#[tauri::command(rename_all = "snake_case")]
+pub fn knowledge_log(state: State<AppState>, since: String, until: Option<String>) -> Result<KnowledgeMarkdown, AppError> {
+    if chrono::DateTime::parse_from_rfc3339(&since).is_err() || until.as_deref().is_some_and(|u| chrono::DateTime::parse_from_rfc3339(u).is_err()) {
+        return Err(AppError::Validation("since/until must be RFC 3339 timestamps".into()));
+    }
+    let conn = state.db.lock();
+    let ws = crate::repo::folders::active_workspace_id(&conn)?;
+    Ok(KnowledgeMarkdown { markdown: crate::repo::okf::log(&conn, &ws, &since, until.as_deref())? })
+}
+
+#[derive(serde::Serialize)]
+pub struct KnowledgeDropResult {
+    pub note_id: String,
+}
+
+// sync-ok: 받은편지함 노트 하나 만들기
+#[tauri::command(rename_all = "snake_case")]
+pub fn knowledge_drop(state: State<AppState>, client: String, body: String, title: Option<String>) -> Result<KnowledgeDropResult, AppError> {
+    let mut conn = state.db.lock();
+    let ws = crate::repo::folders::active_workspace_id(&conn)?;
+    let note_id = crate::repo::okf::drop_note(&mut conn, &ws, &client, title.as_deref(), &body, &crate::util::now_iso())?;
+    drop(conn);
+    crate::events::publish(Some(&note_id), true);
+    Ok(KnowledgeDropResult { note_id })
 }
 
 // ── 날짜 행 (note_dates) — PLAN-2026-09-08-dates-rebuild.md W3: 행 하나를 다루는 커맨드 한 벌 ──

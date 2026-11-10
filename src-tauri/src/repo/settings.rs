@@ -92,6 +92,10 @@ pub fn copy_notebook_settings(conn: &Connection, from: &str, to: &str) -> AppRes
         params![from, to],
     )
     .map_err(dberr)?;
+    // 위키 포인터는 복사하지 않는다 — 다른 노트북의 폴더·노트를 가리키게 된다(세컨드 브레인은 노트북마다 새로 켠다).
+    for key in crate::repo::automation::WIKI_POINTER_KEYS {
+        conn.execute("DELETE FROM workspace_settings WHERE workspace_id=?1 AND key=?2", params![to, key]).map_err(dberr)?;
+    }
     Ok(())
 }
 

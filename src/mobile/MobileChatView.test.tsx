@@ -18,6 +18,11 @@ vi.mock("../lib/invoke", () => ({
   emitNotice: vi.fn(),
 }));
 
+// 폰 뷰포트 — jsdom 엔 matchMedia 가 없어 데스크톱(AskAi 상자)으로 판정된다. 폰은 textarea 다.
+vi.mock("../lib/env", async (orig) => ({
+  ...(await orig<typeof import("../lib/env")>()),
+  isMobileViewport: () => true,
+}));
 vi.mock("../lib/diag", async (orig) => ({
   ...(await orig<typeof import("../lib/diag")>()),
   reportFallback: (...args: unknown[]) => reportFallbackMock(...args),
@@ -79,7 +84,9 @@ describe("MobileChatView", () => {
 
     const row = await screen.findByTestId("chat-failure");
     expect(row.getAttribute("data-kind")).toBe("quota");
-    expect(row.textContent).toMatch(/429/);
+    expect(row.textContent).toMatch(/Rate limited|요청 한도|Limite/); // 짧은 이름표
+    fireEvent.click(screen.getByTestId("chat-failure-detail-toggle"));
+    expect(row.textContent).toMatch(/429/); // 자세히 안에 문장·원문
     expect(reportFallbackMock).toHaveBeenCalledWith(
       "chat",
       "send_failed_quota",

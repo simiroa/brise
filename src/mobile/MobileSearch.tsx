@@ -8,6 +8,7 @@ import { formatCompactDate } from "./compactDate";
 import { PendingIndicator } from "../components/common/PendingIndicator";
 import { preloadIntentProps } from "../lib/lazyPreload";
 import { MobileNote } from "../lazySurfaces";
+import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 interface MobileSearchProps {
   onOpenNote: (id: string) => void;
@@ -128,7 +129,7 @@ export function MobileSearch({ onOpenNote, onClose }: MobileSearchProps) {
         )}
         {hasQuery &&
           results.map((n) => {
-            const title = n.title.trim() && n.title !== "Untitled Note" ? n.title : null;
+            const title = storedTitleOrEmpty(n.title) || null;
             return (
               <button type="button" key={n.id} className="mobile-card mobile-search-result card" {...preloadIntentProps(MobileNote)} onClick={() => openResult(n.id)}>
                 <span className="mobile-row-top">

@@ -3,8 +3,9 @@
  * `padStart(2, "0")` combos that used to live separately in CalendarTab and grassGrid.
  */
 
-import { toIsoDateLocal } from "../titlebar/dueDate";
-export { toIsoDateLocal };
+import { isoLocal, localeForUi, pad2 } from "../../lib/dateUtils";
+// ponytail: 옛 이름 별칭 — 구현은 lib/dateUtils.isoLocal 하나. 남은 사용처(HabitForm·HabitHistoryCalendar·BriefHero)는 다른 세션이 끝낸 뒤 isoLocal 로 옮기고 이 줄을 지운다.
+export { isoLocal as toIsoDateLocal };
 
 /** Today in local time as { year, month (0-11), day (YYYY-MM-DD) }. Shared by CalendarTab and CalendarExpanded. */
 export function todayLocal(): { year: number; month: number; day: string } {
@@ -12,7 +13,7 @@ export function todayLocal(): { year: number; month: number; day: string } {
   return {
     year: now.getFullYear(),
     month: now.getMonth(),
-    day: toIsoDateLocal(now),
+    day: isoLocal(now),
   };
 }
 
@@ -24,7 +25,7 @@ export function addDaysIso(iso: string, days: number): string | null {
   if (!m) return null;
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
   if (Number.isNaN(d.getTime())) return null;
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
 }
 
 /** "YYYY-MM" prefix for a given year + 1-based month (calendar month-nav comparisons). */
@@ -105,7 +106,7 @@ export function formatTimelineTick(
 export function formatMonthShort(month1: number, uiLang: string): string {
   const m = Math.min(12, Math.max(1, Math.round(month1)));
   if (uiLang === "ko") return `${m}월`;
-  const locale = uiLang === "fr" ? "fr-FR" : "en-US";
+  const locale = localeForUi(uiLang);
   // Fixed non-leap year so Intl only depends on month.
   return new Intl.DateTimeFormat(locale, { month: "short" }).format(new Date(2001, m - 1, 1));
 }

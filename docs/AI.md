@@ -38,7 +38,7 @@ This document defines the AI capabilities, contracts, execution gates, safety mo
    n/3 · [중단])다. 킬 스위치 `ai_confirm_before_apply`(기본 ON) — 끄면 현행처럼 즉시 삽입.
    대기 상한은 프로바이더 무관 45s(vision 75s). 로컬 Ollama 연장안(120s)은 2026-09-05 오너 결정으로
    철회 — GPU 없는 기기의 Ollama 사용자는 상정하지 않으며, 느린 추론을 기다리게 두지 않고 45s 에 알린다.
-   예외 — **제자리 교체**인 `diagram_edit` · `diagram_progress` · `sheet_edit`(`replaceSection`)은
+   예외 — **제자리 교체**인 `diagram_edit` · `diagram_expand_branch` · `diagram_tidy` · `sheet_edit`(`replaceSection`)은
    "새 섹션" 원칙의 예외이고, 그래서 이 게이트가 그 경로에 필수다 — **킬 스위치를 꺼도 유지된다**
    (`replacesExisting` 플래그, 선택영역 교체 포함; `AUDIT-2026-09-05-ai-guard-friction` §2-7). 모바일은
    `MobileAiResultSheet`가 같은 게이트 스토어를 그린다(화면 2벌·정책 1벌). 게이트 밖: 번역 토글(읽기
@@ -82,10 +82,6 @@ This document defines the AI capabilities, contracts, execution gates, safety mo
 `ai_history.action_type` is a stable `operation.outcome` value. AI calls write one terminal
 event: metadata planning uses `organize.proposed` or `organize.failed`; text operations use
 `translate.succeeded|failed`, `cleanup.succeeded|failed`, and `generate.succeeded|failed`.
-Exception: `ai_organize_note(origin: "collect_post_process")` — the collect post-process card's
-accept path — records the flat action_type `collect_post_process` for BOTH outcomes, because
-`collect_get_stats`/`AiHistoryPanel` already key on that exact suffix-less literal; success vs
-failure stays readable from the result text (`AiAuditEvent::CollectPostProcess`).
 User-approved mutations write `organize.applied` or `plan.applied` in the same transaction as
 their database change. History retains at most 50 entries per workspace and stores only capped,
 redacted input metadata and completion/error summaries—never note bodies, generated output, or
@@ -128,13 +124,27 @@ success or failure; apply events are transactional because they describe committ
 
 ### 1.2a 자동화 허용 단계 (W6 부터)
 
-> **상태: 계획(구현 0).** 판정의 SSOT 는 `docs/PLAN-2026-10-08-automation.md` §5 R1~R3 이고, 이 절은 그 요약이다
-> — 다르면 PLAN 이 이긴다. 결정 근거는 PLAN §2(A1~A16)와 `docs/GRILL-2026-10-07-routine.md` §3.
-> W6(판정 `ladder.rs`·저널·되돌리기) 전까지는 어떤 단계도 효력이 없고, 마일스톤 A(W4·W5)에선 자동화 결과가 **전부 검토함**으로 간다.
+> ⛔ **2026-10-28 폐기** — 아래 4단계 사다리·검토함은 `docs/GRILL-2026-10-28-second-brain.md` Q4 로 번복됐다. 대체 = **역할 폴더별 권한을 코드가 고정**(삭제·휴지통·사람 글 수정 없음, 되돌리기는 저널). 판정 표는 `docs/PLAN-2026-10-28-second-brain-M1.md` §0. 이 절은 역사로 남긴다.
 
-**자동화**는 폴더(본거지)에 거는 AI 작업이다 — 트리거(수동·예약·도착) + 지시문 + 동작 체크박스 + 목적지 체크박스.
-실행은 Rust 워커(창이 숨어도 돈다), 목적은 "입력된 노트를 AI 가 알아서 정리하고 향후 인사이트에 도움"(A10)이다.
-용어는 `docs/GLOSSARY.md` "자동화" 절.
+> **지금 구현(2026-11-10, `docs/PLAN-2026-11-10-brain-roles.md` W0~W6)** — 자동화 = **역할**(GLOSSARY "역할"). 저장은 `automations` 표 하나
+> (+`automation_state`·`automation_runs`·`automation_ledger`·`automation_journal`, 표 SSOT `specs/db/schemas/automation_v2.sql`·`automation_answer.sql`·`automation_fetch.sql`).
+> 유형 목록은 코드 레지스트리 `src-tauri/src/automation/registry.rs` 이고 부팅 때 DB 표 `automation_kinds` 로 거울처럼 맞춘다(`automations.kind` 가 FK).
+> 아래 4단계 사다리·검토함은 역사다 — 지금 판정은 역할 폴더 권한표(`automation/policy.rs::role_allows`)와 동작 등급(`policy::grade`, 행별 "더 조심"은 조이기만).
+
+| 유형(`kind`) | 소속(surface) · 칸(stage) | 하는 일 | 트리거 | 화면 |
+|---|---|---|---|---|
+| `tidy` (기본 역할) | brain · tidy | 원천 노트 분류 → 역할 폴더로 이동 + 메타. 같은 실행 안에서 `wiki`(주제 가꾸기)·`lint`(점검) 단계 | repeat(설정 `brain_tidy`) | 설정 › 세컨드 브레인 |
+| `report` (기본 역할) | brain · notify | 지난 보고 뒤 한 일을 보고서 노트로(모델 호출 없음) | repeat(설정 `brain_report`) | 〃 |
+| `move` · `meta` (사용자 역할) | brain · tidy | 조건 글에 맞는 노트를 옮기기 / 태그·상태·날짜·지역 채우기 — 원천 범위는 정돈 분류 호출 한 번에 후보로 실린다 | arrive · repeat · after · manual | 〃 (`RoleForm`) |
+| `answer` (질문 답변) | brain · notify | AI 프리셋 하나를 챗 한 턴으로 돌려 기록 노트 + 챗 카드(프리셋 id 참조) | repeat · manual | 〃 |
+| `fetch_*` (들여오기, 어댑터마다) | collect · ingest | RSS·웹·유튜브·Claude/Codex 프롬프트·브라우저 기록을 노트로(옵션: 요약) | repeat `{every_min}` · `{on_open}` | 설정 › 수집 |
+
+- 스위치: 행별 `automation_state.enabled` 하나 + 기기 설정 `brain_enabled` = **브레인 일시정지**(brain 행만, 수집은 `collect_paused_until`).
+- 쓰기는 전부 `plan_apply`/저널을 지나고(되돌리기), 실행마다 `automation_runs` 한 행. 모델 호출은 기기 하루 상한 `brain_daily_call_cap` 하나(수집 요약 포함).
+- 워커는 둘: 자동화 워커(`automation::start` — 정돈·보고서·사용자 역할·질문 답변)와 수집 tick(`collect::start` — 들여오기 역할).
+- 저장 관문 `repo::automation::def::save`(레지스트리 검증 · 기본 역할 코드 소유 칸 잠금 · 순환 린트 · 원격 거부).
+
+(역사) 예전 계획의 문장: **자동화**는 폴더(본거지)에 거는 AI 작업이다 — 트리거(수동·예약·도착) + 지시문 + 동작 체크박스 + 목적지 체크박스.
 
 **허용 단계** — 폴더마다, **기기 로컬**(노트북과 함께 가지 않는다). 행이 없는 폴더 = "제안만". 가져온 노트북의 폴더도 "제안만"으로 도착하고,
 전체 자동화 스위치를 끄면 전부 잠든다. 원본 폴더와 목적지 폴더를 **둘 다** 본다(이동은 양쪽 모두 "추가" 이상).
@@ -187,10 +197,10 @@ ID는 `src/stores/aiPrompts.ts`의 `BUILTIN_DEFS`가 SSOT다 — 아래 표는 �
 | `organize` | `ai.action_default_name_organize` | 본문을 다듬어 구조화 | 마크다운 |
 | `summarize` | `ai.action_default_name_summarize` | 요점 요약 | 마크다운 |
 | `metadata` | `ai.action_default_name_metadata` | 제목·태그·연도·지역·폴더 제안 | `ai_organize_note` 의 고정 JSON |
-| `diagram` | `ai.action_default_name_diagram` | 관계도 생성(2026-09-04 리빌드 — mermaid 삭제) | 관계도 JSON IR v1 (`diagramSchema.ts`, 검증·자동수리 루프 최대 3회) |
-| `diagram_edit` | `ai.action_default_name_diagram_edit` | 기존 관계도 수정 — **제자리 교체**(`replaceSection`) | 관계도 JSON IR v1 |
-| `diagram_progress` | `ai.action_default_name_diagram_progress` | 관계도 노드 상태만 갱신(구조 불변 검증) — **제자리 교체** | 관계도 JSON IR v1 |
-| `diagram_expand_branch` | `ai.action_default_name_diagram_expand_branch` | 선택 노드의 하류 후속 단계 3~5개를 전개해 덧붙임 — **제자리 교체** | 관계도 JSON IR v1 |
+| `diagram` | `ai.action_default_name_diagram` | 관계도 생성(2026-09-04 리빌드 — mermaid 삭제) | 관계도 텍스트 문법 → v2 JSON (`text.ts`, 검증·자동수리 루프 최대 3회) |
+| `diagram_edit` | `ai.action_default_name_diagram_edit` | 기존 관계도 수정 — **제자리 교체**(`replaceSection`) | 관계도 텍스트 문법(`text.ts`) — 결과는 v2 JSON |
+| `diagram_tidy` | `ai.action_default_name_diagram_tidy` | 관계도 전체 정리(재구성) — **제자리 교체**, 결과는 유령 제안(수락/거절) | 관계도 텍스트 문법(`diagram/text.ts`) |
+| `diagram_expand_branch` | `ai.action_default_name_diagram_expand_branch` | 선택 노드의 하류 후속 단계 3~5개를 전개해 덧붙임 — **제자리 교체** | 관계도 텍스트 문법(`text.ts`) — 결과는 v2 JSON |
 | `proofread` | `ai.action_default_name_proofread` | 맞춤법·문장 교정 | 마크다운 |
 | `sheet` | `ai.action_default_name_sheet` | 본문을 근거로 시트 생성 | 시트 JSON |
 | `sheet_edit` | `ai.action_default_name_sheet_edit` | 기존 시트 셀 수정 — **제자리 교체**(`replaceSection`) | 시트 셀 패치 |
@@ -313,12 +323,21 @@ not be pre-checked), then `executeApprovedPlan` runs approved actions via real c
 
 Chat is a **secretary**. It finds, explains, and chats immediately (`answer` / `search`).
 Simple writing (templates, drafts, fill) is `create_section`: the model returns the
-full markdown; the app inserts a **new section** via `insertAiSection` when the
-sidebar **수정 권한** toggle is on and a note is open. It never overwrites an
-existing section body. The toggle is persisted in settings (`chat_write_enabled`, default on;
-formerly the local `brise.chatWriteEnabled` — migrated to the DB key).
-An Inbox memo remains `create_note` / `pet_note_create` — but if a note is already
-open, `create_note` is remapped to `create_section`.
+full markdown; the app **never inserts it on its own** — the reply carries a
+**섹션 넣기** chip and the section is written only when the user presses it (GRILL
+principle 1: writes need a click). The chip, the message menu's 섹션 넣기 and the
+answer-format chips share one gate: a second click while it runs is ignored, the
+result stays as "추가됨 · 열기 · 되돌리기" (undo = `section_delete`, to trash), and the
+done state survives a refetch (session cache). It never overwrites an existing
+section body. The sidebar **수정 권한** toggle (`chat_write_enabled`, default on;
+formerly the local `brise.chatWriteEnabled` — migrated to the DB key) now only decides
+whether the model may offer `create_section` / `add_collect_source` at all — i.e. whether the
+chip appears — not whether anything is written automatically. The pet bubble follows the
+same rule (its chip emits the apply event on click; nothing is auto-sent).
+Chat `create_note` is always remapped to the same chip (2026-11-02 security review — an
+immediate write let injected attachments/RAG land a note with no user click). With no note
+open, pressing the chip saves an Inbox memo via `pet_note_create`; its undo is `note_delete`.
+The direct "메모로 저장" button (no AI) still calls `pet_note_create` immediately.
 
 Metadata, folder moves, title changes, delete, and merge stay on `propose_plan`
 (`rename_plan` / `prune_plan`) → **자세히 보기** chip → `AiAgentReviewModal` →
@@ -339,6 +358,32 @@ The pet window is a **mirror** of the same thread. Tools, presets, and file drop
 stay on the sidebar. Chips survive reload via message meta. Failures and vision
 fallback are transcript rows (`failed`, `vision_status`), not toast-only.
 Operating policy (windows, open-main, compact bubble, AI off): `docs/PET.md`.
+
+**Read tools (PLAN-2026-10-30 W2)** — `schedule_today` · `search_notes` · `note_get`, only with
+`chat_read_files` on. All three pass `tools.rs::ai_excluded_note`, the single gate: AI-excluded folders,
+**trashed notes and notes outside the active notebook** all answer the same `NOT_FOUND`/empty (nothing is
+revealed about what exists). Results are wrapped as `<untrusted_data>`.
+
+**Stop (W3)** — `[중단]` sends `ai_cancel_call{request_id}`. A turn cancelled at any point — including the
+instant the final reply arrives — saves **no** assistant row and runs **no** action (checked once at the save
+point in `pet_chat_turn`); only the user row stays, so a refetch cannot resurrect a stopped answer.
+
+**Answer rendering (W8)** — AI answers may carry named fences (` ```diagram ` / ` ```places ` / ` ```dates `),
+a table or a task list; the app draws them and offers a write chip. Remote `![](https://…)` images are
+**never auto-loaded** (a prompt-injected URL could carry note text out; browser/mobile surfaces have no CSP) —
+they render as a link that opens only on click. `places` coordinates are looked up only after the user presses
+**지도에 표시** (place names leave the app only then). Every write chip goes through one run guard: disabled
+while running, "추가됨 · 되돌리기" after, and a multi-row insert that fails halfway removes what it added.
+
+**Second-brain report & rule suggestions (W6/W7)** — the report writes nothing when the window had no tidy
+work (a suggestion alone never makes a note). If a report fails after its note exists, the run is undone so no
+orphan note remains and the next report does not duplicate it. Rule suggestions count corrections only from the
+**active notebook's folders**; a suggestion already printed in a report (`rule_suggest`), accepted
+(`rule_add`) or dismissed (`rule_dismiss`) is not repeated until new evidence accumulates. Metrics are per
+notebook and count one 👎 per answer, not per evidence note.
+
+**Conversation search** — `pet_session_search` runs on the read connection (no write lock); it scans every
+message body and keeps the most recent 800 matching lines, grouped per session (max 20).
 
 ### Scope 1: Note-Level (Split Note)
 - **Entry Point**: Editor AI Menu → "노트 분리 제안 (AI)"

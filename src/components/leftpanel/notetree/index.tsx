@@ -6,6 +6,7 @@ import { useUiStore } from "../../../stores/ui";
 import { useTrashStore } from "../../../stores/trash";
 import { useArchiveStore } from "../../../stores/archive";
 import { useSelectionStore } from "../../../stores/selection";
+import { useEscapeConsumer } from "../../../lib/overlayStack";
 import { useSettingsStore } from "../../../stores/settings";
 import { call } from "../../../lib/invoke";
 import { renameNote } from "../../../lib/noteActions";
@@ -13,12 +14,14 @@ import type { Folder, NoteSummary } from "../../../lib/commands.gen";
 import { collectSearchMatches } from "../../../lib/searchMatch";
 import { IconFolderPlus } from "../../icons";
 import { t } from "../../../i18n/t";
+import { BRAIN_RUN_FINISHED_EVENT } from "../../../lib/brain";
+import { listenMany } from "../../../lib/tauriListen";
 import { NewFolderDialog } from "../NewFolderDialog";
 import { createMatchesTagRegion } from "./filtering";
-import { flattenRows, rowNoteIds, rowHeightOf, type TreeRow } from "./rows";
+import { flattenRows, folderMovePlan, rowNoteIds, rowHeightOf, type TreeRow } from "./rows";
 import { NoteSelectionBar } from "./NoteSelectionBar";
 import { TreeListRow, type ListRowProps } from "./TreeListRow";
-import { registerNoteDropHandler } from "../../../lib/noteDrag";
+import { registerFolderDropHandler, registerNoteDragDwellHandler, registerNoteDropHandler } from "../../../lib/noteDrag";
 
 import { usePendingDelay } from "../../../lib/usePendingDelay";
 import { PendingIndicator } from "../../common/PendingIndicator";
@@ -28,6 +31,7 @@ import { useFolderWindows } from "./useFolderWindows";
 import { useFavoritesWindow } from "./useFavoritesWindow";
 import { useTreeLoadMore } from "./useTreeLoadMore";
 import { TreeHeaderActions } from "./TreeHeaderActions";
+import { pickableFolders } from "../../../lib/folderScope";
 
 /* ── Note tree ── */
 export function NoteTree() {
@@ -249,7 +253,7 @@ export function NoteTree() {
   }, [folders, notesByFolder]);
 
   const treeFolders = useMemo(
-    () => (inboxId ? folders.filter((f) => f.id !== inboxId) : folders),
+    () => pickableFolders(folders, inboxId),
     [folders, inboxId]
   );
 
@@ -275,15 +279,27 @@ export function NoteTree() {
     name: string,
     icon: string | null,
     colorHue: number | null,
-    rules: string | null
+    rules: string | null,
+    role: string | null,
+    parentId: string | null
   ) => {
     if (!name.trim()) return;
-    await call("folder_create", {
+    const created = await call<Folder>("folder_create", {
       name: name.trim(),
       icon,
       color_hue: colorHue,
       rules: rules ?? undefined,
+      // 하위 폴더로 만들 때의 상위 폴더(깊이 1) — 규칙 위반은 Rust/DB 가 VALIDATION 으로 거절한다.
+      parent_id: parentId ?? undefined,
     });
+    // 역할은 만든 뒤 따로 준다(folder_create 는 역할을 모른다). 거절되면(예: 위키 중복) call() 이 토스트로 말하고 폴더는 일반 폴더로 남는다.
+    if (role) {
+      try {
+        await call("folder_set_auto_role", { folder_id: created.id, role });
+      } catch {
+        // call() 이 토스트를 띄웠다
+      }
+    }
     await loadTree();
   };
 
@@ -334,6 +350,45 @@ export function NoteTree() {
     [onMoveNote]
   );
 
+  // 폴더 끌어 옮기기 — 순서 바꾸기·안으로·밖으로. 낙관적 갱신 없이 커맨드 → 트리 재적재(실패는 call 이 토스트, 트리는 그대로).
+  useEffect(
+    () =>
+      registerFolderDropHandler((folderId, targetFolderId, zone) => {
+        const { folders: all, inboxId: inbox } = useNotesStore.getState();
+        const plan = folderMovePlan(pickableFolders(all, inbox), folderId, targetFolderId, zone);
+        if (!plan) return;
+        void (async () => {
+          try {
+            await call("folder_move", { id: folderId, ...plan });
+            await loadTree();
+          } catch {
+            // call() 이 토스트를 띄웠다
+          }
+        })();
+      }),
+    [loadTree]
+  );
+
+  // 스프링 열기 — 노트·폴더를 끈 채 접힌 부모 폴더 위에 머물면 펼쳐 하위 폴더를 드롭 대상으로 드러낸다.
+  useEffect(
+    () =>
+      registerNoteDragDwellHandler((targetId) => {
+        if (!targetId.startsWith("folder:")) return;
+        const id = targetId.slice("folder:".length);
+        const all = useNotesStore.getState().folders;
+        const f = all.find((x) => x.id === id);
+        if (!f || f.is_open || !all.some((c) => c.parent_id === id)) return;
+        void (async () => {
+          try {
+            await toggleFolder(f);
+          } catch {
+            // silent-ok: toggleFolder 안의 call() 이 토스트·logError 를 이미 남겼다
+          }
+        })();
+      }),
+    [toggleFolder]
+  );
+
   const showPending = usePendingDelay(treePending || (searchActive && searching), 150);
 
   const rows: TreeRow[] = useMemo(
@@ -379,6 +434,9 @@ export function NoteTree() {
       query,
     ]
   );
+
+  // 세컨드 브레인 — 정돈이 끝나면 트리를 다시 읽는다(옮겨진 노트·새 위키 노트). 설정 창의 "지침 열기" 신호는 FolderOrganizeModal 이 받는다.
+  useEffect(() => listenMany([[BRAIN_RUN_FINISHED_EVENT, () => void loadTree()]]), [loadTree]);
 
   const listWrapRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<ListImperativeAPI | null>(null);
@@ -433,15 +491,9 @@ export function NoteTree() {
     [selectedNoteIds]
   );
 
-  // Esc = 해제. 선택이 있을 때만 구독한다(없을 때 전역 keydown 을 잡고 있을 이유가 없다).
-  useEffect(() => {
-    if (selectedNoteIds.length === 0) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") clearNotes();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selectedNoteIds.length, clearNotes]);
+  // Esc = 해제 — 앱의 Escape 체인에 한 단계로 올린다(lib/overlayStack). 선택한 채 연 여러 장 우클릭 메뉴·
+  // 대화상자에서 Esc 를 누르면 그것만 닫히고 선택은 남는다(전역 keydown 이던 때는 둘 다 사라졌다).
+  useEscapeConsumer(selectedNoteIds.length > 0, clearNotes);
 
   // Sync find-next match list from the *displayed* rows (filtered). Outside search mode → [].
   // Clamp (not reset) when the list shrinks so a live cursor does not dangle.
@@ -478,16 +530,21 @@ export function NoteTree() {
     if (!dashboardReveal) return;
     if (prevRevealSeqRef.current === dashboardReveal.seq) return;
     prevRevealSeqRef.current = dashboardReveal.seq;
+    // 사이드바 검색 커서가 쏜 신호는 트리 쪽에서 이미 커서 하이라이트·스크롤이 있다 — 여기서 또 강조하면 이중이 되고 되돌아 도는 느낌이 난다(W12 D2).
+    if (dashboardReveal.source === "search-cursor") return;
 
     const noteId = dashboardReveal.noteId;
     if (!noteId) return;
 
-    // 1. If folder is closed, open it so the note becomes part of flattened tree rows
+    // 1. If folder is closed, open it so the note becomes part of flattened tree rows.
+    // 하위 폴더면 부모도 연다 — 접힌 부모는 하위 폴더 행째 숨긴다(rows.ts flattenRows).
     const note = useNotesStore.getState().noteIndex.get(noteId);
     if (note?.folder_id) {
-      const folder = useNotesStore.getState().folders.find((f) => f.id === note.folder_id);
-      if (folder && !folder.is_open) {
-        void toggleFolder(folder);
+      const { folders } = useNotesStore.getState();
+      const folder = folders.find((f) => f.id === note.folder_id);
+      const parent = folder?.parent_id ? folders.find((f) => f.id === folder.parent_id) : undefined;
+      for (const f of [parent, folder]) {
+        if (f && !f.is_open) void toggleFolder(f).catch(console.error);
       }
     }
 
@@ -532,7 +589,9 @@ export function NoteTree() {
 
   const onOpenCtx = useCallback(
     (id: string, x: number, y: number) => {
-      openCtx(id, x, y);
+      // 선택된 행(2개 이상)을 우클릭하면 여러 장 메뉴 — 선택 밖 행은 그 한 장 메뉴(선택은 그대로).
+      const sel = useSelectionStore.getState().notes.ids;
+      openCtx(id, x, y, sel.length >= 2 && sel.includes(id) ? sel : undefined);
     },
     [openCtx]
   );
@@ -753,9 +812,11 @@ export function NoteTree() {
         <NewFolderDialog
           aiEnabled={Boolean(useSettingsStore.getState().aiEnabled)}
           onCancel={() => setNewFolderOpen(false)}
-          onSubmit={({ name, icon, colorHue, rules }) => {
+          wikiTaken={folders.some((f) => f.auto_role === "wiki")}
+          folders={treeFolders}
+          onSubmit={({ name, icon, colorHue, rules, role, parentId }) => {
             setNewFolderOpen(false);
-            void addFolder(name, icon, colorHue, rules);
+            void addFolder(name, icon, colorHue, rules, role, parentId);
           }}
         />
       )}

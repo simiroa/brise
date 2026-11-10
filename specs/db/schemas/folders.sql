@@ -24,3 +24,8 @@ CREATE INDEX idx_folders_ws ON folders(workspace_id, position);
 -- Sync Phase 0 G1 (migration v24, db/migrations.rs V24_SQL): ALTER TABLE folders ADD COLUMN
 -- updated_at TEXT NULL, 기존 created_at 값으로 백필 — rename/set_open/set_color(repo/folders.rs)
 -- 갱신 경로가 이 컬럼을 함께 찍는다(docs/SYNC.md).
+-- 세컨드 브레인 역할 (migration v99, specs/db/schemas/automation.sql): ALTER TABLE folders ADD COLUMN auto_role TEXT NULL CHECK IN
+-- ('source','material','record','wiki') — 역할 폴더(NULL = 사용자 폴더). 위키는 노트북당 하나(부분 UNIQUE idx_folders_one_wiki).
+-- 역할 폴더는 삭제 불가(repo::folders::delete). W9 전까지 내보내기 컬럼 목록에 넣지 않는다.
+-- 하위 폴더 (migration v102, specs/db/schemas/folders_nesting.sql): ALTER TABLE folders ADD COLUMN parent_id TEXT NULL REFERENCES folders(id) — NULL = 최상위.
+-- 깊이 1 · 같은 노트북 · 자식 있는 폴더는 자식이 될 수 없음 · 자식 있는 폴더는 삭제 불가 — 불변식은 BEFORE INSERT/UPDATE 트리거가 지킨다(folder_nesting: 접두).

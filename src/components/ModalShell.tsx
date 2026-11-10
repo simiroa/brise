@@ -27,6 +27,9 @@ interface ModalShellProps {
    *  가려졌다 — 그래서 사람이 보고 있는 모달이 대신 든다. AI 가 일하는 동안에만 켠다(상시 금지, 오너
    *  2026-09-27). 호출: AiResultModal(생성 중). */
   aiGlow?: "active" | "fading";
+  /** 짧은 확인·선택(PromptDialog confirm/choice) — 헤더 띠·구분선·본문 틴트 없이 한 장으로. 한 줄 질문에
+   *  띠 헤더가 붙으면 틀이 내용보다 커진다(2026-10-29 시각 QA). */
+  compact?: boolean;
 }
 
 // 열려 있는 모달 스택 — Escape 는 **맨 위 한 장**만 닫는다. 네이티브 <dialog> 의 top layer 스택을
@@ -58,7 +61,8 @@ function syncInert() {
   if (!top) return;
   for (const el of Array.from(document.body.children)) {
     if (el === top || !(el instanceof HTMLElement)) continue;
-    if (el.hasAttribute("inert")) continue;
+    // 토스트 영역(Toast.tsx 포털)은 모달 위에서도 눌려야 한다 — 모달 안에서 한 일의 "실행 취소"가 그 순간에 뜬다.
+    if (el.hasAttribute("inert") || el.hasAttribute("data-keep-live")) continue;
     el.setAttribute("inert", "");
     inertedByUs.add(el);
   }
@@ -80,7 +84,7 @@ function syncInert() {
  * Escape, 중첩 스택. 옛날 수동 Tab 트랩(FOCUSABLE 스캔 + keydown 리스너)은 돌아오지 않는다:
  * `inert` 는 하위 트리를 포커스·접근성 트리에서 통째로 빼주므로 브라우저가 트랩을 대신한다.
  */
-export function ModalShell({ title, ariaLabel, onClose, width = 560, height, dismissible = true, busy = false, children, footer, aiGlow }: ModalShellProps) {
+export function ModalShell({ title, ariaLabel, onClose, width = 560, height, dismissible = true, busy = false, children, footer, aiGlow, compact = false }: ModalShellProps) {
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -165,6 +169,7 @@ export function ModalShell({ title, ariaLabel, onClose, width = 560, height, dis
       // 스크림 배경은 클래스가 소유한다(.modal-scrim, tokens.css SINGLE-SHEET ACRYLIC CONTRACT).
       className={`modal-scrim${closing ? " closing" : ""}`}
       data-testid="modal-backdrop"
+      data-float-layer=""
       onClick={handleScrimClick}
     >
       <div
@@ -172,7 +177,7 @@ export function ModalShell({ title, ariaLabel, onClose, width = 560, height, dis
         onClick={(e) => e.stopPropagation()}
         // 표면은 .overlay 가 전부 소유한다 — flat 은 불투명, acrylic 은 틴트+블러+채도+그레인+림.
         // 배경을 벗기고 쌍둥이 레이어에 위임하던 옛 변형 클래스는 사라졌다.
-        className="overlay"
+        className={compact ? "overlay modal-compact" : "overlay"}
         data-testid="modal-shell"
         data-ai-glow={aiGlow}
         data-ai-glow-beam={aiGlow ? "true" : undefined}
@@ -208,7 +213,8 @@ export function ModalShell({ title, ariaLabel, onClose, width = 560, height, dis
           <h3
             style={{
               margin: 0,
-              fontSize: "var(--text-2xl)",
+              // DESIGN.md 타입 스케일: 모달/패널 헤더 = --text-xl(19px). 22px 로 어긋나 있었다(2026-10-29).
+              fontSize: "var(--text-xl)",
               fontFamily: "var(--font-heading)",
               fontWeight: 600,
               minWidth: 0,

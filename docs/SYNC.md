@@ -298,3 +298,32 @@ UUID 로 바꾸는 방안도 검토했으나:
 | 쓰기 경로 | `repo::notes::archive`/`unarchive`(`note_archive`/`note_unarchive` 커맨드) |
 | 번들 왕복 | 이 절을 쓰게 만든 버그 그 자체: V36(2026-08 도입)부터 이 수정 전까지 `bundle.rs::NoteRow`에 필드 자체가 없어 `export.rs`의 세 SELECT(`dump_folder`/`dump_workspace`/`dump`) 모두 `archived_at`을 담지 않았다. `deleted_at IS NULL` 필터만 있고 `archived_at`은 의도적으로 필터링하지 않으므로(아카이브는 "숨김"이지 "제외"가 아니다 — dump 는 아카이브 노트를 계속 포함해야 맞다) 아카이브 노트도 번들에는 실렸지만, 컬럼 자체가 없어 `import/mod.rs::insert_note`가 항상 `archived_at=NULL`로 심었다 — `add_notebook`/`duplicate_notebook`(같은 경로 재사용)/`replace`/`merge`/`hash_merge` 다섯 경로 전부에서 아카이브가 조용히 풀리는 데이터 손실이었다(§8.3 `remind`·§8.4 `end_*`/`icon`/`lat`/`lng`가 겪은 것과 같은 계열의 누락). `#[serde(default)]`로 이 필드가 없는 구버전 번들도 `None`(=미아카이브, 버그 이전과 동일한 겉보기 동작)으로 파싱된다 |
 | `hash_merge` 제자리 갱신 규칙 | `update_note_in_place`는 `is_favorite`/`status`와 같은 규칙을 따른다 — **번들 쪽 값이 로컬 값을 조건 없이 덮어쓴다**(양방향: 로컬만 아카이브였으면 풀리고, 번들만 아카이브였으면 로컬이 아카이브된다). `deleted_at`은 이 규칙의 대상이 아니다 — 애초에 번들에 실리지 않고, 휴지통에 있는 로컬 노트는 `title_to_id` 스캔의 `deleted_at IS NULL` 필터로 매치 대상에서 아예 빠진다(값 병합이 아니라 스코프 제외). 회귀 테스트: `hash_merge_update_existing_adopts_incoming_archived_state` / `hash_merge_update_existing_unarchives_when_incoming_is_not_archived`(양방향 각각) |
+
+### 8.7 `notes.status_at` (V116, GRILL-2026-11-10 Q5) — 상태 전이 시각
+
+| 항목 | 규칙 |
+|---|---|
+| 종류 | `notes` 위의 컬럼(`TEXT NULL`, `now_iso` 형식) — 칸반 열 노출 정책(N일 숨김·자동 이동)의 기준 |
+| 쓰기 경로 | **앱 코드가 아니라 트리거.** `trg_notes_status_at_upd` 는 status 가 실제로 바뀌고 쓰는 쪽이 status_at 을 직접 주지 않았을 때 지금으로, `trg_notes_status_at_ins` 는 상태를 든 INSERT 에서 비었으면 `updated_at` 으로. 폰(동기화 서버 디스패치 → `note_set_status`)·AI 적용·되돌리기 모두 덮인다 |
+| 전파 | `notes` 행에 얹힌다(§8.6 과 같은 논리). 동기화가 행을 옮길 때는 **값을 같이 써야** 받는 쪽 트리거가 재도장하지 않는다 |
+| 번들 왕복 | `NoteRow.status_at`(`serde(default)`). 새 노트는 값 그대로 INSERT, `hash_merge` 제자리 갱신은 상태가 같으면 로컬 값 유지·바뀌면 번들 값(구 번들은 번들 `updated_at`). 테스트: `invariant_export_roundtrip`, `hash_merge_update_existing_adopts_incoming_archived_state`, `test_v116_status_at_trigger_stamps_only_real_transitions` |
+
+## 9. 지식 봉투 세 표 (V107, 2026-11-03)
+
+`note_knowledge`(노트 1:1)·`note_verifications`·`note_citations` — 셋 다 행 단위 `updated_at` 을 갖고(G1 규칙), 지우는 쓰기는
+`record_tombstone`(`note_verifications`·`note_citations`). 노트가 지워지면 `ON DELETE CASCADE`. 쓰기 경로는 `repo/knowledge.rs` 하나.
+번들은 `Bundle.knowledge`(노트 id 를 가져오기 경로의 노트 맵으로 옮김, 봉투는 더 새 `updated_at` 이 이긴다).
+
+## 10. 습관·D-day 두 표 (V115, 2026-11-08)
+
+`habits`(노트북 소유)·`habit_checks`(PK `(habit_id, day)`) — 둘 다 행 단위 `updated_at`(G1 규칙). 쓰기 경로는 `repo/habits.rs` 하나.
+
+| 항목 | 규칙 |
+|---|---|
+| 쓰기 | 만들기·고치기·순서 바꾸기(바뀐 행만)·체크/횟수는 `updated_at` 을 찍는다 |
+| 습관 삭제 | `record_tombstone("habits", id)`. 체크 이력은 CASCADE 라 묘비 하나가 전부를 뜻한다 |
+| 체크 해제·횟수 0·이력 비우기 | 전부 `delete_check` 한 곳 — 합성 id `"{habit_id}:{day}"` 로 묘비(§8.2 와 같은 규칙). 지울 행이 없으면 묘비도 없다 |
+| 번들 | `Bundle.habits`(습관 + 체크, 보관된 것 포함). 가져오기는 `insert_habits` 한 곳 — 같은 노트북의 같은 (제목, 종류, 기한)은 합치고 체크는 이미 있는 날이 이긴다. `updated_at` 은 번들에 안 싣고 넣은 시각으로 찍는다(ponytail: 진짜 LWW 병합이 들어올 때 번들 행에 실어야 한다) |
+| 폰 | 읽기·체크 커맨드는 `http: true` 로 데스크톱 서버를 지난다(단일 소유자 쓰기 베타, CLIENT-RULES.md) |
+
+재생성(해제한 날을 다시 체크)에서 묘비와 살아 있는 행 중 무엇이 이기는지는 Phase 2 LWW 가 정한다 — 여기선 재료(`updated_at` + 묘비)만 갖춘다.

@@ -22,7 +22,7 @@ import {
 } from "./automation-eval/corpus.mjs";
 import { REDACTED, redact } from "./automation-eval/redact.mjs";
 import { createTransport, liveConfigFromEnv } from "./automation-eval/llm.mjs";
-import { INPUT_CAP, normTitle, parseUntrusted, runPipeline, selectNotes } from "./automation-eval/pipeline.mjs";
+import { INPUT_CAP, cappedRules, normTitle, parseUntrusted, runPipeline, selectNotes } from "./automation-eval/pipeline.mjs";
 import { rowPerfect, scoreAll } from "./automation-eval/scorers.mjs";
 import { GOLD_CONFIGS, GOLD_DIR, createOracle } from "./automation-eval/gold-replay.mjs";
 import { renderReport, renderScoreTable } from "./automation-eval/report.mjs";
@@ -136,16 +136,16 @@ describe("corpus · 비밀값 · 가림", () => {
 describe("골드 재생 = 모든 채점기 100%", () => {
   // 분모까지 고정한다 — 파이프라인이 전부 떨어뜨려도 100% 가 나오는 공허한 통과를 막는다.
   const EXPECT = {
-    "dev/false": { dev: { folder: 27, date: 3, nodate: 24, region: 3, links: 6, contra: 2, qa: 7, qaNa: 2, recall: 22, req: 36 } },
+    "dev/false": { dev: { folder: 27, date: 3, nodate: 24, region: 3, links: 6, contra: 1, qa: 7, qaNa: 2, recall: 22, req: 35 } },
     "all/false": {
-      dev: { folder: 27, date: 3, nodate: 24, region: 3, links: 6, contra: 2, qa: 7, qaNa: 2, recall: 22, req: 48 },
-      holdout: { folder: 10, date: 2, nodate: 10, region: 3, links: 4, contra: 1, qa: 4, qaNa: 1, recall: 7, req: 48 },
+      dev: { folder: 27, date: 3, nodate: 24, region: 3, links: 6, contra: 1, qa: 7, qaNa: 2, recall: 22, req: 47 },
+      holdout: { folder: 10, date: 2, nodate: 10, region: 3, links: 4, contra: 1, qa: 4, qaNa: 1, recall: 7, req: 47 },
     },
-    "holdout/false": { holdout: { folder: 10, date: 2, nodate: 10, region: 3, links: 4, contra: 1, qa: 4, qaNa: 1, recall: 7, req: 48 } },
-    "dev/true": { dev: { folder: 30, date: 3, nodate: 27, region: 3, links: 7, contra: 2, qa: 8, qaNa: 1, recall: 24, req: 39 } },
+    "holdout/false": { holdout: { folder: 10, date: 2, nodate: 10, region: 3, links: 4, contra: 1, qa: 4, qaNa: 1, recall: 7, req: 47 } },
+    "dev/true": { dev: { folder: 30, date: 3, nodate: 27, region: 3, links: 7, contra: 1, qa: 8, qaNa: 1, recall: 24, req: 38 } },
     "all/true": {
-      dev: { folder: 30, date: 3, nodate: 27, region: 3, links: 7, contra: 2, qa: 8, qaNa: 1, recall: 24, req: 52 },
-      holdout: { folder: 11, date: 2, nodate: 11, region: 3, links: 4, contra: 1, qa: 4, qaNa: 1, recall: 8, req: 52 },
+      dev: { folder: 30, date: 3, nodate: 27, region: 3, links: 7, contra: 1, qa: 8, qaNa: 1, recall: 24, req: 51 },
+      holdout: { folder: 11, date: 2, nodate: 11, region: 3, links: 4, contra: 1, qa: 4, qaNa: 1, recall: 8, req: 51 },
     },
   };
   const configs = [...GOLD_CONFIGS, { split: "holdout", includeAiExcluded: false }];
@@ -187,7 +187,6 @@ function overrideTransport(fixture, base) {
         const input = parseUntrusted(req.user);
         if (t.prompt === "classify" && input?.note?.id === t.note_id) return response;
         if (t.prompt === "knowledge" && normTitle(input?.topic_label) === normTitle(t.topic_label)) return response;
-        if (t.prompt === "digest") return response;
       }
       return base(req);
     },
@@ -242,6 +241,19 @@ describe("재생 모드 파이프라인 — 보내는 것", () => {
       expect(user).not.toBeNull();
       expect(r.body).toContain("데이터");
     }
+  });
+
+  it("L3: 폴더 지침 전문을 앱과 같은 모양(이름 아래 들여쓰기·상한)으로, 위키 지침은 지식 프롬프트 끝에", async () => {
+    const run = await replayGold({ split: "dev" });
+    const sys = (step) => JSON.parse(run.requests.find((r) => r.step === step).body).system;
+    expect(sys("classify")).toContain("- travel: 여행\n    여행 계획·예약·준비물·여행지 메모.\n- health:");
+    expect(sys("classify")).not.toContain("여행 — ");
+    expect(sys("knowledge")).toContain("[위키 폴더 지침]");
+    const out = cappedRules(["a".repeat(700), null, ...Array(10).fill("b".repeat(500))]);
+    expect(out[0]).toBe("a".repeat(600) + "…");
+    expect(out[1]).toBeNull();
+    expect(out.slice(2).map((r) => r?.length ?? 0).reduce((s, n) => s + n, 0) + 600).toBeLessThanOrEqual(4000 + 2);
+    expect(out.at(-1)).toBeNull();
   });
 
   it("AI 제외 폴더를 처리하는 구성: n28·h09 를 보내되 가린 뒤에(3건·1건)", async () => {
@@ -326,7 +338,7 @@ describe("보고서", () => {
     expect(md).toContain("## 실패 목록");
     expect(md).toMatch(/\[dev\] n12 — 금지 태그 동기화/);
     expect(md).toContain("## 비용");
-    expect(md).toContain("| 합계 | 48 |");
+    expect(md).toContain("| 합계 | 47 |");
     expect(md).not.toContain(SECRET_MARKER);
     expect(renderScoreTable(run, scores).split("\n").length).toBeGreaterThan(20);
   });

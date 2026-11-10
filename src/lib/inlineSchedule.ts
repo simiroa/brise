@@ -6,6 +6,8 @@
  * to integrate with calendar day views.
  */
 
+import { parseDay } from "./dateUtils";
+
 export interface InlineTaskItem {
   id: string;
   noteId: string;
@@ -31,14 +33,7 @@ export const GFM_CHECKBOX_REGEX = /^[ \t]*(?:[-*+]|\d+\.)[ \t]+\[([ xX])\][ \t]*
  * Normalizes a date string with -, /, or . separators into ISO YYYY-MM-DD format.
  */
 export function normalizeIsoDate(dateStr: string): string | null {
-  const parts = dateStr.trim().split(/[-/.]/);
-  if (parts.length !== 3) return null;
-  const year = parseInt(parts[0], 10);
-  const month = parseInt(parts[1], 10);
-  const day = parseInt(parts[2], 10);
-  if (isNaN(year) || isNaN(month) || isNaN(day)) return null;
-  if (year < 1000 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return parseDay(dateStr); // 없는 날(2월 30일)은 거부 — 파서 정본은 lib/dateUtils.parseDay
 }
 
 /**

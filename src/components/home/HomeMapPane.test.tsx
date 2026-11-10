@@ -631,8 +631,10 @@ describe("HomeMapPane — session viewport restore is validated before first pai
       await waitFor(() => {
         expect(lastMapProps.defaultLocation).toEqual({ lat: 37.5665, lng: 126.978, zoom: 150 });
       });
+      // 폴더 필터는 실제 폴더에만 걸린다(useFolderFilter — 낡은 id 는 필터 없음).
+      useNotesStore.setState({ folders: [{ id: "f", workspace_id: "ws1", name: "F", position: 1, is_open: true, note_count: 0, icon: null, color_hue: null, rules: null, search_excluded: false, ai_excluded: false, parent_id: null }] } as never);
       act(() => {
-        useUiStore.getState().toggleDashboardFolderFilter("f");
+        useSearchStore.getState().toggleFolderFilter("f");
       });
       await waitFor(() => {
         expect(lastMapProps.defaultLocation).toEqual({ lat: 37.5665, lng: 126.978, zoom: 50 });
@@ -648,7 +650,7 @@ describe("HomeMapPane — session viewport restore is validated before first pai
       });
       expect(lastMapProps.defaultLocation).toBe(fitted);
     } finally {
-      useUiStore.setState({ dashboardFolderFilter: null });
+      useSearchStore.setState({ folderFilter: null } as never);
     }
   });
 
@@ -678,14 +680,16 @@ describe("HomeMapPane — session viewport restore is validated before first pai
       expect(hasQueries).toHaveLength(0);
 
       // A user filter change inside the new notebook still fits as before.
+      // 폴더 필터는 실제 폴더에만 걸린다(useFolderFilter — 낡은 id 는 필터 없음).
+      useNotesStore.setState({ folders: [{ id: "f", workspace_id: "ws1", name: "F", position: 1, is_open: true, note_count: 0, icon: null, color_hue: null, rules: null, search_excluded: false, ai_excluded: false, parent_id: null }] } as never);
       act(() => {
-        useUiStore.getState().toggleDashboardFolderFilter("f");
+        useSearchStore.getState().toggleFolderFilter("f");
       });
       await waitFor(() => {
         expect(lastMapProps.defaultLocation).toEqual({ lat: 37.5665, lng: 126.978, zoom: 50 });
       });
     } finally {
-      useUiStore.setState({ dashboardFolderFilter: null });
+      useSearchStore.setState({ folderFilter: null } as never);
       useSettingsStore.setState({ activeWorkspaceId: "ws1" });
     }
   });
@@ -744,7 +748,7 @@ describe("HomeMapPane — Wave D right rail and left legend reorganization", () 
     selectNoteMock.mockReset();
     lastMapProps = { markers: [] };
     useSearchStore.setState({ query: "", searchResults: [] });
-    useUiStore.setState({ dashboardFolderFilter: null });
+    useSearchStore.setState({ folderFilter: null } as never);
     useSettingsStore.setState({
       activeWorkspaceId: "ws1",
       uiLang: "en",
@@ -901,10 +905,10 @@ describe("HomeMapPane — Wave D right rail and left legend reorganization", () 
 
     // Set the shared filter to "folder-1" — same effect a FolderDotFilter click has.
     await act(async () => {
-      useUiStore.getState().toggleDashboardFolderFilter("folder-1");
+      useSearchStore.getState().toggleFolderFilter("folder-1");
     });
 
-    expect(useUiStore.getState().dashboardFolderFilter).toBe("folder-1");
+    expect(useSearchStore.getState().folderFilter).toBe("folder-1");
     // Only note-a and note-c remain on the map
     expect(lastMapProps.markers.every((m) => m.id === "note-a" || m.id === "note-c")).toBe(true);
     expect(lastMapProps.markers.some((m) => m.id === "note-b")).toBe(false);
@@ -920,10 +924,10 @@ describe("HomeMapPane — Wave D right rail and left legend reorganization", () 
 
     // Toggling the same id again clears it.
     await act(async () => {
-      useUiStore.getState().toggleDashboardFolderFilter("folder-1");
+      useSearchStore.getState().toggleFolderFilter("folder-1");
     });
 
-    expect(useUiStore.getState().dashboardFolderFilter).toBeNull();
+    expect(useSearchStore.getState().folderFilter).toBeNull();
     expect(lastMapProps.markers.length).toBe(3);
 
     // Camera returns to fitting all notes

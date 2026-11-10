@@ -12,14 +12,14 @@ import { Select } from "../Select";
 import { Badge } from "./Badge";
 import { SettingsRow } from "./SettingsRow";
 import { SubGroup } from "./SubGroup";
-import { SegGroup } from "./SegGroup";
-import { MetricTileGroup, type MetricTileItem } from "./MetricTileGroup";
 import { linkBtn, PROVIDERS, SETTINGS_CTRL_WIDTH } from "./shared";
 import { Toggle } from "./Toggle";
 import { canonicalProvider, useAiConnectionSettings, type AiConnectionFields } from "./useAiConnectionSettings";
-import { IconActivity, IconExternalLink, IconLayoutGrid, IconSparkles } from "../icons";
+import { IconActivity, IconExternalLink, IconSparkles } from "../icons";
 import { IconAction } from "./IconAction";
 import { SettingsCard } from "./SettingsCard";
+import { WebSearchGroup } from "./WebSearchGroup";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
 
 // Convenience presets shown via <datalist> for cloud providers — the field stays a free-text
 // input (backend just forwards whatever string is set as `ai_model`), these are just common
@@ -264,52 +264,36 @@ export function AiProviderSection() {
     <Badge tone="neutral">{t("settings.ai_badge_unknown")}</Badge>
   );
 
-  // 값이 없는 타일은 세우지 않는다 — "—" 타일은 고장처럼 읽힌다. 현재 모델은 늘 값이 있다(기본값 표기).
-  const latencyMs = testResult && "latencyMs" in testResult ? testResult.latencyMs : undefined;
-  const tiles: MetricTileItem[] = [
-    ...(latencyMs != null
-      ? [{ id: "latency", icon: <IconActivity size={16} />, value: `${latencyMs} ms`, label: t("settings.ai_tile_latency") }]
-      : []),
-    ...(availableModels.length > 0
-      ? [{ id: "models", icon: <IconLayoutGrid size={16} />, value: availableModels.length, label: t("settings.ai_tile_models") }]
-      : []),
-    { id: "model", icon: <IconSparkles size={16} />, value: model || t("settings.model_default_hint"), label: t("settings.ai_tile_model") },
-  ];
-
   const inlineError = testResult && "error" in testResult ? testResult.error : null;
   const okResult = testResult && !("error" in testResult) && !("toasted" in testResult) ? testResult : null;
 
   return (
     <>
-      {/* 정보 스트립(통계 타일)이 페이지 맨 위다(2026-10-27 설정 디자인 개편) — 마스터 스위치는 아래 연결 카드의 첫 줄로
-          흡수됐다. 꺼진 상태에서도 카드는 늘 보이고 본문(SubGroup)만 접힌다. */}
-      {aiEnabled && <MetricTileGroup tiles={tiles} columns={tiles.length} />}
-
+      {/* 마스터 스위치(ai_enabled)는 카드 제목 줄 actions, [연결 확인]은 진단 그룹 행(리드 카드 철회, 2026-11-09). */}
       <SettingsCard
         title={t("settings.ai_provider")}
-        badge={!isOllama ? <Badge tone="accent">{t("settings.external_badge")}</Badge> : undefined}
-        actions={<span data-testid="ai-reach-badge">{reachBadge}</span>}
+        badge={
+          aiEnabled ? (
+            <>
+              {!isOllama && <Badge tone="accent">{t("settings.external_badge")}</Badge>}
+              <span data-testid="ai-reach-badge">{reachBadge}</span>
+            </>
+          ) : undefined
+        }
         icon={<IconSparkles size={14} strokeWidth={2} />}
+        anchor="ai_master"
         testId="settings-ai-provider-card"
+        actions={
+          <span data-testid="settings-ai-master">
+            <Toggle
+              checked={aiEnabled}
+              onChange={(next) => handleToggleAi(next)}
+              aria-label={t("settings.enable_ai_features")}
+              data-testid="settings-ai-enabled-toggle"
+            />
+          </span>
+        }
       >
-
-        {/* 마스터 스위치(PLAN-2026-10-24 D7) — 이 카드의 첫 줄. `aiEnabled` 가 거짓이면 아래 본문이 통째로 접히지만 이 줄은 그 밖이라
-            꺼진 상태에서도 항상 보인다. */}
-        <div data-testid="settings-ai-master-card">
-          <SettingsRow
-            anchor="ai_master"
-            label={t("settings.enable_ai_features")}
-            control={
-              <Toggle
-                checked={aiEnabled}
-                onChange={(next) => handleToggleAi(next)}
-                aria-label={t("settings.enable_ai_features")}
-                data-testid="settings-ai-enabled-toggle"
-              />
-            }
-            data-testid="settings-ai-master"
-          />
-        </div>
 
         {aiEnabled && (
           <>
@@ -321,7 +305,7 @@ export function AiProviderSection() {
               >
                 {/* 읽기 전엔 아무 칸도 고르지 않는다 — 초기값(Ollama)을 고른 채 두면 읽기가 끝난 뒤 표시가
                     Ollama → 저장값(예: Gemini) 으로 미끄러지는 애니메이션이 열 때마다 생겼다(2026-10-28). */}
-                <SegGroup
+                <SegmentedControl width={SETTINGS_CTRL_WIDTH}
                   value={loaded ? providerValue : ""}
                   onChange={(name) => void selectProvider(name)}
                   options={PROVIDER_OPTIONS}
@@ -492,38 +476,44 @@ export function AiProviderSection() {
 
             {/* 진단 — 연결 테스트 + 정책 링크 / 로컬 안내 */}
             <SubGroup title={t("settings.ai_group_diag")} divider data-testid="settings-ai-group-diag">
-              <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
-                <IconAction
-                  icon={<IconActivity size={16} />}
-                  label={t("settings.test_connection")}
-                  titleOverride={aiReachableChecking ? t("settings.connection_checking") : undefined}
-                  busy={aiReachableChecking}
-                  id={anchorId("ai_test_connection")}
-                  data-testid="settings-ai-test-connection"
-                  onClick={() => void handleTestConnection()}
-                  disabled={aiReachableChecking || switching}
-                />
-                {inlineError && (
-                  <div style={{ fontSize: "var(--text-sm)", color: "var(--danger)" }} data-testid="settings-ai-test-error">
-                    <span>{t("settings.error_prefix", { msg: inlineError })}</span>
-                  </div>
-                )}
-                {okResult && (
-                  <div style={{ fontSize: "var(--text-sm)", color: "var(--ok)" }}>
-                    <span>
-                      {t("settings.test_ok", { ms: okResult.latencyMs ?? 0 })}
-                      {okResult.models && okResult.models.length > 0 && ` · ${t("settings.models_count", { n: okResult.models.length })}`}
-                    </span>
-                  </div>
-                )}
-                {autoFailMsg && (
-                  <div style={{ fontSize: "var(--text-sm)", color: "var(--danger)" }}>
-                    <span>{t("settings.error_prefix", { msg: autoFailMsg })}</span>
-                  </div>
-                )}
-              </div>
-
-              <div style={{ marginTop: "var(--space-4)" }}>
+              <SettingsRow
+                label={t("settings.test_connection")}
+                control={
+                  <IconAction
+                    icon={<IconActivity size={16} />}
+                    label={t("settings.test_connection")}
+                    titleOverride={aiReachableChecking ? t("settings.connection_checking") : undefined}
+                    busy={aiReachableChecking}
+                    id={anchorId("ai_test_connection")}
+                    data-testid="settings-ai-test-connection"
+                    onClick={() => void handleTestConnection()}
+                    disabled={aiReachableChecking || switching}
+                  />
+                }
+              />
+              {(inlineError || okResult || autoFailMsg) && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)", marginBottom: "var(--space-3)" }}>
+                  {inlineError && (
+                    <div style={{ fontSize: "var(--text-sm)", color: "var(--danger)" }} data-testid="settings-ai-test-error">
+                      <span>{t("settings.error_prefix", { msg: inlineError })}</span>
+                    </div>
+                  )}
+                  {okResult && (
+                    <div style={{ fontSize: "var(--text-sm)", color: "var(--ok)" }}>
+                      <span>
+                        {t("settings.test_ok", { ms: okResult.latencyMs ?? 0 })}
+                        {okResult.models && okResult.models.length > 0 && ` · ${t("settings.models_count", { n: okResult.models.length })}`}
+                      </span>
+                    </div>
+                  )}
+                  {autoFailMsg && (
+                    <div style={{ fontSize: "var(--text-sm)", color: "var(--danger)" }}>
+                      <span>{t("settings.error_prefix", { msg: autoFailMsg })}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div>
                 {isOllama ? (
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>
                     <div>{t("settings.provider_local_notice")}</div>
@@ -544,6 +534,9 @@ export function AiProviderSection() {
                 )}
               </div>
             </SubGroup>
+
+            {/* 웹 검색 — 챗 [웹에서 찾기] 의 연결(PLAN-2026-11-02 W7). 브라우저에선 스스로 숨는다. */}
+            <WebSearchGroup />
           </>
         )}
       </SettingsCard>

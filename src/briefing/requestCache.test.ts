@@ -38,3 +38,21 @@ describe("requestCache", () => {
     expect(load.mock.calls.length).toBe(n + 2);
   });
 });
+
+describe("포커스 복귀 — 설정 창에서 고친 습관·반복 일정을 TTL 을 기다리지 않고 다시 읽는다", () => {
+  it("focus 이벤트가 habit:·rt: 항목만 비운다", async () => {
+    resetRequestCache();
+    const load = vi.fn(async () => "v");
+    await cachedRequest("habit:w:2026-10-21:monday", load);
+    await cachedRequest("habit:hist:w:all:w12:a:b", load);
+    await cachedRequest("rt:w", load);
+    await cachedRequest("cal:w:2026:10", load);
+    expect(load).toHaveBeenCalledTimes(4);
+    window.dispatchEvent(new Event("focus"));
+    await cachedRequest("habit:w:2026-10-21:monday", load);
+    await cachedRequest("habit:hist:w:all:w12:a:b", load);
+    await cachedRequest("rt:w", load);
+    await cachedRequest("cal:w:2026:10", load); // 일정 월 조회는 TTL 규칙 그대로
+    expect(load).toHaveBeenCalledTimes(7);
+  });
+});

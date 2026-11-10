@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import {
+  ACRYLIC_TINT_FIXED,
   APPEARANCE_SEED_STORAGE_KEY,
   BG_SAT_MAX_CHROMA,
   BG_TONE_MIN,
@@ -11,7 +12,7 @@ import {
   THEME_COLOR,
   bootCanvasColor,
 } from "./appearance";
-import { hexToOklch, mixHex } from "./accentPalette";
+import { DEFAULT_ACCENT, hexToOklch, mixHex, renderAccent } from "./accentPalette";
 
 // W15 Part 1: index.html carries a hand-written subset of appearance.ts's seed logic (it can't
 // import TS). This test is the drift guard the wave's spec demanded — if appearance.ts's
@@ -161,6 +162,11 @@ describe("tokens.css ↔ appearance.ts 상수 사본 (PLAN-2026-09-12)", () => {
     expect(tokenValue("light", "theme")).toBe(THEME_COLOR.light);
   });
 
+  it("tokens.css 의 정적 --accent 가 기본 강조색을 그 테마 L 로 그린 값이다(JS 전 첫 페인트 = JS 후)", () => {
+    expect(tokenValue("dark", "accent")).toBe(renderAccent(DEFAULT_ACCENT, "dark"));
+    expect(tokenValue("light", "accent")).toBe(renderAccent(DEFAULT_ACCENT, "light"));
+  });
+
   it("INK_BASE 가 tokens.css 의 --text/--muted/--faint 와 같다", () => {
     for (const theme of ["dark", "light"] as const) {
       const ink = INK_BASE[theme];
@@ -183,12 +189,25 @@ describe("tokens.css ↔ appearance.ts 상수 사본 (PLAN-2026-09-12)", () => {
     }
   });
 
+  it("다크 캔버스는 한 값이다 — tokens.css --app-canvas · ACRYLIC_TINT_FIXED 가 CANVAS_BASE 와 같다", () => {
+    // 2026-10-28: 세 곳을 손으로 맞췄다(무채색 전환). 하나만 바뀌면 아크릴 뒤의 OS 틴트와 CSS 시트가 다른 색으로 갈린다.
+    for (const theme of ["dark", "light"] as const) {
+      const n = parseInt(CANVAS_BASE[theme].slice(1), 16);
+      expect(ACRYLIC_TINT_FIXED[theme]).toEqual([(n >> 16) & 255, (n >> 8) & 255, n & 255]);
+    }
+    expect(tokens).toMatch(new RegExp(`--app-canvas:\\s*${CANVAS_BASE.dark}`, "i"));
+  });
+
   it("BG_SAT_MAX_CHROMA 가 구분선 합성색의 채도다 — 상한의 근거 자체를 못 박는다", () => {
     // "배경은 머리카락 선보다 더 색을 띠지 않는다"(E3). --divider 는 두 테마 공통으로
     // color-mix(in srgb, var(--theme) 26%, transparent) 이고, 캔버스 위에 얹으면 26% 혼합이다.
-    for (const theme of ["dark", "light"] as const) {
-      const divider = mixHex(CANVAS_BASE[theme], THEME_COLOR[theme], 0.26);
-      expect(hexToOklch(divider).C).toBeCloseTo(BG_SAT_MAX_CHROMA, 3);
-    }
+    // 다크 캔버스를 무채색으로 바꾼 뒤(2026-10-28) 두 테마의 선 채도가 갈렸다 — 상한은 둘 중 더 옅은 쪽이다.
+    // 2026-11-09: 역산은 **옛 세이지 테마색** 기준으로 고정한다 — 기본 테마색이 청회색이 된 뒤에도
+    // 상한은 그대로다(오너가 bg_sat 100 을 이 상한에 맞춰 골랐다).
+    const SAGE_THEME = { dark: "#9cc5a4", light: "#33573a" } as const;
+    const chromas = (["dark", "light"] as const).map((theme) =>
+      hexToOklch(mixHex(CANVAS_BASE[theme], SAGE_THEME[theme], 0.26)).C,
+    );
+    expect(Math.min(...chromas)).toBeCloseTo(BG_SAT_MAX_CHROMA, 3);
   });
 });
