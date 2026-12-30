@@ -7,16 +7,19 @@
  * 이 한 곳으로 모은 것이라, 새로 발명한 경로는 「이 섹션 교체」(text section + where=replace) 와
  * 「새 노트」(where=note) 둘뿐이다.
  */
+import { htmlToPlainText, sectionPlainText } from "../../lib/sectionPlainText";
 import { t } from "../../i18n/t";
 import { call, callSilent, emitNotice, flushAll } from "../../lib/invoke";
 import { reportFallback } from "../../lib/diag";
-import type { NoteDetail, SectionUpdateOutput } from "../../lib/commands.gen";
+import { keepNextRepaintUndoable } from "../../lib/repaintUndo";
+import type { SectionUpdateOutput } from "../../lib/commands.gen";
 import { fetchDailyForecast, savedWeatherLocation, weatherLabelKey } from "../../lib/weather";
 import { useAiStore, suppressEditorGlow } from "../../stores/ai";
 import { runAiAction } from "../../stores/runAiAction";
 import { DIAGRAM_EDIT_ID, DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TIDY_ID, SHEET_CREATE_ID, SHEET_EDIT_ID, type AiActionKind, type AskAiProposal, type AskAiWhere } from "../../stores/aiPrompts";
 import { generateAutoFootnotes, formatAutoFootnotesAsMarkdown, applyAutoFootnotes, type AutoFootnoteTerm } from "../../lib/autoFootnote";
 import { useNotesStore } from "../../stores/notes";
+import { createNoteIn, noRefresh } from "../../lib/createNote";
 import {
   insertAiSection,
   getDiagramTarget,
@@ -30,13 +33,15 @@ import {
 import { generateSplitNotePlan } from "../../stores/aiAgentActions";
 import type { AiPlan } from "../../lib/aiAgentBridge";
 import { runWithAiResultGate, aiResultTarget, type AiGenerateOutcome } from "../../stores/aiResultGate";
-import type { AskAiTarget, AttachedFileItem } from "./askAiTypes";
+import { targetFormat, type AskAiTarget, type AttachedFileItem } from "./askAiTypes";
 import type { CtxRef, SerializedRequest } from "./composer/types";
 import { parseSheet } from "../../lib/sheet/types";
 import { parseMap } from "../diagram/model";
 import { getSectionToken } from "../../lib/sectionTokens";
 import { noteBodyForAi, runMetadataProposal, runTagsProposal, runMetadataFollowUp, enginePreset } from "./askAiHelpers";
 import { readNoteForContext } from "./noteContext";
+import { buildPageAiPrompt } from "../../stores/aiPrompts";
+import { PAGE_AI_MAX_HTML_CHARS, cleanPageResult, pageBlockCatalog, pageResultWarnings } from "./pageAiResult";
 
 export interface DispatchInput {
   req: SerializedRequest;
@@ -112,9 +117,11 @@ export interface LiveState {
   sheetMounted: boolean;
 }
 
-const isDiagramTarget = (target: AskAiTarget) =>
-  target.kind === "diagram" || (target.kind === "section" && target.isDiagram);
-const isSheetTarget = (target: AskAiTarget) => target.kind === "section" && !!target.isSheet;
+const isDiagramTarget = (target: AskAiTarget) => targetFormat(target) === "diagram";
+const isSheetTarget = (target: AskAiTarget) => targetFormat(target) === "sheet";
+/** HTML 계열 섹션(페이지·슬라이드·문서) — 같은 생성·수정 경로를 쓴다(PLAN-2026-12-04-section-kinds-split §4.8). */
+// ponytail: 슬라이드·문서도 본문 통째 교체 + 줄 diff(상한 400줄)라 큰 덱은 검토가 무겁다 — W-C(K3 장 단위 렌더) 때 장 단위 수정·장별 diff 로 올린다.
+const isPageTarget = (target: AskAiTarget) => targetFormat(target) === "page";
 
 function targetNoteId(target: AskAiTarget): string | undefined {
   return target.kind === "note" ? target.noteId : useNotesStore.getState().activeNote?.note.id;
@@ -225,7 +232,7 @@ export async function resolveRefs(
         if (sec) {
           const live = getActiveSection();
           const raw = live && live.id === sec.id ? live.body_md : sec.body_md;
-          body = sec.kind === "diagram" ? formatDiagramAsContext(raw) : raw;
+          body = sec.kind === "diagram" ? formatDiagramAsContext(raw) : sectionPlainText({ kind: sec.kind, body_md: raw });
         }
         break;
       }
@@ -265,8 +272,8 @@ export function buildPrompt(req: SerializedRequest, refs: CtxRef[], blocks: stri
 export function liveState(target: AskAiTarget): LiveState {
   return {
     selectionAlive: target.kind === "selection" && target.from !== undefined && target.to !== undefined && !!getActiveEditor(),
-    diagramMounted: target.kind === "diagram" ? !!getDiagramTarget() : target.kind === "section" && target.diagramMounted,
-    sheetMounted: target.kind === "section" && !!target.sheetMounted,
+    diagramMounted: target.kind === "diagram" ? !!getDiagramTarget() : target.kind === "section" && target.sectionKind === "diagram" && target.mounted,
+    sheetMounted: target.kind === "section" && target.sectionKind === "sheet" && target.mounted,
   };
 }
 
@@ -295,6 +302,8 @@ export function whereOptions(target: AskAiTarget, live: LiveState): WhereOption[
       { value: "replace", label: t("ai.where_replace_selection"), disabled: !live.selectionAlive, hint: live.selectionAlive ? undefined : t("ai.where_hint_selection_gone") },
     ];
   }
+  // 페이지: 새 섹션·새 노트로 보내면 글 섹션이 되어 버린다 — 이 섹션을 채우거나 고치는 길 하나뿐이다(빈 섹션이면 "만들기").
+  if (isPageTarget(target)) return [{ value: "replace", label: t("ai.where_replace_page") }];
   if (target.kind === "section") return [section, note, { value: "replace", label: t("ai.where_replace_section") }];
   return [section, note];
 }
@@ -308,6 +317,28 @@ export function defaultWhere(target: AskAiTarget, presetWhere?: AskAiWhere, live
 }
 
 type Gen = { ok: boolean; raw?: string; preview?: string; error?: string };
+
+/** 섹션의 지금 본문 — 이 기기의 대기 편집을 flush 한 뒤 활성 섹션 스냅샷(없으면 스토어 사본, 그것도 없으면 대상이 들고 온 값). */
+async function readSectionBody(sectionId: string, fallback: string): Promise<string> {
+  await flushAll();
+  const live = getActiveSection();
+  if (live && live.id === sectionId) return live.body_md;
+  return useNotesStore.getState().activeNote?.sections.find((s) => s.id === sectionId)?.body_md ?? fallback;
+}
+
+/** HTML 계열 섹션용 생성 콜백 — 코드 펜스를 벗긴 HTML 이 곧 결과다. */
+function pageGen(prompt: string) {
+  return async (requestId: string): Promise<Gen> => {
+    const generated = await useAiStore.getState().generateFromPrompt(prompt, null, { requestId, purpose: "page" });
+    // null = 실패 — 사유 안내(출력 상한 등)는 store 가 이미 했다. 빈 문자열만 "빈 결과" 안내.
+    const html = generated ? cleanPageResult(generated) : "";
+    if (!html) {
+      if (generated !== null) emitNotice(t("editor.ai_empty_result"));
+      return { ok: false, error: t("editor.ai_empty_result") };
+    }
+    return { ok: true, raw: html, preview: html };
+  };
+}
 
 /** 게이트용 생성 콜백 — 빈 결과는 토스트 한 줄(옛 runSelectionAiGate 와 같다). */
 function textGen(prompt: string) {
@@ -392,11 +423,11 @@ async function runCreatePreset(input: DispatchInput, blocks: string[], noteId: s
     // 이 값은 글로우 키에만 쓰인다 — 활성 노트가 없으면(new 대상) 자리표시자.
     targetNoteId: noteId ?? "pending",
     insertSection: async (name, body, _ignored, kind, opts) => {
-      const detail = await call<NoteDetail>("note_create", { folder_id: folderId, title: title || undefined });
-      await insertAiSection(name, body, detail.note.id, kind, opts);
+      const note = await createNoteIn({ folderId, title, afterWrite: noRefresh });
+      await insertAiSection(name, body, note.id, kind, opts);
       const notes = useNotesStore.getState();
       await notes.loadTree();
-      await notes.selectNote(detail.note.id);
+      await notes.selectNote(note.id);
     },
   });
 }
@@ -470,11 +501,11 @@ async function insertCachedNonTextPreset(
   if (where === "note") {
     const folderId = input.folderId ?? useNotesStore.getState().activeNote?.note.folder_id;
     if (!folderId) return notice(t("editor.note_required_for_section"));
-    const detail = await call<NoteDetail>("note_create", { folder_id: folderId, title: title || undefined });
-    await insertAiSection(t("editor.ai_prompt_section_name"), cached, detail.note.id, kind, { aiOrigin: "prompt" });
+    const note = await createNoteIn({ folderId, title, afterWrite: noRefresh });
+    await insertAiSection(t("editor.ai_prompt_section_name"), cached, note.id, kind, { aiOrigin: "prompt" });
     const notes = useNotesStore.getState();
     await notes.loadTree();
-    await notes.selectNote(detail.note.id);
+    await notes.selectNote(note.id);
     return true;
   }
 
@@ -495,7 +526,7 @@ async function routeContent(input: DispatchInput, noteId: string | undefined, so
   const { req, where, target, attached, title } = input;
   // 관계도·시트 제자리 교체는 runAiAction 이 라이브 소스를 직접 먹인다 — 같은 섹션을 가리키는
   // body/section 참조를 블록으로 또 넣으면 소스가 두 번 실린다.
-  const liveReplace = where === "replace" && (isDiagramTarget(target) || isSheetTarget(target));
+  const liveReplace = where === "replace" && (isDiagramTarget(target) || isSheetTarget(target) || isPageTarget(target));
   const refs = liveReplace ? input.refs.filter((r) => r.k !== "body" && r.k !== "section") : input.refs;
   const cached = input.cachedResult;
 
@@ -525,7 +556,7 @@ async function routeContent(input: DispatchInput, noteId: string | undefined, so
     const editor = getActiveEditor();
     const docText = editor
       ? editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n", " ")
-      : (target.kind === "section" ? target.sectionBody : (await noteBodyForAi(noteId ?? "")) ?? "");
+      : (target.kind === "section" ? (target.sectionKind === "page" ? htmlToPlainText(target.sectionBody) : target.sectionBody) : (await noteBodyForAi(noteId ?? "")) ?? "");
     let generatedTerms: AutoFootnoteTerm[] = [];
     const footnoteGen = async (_requestId: string): Promise<AiGenerateOutcome<string>> => {
       const terms = await generateAutoFootnotes(docText);
@@ -588,9 +619,35 @@ async function routeContent(input: DispatchInput, noteId: string | undefined, so
   const { blocks, missing } = cached != null ? { blocks: [], missing: [] } : await resolveRefs(refs, target, attached, input.results);
   if (missing.length) emitNotice(t("ai.ctx_missing", { list: missing.map(refLabel).join(", ") }));
   // 캐시 적용이면 프롬프트는 쓰이지 않는다 — 비어 있다고 멈추지 않게 자리만 채운다.
-  const prompt = cached != null ? cached : buildPrompt(req, refs, blocks, attached);
+  // HTML 계열 섹션 교체: 현재 본문(비었으면 "만들기")과 규칙을 한 프롬프트로 — 참조 블록 중 본문·섹션은 위에서 뺐다.
+  const isPage = textReplace && isPageTarget(target);
+  if (isPage && cached == null && !req.instruction.trim()) return false;
+  const pageBase = isPage && cached == null ? await readSectionBody(target.sectionId, target.sectionBody) : undefined;
+  // 통째 다시 쓰기는 입력 ≈ 출력이라, 늘린 출력 상한으로 못 쓰는 크기는 요청 전에 막는다. 잘라 보내지 않는다(잘린 HTML 을 통째로 되쓰면 원문이 소실된다).
+  if (pageBase !== undefined && pageBase.length > PAGE_AI_MAX_HTML_CHARS) {
+    emitNotice(t("ai.page_input_too_big"));
+    return false;
+  }
+  // 출처 한 줄은 Rust 한 관문(note_ai_brief) — 실패하면 없는 셈(보고서 만들기를 막지 않는다).
+  const pageNoteId = pageBase !== undefined ? useNotesStore.getState().activeNote?.note.id : undefined;
+  let pageProvenance: string | null = null;
+  let pagePoints: string | null = null;
+  if (pageNoteId) {
+    try {
+      pageProvenance = (await callSilent<string | null>("note_ai_brief", { note_id: pageNoteId })) ?? null;
+      pagePoints = (await callSilent<string | null>("note_ai_points", { note_id: pageNoteId })) ?? null;
+    } catch {
+      // silent-ok: callSilent 가 이미 진단 로그에 남긴다 — 출처 줄 없이 만든다.
+    }
+  }
+  const prompt =
+    cached != null
+      ? cached
+      : pageBase !== undefined
+        ? buildPageAiPrompt(pageBase, req.instruction.trim(), [pageBlockCatalog(useNotesStore.getState().activeNote?.sections ?? [], pageProvenance, { attachments: useNotesStore.getState().activeNote?.attachments, line: pagePoints }), buildPrompt({ ...req, instruction: "" }, refs, blocks, attached)].filter(Boolean))
+        : buildPrompt(req, refs, blocks, attached);
   // 텍스트 경로의 생성 콜백과 "이미 검토됨" 표시. 캐시가 있으면 생성하지 않고 게이트도 열지 않는다.
-  const gen = cached != null ? cachedGen(cached) : textGen(prompt);
+  const gen = cached != null ? cachedGen(cached) : pageBase !== undefined ? pageGen(prompt) : textGen(prompt);
   const reviewed = cached != null;
   if (!prompt) return false;
 
@@ -632,11 +689,25 @@ ${block(t("ai.ctx_label_request"), req.instruction.trim())}` },
     if (target.kind === "section") {
       // 신설 — 텍스트 섹션 제자리 교체. undo 가 없어 replacesExisting 으로 게이트를 항상 지난다.
       return runWithAiResultGate(
-        { title, target: aiResultTarget.replaceSection(), kind: "text", replacesExisting: true, reviewed },
+        { title, target: aiResultTarget.replaceSection(), kind: "text", replacesExisting: true, reviewed, compareBase: pageBase },
         gen,
         async (text) => {
           await flushAll();
           const body = text.trim();
+          if (isPage) {
+            // 되돌릴 길: 교체 직전 상태를 노트 스냅샷으로 못 박는다(30분 롤링 캐시 — 설정의 스냅샷 복원에서 되돌린다).
+            if (noteId) await callSilent("note_snapshot_capture", { note_id: noteId }).catch((e: unknown) => reportFallback("askai", "page_snapshot_failed", String(e)));
+            for (const key of pageResultWarnings(body)) emitNotice(t(key));
+            // 데이터 블록은 저장 때 한 번 읽어 본다 — 못 찾는 참조는 자리표시로 보이니 미리 알린다(막지는 않는다).
+            if (noteId && body.includes('data-b="view"')) {
+              try {
+                const bad = await (await import("../../lib/viewBlock/resolve")).countUnresolvedBlocks(body, noteId);
+                if (bad) emitNotice(t("ai.page_blocks_unresolved", { n: bad }));
+              } catch (e) {
+                reportFallback("askai", "page_blocks_check_failed", String(e));
+              }
+            }
+          }
           try {
             // callSilent — CONFLICT 는 아래에서 안내 한 줄로 대신한다(call() 이면 에러 토스트가 겹친다).
             await callSilent<SectionUpdateOutput>("section_update", {
@@ -665,6 +736,7 @@ ${block(t("ai.ctx_label_request"), req.instruction.trim())}` },
           // 다음 타이핑이 새 토큰으로 AI 결과를 덮는다. 새 토큰은 reload 의 seed 가 심는다. 응답 토큰을 여기서
           // 따로 set 하지 않는 이유: reload 가 실패하면(스스로 삼킨다) 에디터는 교체 전 본문 그대로라, 그때
           // 새 토큰을 쥐여 주면 그 낡은 본문이 AI 결과를 조용히 덮는다 — 옛 토큰이면 CONFLICT 로 멈춘다.
+          keepNextRepaintUndoable(target.sectionId); // 교체는 에디터의 Ctrl+Z 로 되돌릴 수 있다
           await useNotesStore.getState().reloadActive({ rewritten: [target.sectionId] });
         },
       );
@@ -677,11 +749,11 @@ ${block(t("ai.ctx_label_request"), req.instruction.trim())}` },
     if (!folderId) return notice(t("editor.note_required_for_section"));
     return runWithAiResultGate({ title, target: aiResultTarget.newNote(), kind: "text", reviewed }, gen, async (text) => {
       try {
-        const detail = await call<NoteDetail>("note_create", { folder_id: folderId, title: title || undefined });
+        const note = await createNoteIn({ folderId, title, afterWrite: noRefresh });
         const body = withSourceLine(text, sources);
         // 새 노트의 기본 섹션(Overview)이 있으면 거기에 채운다 — 빈 Overview 뒤에 「AI 결과」가 따로
         // 붙는 것보다 사람이 만든 노트와 같은 모양이다. 없으면 삽입 경로.
-        const first = detail.sections[0];
+        const first = note.sections[0];
         // 방금 만든 노트의 섹션에 1회 쓰기 — note_create 응답의 토큰을 그대로 보낸다(아무도 아직 못 봤다).
         if (first) {
           await call<SectionUpdateOutput>("section_update", {
@@ -691,10 +763,10 @@ ${block(t("ai.ctx_label_request"), req.instruction.trim())}` },
             ...(first.updated_at ? { expected_updated_at: first.updated_at } : {}),
           });
         }
-        else await insertAiSection(t("editor.ai_prompt_section_name"), body, detail.note.id, undefined, { aiOrigin: "prompt" });
+        else await insertAiSection(t("editor.ai_prompt_section_name"), body, note.id, undefined, { aiOrigin: "prompt" });
         const notes = useNotesStore.getState();
         await notes.loadTree();
-        await notes.selectNote(detail.note.id);
+        await notes.selectNote(note.id);
       } catch {
         // call() 이 토스트를 띄웠다. 노트가 만들어진 뒤 본문 쓰기가 실패하면 빈 노트가 남는데,
         // 그건 사용자가 트리에서 보고 지울 수 있는 상태다 — 조용히 지우는 편이 더 놀랍다.

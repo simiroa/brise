@@ -1,0 +1,18 @@
+/* 설정 › 브리프 블록 표(PLAN-2026-11-27-brief-blocks-table) — 켜기 · 이름(+설명) · 요약 · 자리. 꺼진 줄은 글자만 흐리게. */
+.brief-block-name { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); padding-left: var(--space-3); }
+.brief-block-hint { font-size: var(--text-xs); color: var(--muted); }
+[data-on] .brief-block-name > :first-child { color: var(--text); }
+div:not([data-on]) > * > .brief-block-name > :first-child { color: var(--muted); }
+.brief-block-expand {
+  display: inline-flex; align-items: center; gap: var(--space-1); align-self: flex-start;
+  border: none; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer;
+}
+.brief-block-sum { font-size: var(--text-xs); color: var(--muted); white-space: nowrap; padding: 0 var(--space-3); }
+.brief-block-side { font-size: var(--text-xs); color: var(--muted); text-align: right; }
+.brief-block-lock { display: inline-flex; justify-content: center; color: var(--muted); }
+.brief-block-detail {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  padding: var(--space-2) var(--space-5) var(--space-3) calc(var(--space-5) + var(--ctrl-h) + var(--space-3));
+  border-bottom: 1px solid var(--divider); font-size: var(--text-sm);
+}
+.brief-block-detail.is-panel { display: block; padding-top: 0; }

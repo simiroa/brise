@@ -10,6 +10,7 @@ import {
   type DashboardGraphResult,
 } from "./GraphCanvas";
 import { snippetText } from "../../../lib/ui";
+import { estimateLabelWidth, folderLabelAnchors, labelScale, placeFolderLabels, zoomStep } from "./graphSimulation";
 
 describe("egoGraph", () => {
   it("keeps only the centre, its direct neighbours, and their connecting edges", () => {
@@ -197,5 +198,89 @@ describe("segmentIntersection", () => {
 
   it("returns null for parallel segments", () => {
     expect(segmentIntersection({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 4 }, { x: 10, y: 4 })).toBeNull();
+  });
+});
+
+describe("라벨 화면 크기 (W3)", () => {
+  const fn = (id: string, x: number, y: number, degree: number, folder = "f") =>
+    ({
+      id, type: "note", position: { x, y },
+      data: { item: { id, folder_id: folder, title: `노트 ${id}`, year: 2026, snippet: "", degree }, color: "c", labelled: true, size: 10, searchDim: false, searchHit: false },
+    }) as any;
+
+  it("labelScale: 화면 글자 = clamp(10, 11·zoom, 14)px", () => {
+    for (const z of [0.25, 0.5, 0.91, 1, 1.27, 1.5]) {
+      expect(11 * z * labelScale(z)).toBeCloseTo(Math.min(14, Math.max(10, 11 * z)), 6);
+    }
+  });
+
+  it("getLabelBoundingBox 는 CSS 와 같은 배율(k·zoom)·시작 위치(중심+15)·--fs 를 쓴다", () => {
+    const n = fn("a", 100, 40, 1);
+    const z = 0.5;
+    const w = estimateLabelWidth("노트 a");
+    const b = getLabelBoundingBox(n, z, 1.2);
+    const screenRatio = 11 * z * labelScale(z) / 11 * 1.2; // = k·zoom·fs (CSS 의 실제 화면 배율)
+    expect(b.l).toBeCloseTo((100 + 12 + 15) * z, 6);
+    expect(b.r - b.l).toBeCloseTo(w * screenRatio, 6);
+    expect(b.b - b.t).toBeCloseTo(14 * screenRatio, 6);
+    expect((b.t + b.b) / 2).toBeCloseTo((40 + 12) * z, 6);
+  });
+
+  it("같은 계단 안의 zoom 은 같은 결과, 숨김이 없으면 같은 배열 참조", () => {
+    expect(zoomStep(1.0)).toBe(zoomStep(1.18));
+    expect(zoomStep(1.0)).not.toBe(zoomStep(1.2));
+    const crowded = [fn("a", 0, 0, 5), fn("b", 30, 0, 1), fn("c", 400, 400, 1)];
+    const a = declutterLabels(crowded, 1.0).map((n: any) => n.data.labelled);
+    const b = declutterLabels(crowded, 1.18).map((n: any) => n.data.labelled);
+    expect(a).toEqual(b);
+    const sparse = [fn("a", 0, 0, 5), fn("c", 900, 900, 1)];
+    expect(declutterLabels(sparse, 1.0)).toBe(sparse);
+  });
+
+  it("선택(pinned)은 겹쳐도 보이고 낮은 degree 여도 먼저 자리를 잡아 다른 라벨이 비킨다", () => {
+    const nodes = [fn("hub", 0, 0, 9), fn("sel", 20, 0, 0)];
+    const out = declutterLabels(nodes, 1, { pinned: new Set(["sel"]) });
+    const m = new Map(out.map((n: any) => [n.id, n.data.labelled]));
+    expect(m.get("sel")).toBe(true);
+    expect(m.get("hub")).toBe(false);
+  });
+
+  it("멀리(zoom<0.5)에서는 허브만, 폴더 이름 박스가 먼저 자리를 차지한다", () => {
+    const many = Array.from({ length: 30 }, (_, i) => fn(`n${i}`, i * 400, 0, i + 1));
+    const far = declutterLabels(many, 0.3).filter((n: any) => n.data.labelled);
+    expect(far.length).toBe(12);
+    expect(far.every((n: any) => n.data.item.degree >= 19)).toBe(true);
+    const near = declutterLabels(many, 0.6).filter((n: any) => n.data.labelled);
+    expect(near.length).toBeGreaterThan(12);
+  });
+
+  it("멀리서 폴더 이름이 허브 이름을 밀어내지 않고, 못 서는 허브 대신 다음 순위가 선다", () => {
+    // 중심 허브 + 둘레 노드 — 예전엔 폴더 이름이 중심(허브 자리)에 놓여 이름이 0개가 됐다.
+    const ring = Array.from({ length: 24 }, (_, i) => fn(`r${i}`, Math.cos(i) * 260, Math.sin(i) * 260, 1));
+    const nodes = [fn("hub", 0, 0, 40), fn("hub2", 4, 4, 39), ...ring];
+    const anchors = folderLabelAnchors(nodes, new Map([["f", { name: "폴더 이름", color: "red" }]]));
+    const step = zoomStep(0.4);
+    const { boxes } = placeFolderLabels(anchors, step);
+    const shown = declutterLabels(nodes, 0.4, { obstacles: boxes }).filter((n: any) => n.data.labelled).map((n: any) => n.id);
+    expect(shown).toContain("hub");
+    expect(shown).not.toContain("hub2");
+    expect(shown.length).toBeGreaterThan(2);
+  });
+
+  it("folderLabelAnchors: 연결 노드 2개 미만 폴더 제외, 가로 중심 · 위쪽 끝", () => {
+    const info = new Map([["f", { name: "폴더", color: "red" }], ["g", { name: "혼자", color: "blue" }]]);
+    const out = folderLabelAnchors([fn("a", 0, 0, 1), fn("b", 100, 0, 1), fn("c", 0, 0, 1, "g"), fn("d", 0, 0, 0)], info);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ id: "f", x: 62, y: 12, count: 2 });
+  });
+
+  it("perf: 500노드 한 번의 declutter 시간(참고 출력)", () => {
+    const nodes = Array.from({ length: 500 }, (_, i) => fn(`n${i}`, (i % 25) * 40, Math.floor(i / 25) * 30, i % 7));
+    declutterLabels(nodes, 0.7);
+    const t0 = performance.now();
+    for (let i = 0; i < 20; i++) declutterLabels(nodes, 0.7 + i * 0.001);
+    const per = (performance.now() - t0) / 20;
+    console.log(`declutter 500 nodes: ${per.toFixed(2)} ms`);
+    expect(per).toBeLessThan(20);
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { call, callSilent, emitNotice } from "../../../lib/invoke";
+import { flushAll, call, callSilent, emitNotice } from "../../../lib/invoke";
 import type { PetChatHistoryOutput } from "../../../lib/commands.gen";
 import { isBrowser } from "../../../lib/env";
 import { browserListen } from "../../../lib/httpBridge";
@@ -21,6 +21,7 @@ import {
 import { applyHistory, type ChatHistoryItem } from "../../../plugins/pet/bridge/petChatHistory";
 import { droppedNotice, isVisionKnownNo, noteVisionResult, type ContextChip } from "../../../lib/chatContext";
 import { uniqueId } from "../../../lib/ids";
+import { useChatInbox, type ChatRefChip } from "../../../lib/chatInbox";
 import { runChatPipeline } from "../../../lib/chatPipeline";
 import type { ChatStep } from "./chatParts";
 
@@ -172,7 +173,7 @@ export function useChatTurn({
     if (rid) setStopped(true);
   }, [detach]);
 
-  const send = useCallback(async (text: string, opts?: { skipAttaches?: boolean; displayText?: string; presetLabel?: string; again?: SendAgain; allowModelKnowledge?: boolean; allowWeb?: boolean }) => {
+  const send = useCallback(async (text: string, opts?: { skipAttaches?: boolean; displayText?: string; presetLabel?: string; again?: SendAgain; allowModelKnowledge?: boolean; allowWeb?: boolean; profileId?: string }) => {
     // 턴은 한 번에 하나 — 렌더 시점 `pending` 만 보는 입구(메뉴·칩)도 여기서 동기로 막는다. regenAt 은 잠금을 풀고 부른다.
     if (pendingRef.current) return;
     const noteAttaches: ChatAttach[] = opts?.skipAttaches
@@ -180,12 +181,16 @@ export function useChatTurn({
       : ctxNotes
           .filter((n) => n.active)
           .map((n) => ({ id: `note:${n.id}`, name: n.title, kind: "file", excerpt: n.excerpt }));
+    const inbox = opts?.skipAttaches ? [] : useChatInbox.getState().refs.filter((r) => r.active);
     // 들어갈 수 없는 칩은 빼고 보낸다 — 조용히 무시하지 않고 칩 상태·대화 줄·진단에 남긴다(함정 11).
     const readOff = !useSettingsStore.getState().chatReadFiles;
     const imageBlocked = isVisionKnownNo(modelKey);
     const sendNotes = readOff ? [] : noteAttaches;
     const sendFiles = attaches.filter((a) => !(imageBlocked && a.kind === "image"));
-    const pendingAttaches = opts?.skipAttaches ? [] : [...sendNotes, ...sendFiles];
+    const refOff = (r: ChatRefChip) => readOff && r.ref.t !== "text";
+    // 참조 칩의 내용은 서버가 보내는 순간 읽는다(context_refs). 글 없이 칩만 보낼 때만 이름을 본문으로 — 빈 메시지는 보낼 수 없다.
+    const sendRefs: ChatAttach[] = text.trim() ? [] : inbox.filter((r) => !refOff(r)).map((r) => ({ id: `ref:${r.label}`, name: r.label, kind: "file" }));
+    const pendingAttaches = opts?.skipAttaches ? [] : [...sendNotes, ...sendRefs, ...sendFiles];
     // 다시 시도는 원래 보낸 이미지를 그대로 — 비전을 쓸 수 없는 모델이면 첫 전송과 같이 뺀다(칩은 "제외"로 남는다).
     const firstImage = firstChatImage(pendingAttaches) ?? (opts?.again?.image && !imageBlocked ? opts.again.image : undefined);
     const chips: ContextChip[] = opts?.skipAttaches
@@ -195,6 +200,7 @@ export function useChatTurn({
           ...ctxNotes
             .filter((n) => n.active)
             .map((n) => ({ kind: "note" as const, label: n.title, ...(readOff ? { state: "dropped" as const } : {}) })),
+          ...inbox.map((r) => ({ kind: "data" as const, label: r.label, ref: r.ref, ...(refOff(r) ? { state: "dropped" as const } : {}) })),
           ...attaches.map((a) => ({
             kind: a.kind === "image" ? ("image" as const) : ("file" as const),
             label: a.name,
@@ -241,10 +247,12 @@ export function useChatTurn({
     if (!opts?.skipAttaches) {
       setAttaches([]);
       setCtxNotes([]);
+      useChatInbox.setState({ refs: [] });
     }
     const failText = t("search.chat_failed");
     try {
       const active = useNotesStore.getState().activeNote;
+      if (chips.some((c) => c.ref)) await flushAll(); // 시트·관계도의 저장 안 된 편집까지 — 서버가 DB 에서 읽는다.
       const result = await runChatPipeline({
         composed,
         allowWrite: useSettingsStore.getState().chatWriteEnabled,
@@ -264,6 +272,7 @@ export function useChatTurn({
         context: chips,
         allowModelKnowledge: opts?.allowModelKnowledge,
         allowWeb: opts?.allowWeb,
+        profileId: opts?.profileId,
         // 배경 추출이 끝나면 그 턴 말풍선에 "맥락에 추가" 칩(세션 한정, L4·R2).
         onMemoryCandidates: (a, texts) =>
           setItems((prev) => prev.map((r) => (r.role === a.role && r.createdAt === a.createdAt ? { ...r, memoryDraft: texts } : r))),
@@ -367,7 +376,7 @@ export function useChatTurn({
   };
 
   /** 이 사용자 턴부터 지우고 같은 문장을 다시 보낸다. */
-  const regenAt = async (userIdx: number, suffix = "", opts?: { allowModelKnowledge?: boolean; allowWeb?: boolean }) => {
+  const regenAt = async (userIdx: number, suffix = "", opts?: { allowModelKnowledge?: boolean; allowWeb?: boolean; profileId?: string }) => {
     const anchor = items[userIdx];
     if (!anchor || anchor.role !== "user" || pendingRef.current) return;
     pendingRef.current = true;
@@ -391,6 +400,7 @@ export function useChatTurn({
       skipAttaches: true,
       allowModelKnowledge: opts?.allowModelKnowledge,
       allowWeb: opts?.allowWeb,
+      profileId: opts?.profileId,
       displayText: anchor.displayText,
       again: {
         context: anchor.context,
@@ -404,16 +414,16 @@ export function useChatTurn({
   const regenLast = (suffix = "") => regenAt(lastUserIndexOf(items), suffix);
 
   /** 실패한 그 턴을 다시 — 서버 행(userCreatedAt)을 찾으면 그 턴부터 다시 만들고, 못 찾으면 같은 문장을 새로 보낸다. */
-  const retryFailed = (f: SendFailure, shorter = false) => {
+  const retryFailed = (f: SendFailure, shorter = false, profileId?: string) => {
     if (pendingRef.current) return;
     const suffix = shorter ? t("search.chat_retry_shorter_hint") : "";
     const idx = f.userCreatedAt ? items.findIndex((it) => it.role === "user" && it.createdAt === f.userCreatedAt) : -1;
     if (idx >= 0) {
-      void regenAt(idx, suffix);
+      void regenAt(idx, suffix, { profileId });
       return;
     }
     setFailure(null);
-    void send(f.text + suffix, { skipAttaches: true, displayText: f.displayText, again: f.again });
+    void send(f.text + suffix, { skipAttaches: true, displayText: f.displayText, again: f.again, profileId });
   };
 
 

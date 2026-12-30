@@ -11,7 +11,7 @@ use rusqlite::Connection;
 /// §6-A 전역 AI 정책 사다리(docs/PLAN-2026-08-30-ai-surface-and-clients.md §2·§6-A) — 3계층(손질/정돈/수집).
 /// 선언 순서가 곧 랭크다(derive(PartialOrd, Ord) 는 variant 선언 순서를 따른다) — Gather < Refine < Organize.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum AiPolicyLevel {
+pub enum AiPolicyLevel {
     Gather,
     Refine,
     Organize,
@@ -78,6 +78,12 @@ pub enum Role {
     Wiki,
     /// `rules` 가 있는 사용자 폴더 — 옮겨 받기만.
     Rules,
+    /// 성격 작업(방식 골격, M2) — 옮겨 받고·내고 태그·메타를 붙인다. 다시 쓰기는 승인 경로뿐.
+    Work,
+    /// 성격 지침(`auto_role='guide'`) — 사람 것, AI 는 읽기만(어떤 동작도 허용하지 않는다).
+    Guide,
+    /// 성격 보관 — 옮겨 받기만.
+    Archive,
 }
 
 impl Role {
@@ -89,6 +95,9 @@ impl Role {
             Role::Record => "record",
             Role::Wiki => "wiki",
             Role::Rules => "rules",
+            Role::Work => "work",
+            Role::Guide => "guide",
+            Role::Archive => "archive",
         }
     }
 }
@@ -102,6 +111,8 @@ pub enum ActionKind {
     MoveIn,
     /// 날짜·지역·태그 더하기 (제목·태그 빼기는 §0 공통 금지라 plan_apply 가 따로 거부).
     SetMeta,
+    /// **비어 있는** 날짜·지역만 채우기(오너 2026-12-29) — `SetMeta` 가 되는 폴더 + 지침 있는 사용자 폴더. 빈 칸인지는 `plan_apply` 가 다시 본다.
+    FillEmptyMeta,
     SetStatus,
     CreateNote,
     AppendSection,
@@ -114,20 +125,31 @@ pub enum ActionKind {
 
 /// 폴더의 역할. 순서: AI 제외 → 거부(제외가 항상 이긴다) · `auto_role` → 그 역할 · `rules` 있는 사용자 폴더 → `Rules` ·
 /// 그 밖(= `rules` 없는 사용자 폴더) → 거부. 역할 폴더는 `rules` 가 비어도 역할이다(지침이 없을 뿐 폴더의 신분은 그대로).
+/// **유일한 상속**(M2): 역할 없는 폴더의 부모가 묶음 안(부모의 부모가 있음) 작업·자료 폴더면 그 성격을 물려받는다 — 방식의 하위 폴더("1 프로젝트 / 앱 출시")가
+/// 분류 목적지가 되고, 자기 `rules` 는 "들어오는 것"(분류 기준)으로 실린다. 목적지 목록과 옮기기 관문이 둘 다 이 함수를 지나서 한 곳에서 정한다.
+/// 묶음 포인터를 보지 않는다(깊이 2 는 묶음 안에서만 생기므로 "부모에게 부모가 있다" = 묶음 안).
 pub fn folder_role(conn: &Connection, folder_id: &str) -> AppResult<Option<Role>> {
-    // 제외는 부모에게서 상속한다(자기 OR 부모, PLAN-2026-10-29-subfolders 0-7) — `rules` 는 상속하지 않는다.
+    // 제외는 부모·조부모에게서 상속한다(PLAN-2026-10-29-subfolders 0-7, V128) — `rules` 는 상속하지 않는다.
     let Some((_, ai_excluded)) = crate::repo::folders::effective_exclusions(conn, folder_id)? else { return Ok(None) };
     if ai_excluded {
         return Ok(None);
     }
-    let (rules, auto_role): (Option<String>, Option<String>) = conn
-        .query_row("SELECT rules, auto_role FROM folders WHERE id=?1", [folder_id], |r| Ok((r.get(0)?, r.get(1)?)))
+    let (rules, auto_role, parent_role, grand): (Option<String>, Option<String>, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT f.rules, f.auto_role, p.auto_role, p.parent_id FROM folders f LEFT JOIN folders p ON p.id = f.parent_id WHERE f.id=?1",
+            [folder_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
         .map_err(dberr)?;
-    Ok(match auto_role.as_deref() {
+    let inherited = if grand.is_some() { parent_role.as_deref().filter(|r| matches!(*r, "work" | "material")) } else { None };
+    Ok(match auto_role.as_deref().or(inherited) {
         Some("source") => Some(Role::Source),
         Some("material") => Some(Role::Material),
         Some("record") => Some(Role::Record),
         Some("wiki") => Some(Role::Wiki),
+        Some("work") => Some(Role::Work),
+        Some("guide") => Some(Role::Guide),
+        Some("archive") => Some(Role::Archive),
         _ => rules.filter(|r| !r.trim().is_empty()).map(|_| Role::Rules),
     })
 }

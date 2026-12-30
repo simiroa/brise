@@ -80,43 +80,6 @@ export const ROSTER_LABEL_KEY: Record<RosterMode, string> = {
   calendar: "search.mode_calendar",
 };
 
-/* ── Shared chip style (Tags/Région) — same visual language as the old era buttons. ── */
-export function chipStyle(active: boolean): React.CSSProperties {
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    fontSize: "var(--text-xs)",
-    lineHeight: 1.3,
-    minHeight: "var(--ctrl-h-sm)", // 칩 사다리(tokens.css .chip)
-    padding: "0 var(--space-4)",
-    border: `1px solid ${active ? "var(--accent)" : "var(--divider)"}`,
-    borderRadius: "var(--radius-sm)",
-    cursor: "pointer",
-    color: active ? "var(--accent)" : "var(--muted)",
-    background: active
-      ? "color-mix(in srgb,var(--accent) 12%,transparent)"
-      : "transparent",
-    boxSizing: "border-box",
-    transition: "background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease",
-  };
-}
-
-/* Wave 14: 사용자 추가 지역/시대 — "+" 칩(점선 테두리로 내장 칩과 구분)과 인라인 입력 공통 스타일. */
-export const addChipStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  fontSize: "var(--text-xs)",
-  lineHeight: 1.3,
-  minHeight: "var(--ctrl-h-sm)",
-  padding: "0 var(--space-4)",
-  border: "1px dashed var(--divider)",
-  borderRadius: "var(--radius-sm)",
-  cursor: "pointer",
-  color: "var(--muted)",
-  background: "transparent",
-  boxSizing: "border-box",
-};
-
 export const draftInputStyle: React.CSSProperties = {
   background: "transparent",
   border: "1px solid var(--accent)",
@@ -150,7 +113,7 @@ export function RemovableChip({
   removeLabel: string;
 }) {
   return (
-    <span style={{ ...chipStyle(active), display: "inline-flex", alignItems: "center", gap: "var(--space-1)", paddingRight: "var(--space-3)" }}>
+    <span className="chip-btn chip-btn--filter" data-active={active} style={{ paddingRight: "var(--space-3)" }}>
       <button
         type="button"
         onClick={onSelect}

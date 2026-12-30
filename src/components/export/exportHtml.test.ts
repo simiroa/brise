@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildClipboardHtml, buildHtmlDocument, plainTextOf } from "./exportHtml";
+import { createMarkdownEditor } from "../../lib/mdSerialize";
 
 // renderPaperBody(…, { links: "keep", images: "embed" }) 가 내는 모양의 본문 — 헤드리스 TipTap getHTML 그대로의 구조.
 const TASKS =
@@ -83,6 +84,26 @@ describe("buildHtmlDocument", () => {
     const cellRule = /\ntd, th \{([^}]*)\}/.exec(doc)?.[1] ?? "";
     expect(cellRule).toContain("overflow-wrap: break-word;");
     expect(cellRule).not.toContain("anywhere");
+  });
+
+  it("keeps two 40% images in one paragraph with inline-block + border-box sizing in exported HTML (W3 Q2)", () => {
+    const ed = createMarkdownEditor("![A](n1/a.png){width=40%} ![B](n1/b.png){width=40%}", true);
+    try {
+      const doc = buildHtmlDocument(ed.getHTML(), { title: "t" });
+      const body = parse(doc.slice(doc.indexOf("<body>") + 6, doc.indexOf("</body>")));
+      const paragraphs = [...body.querySelectorAll("p")];
+      expect(paragraphs).toHaveLength(1);
+      const imgs = [...paragraphs[0].querySelectorAll("img")];
+      expect(imgs).toHaveLength(2);
+      for (const im of imgs) {
+        const st = im.getAttribute("style") ?? "";
+        expect(st).toContain("width: 40%");
+        expect(st).toContain("display: inline-block");
+        expect(st).toContain("box-sizing: border-box");
+      }
+    } finally {
+      ed.destroy();
+    }
   });
 });
 

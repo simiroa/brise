@@ -8,15 +8,32 @@
  * retry: 보낸 본문 표시를 되돌려도 다시 보낼 수 없는 자리(AI 가 관계도·시트를 통째로 바꾼 뒤)가 쓰는 재전송 함수.
  * 다시 시도 버튼이 retryFailedSaves 로 부르고, 함수는 성공 시 스스로 clearSaveFailed 한다.
  */
-const failed = new Map<string, (() => Promise<void>) | undefined>();
+type Retry = () => Promise<void>;
+type FieldEdit = { noteId: string; discard: () => void };
+const failed = new Map<string, { retry?: Retry; edit?: FieldEdit }>();
+const listeners = new Set<() => void>();
+export function subscribeFieldFailures(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+export function failedFieldNoteCount(excludeId?: string) {
+  const ids = new Set<string>();
+  for (const { edit } of failed.values()) {
+    if (edit && edit.noteId !== excludeId) ids.add(edit.noteId);
+  }
+  return ids.size;
+}
 
 export const fieldFailureKey = (noteId: string, field: string) => `field:${noteId}:${field}`;
 
-export const markSaveFailed = (key: string, retry?: () => Promise<void>) => {
-  failed.set(key, retry);
+export const markSaveFailed = (key: string, retry?: Retry, edit?: FieldEdit) => {
+  failed.set(key, { retry, edit });
+  if (edit) listeners.forEach((notify) => notify());
 };
 export const clearSaveFailed = (key: string) => {
+  const edit = failed.get(key)?.edit;
   failed.delete(key);
+  if (edit) listeners.forEach((notify) => notify());
 };
 export const hasSaveFailed = (key: string) => failed.has(key);
 export const anySaveFailed = (keys: Iterable<string>) => {
@@ -31,10 +48,20 @@ export const noteHasSaveFailure = (noteId: string, sectionIds: Iterable<string>)
   }
   return false;
 };
-export const retryFailedSaves = async () => {
-  for (const retry of [...failed.values()]) {
-    if (retry) await retry();
+export const retryFailedSaves = async (fieldsOnly = false) => {
+  for (const [key, entry] of [...failed]) {
+    if (failed.get(key) === entry && (!fieldsOnly || entry.edit)) await entry.retry?.();
   }
 };
+export function discardFailedFields() {
+  for (const [key, { edit }] of failed) {
+    if (!edit) continue;
+    clearSaveFailed(key);
+    edit.discard();
+  }
+}
 /** [그래도 나가기] — 사용자가 버리기로 했다. */
-export const clearAllSaveFailures = () => failed.clear();
+export const clearAllSaveFailures = () => {
+  discardFailedFields();
+  failed.clear();
+};

@@ -1,6 +1,7 @@
-import type {
-  CSSProperties,
-  PointerEvent as ReactPointerEvent,
+import {
+  useRef,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { t } from "../../../i18n/t";
 import { displayTitle, useFolderColor } from "../../../stores/notes";
@@ -16,11 +17,11 @@ import {
   SNAP_MIN,
   type ChipDragMode,
   type LinkableEvent,
+  type SeamFlags,
   type TimedEvent,
 } from "../calendarLayout";
 import { type DragHandlers } from "./useAxisDragSession";
 import { RemindBadge } from "./RemindBadge";
-import { durationLabel } from "./DayBriefing";
 import { confirmForDelete, type ConfirmState } from "./useAxisConfirmFlow";
 import type { MovePreview } from "./pendingMove";
 import "./timeChip.css";
@@ -29,10 +30,10 @@ import "./timeChip.css";
 /**
  * 2026-10-27 기하 통일 — 칩의 높이는 **그 일정의 실제 길이**다(예전의 바닥 높이 CHIP_MIN_H ≈ 64.6px 는 기본 배율에서
  * 2시간 18분어치라, 짧은 일정은 칩의 아래 가장자리가 끝 시각과 무관했고 끝 손잡이를 끌어도 칩이 안 변했다).
- * 대신 **높이에 따라 보이는 줄 수가 줄어든다**(`chipTier`): 3줄(시각·제목·발췌) → 2줄 → 한 줄 → 작은 한 줄 → 막대.
+ * 대신 **높이에 따라 보이는 줄 수가 줄어든다**(`chipTier`): 3줄(시각·제목·발췌) → 2줄 → 한 줄 → 작은 한 줄 → 더 작은 한 줄(하루 전체 보기의 낮은 칩) → 막대.
  * 잘린 내용은 툴팁(title)과 더블클릭(노트 열기)으로 닿는다.
  */
-export type ChipTier = "full" | "two" | "one" | "compact" | "bar";
+export type ChipTier = "full" | "two" | "one" | "compact" | "tiny" | "bar";
 
 /** 칩 한 줄의 픽셀 높이 = `--text-md`(13px × --fs) × `--lh-ui`(1.45). 글꼴 배율을 읽어 따라간다 — 토큰 값이 바뀌면
  *  여기 두 숫자도 같이 바꾼다(tokens.css 의 --text-md · --lh-ui). jsdom 처럼 --fs 를 못 읽으면 1. */
@@ -52,6 +53,7 @@ export function chipTier(heightPx: number, linePx: number): ChipTier {
   if (heightPx >= linePx * 2 + 8) return "two";
   if (heightPx >= linePx) return "one";
   if (heightPx >= linePx * 0.7) return "compact";
+  if (heightPx >= linePx * 0.52) return "tiny"; // --text-2xs(9px) 한 줄
   return "bar";
 }
 
@@ -98,6 +100,7 @@ export interface TimeChipProps {
   layout?: { top: number; height: number; lane?: number };
   pxPerMin: number;
   pending?: MovePreview | null;
+  seam?: SeamFlags;
   /** 칩 한 줄의 픽셀 높이(chipLinePx) — 축이 렌더마다 한 번 재서 내려준다. 없으면 여기서 잰다. */
   linePx?: number;
   searchHits?: Set<string> | null;
@@ -124,7 +127,7 @@ export interface TimeChipProps {
       positions: LinkableEvent[];
     },
     deltaPx: number,
-  ) => { next: { startMin: number; endMin: number }; linked: MovePreview[] };
+  ) => { next: { startMin: number; endMin: number }; linked: MovePreview[]; blocked?: boolean };
   chipPositions: () => LinkableEvent[];
   commitTimes: (
     e: TimedEvent,
@@ -143,12 +146,25 @@ export interface TimeChipProps {
   ) => void;
 }
 
+/**
+ * W15 ② — 지속시간 라벨("1시간 30분" · 30분이면 "30분"). 세 로케일 문구가 필요해 산수만 있는
+ * calendarLayout 이 아니라 여기 산다(그 파일은 i18n 을 모른다). 0 이하는 라벨이 없다(호출자가 아예 그리지 않는다).
+ */
+function durationLabel(min: number): string {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  if (h === 0) return t("home.cal_dur_m", { m });
+  if (m === 0) return t("home.cal_dur_h", { h });
+  return t("home.cal_dur_hm", { h, m });
+}
+
 export function TimeChip(props: TimeChipProps) {
   const {
     e,
     layout,
     pxPerMin,
     pending: pendingProp,
+    seam,
     linePx: linePxProp,
     searchHits,
     folderScope,
@@ -173,6 +189,7 @@ export function TimeChip(props: TimeChipProps) {
     (folderScope != null && !folderScope.has(e.item.folder_id));
 
   const focused = e.item.note_id === focusedNoteId;
+  const bodyBtnRef = useRef<HTMLButtonElement>(null);
 
   const color = useFolderColor(e.item.folder_id);
 
@@ -230,18 +247,35 @@ export function TimeChip(props: TimeChipProps) {
       data-search-dim={dim ? "true" : undefined}
       data-focused={focused ? "true" : undefined}
       data-moving={pending !== null ? "true" : undefined}
+      data-blocked={pending?.blocked ? "true" : undefined}
+      data-join-top={seam?.joinTop ? "true" : undefined}
+      data-join-bottom={seam?.joinBottom ? "true" : undefined}
       // 배경·선택 링·겹침 순서는 클래스가 갖는다(timeChip.css) — 상태 사이를 이징으로 잇는다.
       className="cal-chip"
       onPointerDown={(ev) => onChipPointerDown(e, ev)}
       {...chipDrag.handlers}
-      onClick={() => {
+      onClick={(ev) => {
         // 드래그 뒤에 따라오는 click 한 번은 삼킨다 — 옮기는 손짓이 포커스까지 바꾸면
         // 아래 상세 블록이 같이 튄다.
         if (chipDrag.swallowClick()) return;
+        const tEl = ev.target instanceof HTMLElement ? ev.target : null;
+        if (!tEl?.closest("input, textarea, select")) {
+          bodyBtnRef.current?.focus({ preventScroll: true });
+        }
         onFocus(e.item.note_id);
       }}
       onDoubleClick={() => onOpen(e.item.note_id)}
       onKeyDown={(ev) => {
+        const tEl = ev.target instanceof HTMLElement ? ev.target : null;
+        if (
+          tEl &&
+          (tEl.tagName === "INPUT" ||
+            tEl.tagName === "TEXTAREA" ||
+            tEl.tagName === "SELECT" ||
+            tEl.isContentEditable)
+        ) {
+          return;
+        }
         // 키보드도 옮길 수 있어야 한다 — 드래그만 만들면 이 기능에서 통째로 배제된다.
         // ↑/↓ = 15분, Shift 를 얹으면 1시간. Enter/Space(열기)는 아래 그대로.
         // 끝 시각 조정은 **여기에 넣지 않는다**(2026-09-10 오너 결정): 조합이 늘면
@@ -253,7 +287,7 @@ export function TimeChip(props: TimeChipProps) {
           // W15 — 키보드도 연동된다(드래그와 같은 기능이 같은 경험이어야 한다). 이웃의
           // 자리는 **누를 때마다 새로** 읽는다(chipPositions) — 연달아 누르면 미리보기가
           // 누적돼 있고, 델타는 이번 한 번의 step 이다(DB 행은 앞선 누름까지 이미 밀렸다).
-          const { next, linked } = plannedMove(
+          const { next, linked, blocked } = plannedMove(
             {
               key: e.key,
               startMin: base,
@@ -264,7 +298,7 @@ export function TimeChip(props: TimeChipProps) {
             },
             step * pxPerMin,
           );
-          if (next.startMin !== base) void commitTimes(e, "move", next, linked);
+          if (!blocked && next.startMin !== base) void commitTimes(e, "move", next, linked);
           return;
         }
         // W10 ②(오너 실기 2026-09-11): "중첩은 이대로 괜찮지만 **선택 후 제거**는
@@ -319,19 +353,18 @@ export function TimeChip(props: TimeChipProps) {
         // CHIP_LINE 이 갖고 있어 잘리는 모양은 같다(예전 플로팅 메뉴가 잘리지 않게 내려놓았던 자리).
         whiteSpace: "nowrap",
         textAlign: "left",
-        border: "1px solid var(--line)",
-        borderLeft: `2px solid ${color}`,
-        borderRadius: "var(--radius-sm)",
+        // 면·테두리·선택 글로우는 .cal-chip(timeChip.css) — 폴더 색만 변수로 넘긴다.
+        ["--folder-c" as string]: color,
         // D6(그릴 2026-09-11) — 축 칩만 "평소 반투명(--hover) · 호버·포커스 불투명(--surface-base)" 이다. 그 배경은
         // 이제 .cal-chip 클래스가 갖는다(timeChip.css — 겹친 칩 정책과 이징도 거기).
         padding: multiLine ? "var(--space-1) var(--space-3)" : "0 var(--space-3)",
         font: "inherit",
         // W15 ⑤ — 타입 스케일 사다리에서 **두 칸 위**(xs → sm → md). chipLinePx 가 이 토큰으로 줄 높이를 잰다.
         // 작은 한 줄 단계만 한 단 작게 줄여 30분(기본 배율 14px) 칩에도 제목이 보이게 한다.
-        fontSize: tier === "compact" ? "var(--text-xs)" : "var(--text-md)",
+        fontSize: tier === "tiny" ? "var(--text-2xs)" : tier === "compact" ? "var(--text-xs)" : "var(--text-md)",
         color: "inherit",
         cursor: pending === null ? "grab" : "grabbing",
-        opacity: dim ? 0.35 : 1,
+        opacity: pending?.blocked ? 0.45 : dim ? 0.35 : 1,
         // 선택 링 색은 .cal-chip[data-focused|data-moving] 이 갖는다(이징). 오너 결정 2026-09-10: 링은 안쪽으로. 밖으로 나간 링(offset 2 + 2px = 4px)이
         // 우측 스크롤 경계에서 잘려서 — 담는 스크롤러에 우측 패딩이 없다.
         outlineOffset: -2,
@@ -357,8 +390,16 @@ export function TimeChip(props: TimeChipProps) {
             Enter/Space 로 이 버튼이 던지는 click 은 wrapper 의 onKeyDown 이
             preventDefault 로 막고 직접 onOpen 을 부른다(예전 그대로). */}
         <button
+          ref={bodyBtnRef}
           type="button"
           data-testid={`cal-chip-body-${e.item.note_id}`}
+          aria-label={
+            tier === "bar"
+              ? durText === null
+                ? `${timeLabel} ${displayTitle(e.item.title)}`
+                : `${timeLabel} · ${durText} ${displayTitle(e.item.title)}`
+              : undefined
+          }
           tabIndex={0}
           style={{
             flex: 1,
@@ -393,7 +434,7 @@ export function TimeChip(props: TimeChipProps) {
             </>
           ) : tier !== "bar" ? (
             // 한 줄 단계 — 시각(여러 줄 단계의 1행과 같은 내용)과 제목을 한 줄에. 끄는 동안엔 시각이 미리보기 값이다.
-            <div style={{ ...CHIP_LINE, lineHeight: tier === "compact" ? 1 : "var(--lh-ui)" }}>
+            <div style={{ ...CHIP_LINE, lineHeight: tier === "compact" || tier === "tiny" ? 1 : "var(--lh-ui)" }}>
               <span
                 data-testid={`cal-chip-meta-${e.item.note_id}`}
                 style={{ color: "var(--faint)", fontVariantNumeric: "tabular-nums" }}
@@ -415,7 +456,7 @@ export function TimeChip(props: TimeChipProps) {
             </div>
           )}
         </button>
-        {e.item.remind && tier !== "bar" && <RemindBadge size={10} noteId={e.item.note_id} />}
+        {e.item.remind && tier !== "bar" && tier !== "tiny" && <RemindBadge size={10} noteId={e.item.note_id} />}
         {/* ④ 설정 — 마우스를 올렸을 때만 보인다(오너 2026-10-27, `.cal-chip-gear`: 호버·포커스에서 불투명). */}
         <button
           type="button"
@@ -441,7 +482,7 @@ export function TimeChip(props: TimeChipProps) {
             cursor: "pointer",
             // 막대 단계는 칩이 아이콘보다 낮다 — 잘리지 않게 칩 오른쪽 가운데에 걸쳐 띄운다(설정은 시각 있는 항목이
             // 시각·반복에 이르는 유일한 자리라 숨기지 않는다, 아래 ④ 주석).
-            ...(tier === "bar"
+            ...(tier === "bar" || tier === "tiny"
               ? { position: "absolute", right: "var(--space-2)", top: "50%", transform: "translateY(-50%)" }
               : {}),
           }}

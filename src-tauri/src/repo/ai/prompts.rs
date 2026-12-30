@@ -1,5 +1,5 @@
 // repo::ai::prompts — 프롬프트 합성(태그 어휘 랭킹/organize 계약/번역·정리·생성 시스템 프롬프트)
-// + 모델 응답 파싱(extract_json). mod.rs의 propose_inner/translate_inner류가 여기 함수들을
+// + 모델 응답 파싱(extract_json). mod.rs의 propose_with_transport/translate_inner류가 여기 함수들을
 // 호출하고, resolve_folder_name/tag_vocabulary_top/extract_json은 commands 계층까지 그대로
 // 재수출된다(ai/mod.rs의 `pub use prompts::...`).
 use crate::error::{AppError, AppResult};
@@ -130,22 +130,8 @@ pub fn resolve_folder_name(chosen: &str, candidates: &[(String, String)]) -> Opt
 /// 열었다 — 호출부의 반환 타입에서 T 가 추론된다(기존 organize 경로는 그대로 AiProposal).
 /// 모델이 앞뒤에 짧은 인사말이나 부연 설명을 붙여도 첫 '{'부터 마지막 '}' 구간을 잘라 파싱한다.
 pub fn extract_json<T: serde::de::DeserializeOwned>(text: &str) -> AppResult<T> {
-    let mut s = text.trim();
-    if let Some(rest) = s.strip_prefix("```json") {
-        s = rest;
-    } else if let Some(rest) = s.strip_prefix("```") {
-        s = rest;
-    }
-    if let Some(rest) = s.strip_suffix("```") {
-        s = rest;
-    }
-    s = s.trim();
-
-    let slice = match (s.find('{'), s.rfind('}')) {
-        (Some(start), Some(end)) if start <= end => &s[start..=end],
-        _ => s,
-    };
-
+    // 핵은 `super::json_object_slice`(W7). `{` 가 없으면 펜스를 벗긴 전체 — 옛 동작 보존(mod.rs 의 W7 주석).
+    let slice = super::json_object_slice(text).unwrap_or_else(|| super::strip_code_fence(text));
     serde_json::from_str(slice).map_err(|e| AppError::Validation(format!("failed to parse JSON from AI: {e}")))
 }
 
@@ -189,6 +175,11 @@ pub fn generate_system_prompt(purpose: Option<&str>) -> String {
         Some("json") => {
             "You produce structured data in valid JSON format. Output ONLY a single JSON object. \
              No explanations, no markdown formatting, no code fences."
+                .to_string()
+        }
+        Some("page") => {
+            "You write or revise a single self-contained HTML fragment for a note page, following the user's request and rules exactly. \
+             Output ONLY the HTML — no explanations, no commentary, no markdown, no code fences."
                 .to_string()
         }
         _ => {

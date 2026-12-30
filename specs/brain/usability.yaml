@@ -1,0 +1,13 @@
+# Brise 세컨드 브레인 자연어 액션 사용성 정책 (SSOT) — PLAN 2026-11-13 §9
+{
+  "version": 1,
+  "undo_toast_ms": 8000,
+  "skip_ai_on_matching_signature": true,
+  "assumed_time_step_min": 30,
+  "max_questions_per_check": 3,
+  "side_hint_single_mistake_only": true,
+  "enter_once": "reparse",
+  "enter_twice": "new_line",
+  "enter_double_window_ms": 1200,
+  "parse_debounce_ms": 450
+}

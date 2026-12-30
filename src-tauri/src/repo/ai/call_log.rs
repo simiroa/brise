@@ -95,6 +95,11 @@ pub fn set_verbose(v: bool) {
     VERBOSE.store(v, Ordering::Relaxed);
 }
 
+/// `VERBOSE` 는 프로세스 전역이라 병렬 테스트끼리 서로 뒤집는다 — 이 플래그를 바꾸거나 단언하는 테스트는 모두 이 잠금을 잡는다.
+/// (전에는 각 테스트가 끝에 원복만 했고, 전량 실행에서 `unrelated_keys_do_not_touch_the_verbose_flag` 가 늘 졌다.)
+#[cfg(test)]
+pub(crate) static VERBOSE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn ring() -> &'static Ring {
     RING.get_or_init(|| Ring::new(CAP))
 }
@@ -151,6 +156,10 @@ pub struct CallLogEntry {
     pub tokens_out: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tokens_estimated: bool,
+    /// PLAN-2026-11-20 W2 — 관문이 해석한 AI 프로필 id. 프로필 없이 도는 호출(연결 시험·평가 하네스)과 옛 JSONL 줄은 None.
+    /// 있으면 `call_log::finish` 가 프로필 사용량 표(`ai_usage_profile_daily`)에도 더한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
 }
 
 /// E0 — 한 호출의 토큰 사용량. `transport::logged_call_validated` 가 만들어 `finish` 로 넘긴다.
@@ -199,6 +208,7 @@ pub fn begin(
     note_id: Option<String>,
     prompt_bytes: usize,
     prompt_head: Option<String>,
+    profile_id: Option<String>,
 ) -> String {
     // §3 C-1: 명시적 인자가 항상 이긴다(vision이 op="vision"을 명시하는 것처럼) — CALL_CTX는
     // 인자가 None일 때만 채우는 폴백이다. request_id는 인자로 오지 않으므로 CTX가 유일한 출처.
@@ -230,6 +240,7 @@ pub fn begin(
         tokens_in: None,
         tokens_out: None,
         tokens_estimated: false,
+        profile_id,
     };
     let id = entry.id.clone();
     ring().push_begin(entry);
@@ -615,6 +626,7 @@ mod tests {
             tokens_in: None,
             tokens_out: None,
             tokens_estimated: false,
+            profile_id: None,
         }
     }
 
@@ -677,6 +689,7 @@ mod tests {
     // ── G3(WG, 2026-09-06): verbose 시 회전 상한 10MB ───────────────────────────────────────
     #[test]
     fn rotate_limit_is_2mb_when_verbose_off_and_10mb_when_verbose_on() {
+        let _verbose = crate::repo::ai::call_log::VERBOSE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_verbose(false);
         assert_eq!(rotate_limit(), ROTATE_BYTES);
         set_verbose(true);
@@ -759,6 +772,7 @@ mod tests {
             "llama3.1".to_string(),
             None,
             5,
+            None,
             None,
         );
         finish(
@@ -855,6 +869,7 @@ mod tests {
             None,
             5,
             None,
+            None,
         );
         assert!(token(&id).is_some());
         assert!(cancel(&id));
@@ -892,7 +907,7 @@ mod tests {
             request_id: Some("req-ctx-1".to_string()),
         };
         let id = with_call_ctx(ctx, async {
-            begin(None, None, "ollama-ctx-test".to_string(), "llama3.1".to_string(), None, 5, None)
+            begin(None, None, "ollama-ctx-test".to_string(), "llama3.1".to_string(), None, 5, None, None)
         })
         .await;
 
@@ -908,7 +923,7 @@ mod tests {
     fn begin_outside_any_call_ctx_scope_leaves_op_caller_note_id_request_id_none() {
         // 현행 동작 회귀 가드: with_call_ctx 없이 부르면(배경 경로가 그렇다) 이전과 똑같이 전부
         // None이어야 한다.
-        let id = begin(None, None, "ollama-noctx-test".to_string(), "llama3.1".to_string(), None, 5, None);
+        let id = begin(None, None, "ollama-noctx-test".to_string(), "llama3.1".to_string(), None, 5, None, None);
         let entry = active().into_iter().chain(recent(CAP)).find(|e| e.id == id).expect("entry must be in the ring");
         assert!(entry.op.is_none());
         assert!(entry.caller.is_none());
@@ -922,7 +937,7 @@ mod tests {
         // vision처럼 호출부가 op를 명시하는 경우 — CTX에 다른 op가 떠 있어도 인자가 이긴다.
         let ctx = CallCtx { op: Some("generate".to_string()), ..Default::default() };
         let id = with_call_ctx(ctx, async {
-            begin(Some("vision".to_string()), None, "ollama-explicit-op-test".to_string(), "m".to_string(), None, 1, None)
+            begin(Some("vision".to_string()), None, "ollama-explicit-op-test".to_string(), "m".to_string(), None, 1, None, None)
         })
         .await;
         let entry = active().into_iter().chain(recent(CAP)).find(|e| e.id == id).expect("entry must be in the ring");
@@ -935,6 +950,7 @@ mod tests {
     fn set_verbose_hot_toggles_capture_head_without_restart() {
         // capture_head()는 전역 VERBOSE를 직접 읽는다 — settings_set::set_verbose가 갱신하는 바로
         // 그 플래그. 끄면 다음 호출부터 즉시 본문 캡처가 멈춘다는 계약을 검증한다.
+        let _verbose = crate::repo::ai::call_log::VERBOSE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_verbose(true);
         assert!(capture_head("hello").is_some(), "verbose on: capture_head must return Some");
         set_verbose(false);
@@ -988,7 +1004,7 @@ mod tests {
     async fn public_cancel_by_request_id_cancels_a_ctx_tagged_call() {
         let ctx = CallCtx { request_id: Some("global-req-2".to_string()), ..Default::default() };
         let id = with_call_ctx(ctx, async {
-            begin(None, None, "ollama-reqid-scoped-test".to_string(), "llama3.1".to_string(), None, 5, None)
+            begin(None, None, "ollama-reqid-scoped-test".to_string(), "llama3.1".to_string(), None, 5, None, None)
         })
         .await;
 

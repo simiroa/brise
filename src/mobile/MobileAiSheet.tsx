@@ -1,16 +1,17 @@
-import { useEffect, useState } from "react";
-import { useSettingsStore } from "../stores/settings";
-import { useAiStore, selectAiAvailability, getAiDisabledHint } from "../stores/ai";
+import { useEffect, useRef, useState } from "react";
+import { sectionPlainText } from "../lib/sectionPlainText";
 import { useNotesStore } from "../stores/notes";
 import { useAiPresetsStore, menuActionPresets } from "../stores/aiPresets";
 import { runAiAction } from "../stores/runAiAction";
 import { isDiagramEditPreset, isDiagramTidyPreset, isSheetEditPreset, type AiActionPreset } from "../stores/aiPrompts";
+import { flushAll, emitNotice } from "../lib/invoke";
+import type { SectionKind } from "../lib/sectionKind";
+import { t } from "../i18n/t";
+import { MobileModal } from "./MobileModal";
+import { useMobileAiAvailability } from "./useMobileAiAvailability";
 
 /** 열린 관계도 섹션을 제자리에서 고치는 액션(수정하기·전체 정리) — 관계도 섹션이 열려 있을 때만 뜨고 그 섹션을 대상으로 받는다. */
 const replacesDiagram = (p: AiActionPreset) => isDiagramEditPreset(p) || isDiagramTidyPreset(p);
-import { flushAll, emitNotice } from "../lib/invoke";
-import { t } from "../i18n/t";
-import { MobileModal } from "./MobileModal";
 
 interface MobileAiSheetProps {
   open: boolean;
@@ -20,11 +21,12 @@ interface MobileAiSheetProps {
     name: string,
     body_md: string,
     targetNoteId: string,
-    kind?: "text" | "diagram" | "sheet",
+    kind?: SectionKind,
   ) => Promise<void>;
   only?: string[];
-  activeSectionKind?: "text" | "diagram" | "sheet";
+  activeSectionKind?: SectionKind;
   replaceSection?: (body_md: string) => Promise<void>;
+  onOpenSettings?: () => void;
 }
 
 export function MobileAiSheet({
@@ -35,9 +37,9 @@ export function MobileAiSheet({
   only,
   activeSectionKind,
   replaceSection,
+  onOpenSettings,
 }: MobileAiSheetProps) {
-  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
-  const aiReachable = useAiStore((s) => s.aiReachable);
+  const { ready, hint: aiDisabledHint } = useMobileAiAvailability();
   const list = useAiPresetsStore((s) => s.list);
   const presetsLoaded = useAiPresetsStore((s) => s.loaded);
   const loadPresets = useAiPresetsStore((s) => s.load);
@@ -45,13 +47,17 @@ export function MobileAiSheet({
   const [pending, setPending] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [instruction, setInstruction] = useState("");
+  const pendingRef = useRef(false);
+  const openSeqRef = useRef(0);
 
   useEffect(() => {
     if (open && !presetsLoaded) void loadPresets();
   }, [open, presetsLoaded, loadPresets]);
 
   useEffect(() => {
+    openSeqRef.current += 1;
     if (!open) {
+      pendingRef.current = false;
       setPending(null);
       setEditOpen(false);
       setInstruction("");
@@ -60,8 +66,6 @@ export function MobileAiSheet({
 
   if (!open) return null;
 
-  const availability = selectAiAvailability({ aiEnabled }, { aiReachable });
-  const ready = availability === "ready";
   const canEditDiagram = activeSectionKind === "diagram" && !!replaceSection;
   const canEditSheet = activeSectionKind === "sheet" && !!replaceSection;
 
@@ -71,15 +75,22 @@ export function MobileAiSheet({
     .filter((p) => !isSheetEditPreset(p) || canEditSheet);
 
   const run = async (preset: AiActionPreset) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    const seq = openSeqRef.current;
     setPending(preset.id);
     try {
       await flushAll();
+      if (openSeqRef.current !== seq) return;
       const targetNoteId = useNotesStore.getState().activeNote?.note.id;
       if (!targetNoteId) {
         emitNotice(t("editor.note_required_for_section"));
         return;
       }
-      const contextText = getActiveSection()?.body_md ?? "";
+      const activeSnap = getActiveSection();
+      // HTML 계열 섹션이면 원문(<style>·태그)이 아니라 평문을 모델에 — 같은 관문(sectionPlainText).
+      const activeKind = useNotesStore.getState().activeNote?.sections.find((s) => s.id === activeSnap?.id)?.kind;
+      const contextText = activeSnap ? sectionPlainText({ kind: activeKind, body_md: activeSnap.body_md }) : "";
       // K5(2026-09-06) — getActiveSection()이 곧 이 시트의 "지금" 소스(contextText와 동일한
       // 경로) 라 재대조(runAiAction.ts::applyIfFresh)가 자기 자신과 비교하지 않고 실제로 다시
       // 읽는다. sectionId도 함께 실어 CLAUDE.md 함정 #4(스토어 신선도) 대로 activeNote.sections가
@@ -93,30 +104,48 @@ export function MobileAiSheet({
         insertSection,
         targetNoteId,
         ...(replacesDiagram(preset) && replaceSection
-          ? { diagram: { sectionId: getActiveSection()?.id, source: contextText, instruction, replaceSection, getLive } }
+          ? { diagram: { sectionId: activeSnap?.id, source: contextText, instruction, replaceSection, getLive } }
           : {}),
         ...(isSheetEditPreset(preset) && replaceSection
-          ? { sheet: { sectionId: getActiveSection()?.id, source: contextText, instruction, replaceSection, getLive } }
+          ? { sheet: { sectionId: activeSnap?.id, source: contextText, instruction, replaceSection, getLive } }
           : {}),
       });
-      if (ok) onClose();
+      if (ok && openSeqRef.current === seq) onClose();
     } finally {
-      setPending(null);
+      pendingRef.current = false;
+      if (openSeqRef.current === seq) setPending(null);
     }
   };
 
   return (
     <MobileModal
       title={t("mobile.ai_sheet_title")}
+      placement="bottom"
       onClose={onClose}
       footer={
-        <button type="button" className="mobile-text-btn" onClick={onClose}>
-          {t("common.close")}
-        </button>
+        <>
+          <button type="button" className="mobile-text-btn" onClick={onClose}>
+            {t("common.close")}
+          </button>
+          {!ready && onOpenSettings && (
+            <button
+              type="button"
+              className="mobile-btn"
+              data-primary=""
+              data-testid="mobile-ai-open-settings"
+              onClick={() => {
+                onClose();
+                onOpenSettings();
+              }}
+            >
+              {t("search.chat_open_settings")}
+            </button>
+          )}
+        </>
       }
     >
       <>
-        {!ready && <div className="mobile-ai-disabled-hint">{getAiDisabledHint(availability, "mobile")}</div>}
+        {!ready && <div className="mobile-ai-disabled-hint">{aiDisabledHint}</div>}
 
         {ready && !presetsLoaded && <div className="mobile-ai-disabled-hint">{t("mobile.ai_pending")}</div>}
 
@@ -125,7 +154,7 @@ export function MobileAiSheet({
             {visible.map((preset) => {
               const isEditAction = isDiagramEditPreset(preset) || isSheetEditPreset(preset);
               const placeholder = isDiagramEditPreset(preset)
-                ? t("mobile.diagram_edit_placeholder")
+                ? t("ai.diagram_edit_placeholder")
                 : t("editor.sheet_formula_helper");
               const submitText = isDiagramEditPreset(preset)
                 ? t("mobile.diagram_edit_apply")
@@ -155,7 +184,7 @@ export function MobileAiSheet({
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                             e.preventDefault();
-                            void run(preset);
+                            if (!pendingRef.current && instruction.trim()) void run(preset);
                           }
                         }}
                       />

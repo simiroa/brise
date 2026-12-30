@@ -1,0 +1,324 @@
+/*
+ * 모바일 전체 화면 타임라인 하위 페이지 (MobileDaySheet.tsx 전용 · 지연 로드)
+ * 규칙: tokens.css / mobileShell.css 토큰만 사용 · 굵기 400/600만 · 고정 층에는 position: fixed 명시.
+ */
+
+.mobile-day-page {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--app-sheet-base);
+  background-image: var(--bg);
+  background-repeat: var(--bg-repeat);
+  background-size: var(--bg-size);
+  background-position: var(--bg-position);
+  color: var(--text);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.mobile-day-titlewrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.mobile-day-title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: var(--m-section);
+  font-weight: 600;
+}
+
+.mobile-day-today-btn {
+  flex: none;
+  min-height: 44px;
+  padding-inline: var(--space-3);
+  border-radius: var(--r-ctl);
+  background: var(--tint-ctl);
+  color: var(--m-accent-text);
+  font-size: var(--m-meta);
+  font-weight: 600;
+}
+
+.mobile-day-zoombar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--m-gutter);
+  border-bottom: 1px solid var(--divider);
+}
+
+.mobile-day-zoom-btn {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-ctl);
+  background: var(--state-on);
+  color: var(--text);
+  font-size: var(--m-sub);
+  font-weight: 600;
+}
+
+.mobile-day-zoom-pill {
+  min-height: 44px;
+  padding-inline: var(--space-3);
+  border-radius: var(--r-ctl);
+  background: var(--tint-ctl);
+  color: var(--m-accent-text);
+  font-size: var(--m-meta);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-day-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: var(--m-meta);
+  color: var(--muted);
+}
+
+.mobile-day-allday {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--m-gutter);
+  border-bottom: 1px solid var(--divider);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mobile-day-allday-label {
+  flex: none;
+  font-size: var(--m-meta);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.mobile-day-allday .mobile-chip[data-dragging="true"] {
+  background: var(--tint-ctl);
+  color: var(--m-accent-text);
+  box-shadow: var(--shadow-sm);
+}
+
+.mobile-day-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  position: relative;
+}
+.mobile-day-scroll[data-gesture="true"] {
+  touch-action: none;
+  overflow-y: hidden;
+  user-select: none;
+}
+
+.mobile-day-canvas {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+}
+
+.mobile-day-tick {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--divider);
+  pointer-events: none;
+}
+.mobile-day-tick[data-minor="true"] {
+  border-top-color: color-mix(in srgb, var(--divider) 45%, transparent);
+}
+
+.mobile-day-tick-label {
+  position: absolute;
+  left: var(--space-2);
+  top: 0;
+  transform: translateY(-50%);
+  padding-inline: var(--space-1);
+  background: var(--app-sheet-base);
+  color: var(--muted);
+  font-size: var(--m-meta);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.mobile-day-tick[data-zero="true"] .mobile-day-tick-label {
+  transform: none;
+  top: var(--space-2xs);
+}
+
+.mobile-day-routine {
+  position: absolute;
+  left: calc(48px + var(--space-2));
+  right: var(--m-gutter);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--r-ctl);
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--muted);
+  font-size: var(--m-meta);
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.mobile-day-now {
+  position: absolute;
+  left: 44px;
+  right: 0;
+  height: 2px;
+  background: var(--danger);
+  pointer-events: none;
+  z-index: var(--z-overlay);
+}
+.mobile-day-now::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+}
+
+.mobile-day-event {
+  position: absolute;
+  right: var(--m-gutter);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--r-ctl);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-float));
+  color: var(--text);
+  text-align: left;
+  overflow: hidden;
+  user-select: none;
+  cursor: pointer;
+}
+.mobile-day-event[data-dragging="true"] {
+  opacity: 0.92;
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+  z-index: var(--z-sticky);
+}
+
+.mobile-day-event-time {
+  font-size: var(--m-meta);
+  font-weight: 600;
+  color: var(--m-accent-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.mobile-day-event-title {
+  font-size: var(--m-sub);
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-day-resize {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 16px;
+  display: flex;
+  justify-content: center;
+  touch-action: none;
+  cursor: ns-resize;
+}
+.mobile-day-resize--top {
+  top: 0;
+  align-items: flex-start;
+  padding-top: var(--space-2xs);
+}
+.mobile-day-resize--bottom {
+  bottom: 0;
+  align-items: flex-end;
+  padding-bottom: var(--space-2xs);
+}
+.mobile-day-resize::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 24px;
+  transform: translateY(-50%);
+}
+.mobile-day-resize::after {
+  content: "";
+  width: 28px;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.mobile-day-ghost {
+  position: absolute;
+  left: calc(48px + var(--space-2));
+  right: var(--m-gutter);
+  box-sizing: border-box;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--r-ctl);
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--m-accent-text);
+  font-size: var(--m-meta);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.mobile-day-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--m-hit);
+}
+.mobile-day-field-row label {
+  font-size: var(--m-sub);
+  font-weight: 600;
+  color: var(--text);
+}
+.mobile-day-time-input {
+  width: 96px;
+  min-height: var(--m-hit);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--divider);
+  border-radius: var(--r-ctl);
+  background: var(--state-on);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--m-sub);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}

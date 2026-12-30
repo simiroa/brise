@@ -28,6 +28,30 @@ pub fn setup() -> Ctx {
     }
 }
 
+/// 정돈은 단계(분류 → 위키 → 점검)마다 자기 실행 기록·저널을 갖는다(GRILL-2026-11-11 7차 Z). 분류 실행 하나에 이어진
+/// 단계 실행 전부 — 뒤 단계부터(되돌리는 순서). 같은 분류의 다음 실행이 시작되기 전까지가 한 사슬이다.
+pub fn chain_runs(conn: &Connection, head_run: &str) -> Vec<String> {
+    conn.prepare(
+        "SELECT r.id FROM automation_runs r, (SELECT rowid AS rid, automation_id AS aid FROM automation_runs WHERE id=?1) h
+         WHERE r.rowid >= h.rid
+           AND r.rowid < COALESCE((SELECT MIN(n.rowid) FROM automation_runs n WHERE n.automation_id=h.aid AND n.rowid > h.rid), 9223372036854775807)
+         ORDER BY r.rowid DESC",
+    )
+    .unwrap()
+    .query_map([head_run], |r| r.get(0))
+    .unwrap()
+    .map(|r| r.unwrap())
+    .collect()
+}
+
+/// 자동화는 새 태그를 만들지 않는다(오너 2026-11-18 ⑤ — 노트북에 이미 있는 태그만). 픽스처가 쓸 태그를 역할 없는 폴더의 노트에 심는다.
+pub fn seed_tags(conn: &mut Connection, ws: &str, tags: &[&str]) {
+    use brise_lib::repo::{folders, note_tags, notes};
+    let f = folders::create(conn, "태그 씨앗", Some(ws.to_string()), None, None, None, None).unwrap().id;
+    let n = notes::create(conn, &f, Some("씨앗".into()), Some(2026)).unwrap().note.id;
+    note_tags::set_tags(conn, &n, tags.iter().map(|t| t.to_string()).collect()).unwrap();
+}
+
 /// 외부(앱 데이터 디렉토리 밖) 임시 파일 생성 — 첨부 원본 시뮬레이션.
 pub fn make_external_file(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();

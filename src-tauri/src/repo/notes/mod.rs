@@ -302,21 +302,32 @@ pub fn note_summaries_for_ids(conn: &Connection, ids: &[String]) -> AppResult<Ve
     Ok(ids.iter().filter_map(|id| map.get(id).cloned()).collect())
 }
 
-/// Wave 7 (P30) + 연관노트 신호 확장: 관련 노트 — 같은 워크스페이스 내에서 자기 자신을 제외하고
-/// 4개 신호를 합산한 score desc(동점 시 updated_at desc)로 최대 limit개 반환:
-///   score = backlink_count*100                     — 최상위: 다른 노트가 나를 internal 첨부로 언급
-///         + (event_date_match ? 30 : 0)             — 중간: 사건 날짜(year/month/day) 완전 일치
-///         + shared_attachment_count*15              — 중간: content_hash 가 같은 첨부 공유
-///         + shared_tag_count*10                     — 하위(기존): 공유 태그 수
-///         + max(0, 10 - abs(year_diff)/10)          — 하위(기존): 연도 근접
-/// event_date_match 는 "공유된 정밀도까지" 비교한다 — 둘 다 day 정밀도면 y/m/d 전부, 한쪽이라도
-/// month/day 가 NULL 이면 그 아래 정밀도(년, 또는 년+월)까지만 비교한다.
-/// 점수 계산은 단일 SQL(다중 LEFT JOIN + GROUP BY n2.id)로 수행한다. COUNT(DISTINCT x.id) 는 다른
-/// LEFT JOIN 이 만드는 카티전 곱과 무관하게 정확하다(각 조인의 고유 id 기준으로 세므로).
-/// 컷오프 규칙(기존 유지): score > 0 인 것만 반환한다(HAVING) — "채워 넣기용"으로 무관한 노트를
-/// 반환하지 않는다. limit보다 적게(혹은 0개) 반환되는 것은 정상 동작이다(호출부 UI는 빈 목록을
-/// 이미 처리한다).
+/// 연관 후보가 **실제로 일치한** 근거 — `note_related` 응답의 `reasons`(같은 순서·같은 길이)가 싣는다.
+/// 숫자는 일치 개수(역링크는 양방향 합). 화면은 0 이 아닌 칸만 문장으로 만든다.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct RelatedReason {
+    pub note_id: String,
+    pub backlinks: i64,
+    pub shared_attachments: i64,
+    pub shared_tags: i64,
+}
+
+/// 편집기 연관 스트립·펫 도구용 — `related_with_reasons` 에서 이유를 뗀 것.
 pub fn related(conn: &Connection, note_id: &str, limit: i64) -> AppResult<Vec<NoteSummary>> {
+    Ok(related_with_reasons(conn, note_id, limit)?.0)
+}
+
+/// 관련 노트 — 같은 노트북 안에서 자기 자신을 제외하고 score desc(동점 시 updated_at desc)로 최대 limit개:
+///   score = (역링크 양방향 합)*100 + (사건 날짜 일치 ? 30 : 0) + 공유 첨부*15 + 공유 태그*10 + max(0, 10 - |연도차|/10)
+/// **후보 자격은 강한 신호(역링크·공유 첨부·공유 태그) 중 하나 이상**이다(HAVING). 날짜·연도는 순위 가산점일 뿐
+/// 단독으로 후보를 만들지 못한다(2026-12-14 PLAN-brain-reuse W1a — 연도 근접만으로 거의 모든 노트가 후보였다).
+/// 검색 제외·상속 제외 폴더의 노트, 휴지통 노트, 숨긴 쌍(`note_related_exclusions`)은 후보가 아니다 — 제외 술어는
+/// 검색과 같은 `not_excluded_by_parent!` 한 곳이다. 후보가 없으면 빈 목록이 정상이다.
+pub fn related_with_reasons(
+    conn: &Connection,
+    note_id: &str,
+    limit: i64,
+) -> AppResult<(Vec<NoteSummary>, Vec<RelatedReason>)> {
     // 존재 확인 + 기준 연도/월/일/워크스페이스 조회 (event_date_match·year_diff·workspace 격리에 사용).
     let (year, month, day, workspace_id): (i64, Option<i64>, Option<i64>, String) = conn
         .query_row(
@@ -337,65 +348,76 @@ pub fn related(conn: &Connection, note_id: &str, limit: i64) -> AppResult<Vec<No
         .map_err(dberr)?
         .ok_or_else(|| AppError::NotFound(format!("note not found: {note_id}")))?;
 
-    // Cutoff rule (fix for "related notes look random"): a note only counts as genuinely
-    // related if it earns a positive score across any of the 4 signals below. A note that
-    // matches none of them (no backlink, no shared event date, no shared attachment, no shared
-    // tag, and a year 100+ years apart) scores exactly 0 and is excluded by the HAVING clause,
-    // rather than being padded in just to fill LIMIT. Returning fewer than `limit` rows — or
-    // none at all — is a valid outcome.
-    let mut stmt = conn
-        .prepare(
-            "SELECT n2.id,
-                    (COUNT(DISTINCT backlink.id) * 100
-                     + CASE WHEN n2.year = ?1
-                             AND (n2.month IS NULL OR ?5 IS NULL OR (n2.month = ?5
-                                   AND (n2.day IS NULL OR ?6 IS NULL OR n2.day = ?6)))
-                            THEN 30 ELSE 0 END
-                     + COUNT(DISTINCT shared_att.id) * 15
-                     + COUNT(DISTINCT shared_tag.tag_id) * 10
-                     + MAX(0, 10 - ABS(n2.year - ?1) / 10)) AS score
-             FROM notes n2
-             JOIN folders f2 ON f2.id = n2.folder_id
-             -- 최상위 신호: n2 가 나(source note_id=?2)를 internal 첨부로 언급(백링크).
-             LEFT JOIN attachments backlink
-                    ON backlink.note_id = n2.id
-                   AND backlink.kind = 'internal'
-                   AND backlink.url = ?2
-             -- 중간 신호: n2 와 내가 같은 content_hash 를 가진 첨부를 공유(hash NULL은 제외).
-             LEFT JOIN attachments shared_att
-                    ON shared_att.note_id = n2.id
-                   AND shared_att.content_hash IS NOT NULL
-                   AND shared_att.content_hash IN (
-                         SELECT content_hash FROM attachments
-                         WHERE note_id = ?2 AND content_hash IS NOT NULL)
-             -- 하위(기존) 신호: 공유 태그 수.
-             LEFT JOIN note_tags shared_tag
-                    ON shared_tag.note_id = n2.id
-                   AND shared_tag.tag_id IN (SELECT tag_id FROM note_tags WHERE note_id = ?2)
-             WHERE f2.workspace_id = ?3 AND n2.id != ?2 AND n2.deleted_at IS NULL
-               AND NOT EXISTS (
-                     SELECT 1 FROM note_related_exclusions x
-                     WHERE (x.id_1 = ?2 AND x.id_2 = n2.id)
-                        OR (x.id_1 = n2.id AND x.id_2 = ?2)
-                   )
-             GROUP BY n2.id
-             HAVING score > 0
-             ORDER BY score DESC, n2.updated_at DESC
-             LIMIT ?4",
-        )
-        .map_err(dberr)?;
-    let ids: Vec<String> = stmt
-        .query_map(
-            params![year, note_id, workspace_id, limit, month, day],
-            |r| r.get::<_, String>(0),
-        )
+    // COUNT(DISTINCT x.id) 는 다른 LEFT JOIN 이 만드는 카티전 곱과 무관하게 정확하다(각 조인의 고유 id 기준).
+    let sql = format!(
+        "SELECT n2.id,
+                COUNT(DISTINCT backlink.id) + COUNT(DISTINCT fwd.id) AS bl,
+                COUNT(DISTINCT shared_att.id) AS att,
+                COUNT(DISTINCT shared_tag.tag_id) AS tg,
+                ((COUNT(DISTINCT backlink.id) + COUNT(DISTINCT fwd.id)) * 100
+                 + CASE WHEN n2.year = ?1
+                         AND (n2.month IS NULL OR ?5 IS NULL OR (n2.month = ?5
+                               AND (n2.day IS NULL OR ?6 IS NULL OR n2.day = ?6)))
+                        THEN 30 ELSE 0 END
+                 + COUNT(DISTINCT shared_att.id) * 15
+                 + COUNT(DISTINCT shared_tag.tag_id) * 10
+                 + MAX(0, 10 - ABS(n2.year - ?1) / 10)) AS score
+         FROM notes n2
+         JOIN folders f2 ON f2.id = n2.folder_id
+         -- 강한 신호: n2 가 나(source note_id=?2)를 internal 첨부로 언급(백링크) / 내가 n2 를 언급.
+         LEFT JOIN attachments backlink
+                ON backlink.note_id = n2.id
+               AND backlink.kind = 'internal'
+               AND backlink.url = ?2
+         LEFT JOIN attachments fwd
+                ON fwd.note_id = ?2
+               AND fwd.kind = 'internal'
+               AND fwd.url = n2.id
+         -- 강한 신호: n2 와 내가 같은 content_hash 를 가진 첨부를 공유(hash NULL은 제외).
+         LEFT JOIN attachments shared_att
+                ON shared_att.note_id = n2.id
+               AND shared_att.content_hash IS NOT NULL
+               AND shared_att.content_hash IN (
+                     SELECT content_hash FROM attachments
+                     WHERE note_id = ?2 AND content_hash IS NOT NULL)
+         -- 강한 신호: 공유 태그 수.
+         LEFT JOIN note_tags shared_tag
+                ON shared_tag.note_id = n2.id
+               AND shared_tag.tag_id IN (SELECT tag_id FROM note_tags WHERE note_id = ?2)
+         WHERE f2.workspace_id = ?3 AND n2.id != ?2 AND n2.deleted_at IS NULL
+           AND f2.search_excluded = 0 AND {inh}
+           AND NOT EXISTS (
+                 SELECT 1 FROM note_related_exclusions x
+                 WHERE (x.id_1 = ?2 AND x.id_2 = n2.id)
+                    OR (x.id_1 = n2.id AND x.id_2 = ?2)
+               )
+         GROUP BY n2.id
+         HAVING bl + att + tg > 0
+         ORDER BY score DESC, n2.updated_at DESC
+         LIMIT ?4",
+        inh = crate::repo::folders::not_excluded_by_parent!("f2.", "search_excluded")
+    );
+    let mut stmt = conn.prepare(&sql).map_err(dberr)?;
+    let reasons: Vec<RelatedReason> = stmt
+        .query_map(params![year, note_id, workspace_id, limit, month, day], |r| {
+            Ok(RelatedReason {
+                note_id: r.get(0)?,
+                backlinks: r.get(1)?,
+                shared_attachments: r.get(2)?,
+                shared_tags: r.get(3)?,
+            })
+        })
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     drop(stmt);
 
-    // 배치 조립(3쿼리 고정) — ids 의 score/updated_at 정렬 순서를 그대로 보존한다.
-    note_summaries_for_ids(conn, &ids)
+    // 배치 조립(3쿼리 고정) — score/updated_at 정렬 순서를 그대로 보존한다. 없는 id 는 빠지므로 reasons 도 맞춘다.
+    let ids: Vec<String> = reasons.iter().map(|r| r.note_id.clone()).collect();
+    let notes = note_summaries_for_ids(conn, &ids)?;
+    let kept: std::collections::HashSet<&str> = notes.iter().map(|n| n.id.as_str()).collect();
+    let reasons = reasons.into_iter().filter(|r| kept.contains(r.note_id.as_str())).collect();
+    Ok((notes, reasons))
 }
 
 /// NoteDetail 조립 (NoteSummary + 하위 콘텐츠 전체).
@@ -598,12 +620,171 @@ pub fn create_today_default(
     create_today_default_with_hook(conn, folder_id, title, year, month, day, String::new(), |_, _| Ok(()))
 }
 
+/// 폰 대기열 올리기(docs/PLAN-2026-11-28-mobile-restart.md §3.3, W2) — **폰이 만든 id 로 멱등하게** 노트를 만든다.
+/// 같은 id 가 이미 있으면(앞선 올리기가 응답만 놓친 경우 · 앱을 열어 둔 채 셸이 재시도한 경우) 아무것도 쓰지 않고
+/// `(id, false)` 를 돌려준다 — 노트가 둘 생기지 않고, 그사이 PC 에서 고친 내용을 덮어쓰지도 않는다.
+/// 휴지통에 있는 노트도 "있음"이다(지운 노트를 되살려 만들지 않는다).
+/// **노트북은 폰이 적을 때의 `workspace_id`** — 올리는 순간 PC 의 활성 노트북이 아니다(그 사이 PC 에서 노트북을 바꿨을 수 있다).
+/// 그 노트북이 없으면(지워짐·옛 항목) 지금의 활성 노트북. 폴더는 없거나 그 노트북 소유가 아니면 그 노트북의 인박스.
+/// 날짜 해석·첫 섹션 이름은 `note_create` 와 같은 코드(create_today_default_with_hook_id) — 시각만 폰 것을 보존한다.
+/// 폰 대기열 올리기에서 오는 섹션 하나 — 배열 순서가 섹션 순서. kind 는 기존 섹션 kind 화이트리스트(text·diagram·sheet) 그대로,
+/// 관계도·시트 body 는 데스크톱 섹션 생성과 **같은 INSERT**(`sections::insert_section_tx`)를 지난다.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueuedSection {
+    pub kind: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// 한 노트에 올리는 섹션 수 상한(폰 시작 프리셋·섹션 추가로 만들 수 있는 현실적 상한 — 악의적으로 큰 배열 방어).
+pub const QUEUED_SECTIONS_MAX: usize = 20;
+
+pub fn create_queued(
+    conn: &mut Connection,
+    id: &str,
+    workspace_id: Option<&str>,
+    folder_id: Option<&str>,
+    title: Option<String>,
+    created_at: Option<String>,
+    body_md: Option<String>,
+    sections: Option<Vec<QueuedSection>>,
+    year: Option<i64>,
+    month: Option<i64>,
+    day: Option<i64>,
+) -> AppResult<(String, bool)> {
+    let mut sections = sections;
+    // 폰이 옛 빌드에서 seal 해 둔 폐기 종류(document·slide)는 page 로 받는다 — 거절하면 셸이 그 항목을 영구히 막는다.
+    for s in sections.iter_mut().flatten() {
+        if matches!(s.kind.as_str(), "document" | "slide") {
+            s.kind = "page".to_string();
+        }
+    }
+    if uuid::Uuid::parse_str(id).is_err() {
+        return Err(AppError::Validation(format!("note id is not a uuid: {id}")));
+    }
+    // body_md(단일 본문, 하위 호환)와 sections 는 같이 올 수 없다 — 어느 쪽이 진짜인지 추측하지 않는다.
+    if sections.is_some() && body_md.is_some() {
+        return Err(AppError::Validation("body_md and sections are mutually exclusive".to_string()));
+    }
+    if let Some(secs) = sections.as_ref() {
+        if secs.is_empty() || secs.len() > QUEUED_SECTIONS_MAX {
+            return Err(AppError::Validation(format!("sections must hold 1..={QUEUED_SECTIONS_MAX} items")));
+        }
+        for s in secs {
+            sections::validate_kind(&s.kind)?; // 노트를 만들기 전에 거절한다
+        }
+    }
+    if let Some(ts) = created_at.as_deref() {
+        if chrono::DateTime::parse_from_rfc3339(ts).is_err() {
+            return Err(AppError::Validation("created_at is not RFC3339".to_string()));
+        }
+    }
+    let exists: bool = conn
+        .query_row("SELECT 1 FROM notes WHERE id = ?1", [id], |_| Ok(true))
+        .optional()
+        .map_err(dberr)?
+        .unwrap_or(false);
+    if exists {
+        return Ok((id.to_string(), false));
+    }
+    let wanted = match workspace_id {
+        Some(w) => conn
+            .query_row("SELECT id FROM workspaces WHERE id = ?1", [w], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(dberr)?,
+        None => None,
+    };
+    let workspace_id = match wanted {
+        Some(w) => w,
+        None => crate::repo::folders::active_workspace_id(conn)?,
+    };
+    let target_folder = match folder_id {
+        Some(fid) => {
+            let ours: bool = conn
+                .query_row(
+                    "SELECT 1 FROM folders WHERE id=?1 AND workspace_id=?2",
+                    [fid, workspace_id.as_str()],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(dberr)?
+                .unwrap_or(false);
+            if ours {
+                fid.to_string()
+            } else {
+                crate::repo::folders::ensure_inbox_folder_id(conn, &workspace_id)?
+            }
+        }
+        None => crate::repo::folders::ensure_inbox_folder_id(conn, &workspace_id)?,
+    };
+    // 첫 섹션은 노트와 함께 서고(날짜·첫 섹션 이름은 note_create 와 같은 코드), 나머지는 **같은 트랜잭션의 hook** 에서 같은 INSERT 로 넣는다 —
+    // 중간에 실패해도 반쪽 노트가 남지 않고, 재시도는 위 "이미 있음" 판정에 걸려 덮어쓰지 않는다.
+    let (first_body, first_meta, rest) = match sections {
+        None => (body_md.unwrap_or_default(), None, Vec::new()),
+        Some(mut secs) => {
+            let first = secs.remove(0);
+            (first.body, Some((first.kind, first.title)), secs)
+        }
+    };
+    create_today_default_with_hook_id(
+        conn,
+        Some(id.to_string()),
+        created_at,
+        &target_folder,
+        title,
+        year,
+        month,
+        day,
+        first_body,
+        move |tx, note_id| {
+            if let Some((kind, name)) = first_meta {
+                // 첫 섹션이 글이 아니거나 이름이 있으면 그 자리의 행을 맞춘다(position 0 — 위에서 막 만든 행).
+                let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+                tx.execute(
+                    "UPDATE sections SET kind = ?1, name = COALESCE(?2, name) WHERE note_id = ?3 AND position = 0",
+                    params![kind, name, note_id],
+                )
+                .map_err(dberr)?;
+            }
+            for s in rest {
+                sections::insert_section_tx(tx, note_id, s.title, s.body, s.kind, None)?;
+            }
+            fts::fts_upsert(tx, note_id)?; // 훅이 넣은 섹션까지 색인
+            Ok(())
+        },
+    )?;
+    Ok((id.to_string(), true))
+}
+
 /// `create_today_default` 의 커밋 직전 hook 판(`create_with_sections_with_hook` 와 같은 계약) — 날짜 해석과
 /// 첫 섹션 이름을 note_create 와 **같은 코드**로 정하고, hook 은 노트·섹션·FTS 와 같은 트랜잭션에서 돈다
 /// (hook 이 실패하면 노트도 남지 않는다). 브리핑 일정 만들기(repo::briefing::block_create)가 대표 행 시각을
 /// 함께 심으려고 쓴다 — `notes::create`(내장 "Overview")를 직접 부르면 첫 섹션 이름이 그 경로에서만 되돌아간다.
 pub(crate) fn create_today_default_with_hook<F>(
     conn: &mut Connection,
+    folder_id: &str,
+    title: Option<String>,
+    year: Option<i64>,
+    month: Option<i64>,
+    day: Option<i64>,
+    body_md: String,
+    hook: F,
+) -> AppResult<NoteDetail>
+where
+    F: FnOnce(&rusqlite::Transaction<'_>, &str) -> AppResult<()>,
+{
+    create_today_default_with_hook_id(conn, None, None, folder_id, title, year, month, day, body_md, hook)
+}
+
+/// `create_today_default_with_hook` 의 고정 id 판 — 폰 대기열 올리기(`create_queued`)가 폰이 만든 UUID 로 노트를 만든다.
+/// None 이면 새 UUID(기존 동작 그대로).
+pub(crate) fn create_today_default_with_hook_id<F>(
+    conn: &mut Connection,
+    fixed_id: Option<String>,
+    created_at: Option<String>, // 폰이 적은 시각 — None 이면 지금
     folder_id: &str,
     title: Option<String>,
     year: Option<i64>,
@@ -643,14 +824,15 @@ where
 
     // 날짜를 아무도 안 정했다 = 오늘로 채운 기본값 — 출처 default(커밋 직전, 노트가 만들어진 뒤에 찍는다).
     let defaulted = date_unspecified;
-    create_with_sections_with_hook(
+    create_with_sections_with_hook_id(
         conn,
+        fixed_id,
         folder_id,
         title,
         year,
         month,
         day,
-        None,
+        created_at,
         vec![(section_name, body_md)],
         move |tx, id| {
             if defaulted {
@@ -739,6 +921,26 @@ pub(crate) fn create_with_sections_with_hook<F>(
 where
     F: FnOnce(&rusqlite::Transaction<'_>, &str) -> AppResult<()>,
 {
+    create_with_sections_with_hook_id(conn, None, folder_id, title, year, month, day, created_at, section_contents, hook)
+}
+
+/// 고정 id 판 — `fixed_id` 가 있으면 그 id 로 INSERT 한다(없으면 새 UUID). 이미 있는 id 면 PK 충돌로 DB 오류가 나므로
+/// 멱등이 필요한 호출부는 먼저 존재를 확인한다(`create_queued`).
+pub(crate) fn create_with_sections_with_hook_id<F>(
+    conn: &mut Connection,
+    fixed_id: Option<String>,
+    folder_id: &str,
+    title: Option<String>,
+    year: Option<i64>,
+    month: Option<i64>,
+    day: Option<i64>,
+    created_at: Option<String>,
+    section_contents: Vec<(String, String)>,
+    hook: F,
+) -> AppResult<NoteDetail>
+where
+    F: FnOnce(&rusqlite::Transaction<'_>, &str) -> AppResult<()>,
+{
     if section_contents.is_empty() {
         return Err(AppError::Validation("note requires at least one section".to_string()));
     }
@@ -756,6 +958,34 @@ where
     }
 
     let title = title.unwrap_or_else(|| crate::util::UNTITLED_NOTE.to_string());
+    let tx = conn.transaction().map_err(dberr)?;
+    let note_id = insert_sections_tx(&tx, fixed_id, folder_id, &title, year, month, day, created_at, section_contents)?;
+    hook(&tx, &note_id)?;
+    tx.commit().map_err(dberr)?;
+
+    // Activity is best-effort and only visible after commit.
+    crate::repo::activity::record_for_note(conn, &note_id, crate::repo::activity::KIND_CREATE, &title, None);
+    note_detail(conn, &note_id)
+}
+
+/// 수집기가 이미 확인한 폴더에 오늘 날짜로 생성한다. 처리 키와 같은 트랜잭션이다.
+pub(crate) fn insert_day_note_tx(tx: &Transaction<'_>, folder_id: &str, title: &str, body: &str) -> AppResult<String> {
+    let (y, m, d) = crate::util::today_ymd_local();
+    insert_sections_tx(tx, None, folder_id, title, Some(y), Some(m), Some(d), None,
+        vec![(DEFAULT_SECTION_NAME.to_string(), body.to_string())])
+}
+
+fn insert_sections_tx(
+    tx: &Transaction<'_>,
+    fixed_id: Option<String>,
+    folder_id: &str,
+    title: &str,
+    year: Option<i64>,
+    month: Option<i64>,
+    day: Option<i64>,
+    created_at: Option<String>,
+    section_contents: Vec<(String, String)>,
+) -> AppResult<String> {
     let date_defaulted = year.is_none(); // 호출자가 연도를 안 줬다 = 1900 은 시스템 기본값(출처 default)
     let year = year.unwrap_or(1900);
     if !(YEAR_MIN..=YEAR_MAX).contains(&year) {
@@ -767,9 +997,8 @@ where
     // month/day 없이(NULL) 남아야 한다.
     validate_month_day(month, day)?;
     let now = created_at.unwrap_or_else(now_iso);
-    let note_id = new_id();
+    let note_id = fixed_id.unwrap_or_else(new_id);
 
-    let tx = conn.transaction().map_err(dberr)?;
     tx.execute(
         "INSERT INTO notes(id, folder_id, title, year, month, day, is_favorite, exported_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, ?7)",
@@ -779,9 +1008,9 @@ where
     // PLAN-2026-09-08-dates-rebuild.md W1: 노트 생성 경로 전부가 지나는 단일 지점 — position=0
     // 행을 함께 심는다(note_dates 가 진실, notes.* 는 그 투영). 새 노트는 아직 기간·시각·알림·
     // 반복이 없으므로 나머지는 전부 None/false.
-    dates::insert_primary_row(&tx, &note_id, year, month, day, None, None, None, None, None, false, None, None, &now)?;
+    dates::insert_primary_row(tx, &note_id, year, month, day, None, None, None, None, None, false, None, None, &now)?;
     if date_defaulted {
-        crate::repo::provenance::stamp_date(&tx, &note_id, crate::repo::provenance::SetBy::Default)?;
+        crate::repo::provenance::stamp_date(tx, &note_id, crate::repo::provenance::SetBy::Default)?;
     }
     for (position, (name, body_md)) in section_contents.into_iter().enumerate() {
         let name = name.trim().to_string();
@@ -795,21 +1024,8 @@ where
         )
         .map_err(dberr)?;
     }
-    fts::fts_upsert(&tx, &note_id)?;
-    hook(&tx, &note_id)?;
-    tx.commit().map_err(dberr)?;
-
-    // QA8 Wave 4A — activity_log create event (immediate, independent of 60s snapshot cadence).
-    // Best-effort: a log failure must never block note creation.
-    crate::repo::activity::record_for_note(
-        conn,
-        &note_id,
-        crate::repo::activity::KIND_CREATE,
-        &title,
-        None,
-    );
-
-    note_detail(conn, &note_id)
+    fts::fts_upsert(tx, &note_id)?;
+    Ok(note_id)
 }
 
 pub fn update(
@@ -967,8 +1183,24 @@ pub fn restore(conn: &mut Connection, id: &str) -> AppResult<bool> {
 /// 대상이 아니므로 명시적 정리 — 안 하면 죽은 note id 를 든 dangling 링크가 남는다), 마지막으로
 /// 첨부 디렉토리를 커밋 후 정리한다.
 pub fn purge(conn: &mut Connection, data_dir: &Path, id: &str) -> AppResult<bool> {
-    let _ = note_summary(conn, id)?; // NOT_FOUND
-    let tx = conn.transaction().map_err(dberr)?;
+    purge_scoped(conn, data_dir, id, None)
+}
+
+pub(crate) fn purge_scoped(conn: &mut Connection, data_dir: &Path, id: &str, trash_workspace: Option<&str>) -> AppResult<bool> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(dberr)?;
+    let _ = note_summary(&tx, id)?; // NOT_FOUND
+    if let Some(ws) = trash_workspace {
+        let still_trashed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM notes n JOIN folders f ON f.id=n.folder_id
+             WHERE n.id=?1 AND n.deleted_at IS NOT NULL AND f.workspace_id=?2)",
+            params![id, ws], |r| r.get(0),
+        ).map_err(dberr)?;
+        if !still_trashed {
+            return Err(AppError::Conflict("note no longer in this trash".into()));
+        }
+    }
     fts::fts_delete(&tx, id)?;
     // 이 노트를 internal 링크로 가리키던 다른 노트 소유의 첨부 행 — notes(id) CASCADE 대상이
     // 아니라(rel/url 텍스트 참조일 뿐 FK 아님) 명시적 삭제이므로, 각 행을 직접 삭제 대상으로
@@ -982,6 +1214,12 @@ pub fn purge(conn: &mut Connection, data_dir: &Path, id: &str) -> AppResult<bool
             .map_err(dberr)?;
         rows.collect::<Result<_, _>>().map_err(dberr)?
     };
+    // 슬롯 행(automation_section_roles)은 sections 에 FK 가 없어 CASCADE 가 못 지운다 — 휴지통 섹션 몫까지 먼저 지운다.
+    tx.execute(
+        "DELETE FROM automation_section_roles WHERE section_id IN (SELECT id FROM sections WHERE note_id=?1 UNION SELECT id FROM section_trash WHERE note_id=?1)",
+        [id],
+    )
+    .map_err(dberr)?;
     tx.execute("DELETE FROM notes WHERE id=?1", [id])
         .map_err(dberr)?;
     // G2: notes 만 직접 삭제 대상 — CASCADE 로 함께 사라지는 sections/sources/attachments/
@@ -1110,6 +1348,15 @@ pub fn archived_count(conn: &Connection, workspace_id: Option<String>) -> AppRes
         |r| r.get(0),
     )
     .map_err(dberr)
+}
+
+/// 열람 기록(E1, V126) — 편집기에서 3초 넘게 띄웠을 때 `last_opened_at` 을 지금으로. **최댓값으로만** 쓴다(기기 시계가 뒤로 가도·늦게 온 원격 호출도
+/// 더 늦은 기록을 덮지 않는다 — 동기화 규칙과 같은 합치기). `updated_at` 은 건드리지 않는다(열기는 고치기가 아니다). 없는 노트면 아무것도 안 한다. 반환: 썼나.
+pub fn mark_opened(conn: &Connection, id: &str, now: &str) -> AppResult<bool> {
+    let n = conn
+        .execute("UPDATE notes SET last_opened_at=?2 WHERE id=?1 AND (last_opened_at IS NULL OR last_opened_at < ?2)", params![id, now])
+        .map_err(dberr)?;
+    Ok(n > 0)
 }
 
 pub fn toggle_favorite(conn: &mut Connection, id: &str) -> AppResult<bool> {
@@ -1719,6 +1966,173 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         migrations::run(&mut conn).unwrap();
         conn
+    }
+
+    const PHONE_ID: &str = "7b1f0c2e-3a4d-4e5f-8a6b-9c0d1e2f3a4b";
+
+    fn note_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap()
+    }
+
+    /// W2 멱등: 폰이 만든 id 로 두 번 와도 노트는 하나이고, 두 번째는 첫 번째 내용을 덮어쓰지 않는다.
+    #[test]
+    fn create_queued_twice_with_the_same_id_makes_one_note_and_never_overwrites() {
+        let mut conn = setup_db();
+        let before = note_count(&conn);
+        let (id, created) = create_queued(
+            &mut conn, PHONE_ID, None, None, Some("폰 메모".into()), Some("2026-12-01T09:30:00.000Z".into()),
+            Some("폰에서 적은 글".into()), None, Some(2026), Some(12), Some(1),
+        )
+        .unwrap();
+        assert_eq!((id.as_str(), created), (PHONE_ID, true));
+        assert_eq!(note_count(&conn), before + 1);
+        let d = note_detail(&conn, PHONE_ID).unwrap();
+        assert_eq!(d.note.title, "폰 메모");
+        assert_eq!(d.sections[0].body_md, "폰에서 적은 글");
+        let created_at: String = conn.query_row("SELECT created_at FROM notes WHERE id=?1", [PHONE_ID], |r| r.get(0)).unwrap();
+        assert_eq!(created_at, "2026-12-01T09:30:00.000Z", "폰이 적은 시각이 남는다");
+
+        // 그사이 PC 에서 고쳤다고 치고, 응답을 놓친 폰이 같은 id 로 다시 올린다.
+        conn.execute("UPDATE sections SET body_md='PC 에서 고침' WHERE note_id=?1", [PHONE_ID]).unwrap();
+        let (_, again) = create_queued(&mut conn, PHONE_ID, None, None, Some("다른 제목".into()), None, Some("다시 올림".into()), None, None, None, None).unwrap();
+        assert!(!again, "이미 있으니 만들지 않았다");
+        assert_eq!(note_count(&conn), before + 1, "노트가 둘 생기지 않았다");
+        let d = note_detail(&conn, PHONE_ID).unwrap();
+        assert_eq!(d.note.title, "폰 메모");
+        assert_eq!(d.sections[0].body_md, "PC 에서 고침", "재시도가 PC 쪽 수정을 덮지 않는다");
+    }
+
+    /// 휴지통에 간 노트도 "있음" — 지운 노트를 폰의 재시도가 되살려 새로 만들지 않는다.
+    #[test]
+    fn create_queued_does_not_resurrect_a_trashed_note() {
+        let mut conn = setup_db();
+        create_queued(&mut conn, PHONE_ID, None, None, None, None, Some("x".into()), None, None, None, None).unwrap();
+        conn.execute("UPDATE notes SET deleted_at='2026-12-02T00:00:00.000Z' WHERE id=?1", [PHONE_ID]).unwrap();
+        let before = note_count(&conn);
+        let (_, created) = create_queued(&mut conn, PHONE_ID, None, None, None, None, Some("y".into()), None, None, None, None).unwrap();
+        assert!(!created);
+        assert_eq!(note_count(&conn), before);
+    }
+
+    /// 폰이 적은 노트북에 들어간다 — 올리는 순간 PC 의 활성 노트북이 달라져 있어도. 그 노트북이 없으면(지워짐) 활성 노트북.
+    #[test]
+    fn create_queued_lands_in_the_writing_notebook_even_if_another_is_active() {
+        let mut conn = setup_db();
+        let home = folders::active_workspace_id(&conn).unwrap();
+        let other = crate::repo::workspaces::create(&mut conn, "다른 노트북").unwrap().id;
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('active_workspace_id', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&other).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(folders::active_workspace_id(&conn).unwrap(), other, "PC 는 다른 노트북으로 바꿔 놓았다");
+        let (id, _) = create_queued(&mut conn, PHONE_ID, Some(&home), None, Some("x".into()), None, Some("글".into()), None, None, None, None).unwrap();
+        let ws: String = conn
+            .query_row("SELECT f.workspace_id FROM notes n JOIN folders f ON f.id = n.folder_id WHERE n.id = ?1", [&id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ws, home, "적을 때의 노트북에 들어갔다");
+        // 지워진 노트북이면 활성 노트북으로
+        let id2 = "8c2f1d3f-4b5e-4f60-9b7c-0d1e2f3a4b5c";
+        let (_, created) = create_queued(&mut conn, id2, Some("gone-ws"), None, None, None, None, None, None, None, None).unwrap();
+        assert!(created);
+        let ws2: String = conn
+            .query_row("SELECT f.workspace_id FROM notes n JOIN folders f ON f.id = n.folder_id WHERE n.id = ?1", [id2], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ws2, other);
+    }
+
+    fn qs(kind: &str, title: Option<&str>, body: &str) -> QueuedSection {
+        QueuedSection { kind: kind.into(), title: title.map(str::to_string), body: body.into() }
+    }
+
+    fn section_rows(conn: &Connection, id: &str) -> Vec<(String, String, String)> {
+        let mut st = conn.prepare("SELECT kind, name, body_md FROM sections WHERE note_id=?1 ORDER BY position").unwrap();
+        st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    /// 다중 섹션: 배열 순서 = 섹션 순서(글·관계도·시트), 이름이 없으면 기본 이름, 노트와 같은 트랜잭션이라 FTS 도 선다.
+    #[test]
+    fn create_queued_with_sections_keeps_order_kinds_and_names() {
+        let mut conn = setup_db();
+        let secs = vec![qs("text", Some("본문"), "첫 글"), qs("diagram", Some("관계"), "{}"), qs("sheet", None, "a,b"), qs("text", Some("후기"), "끝")];
+        let (id, created) = create_queued(&mut conn, PHONE_ID, None, None, Some("다중".into()), None, None, Some(secs), None, None, None).unwrap();
+        assert!(created);
+        let rows = section_rows(&conn, &id);
+        assert_eq!(
+            rows.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect::<Vec<_>>(),
+            vec![("text", "본문"), ("diagram", "관계"), ("sheet", "Section 3"), ("text", "후기")],
+            "순서·kind·이름(없으면 기본 이름)"
+        );
+        assert_eq!(rows[0].2, "첫 글");
+        let hits: i64 = conn.query_row("SELECT COUNT(*) FROM notes_fts WHERE note_id=?1", [&id], |r| r.get(0)).unwrap();
+        assert_eq!(hits, 1, "FTS 색인이 선다");
+    }
+
+    /// 폐기된 종류로 큐에 남은 옛 항목은 거절하지 않고 page 로 만든다(첫 섹션 포함).
+    #[test]
+    fn create_queued_folds_retired_section_kinds_into_page() {
+        let mut conn = setup_db();
+        let secs = vec![qs("document", None, "<p>문서</p>"), qs("slide", None, "<p>슬라이드</p>")];
+        let (id, created) = create_queued(&mut conn, PHONE_ID, None, None, None, None, None, Some(secs), None, None, None).unwrap();
+        assert!(created);
+        assert_eq!(section_rows(&conn, &id).iter().map(|r| r.0.clone()).collect::<Vec<_>>(), vec!["page", "page"]);
+    }
+
+    /// 첫 섹션이 글이 아니어도(관계도로 시작) 그 자리의 행이 맞춰진다.
+    #[test]
+    fn create_queued_first_section_may_be_a_diagram() {
+        let mut conn = setup_db();
+        let (id, _) = create_queued(&mut conn, PHONE_ID, None, None, None, None, None, Some(vec![qs("diagram", None, "{}")]), None, None, None).unwrap();
+        assert_eq!(section_rows(&conn, &id)[0].0, "diagram");
+    }
+
+    /// 잘못된 kind·빈 배열·너무 많은 섹션·body_md 와 동시 지정은 노트를 하나도 만들지 않고 거절한다.
+    #[test]
+    fn create_queued_rejects_bad_sections_without_creating_anything() {
+        let mut conn = setup_db();
+        let before = note_count(&conn);
+        for secs in [vec![qs("text", None, "a"), qs("video", None, "b")], vec![], (0..=QUEUED_SECTIONS_MAX).map(|_| qs("text", None, "x")).collect()] {
+            assert!(matches!(
+                create_queued(&mut conn, PHONE_ID, None, None, None, None, None, Some(secs), None, None, None),
+                Err(AppError::Validation(_))
+            ));
+        }
+        assert!(matches!(
+            create_queued(&mut conn, PHONE_ID, None, None, None, None, Some("본문".into()), Some(vec![qs("text", None, "x")]), None, None, None),
+            Err(AppError::Validation(_))
+        ));
+        assert_eq!(note_count(&conn), before, "반쪽 노트도 없다");
+    }
+
+    /// 재전송(같은 id)은 섹션도 덮지 않는다 — PC 에서 고친 섹션과 추가한 섹션이 그대로.
+    #[test]
+    fn create_queued_resend_does_not_touch_existing_sections() {
+        let mut conn = setup_db();
+        create_queued(&mut conn, PHONE_ID, None, None, None, None, None, Some(vec![qs("text", None, "원본"), qs("text", None, "둘째")]), None, None, None).unwrap();
+        conn.execute("UPDATE sections SET body_md='PC 수정' WHERE note_id=?1 AND position=0", [PHONE_ID]).unwrap();
+        let (_, again) = create_queued(&mut conn, PHONE_ID, None, None, None, None, None, Some(vec![qs("text", None, "새로"), qs("diagram", None, "{}"), qs("sheet", None, "")]), None, None, None).unwrap();
+        assert!(!again);
+        let rows = section_rows(&conn, PHONE_ID);
+        assert_eq!(rows.len(), 2, "섹션이 늘지 않았다");
+        assert_eq!(rows[0].2, "PC 수정");
+    }
+
+    /// 잘못된 id·시각은 노트를 하나도 만들지 않고 거절한다. 폴더가 없거나 남의 것이면 인박스로 간다.
+    #[test]
+    fn create_queued_validates_input_and_falls_back_to_inbox() {
+        let mut conn = setup_db();
+        let before = note_count(&conn);
+        assert!(matches!(create_queued(&mut conn, "not-a-uuid", None, None, None, None, None, None, None, None, None), Err(AppError::Validation(_))));
+        assert!(matches!(
+            create_queued(&mut conn, PHONE_ID, None, None, None, Some("어제".into()), None, None, None, None, None),
+            Err(AppError::Validation(_))
+        ));
+        assert_eq!(note_count(&conn), before);
+        let (id, created) = create_queued(&mut conn, PHONE_ID, None, Some("no-such-folder"), None, None, None, None, None, None, None).unwrap();
+        assert!(created);
+        let folder: String = conn.query_row("SELECT folder_id FROM notes WHERE id=?1", [&id], |r| r.get(0)).unwrap();
+        let ws = folders::active_workspace_id(&conn).unwrap();
+        assert_eq!(folder, folders::ensure_inbox_folder_id(&mut conn, &ws).unwrap());
     }
 
     /// 더보기 메뉴 "내용잠금" — toggle_favorite와 정확히 같은 왕복(뒤집기 + 영속 + 재조회로 확인)을
@@ -2746,8 +3160,10 @@ mod tests {
                 include_archived: false,
                 tags: vec![],
                 tag_mode: TagMode::Or,
+                exclude_tags: vec![],
                 region: RegionFilterSpec::Any,
                 statuses: vec![],
+                exclude_statuses: vec![],
                 coords: CoordsFilterSpec::Any,
                 query: None,
                 sort: NoteQuerySort::YearAsc,
@@ -3180,6 +3596,103 @@ mod tests {
             Err(AppError::Validation(_)) => {}
             other => panic!("expected VALIDATION, got {other:?}"),
         }
+    }
+
+    // ── W1a: related() 후보 자격·제외·이유 ──
+    fn related_note(conn: &mut Connection, folder: &str, title: &str, year: i64) -> String {
+        create(conn, folder, Some(title.into()), Some(year)).unwrap().note.id
+    }
+
+    /// 날짜·연도 근접만으로는 후보가 되지 않는다 — 같은 해·같은 날 노트도, 한 해 차이 노트도 빈 목록.
+    #[test]
+    fn related_never_makes_a_candidate_from_date_or_year_alone() {
+        let mut conn = setup_db();
+        let f = folder_id_for_related(&conn);
+        let me = related_note(&mut conn, &f, "me", 1500);
+        let same_year = related_note(&mut conn, &f, "same year", 1500);
+        let near_year = related_note(&mut conn, &f, "near year", 1501);
+        for id in [&me, &same_year] {
+            conn.execute("UPDATE notes SET month=3, day=9 WHERE id=?1", [id]).unwrap();
+        }
+        let (notes, reasons) = related_with_reasons(&conn, &me, 10).unwrap();
+        assert!(notes.is_empty() && reasons.is_empty(), "got {:?}", notes.iter().map(|n| &n.title).collect::<Vec<_>>());
+        let _ = near_year;
+    }
+
+    /// 공유 태그는 후보를 만들고 이유에 정확히 남는다. 같은 날짜는 순위만 올린다.
+    #[test]
+    fn related_shared_tag_is_a_candidate_with_its_reason() {
+        let mut conn = setup_db();
+        let f = folder_id_for_related(&conn);
+        let me = related_note(&mut conn, &f, "me", 1500);
+        let tagged = related_note(&mut conn, &f, "tagged", 1500);
+        let _plain = related_note(&mut conn, &f, "plain", 1500);
+        set_tags(&mut conn, &me, vec!["제작비".into(), "영상".into()]).unwrap();
+        set_tags(&mut conn, &tagged, vec!["제작비".into(), "영상".into()]).unwrap();
+        let (notes, reasons) = related_with_reasons(&conn, &me, 10).unwrap();
+        assert_eq!(notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec![tagged.as_str()]);
+        assert_eq!(reasons.len(), 1);
+        assert_eq!((reasons[0].note_id.as_str(), reasons[0].backlinks, reasons[0].shared_attachments, reasons[0].shared_tags), (tagged.as_str(), 0, 0, 2));
+    }
+
+    /// 역링크는 어느 방향이든 후보와 이유가 된다.
+    #[test]
+    fn related_backlink_in_either_direction_is_a_candidate() {
+        let mut conn = setup_db();
+        let f = folder_id_for_related(&conn);
+        let me = related_note(&mut conn, &f, "me", 1500);
+        let mentions_me = related_note(&mut conn, &f, "mentions me", 1500);
+        let i_mention = related_note(&mut conn, &f, "i mention", 1500);
+        attachments::add_internal(&conn, &mentions_me, &me, "me").unwrap();
+        attachments::add_internal(&conn, &me, &i_mention, "x").unwrap();
+        let (notes, reasons) = related_with_reasons(&conn, &me, 10).unwrap();
+        let mut ids: Vec<_> = notes.iter().map(|n| n.id.clone()).collect();
+        ids.sort();
+        let mut want = vec![mentions_me, i_mention];
+        want.sort();
+        assert_eq!(ids, want);
+        assert!(reasons.iter().all(|r| r.backlinks == 1 && r.shared_tags == 0));
+    }
+
+    /// 검색 제외 폴더의 노트와 그 하위 폴더의 노트는 후보가 아니다(검색과 같은 술어).
+    #[test]
+    fn related_skips_search_excluded_and_inherited_excluded_folders() {
+        let mut conn = setup_db();
+        let f = folder_id_for_related(&conn);
+        let ws: String = conn.query_row("SELECT workspace_id FROM folders WHERE id=?1", [&f], |r| r.get(0)).unwrap();
+        let excluded = folders::create(&conn, "excluded", Some(ws.clone()), None, None, None, None).unwrap();
+        let child = folders::create(&conn, "child", Some(ws.clone()), None, None, None, Some(excluded.id.clone())).unwrap();
+        let me = related_note(&mut conn, &f, "me", 1500);
+        let visible = related_note(&mut conn, &f, "visible", 1500);
+        let in_excluded = related_note(&mut conn, &excluded.id, "in excluded", 1500);
+        let in_child = related_note(&mut conn, &child.id, "in child", 1500);
+        for id in [&me, &visible, &in_excluded, &in_child] {
+            set_tags(&mut conn, id, vec!["공통".into()]).unwrap();
+        }
+        folders::set_exclusions(&mut conn, &excluded.id, true, false).unwrap();
+        let (notes, _) = related_with_reasons(&conn, &me, 10).unwrap();
+        assert_eq!(notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec![visible.as_str()]);
+        // 제외 폴더 안의 노트가 기준이어도 열린 노트의 스트립은 동작한다(자기 폴더는 거르지 않는다).
+        assert!(related_with_reasons(&conn, &in_excluded, 10).is_ok());
+    }
+
+    /// 숨긴 쌍은 계속 숨겨진다.
+    #[test]
+    fn related_hidden_pair_stays_hidden() {
+        let mut conn = setup_db();
+        let f = folder_id_for_related(&conn);
+        let me = related_note(&mut conn, &f, "me", 1500);
+        let other = related_note(&mut conn, &f, "other", 1500);
+        set_tags(&mut conn, &me, vec!["t".into()]).unwrap();
+        set_tags(&mut conn, &other, vec!["t".into()]).unwrap();
+        assert_eq!(related(&conn, &me, 10).unwrap().len(), 1);
+        related_exclude(&conn, &me, &other).unwrap();
+        assert!(related(&conn, &me, 10).unwrap().is_empty());
+        assert!(related(&conn, &other, 10).unwrap().is_empty());
+    }
+
+    fn folder_id_for_related(conn: &Connection) -> String {
+        conn.query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap()
     }
 }
 

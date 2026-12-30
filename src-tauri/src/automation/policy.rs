@@ -81,9 +81,13 @@ pub fn role_allows(role: Option<Role>, kind: ActionKind) -> bool {
     let Some(role) = role else { return false };
     match kind {
         Destructive => false,
-        MoveOut => role == Role::Source,
-        MoveIn => matches!(role, Role::Material | Role::Record | Role::Rules),
-        SetMeta => matches!(role, Role::Material | Role::Record),
+        // 6차 H3: 옮기기 액션은 세컨드 브레인 폴더 어디서든 꺼낼 수 있다(원천만이던 제한 해제) — 위키는 주제 노트라 빼고, 왕복은 검사(folder_ping_pong)·저장 린트(폴더 순환)·이동 상한이 막는다.
+        // 성격(M2, B7): 작업 = 옮겨 받고·내고 태그·메타, 보관 = 옮겨 받기만, 지침 = 읽기만(아무것도 허용하지 않는다).
+        MoveOut => matches!(role, Role::Source | Role::Material | Role::Record | Role::Rules | Role::Work),
+        MoveIn => matches!(role, Role::Material | Role::Record | Role::Rules | Role::Work | Role::Archive),
+        SetMeta => matches!(role, Role::Material | Role::Record | Role::Work),
+        // 사용자 폴더로 옮긴 노트도 빈 날짜·지역은 채운다(오너 2026-12-29) — "금요일 3시 치과"가 건강 폴더로 가면 날짜가 버려지던 것. 태그·상태·덮어쓰기는 여전히 안 한다.
+        FillEmptyMeta => matches!(role, Role::Material | Role::Record | Role::Work | Role::Rules),
         SetStatus => role == Role::Record,
         CreateNote | AppendSection | AppendToSection | UpdateSection | LinkNotes => role == Role::Wiki,
     }
@@ -100,10 +104,11 @@ mod tests {
     use super::*;
     use Action::*;
 
-    const ALL_KINDS: [ActionKind; 10] = [
+    const ALL_KINDS: [ActionKind; 11] = [
         ActionKind::MoveOut,
         ActionKind::MoveIn,
         ActionKind::SetMeta,
+        ActionKind::FillEmptyMeta,
         ActionKind::SetStatus,
         ActionKind::CreateNote,
         ActionKind::AppendSection,
@@ -117,12 +122,15 @@ mod tests {
     #[test]
     fn role_matrix_matches_the_m1_permission_table() {
         use ActionKind::*;
-        let table: [(Option<Role>, &[ActionKind]); 6] = [
+        let table: [(Option<Role>, &[ActionKind]); 9] = [
             (Some(Role::Source), &[MoveOut]),
-            (Some(Role::Material), &[MoveIn, SetMeta]),
-            (Some(Role::Record), &[MoveIn, SetMeta, SetStatus]),
+            (Some(Role::Material), &[MoveOut, MoveIn, SetMeta, FillEmptyMeta]),
+            (Some(Role::Record), &[MoveOut, MoveIn, SetMeta, FillEmptyMeta, SetStatus]),
             (Some(Role::Wiki), &[CreateNote, AppendSection, AppendToSection, UpdateSection, LinkNotes]),
-            (Some(Role::Rules), &[MoveIn]),
+            (Some(Role::Rules), &[MoveOut, MoveIn, FillEmptyMeta]),
+            (Some(Role::Work), &[MoveOut, MoveIn, SetMeta, FillEmptyMeta]),
+            (Some(Role::Archive), &[MoveIn]),
+            (Some(Role::Guide), &[]),
             (None, &[]),
         ];
         for (role, allowed) in table {
@@ -134,7 +142,7 @@ mod tests {
 
     #[test]
     fn destructive_is_denied_for_every_role() {
-        for role in [Role::Source, Role::Material, Role::Record, Role::Wiki, Role::Rules] {
+        for role in [Role::Source, Role::Material, Role::Record, Role::Wiki, Role::Rules, Role::Work, Role::Guide, Role::Archive] {
             assert!(!role_allows(Some(role), ActionKind::Destructive));
         }
     }

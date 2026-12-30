@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { List, type RowComponentProps } from "react-window";
 import { useShallow } from "zustand/react/shallow";
 import { useNotesStore, displayTitle } from "../../../stores/notes";
-import { useSearchStore } from "../../../stores/search";
+import { useFilterAxes, useSearchStore } from "../../../stores/search";
 import { useSettingsStore, FACTORY_DEFAULT_MAP_LOCATION } from "../../../stores/settings";
 import { WorldMapAuto, type MapMarker, type MapPathLine, type MapViewportBbox } from "../../map/WorldMapAuto";
 import { splitByQuery, HighlightedText } from "../notetree/highlight";
@@ -171,29 +171,20 @@ export function RegionExpanded({
 
   // 조회 입력은 숨은 동안 묶는다(useHeldWhileHidden) — 트리 보기에서 필터를 바꿔도 숨은 지도가
   // coords:none 수집(최대 1000)·지역 맞춤 조회를 쏘지 않고, 다시 보일 때 바뀐 축만 한 번 조회한다.
-  const liveAxes = useSearchStore(
-    useShallow((s) => ({
-      yearFrom: s.yearFrom,
-      yearTo: s.yearTo,
-      selectedTags: s.selectedTags,
-      tagMode: s.tagMode,
-      regionFilter: s.regionFilter,
-      statusFilter: s.statusFilter,
-      dateRange: s.dateRange,
-      query: s.query,
-    }))
+  const { yearFrom, yearTo, query } = useHeldWhileHidden(
+    useSearchStore(useShallow((s) => ({ yearFrom: s.yearFrom, yearTo: s.yearTo, query: s.query }))),
+    active
   );
-  const liveVersion = useNoteQueryVersion();
-  const held = useHeldWhileHidden({ ...liveAxes, noteQueryVersion: liveVersion }, active);
-  const { yearFrom, yearTo, selectedTags, tagMode, regionFilter, statusFilter, dateRange, query } = held;
-  const noteQueryVersion = held.noteQueryVersion;
+  const axes = useHeldWhileHidden(useFilterAxes(), active);
+  const { regionFilter } = axes;
+  const noteQueryVersion = useHeldWhileHidden(useNoteQueryVersion(), active);
 
   const [viewport, setViewport] = useState<MapViewportBbox | null>(null);
   // Viewport markers — server-bounded (shared with HomeMapPane's dashboard map).
   // 뷰포트도 묶는다 — 숨은 동안 사이드바 폭이 바뀌면 MapLibre 가 resize→moveend 로 bbox 를 보낸다.
   const { located: locatedNotes, loading: locatedLoading } = useViewportMarkers(
     useHeldWhileHidden(viewport, active),
-    { yearFrom, yearTo, selectedTags, tagMode, regionFilter, statusFilter, dateRange },
+    { yearFrom, yearTo, ...axes },
     noteQueryVersion
   );
   const [unlocatedNotes, setUnlocatedNotes] = useState<NoteSummary[]>([]);
@@ -219,11 +210,7 @@ export function RegionExpanded({
           {
             yearFrom,
             yearTo,
-            selectedTags,
-            tagMode,
-            regionFilter,
-            statusFilter,
-            dateRange,
+            ...axes,
             coords: { kind: "none" },
             sort: "title_asc",
           },
@@ -243,7 +230,7 @@ export function RegionExpanded({
     return () => {
       cancelled = true;
     };
-  }, [yearFrom, yearTo, selectedTags, tagMode, regionFilter, statusFilter, dateRange, noteQueryVersion, unlocatedRetry]);
+  }, [yearFrom, yearTo, axes, noteQueryVersion, unlocatedRetry]);
 
   // W7-e Task 2: 지역 필터를 고르면 그 지역 노트가 모두 보이도록 카메라를 옮긴다. 위 locatedNotes
   // 이펙트는 뷰포트 bbox 안에서만 조회하므로 못 쓴다 — 새로 고른 지역이 이전 뷰포트 밖에 있으면
@@ -265,11 +252,7 @@ export function RegionExpanded({
           {
             yearFrom,
             yearTo,
-            selectedTags,
-            tagMode,
-            regionFilter,
-            statusFilter,
-            dateRange,
+            ...axes,
             coords: { kind: "has" },
           },
           { maxNotes: EXPANDED_BOARD_MAX_NOTES }
@@ -286,7 +269,7 @@ export function RegionExpanded({
     return () => {
       cancelled = true;
     };
-  }, [regionFilter, yearFrom, yearTo, selectedTags, tagMode, statusFilter, dateRange, noteQueryVersion]);
+  }, [regionFilter, yearFrom, yearTo, axes, noteQueryVersion]);
 
   const [focusedCoord, setFocusedCoord] = useState<{ lat: number; lng: number } | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(30);

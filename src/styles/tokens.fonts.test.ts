@@ -69,4 +69,20 @@ describe("tokens.css font imports — do not block the transparent window", () =
     expect(tokens).toMatch(/\.modal-scrim\{/);
     expect(tokens).not.toMatch(/::backdrop\s*\{/);
   });
+
+  // 2026-12-19 Q1: 에디터 떠 있는 도구(.float-tool — 도크·우하단 도구·배율 칩)만 아크릴에서 88% 반투명.
+  // .overlay(메뉴·팝오버·모달)는 계속 불투명이고 CSS backdrop-filter 는 투명 창이라 쓰지 않는다.
+  it("defines .float-tool with --float-tool-alpha(88%) under acrylic and opaque fallback under flat/reduced-transparency", () => {
+    expect(tokens).toMatch(/--float-tool-alpha\s*:\s*88%/);
+    expect(tokens).toMatch(/\.float-tool\{[^}]*background:var\(--app-sheet-base\)/);
+    expect(tokens).not.toMatch(/\.float-tool\{[^}]*backdrop-filter/);
+    const acrylicRule = /:root\[data-surface='acrylic'\] \.float-tool\{\s*background:color-mix\(in srgb, var\(--app-sheet-base\) var\(--float-tool-alpha\), transparent\)/;
+    const reducedRule = /@media \(prefers-reduced-transparency: reduce\)\{\s*:root\[data-surface='acrylic'\] \.float-tool\{\s*background:var\(--app-sheet-base\)/;
+    const acrylicMatch = tokens.match(acrylicRule);
+    const reducedMatch = tokens.match(reducedRule);
+    expect(acrylicMatch).not.toBeNull();
+    expect(reducedMatch).not.toBeNull();
+    // 소스 순서상 reduced-transparency 규칙이 acrylic 규칙 뒤에 와야 같은 특이도에서 덮어쓴다.
+    expect(reducedMatch!.index!).toBeGreaterThan(acrylicMatch!.index!);
+  });
 });

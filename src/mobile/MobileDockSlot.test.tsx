@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { t } from "../i18n/t";
 import { usePresetsStore } from "../stores/presets";
+import { useSettingsStore } from "../stores/settings";
 import { MobileDockSlot, dockSlotKind, type DockSlotKind } from "./MobileDockSlot";
 import { MobileNoteActionBar } from "./MobileNoteActionBar";
 
@@ -85,6 +86,7 @@ function slotProps(over: Partial<React.ComponentProps<typeof MobileDockSlot>> = 
 }
 
 beforeEach(() => {
+  useSettingsStore.setState({ aiEnabled: true });
   usePresetsStore.setState({ customPresets: [], loaded: true, load: vi.fn() } as any);
 });
 

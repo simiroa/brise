@@ -23,6 +23,8 @@ pub const EMOJI_DIR: &str = "emoji";
 /// orphan_cleanup 이 note_id 아닌 하위 디렉토리를 고아로 오인하고, 백업·내보내기가
 /// attachments/ 를 통째로 훑기 때문(파생물은 백업 대상이 아니다).
 pub const SLIDE_CACHE_DIR: &str = "slide_previews";
+/// 유튜브·깃허브 링크 카드 메타·썸네일 파생 캐시 (Q6 W4) — attachments/ 밖 형제 루트.
+pub const LINK_PREVIEW_DIR: &str = "link_previews";
 /// 정상 종료 시 data_dir 에 기록. 다음 부팅에서 존재하면 이전 세션이 깨끗이 끝났다는 뜻.
 pub const CLEAN_SHUTDOWN_MARKER: &str = "brise.clean-shutdown";
 const KEEP_BACKUPS: usize = 3;
@@ -62,6 +64,10 @@ pub fn slide_cache_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(SLIDE_CACHE_DIR)
 }
 
+pub fn link_preview_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(LINK_PREVIEW_DIR)
+}
+
 pub fn backups_dir(data_dir: &Path) -> PathBuf {
     if let Some(Some(p)) = BACKUPS_OVERRIDE.get() {
         return p.clone();
@@ -75,7 +81,11 @@ pub fn db_path(data_dir: &Path) -> PathBuf {
 
 /// 연결을 열고 WAL·외래키·busy_timeout 및 성능 PRAGMA를 설정한다.
 pub fn open(path: &Path) -> AppResult<Connection> {
-    let conn = Connection::open(path).map_err(db)?;
+    let mut conn = Connection::open(path).map_err(db)?;
+    // 모든 쓰기 연결의 `transaction()` 기본 = IMMEDIATE. 지연(DEFERRED) 트랜잭션이 읽기로 시작하면, 그 사이 다른 연결
+    // (수집·브레인·sync)이 커밋했을 때 쓰기 승격이 SQLITE_BUSY_SNAPSHOT 으로 **즉시** 실패한다 — busy_timeout 이 재시도하지 않아
+    // "database is locked" 가 뜬다(2026-11-17 실기 QA: automation_card_save_lines). 자리마다 Immediate 를 덧대던 것을 여기 한 번으로.
+    conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     conn.pragma_update(None, "journal_mode", "WAL").map_err(db)?;
     conn.pragma_update(None, "foreign_keys", "ON").map_err(db)?;
     conn.pragma_update(None, "busy_timeout", 5000).map_err(db)?;
@@ -470,6 +480,23 @@ pub fn quarantine_exists(data_dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-11-17 실기 QA "database is locked" — `open` 의 연결은 `transaction()` 이 곧바로 쓰기 잠금을 쥔다(IMMEDIATE).
+    /// 지연 트랜잭션이었다면 아래 다른 연결의 쓰기가 통과하고, 그 뒤 첫 연결의 쓰기 승격이 BUSY_SNAPSHOT 으로 죽는다.
+    #[test]
+    fn open_connections_start_write_transactions_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut a = open(&path).unwrap();
+        a.execute_batch("CREATE TABLE t(x)").unwrap();
+        let b = open(&path).unwrap();
+        b.pragma_update(None, "busy_timeout", 0).unwrap();
+        let tx = a.transaction().unwrap();
+        tx.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(b.execute("INSERT INTO t VALUES (1)", []).is_err(), "첫 연결이 쓰기 잠금을 쥐고 있어야 한다");
+        tx.execute("INSERT INTO t VALUES (2)", []).unwrap();
+        tx.commit().unwrap();
+    }
 
     // quick_check/migrations 실패를 실제로 재현하려면 rusqlite가 손상으로 인식할 바이트 배열이
     // 필요해 환경마다 결과가 다를 수 있다 — 대신 bootstrap이 의존하는 두 헬퍼(최신 백업 선택,
@@ -1036,13 +1063,20 @@ mod tests {
     }
 }
 
+/// 온라인 백업 API로 현재 연결의 `MAIN_DB`를 지정 경로에 일관 스냅샷으로 저장한다.
+/// rusqlite 0.44 에서 `Connection::backup` 의 콜백 인자가 제네릭 `Option<F: Fn(Progress)>` 로 바뀌어
+/// `None` 의 타입을 여기서 한 번만 고정한다.
+pub(crate) fn backup_to(conn: &Connection, dest: &Path) -> AppResult<()> {
+    conn.backup(MAIN_DB, dest, None::<fn(rusqlite::backup::Progress)>).map_err(db)
+}
+
 /// 온라인 백업 API로 일관된 스냅샷을 backups/에 생성. WAL 상태와 무관하게 정합.
 pub fn snapshot_backup(conn: &Connection, backups: &Path) -> AppResult<PathBuf> {
     std::fs::create_dir_all(backups).map_err(io)?;
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%6f");
     let suffix = &uuid::Uuid::new_v4().to_string()[..8];
     let dest = backups.join(format!("brise-{stamp}-{suffix}.db"));
-    conn.backup(MAIN_DB, &dest, None).map_err(db)?;
+    backup_to(conn, &dest)?;
     Ok(dest)
 }
 
@@ -1062,7 +1096,7 @@ fn premigration_snapshot(conn: &Connection, backups: &Path) -> Option<PathBuf> {
         std::fs::create_dir_all(backups).map_err(io)?;
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%6f");
         let dest = backups.join(format!("premig-{stamp}-v{current}.db"));
-        conn.backup(MAIN_DB, &dest, None).map_err(db)?;
+        backup_to(conn, &dest)?;
         rotate_prefixed(backups, "premig-", KEEP_PREMIG_BACKUPS)?;
         Ok(Some(dest))
     };

@@ -1,11 +1,8 @@
 /**
- * Local date-format helpers shared across the home dashboard tabs — dedupes the
- * `padStart(2, "0")` combos that used to live separately in CalendarTab and grassGrid.
+ * Local date-format helpers shared across the home dashboard tabs. 0채움·ISO 조립의 정본은 lib/dateUtils.
  */
 
 import { isoLocal, localeForUi, pad2 } from "../../lib/dateUtils";
-// ponytail: 옛 이름 별칭 — 구현은 lib/dateUtils.isoLocal 하나. 남은 사용처(HabitForm·HabitHistoryCalendar·BriefHero)는 다른 세션이 끝낸 뒤 isoLocal 로 옮기고 이 줄을 지운다.
-export { isoLocal as toIsoDateLocal };
 
 /** Today in local time as { year, month (0-11), day (YYYY-MM-DD) }. Shared by CalendarTab and CalendarExpanded. */
 export function todayLocal(): { year: number; month: number; day: string } {
@@ -30,7 +27,7 @@ export function addDaysIso(iso: string, days: number): string | null {
 
 /** "YYYY-MM" prefix for a given year + 1-based month (calendar month-nav comparisons). */
 export function yearMonthPrefix(year: number, month1: number): string {
-  return `${year}-${String(month1).padStart(2, "0")}`;
+  return `${year}-${pad2(month1)}`;
 }
 
 /**
@@ -60,6 +57,31 @@ export function weekdayShortLabels(uiLang: string, weekStart: "sunday" | "monday
   const fmt = new Intl.DateTimeFormat(uiLang || "en", { weekday: "short", timeZone: "UTC" });
   const offset = weekStart === "monday" ? 2 : 1;
   return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(Date.UTC(2023, 0, offset + i))));
+}
+
+const dayFmts = new Map<string, Intl.DateTimeFormat>();
+
+/** 날짜 라벨 포매터 — Intl 은 만들기 비싸 (언어, 옵션)마다 한 번만. 항상 UTC. */
+function dayFmt(uiLang: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${uiLang}|${JSON.stringify(opts)}`;
+  let f = dayFmts.get(key);
+  if (!f) dayFmts.set(key, (f = new Intl.DateTimeFormat(uiLang || "en", { ...opts, timeZone: "UTC" })));
+  return f;
+}
+
+/** "YYYY-MM-DD" 를 UTC 자정으로 — 로컬로 파싱하면 시간대에 따라 하루가 밀린다. */
+const utcDay = (iso: string): Date => new Date(`${iso}T00:00:00Z`);
+
+/** "YYYY-MM-DD" → UI 언어의 날짜·요일 글자. 읽을 수 없으면 입력 그대로. 날짜 한 칸의 라벨은 전부 여기를 지난다. */
+export function dayLabel(iso: string, uiLang: string, opts: Intl.DateTimeFormatOptions): string {
+  const d = utcDay(iso);
+  return Number.isNaN(d.getTime()) ? iso : dayFmt(uiLang, opts).format(d);
+}
+
+/** [dayLabel] 의 조각 버전 — 숫자만 따로 꾸미거나 순서를 바꿔 조립할 때. */
+export function dayParts(iso: string, uiLang: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormatPart[] {
+  const d = utcDay(iso);
+  return Number.isNaN(d.getTime()) ? [{ type: "literal", value: iso }] : dayFmt(uiLang, opts).formatToParts(d);
 }
 
 /** "August 2026" style long month label (UTC, month is 0-11). Shared by CalendarTab/CalendarExpanded. */
@@ -119,7 +141,7 @@ export function formatTimelineViewBound(fracYear: number, span: number): string 
     const y = Math.floor(fracYear);
     const monthFrac = (fracYear - y) * 12;
     const m = Math.min(12, Math.max(1, Math.floor(monthFrac) + 1));
-    return `${y}-${String(m).padStart(2, "0")}`;
+    return `${y}-${pad2(m)}`;
   }
   // Day-scale window: keep two decimals of fractional year (stable, short).
   return fracYear.toFixed(2);

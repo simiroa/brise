@@ -24,12 +24,18 @@ describe("MobileAttachSheet", () => {
   });
 
   // 촬영은 카메라 앱을 바로 열고(capture), 갤러리는 선택기를 연다(capture 없음) — 이 속성이 둘을 가른다.
-  it("camera input carries capture=environment, gallery input does not", () => {
+  it("camera input carries capture=environment, gallery input does not, and capture inputs do not set multiple", () => {
     render(<MobileAttachSheet open={false} onClose={() => {}} onPick={() => {}} />);
     const camera = screen.getByTestId("attach-input-camera") as HTMLInputElement;
     const gallery = screen.getByTestId("attach-input-gallery") as HTMLInputElement;
+    const audio = screen.getByTestId("attach-input-audio") as HTMLInputElement;
+    const file = screen.getByTestId("attach-input-file") as HTMLInputElement;
     expect(camera.getAttribute("capture")).toBe("environment");
+    expect(camera.multiple).toBe(false);
+    expect(audio.multiple).toBe(false);
     expect(gallery.hasAttribute("capture")).toBe(false);
+    expect(gallery.multiple).toBe(true);
+    expect(file.multiple).toBe(true);
     expect(gallery.accept).toBe("image/*");
   });
 

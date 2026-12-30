@@ -62,9 +62,10 @@ export function weatherVisual(code: number, isNight = false, tempMaxC?: number):
   return { Icon: iconFor(code, isNight), colorVar: weatherCodeToVisual(code, tempMaxC).colorVar, labelKey: weatherLabelKey(code), kind: weatherKind(code) };
 }
 
-/** 분(0..1439) 기준 밤 여부. 일출/일몰(분)이 없으면 6~18시를 낮으로 가정. */
+/** 분(0..1439) 기준 밤 여부. 일출/일몰(분)이 없으면 6~18시를 낮으로 가정.
+ *  일출·일몰은 기기 시계의 분이라, 기기 시간대와 장소가 멀면 일출이 일몰보다 뒤가 된다(낮이 자정을 넘는다) — 그땐 그 사이만 밤이다. */
 export function isNightAt(minute: number, sunriseMin?: number | null, sunsetMin?: number | null): boolean {
   const rise = sunriseMin ?? 360;
   const set = sunsetMin ?? 1080;
-  return minute < rise || minute >= set;
+  return rise <= set ? minute < rise || minute >= set : minute >= set && minute < rise;
 }

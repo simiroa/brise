@@ -208,6 +208,13 @@ commands:
       post_process="none". `key`는 `"claude_prompts"` | `"codex_prompts"` |
       `"chrome:<profile dir>"` | `"edge:<profile dir>"` — 그 외는 VALIDATION.
 
+  collect_subtitle_retry:
+    http: false
+    input: { note_id: uuid, video_id: string, confirm_add: boolean }
+    output: { status: string }
+    errors: [NOT_FOUND, VALIDATION, CONFLICT]
+    notes: 확인한 수집 노트에만 별도 자막 섹션을 한 번 추가한다. 결과는 added, already_added, unavailable, missing_tool, temporary 중 하나다.
+
   collect_history:
     http: false   # 설정 창(데스크톱) 수집 페이지의 표 — briefing_recent_collected 와 같은 판단. 브라우저 모드엔 이 표가 마운트되지 않는다.
     input:
@@ -215,6 +222,7 @@ commands:
       limit: "integer|omit"   # 기본 30, 1..100 로 클램프.
     output:
       items: "CollectHistoryNote[]"   # collected_at 내림차순
+      subtitle_pending: "PendingSubtitle[]"
     notes: |
       repo::briefing::collect_history. 수집 소스가 만든 노트(notes.origin_source_id/collected_at)를 최근 수집순으로.
       briefing_recent_collected 와 FROM/WHERE 뼈대(COLLECTED_NOTES_BASE)를 공유하되 **show_in_briefing 조건이 없다** —
@@ -262,6 +270,7 @@ commands:
       생략하고 카운트 내림차순으로 정렬한다.
 
 shared_types:
+  PendingSubtitle: "{ note_id: uuid, title: string, video_id: string, status: string }"
   # 세션 하나 = 대화 하나. last_active_at 은 RFC3339(없으면 null), relative_time 은 서버가
   # 만든 표시용 문자열("3시간 전")이라 프론트가 다시 계산하지 않는다.
   DetectedChatSession: "{ id: string, kind: string, project: string, title: string, last_prompt: string, prompt_count: integer, last_active_at: string|null, relative_time: string }"

@@ -8,8 +8,8 @@ import type { BoardColumn as BoardColumnData, BoardNote, BoardTodoItem } from ".
 import { t } from "../../../i18n/t";
 import { statusColorVar, useStatusStyle } from "../../../lib/status";
 import { StatusEditModal } from "./StatusEditModal";
-import { noteDropTargetProps } from "../../../lib/noteDrag";
-import { IconArrowUp, IconClose, IconPlus, IconSearch, IconSort } from "../../icons";
+import { consumeDragClick, noteDropTargetProps, startNoteDrag } from "../../../lib/noteDrag";
+import { IconChat, IconArrowUp, IconClose, IconPlus, IconSearch, IconSort } from "../../icons";
 import { useNotesStore } from "../../../stores/notes";
 import { StatusDot } from "../../titlebar/StatusControl";
 import { NumberTicker } from "../../common/NumberTicker";
@@ -17,6 +17,8 @@ import { BoardCard } from "./BoardCard";
 import { useBoardMarquee } from "./useBoardMarquee";
 import type { ClickMods } from "../../../stores/selection";
 import { BOARD_DROP_PREFIX, columnLabel, isPinned, statusTargetId } from "./status";
+import { addRefToChat, useCanAddToChat } from "../../../lib/addToChat";
+import { ContextMenuShell } from "../../common/ContextMenuShell";
 
 type SortMode = "schedule" | "recent" | "title";
 const SORT_MODES: SortMode[] = ["schedule", "recent", "title"];
@@ -133,11 +135,15 @@ export function BoardColumn({
   const cycleSort = () =>
     setSortMode((m) => SORT_MODES[(SORT_MODES.indexOf(m) + 1) % SORT_MODES.length]);
 
+  const canChat = useCanAddToChat();
+  const [chatMenu, setChatMenu] = useState<{ x: number; y: number } | null>(null);
+  const addToChat = () => addRefToChat({ t: "column", status: col.status }, t("search.chat_ref_column", { name: label }));
+
   const Tag = col.status === null ? "span" : "button";
   const tagProps =
     col.status === null
-      ? {}
-      : { type: "button" as const, onClick: () => setEditing(true), "aria-label": t("home.board.edit_aria", { name: label }), "data-testid": "board-column-title" };
+      ? { tabIndex: canChat ? 0 : undefined }
+      : { type: "button" as const, onClick: () => { if (!consumeDragClick()) setEditing(true); }, "aria-label": t("home.board.edit_aria", { name: label }), "data-testid": "board-column-title" };
 
   return (
     <section
@@ -154,6 +160,17 @@ export function BoardColumn({
       }}
     >
       <header
+        data-testid="board-column-header"
+        // 열 머리를 챗에 끌어다 놓으면 이 열이 맥락이 된다. 우클릭·메뉴 키 = 같은 것(챗이 닫혀 있으면 연다).
+        onPointerDown={(e) => {
+          if (canChat && e.pointerType !== "touch" && !(e.target as HTMLElement).closest(".icon-btn")) startNoteDrag(e, "", label, { onChatDrop: addToChat });
+        }}
+        onContextMenu={(e) => {
+          if (!canChat) return;
+          e.preventDefault();
+          const r = e.currentTarget.getBoundingClientRect();
+          setChatMenu({ x: e.clientX || r.left + 16, y: e.clientY || r.bottom });
+        }}
         style={{
           display: "flex",
           alignItems: "center",
@@ -198,7 +215,8 @@ export function BoardColumn({
               flex: "none",
             }}
           >
-            <NumberTicker value={col.notes.length} />
+            {/* 캡에 걸리면 열에 보이는 카드보다 실제 노트가 많다 — 머리 수는 실제 총수(Rust total). */}
+            <NumberTicker value={col.total ?? col.notes.length} />
           </span>
           {matchCount !== null && (
             <span
@@ -297,6 +315,21 @@ export function BoardColumn({
           </button>
         </span>
       </header>
+      <ContextMenuShell anchor={chatMenu} onClose={() => setChatMenu(null)} minWidth={160} testId="board-column-menu" autoFocusFirst>
+        <button
+          type="button"
+          role="menuitem"
+          className="menu-row menu-item"
+          data-testid="board-column-add-chat"
+          onClick={() => {
+            setChatMenu(null);
+            addToChat();
+          }}
+        >
+          <IconChat size={14} />
+          <span>{t("search.chat_add_to")}</span>
+        </button>
+      </ContextMenuShell>
 
       {filterOpen && (
         <div style={{ padding: "var(--space-3) var(--space-2) 0", flex: "none" }}>

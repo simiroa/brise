@@ -1,25 +1,15 @@
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { ask } from "@tauri-apps/plugin-dialog";
 import { isBrowser } from "./env";
 import { flushAll } from "./invoke";
 import { reportFallback } from "./diag";
-import { t } from "../i18n/t";
 import { useSettingsStore } from "../stores/settings";
 import { encodeReleaseNotes } from "./releaseNotes";
 
 /**
- * 자동 업데이트(docs/RELEASING.md). 상태는 이 다섯 개로 충분하다 — "declined"를 "latest"에
- * 욱여넣지 않는 이유: 업데이트가 있었는데 사용자가 거절한 것과, 애초에 최신인 것은 다른
- * 사실이라 테스트/호출자가 구분할 수 있어야 한다(호출자는 둘 다 "표시 안 함"으로 처리해도 됨).
+ * 자동 업데이트(docs/RELEASING.md) — 확인(probeUpdate)과 설치(installUpdate) 두 층. 확인 대화상자는 없다:
+ * 부팅 자동 확인이 찾은 새 버전은 앱 알림 행(lib/updateNotice.ts)으로 올라가고 거기서 설치·미루기를 고른다(2026-11-27 오너).
  */
-export type UpdateCheckResult = "latest" | "installed" | "declined" | "error" | "unavailable";
-
-// 세션당 자동(무음) 확인 1회 — 수동 클릭(silent:false)은 이 게이트를 안 탄다.
-let autoChecked = false;
-// 동시 실행 가드: 진행 중이면 새 호출을 만들지 않고 같은 in-flight 프라미스를 돌려준다.
-let inFlight: Promise<UpdateCheckResult> | null = null;
-
 /**
  * 확인만 한 결과(PLAN-2026-10-24 §3 — runCheck 를 probe/install 로 나눴다). 설정 창 제품 카드가
  * "있음/최신"을 들고 있어야 해서 대화상자 없이 사실만 돌려주는 층이 필요했다.
@@ -86,38 +76,4 @@ export async function installUpdate(): Promise<"installed" | "error"> {
     reportFallback("updater.install", "install_failed", e instanceof Error ? e.message : String(e));
     return "error";
   }
-}
-
-async function runCheck(): Promise<UpdateCheckResult> {
-  const probe = await probeUpdate();
-  if (probe.status !== "available") return probe.status;
-  try {
-    const accepted = await ask(t("settings.update_ask_message", { version: probe.version }), {
-      title: t("settings.update_ask_title"),
-      kind: "info",
-    });
-    if (!accepted) return "declined";
-  } catch {
-    // silent-ok: 대화상자 실패는 기존처럼 "error" 로 돌려준다.
-    return "error";
-  }
-  return installUpdate();
-}
-
-/**
- * silent:true(부팅 15초 후 자동 확인)는 세션당 1회만 실제로 확인하고, 이후 호출은 즉시
- * "unavailable". silent:false(설정 창 수동 클릭)는 매번 실제로 확인한다. 업데이트를 찾으면
- * silent 여부와 무관하게 항상 ask() 확인창을 띄운다 — "무음"은 실패/미발견에만 적용된다.
- */
-export async function checkForUpdates(opts: { silent: boolean }): Promise<UpdateCheckResult> {
-  if (isBrowser()) return "unavailable";
-  if (opts.silent) {
-    if (autoChecked) return "unavailable";
-    autoChecked = true;
-  }
-  if (inFlight) return inFlight;
-  inFlight = runCheck().finally(() => {
-    inFlight = null;
-  });
-  return inFlight;
 }

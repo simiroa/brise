@@ -33,7 +33,6 @@ vi.mock("../lib/regionRegistry", () => ({ loadRegionRegistry: vi.fn(async () => 
 vi.mock("../components/home/useNoteWaypoints", () => ({ useNoteWaypoints: () => [] }));
 vi.mock("../lib/tauriListen", () => ({ listenMany: () => () => {} }));
 vi.mock("../components/diagram/DiagramSection", () => ({ DiagramSection: () => null }));
-vi.mock("./MobileSheetEditor", () => ({ MobileSheetEditor: () => null }));
 
 import { t } from "../i18n/t";
 import { useNotesStore } from "../stores/notes";
@@ -42,8 +41,21 @@ import { useAiStore } from "../stores/ai";
 import { usePresetsStore } from "../stores/presets";
 import { MobileNote, type MobileNoteHandle } from "./MobileNote";
 import { canonicalImportBody } from "./mobileImportBody";
-import { fillCaptureDraft } from "./mobileImportSession";
 import { stashesForNote } from "./unsavedStash";
+
+function seedCaptureDraft(bodyMd: string, title: string) {
+  const n = useNotesStore.getState().activeNote as any;
+  if (!n) return false;
+  useNotesStore.setState({
+    activeNote: {
+      ...n,
+      note: { ...n.note, title },
+      sections: n.sections.map((s: any, i: number) => (i === 0 ? { ...s, body_md: bodyMd } : s)),
+    },
+    activeBodyEmpty: false,
+  } as any);
+  return true;
+}
 
 const liveEditor = (): Editor => (document.querySelector(".ProseMirror") as any).editor;
 const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -133,7 +145,7 @@ describe("가져온 초안의 저장하기가 실패한 뒤 나가기 (V5 관문
 
   async function mountImported() {
     const c = canonicalImportBody(TEXT);
-    expect(fillCaptureDraft(c.bodyMd, "재미있는 기사")).toBe(true);
+    expect(seedCaptureDraft(c.bodyMd, "재미있는 기사")).toBe(true);
     const m = mount();
     await settle();
     return m;

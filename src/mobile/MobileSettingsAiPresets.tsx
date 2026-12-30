@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
-import { useSettingsStore } from "../stores/settings";
+import { t } from "../i18n/t";
+import { emitNotice } from "../lib/invoke";
 import { useAiPresetsStore, visiblePresets } from "../stores/aiPresets";
 import { type AiActionPreset } from "../stores/aiPrompts";
-import { emitNotice } from "../lib/invoke";
-import { t } from "../i18n/t";
-import { IconCaret, IconEdit } from "../components/icons";
+import { useSettingsStore } from "../stores/settings";
+import { IconEdit } from "../components/icons";
 import { MobileModal } from "./MobileModal";
 
 interface EditingAction {
-  id: string | null; // null = creating a new custom action
+  id: string | null;
   name: string;
   prompt: string;
   isBuiltin: boolean;
@@ -16,16 +16,9 @@ interface EditingAction {
 }
 
 /**
- * 설정 tab · 노트 작업 프리셋 section — mirror of the desktop AI settings' preset tab. EDITABLE items:
- * pencil affordance + chevron + a group hint saying so (that hint is what makes a tap's outcome
- * predictable). Same shared aiPresets store desktop's AiActionsMenu reads, so an edit here syncs
- * both ways. The edit/add dialog lives here too.
- *
- * Deliberately out of scope (desktop-only for now): preset reordering (reorder()) and restoring a
- * deleted built-in (restoreHiddenBuiltins()).
+ * 설정 탭 · 노트 작업 프리셋 구역 — 공용 `useAiPresetsStore` 를 그대로 써서 데스크톱과 양방향으로 맞물린다.
  */
 export function MobileSettingsAiPresets() {
-  // aiEnabled: READ ONLY (the master toggle is desktop-only, D8) — gates the whole editor.
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
   const aiPresetList = useAiPresetsStore((s) => s.list);
   const aiPresetsLoaded = useAiPresetsStore((s) => s.loaded);
@@ -45,7 +38,7 @@ export function MobileSettingsAiPresets() {
     setEditingAction(
       action
         ? { id: action.id, name: action.name, prompt: action.prompt, isBuiltin: action.isBuiltin, isMetadata: action.kind === "metadata" }
-        : { id: null, name: "", prompt: "", isBuiltin: false, isMetadata: false }
+        : { id: null, name: "", prompt: "", isBuiltin: false, isMetadata: false },
     );
   };
   const closeActionEdit = () => setEditingAction(null);
@@ -53,16 +46,11 @@ export function MobileSettingsAiPresets() {
   const saveActionEdit = async () => {
     if (!editingAction) return;
     const name = editingAction.name.trim();
-    // addCustom silently no-ops on an empty name OR prompt (stores/aiPresets.ts) — the Save button
-    // below is already disabled for that case, this is a defensive second guard.
     if (!name || (!editingAction.id && !editingAction.prompt.trim())) return;
     setSavingAction(true);
     try {
-      if (editingAction.id) {
-        await updateItem(editingAction.id, { name, prompt: editingAction.prompt });
-      } else {
-        await addCustom(name, editingAction.prompt);
-      }
+      if (editingAction.id) await updateItem(editingAction.id, { name, prompt: editingAction.prompt });
+      else await addCustom(name, editingAction.prompt);
       closeActionEdit();
     } catch {
       emitNotice(t("ai.action_save_failed"));
@@ -71,7 +59,6 @@ export function MobileSettingsAiPresets() {
     }
   };
 
-  /** delete / reset-to-default: same shape — run a store action on the open item, close on success. */
   const runOnEditingItem = async (run: (id: string) => Promise<unknown>) => {
     if (!editingAction?.id) return;
     setSavingAction(true);
@@ -87,32 +74,40 @@ export function MobileSettingsAiPresets() {
 
   return (
     <>
-      <div className="mobile-settings-section">
-        <div className="mobile-settings-section-label label-caps">{t("settings.ai_tab_presets")}</div>
-        {aiEnabled && (
+      <section className="mobile-settings-sec" aria-label={t("mobile.settings_presets")}>
+        <h2 className="mobile-settings-sec-title">{t("mobile.settings_presets")}</h2>
+        {aiEnabled ? (
           <>
-            <div className="mobile-settings-section-hint">{t("mobile.settings_ai_hint")}</div>
             {visiblePresets(aiPresetList).map((action) => (
               <button
-                type="button"
                 key={action.id}
-                className="mobile-settings-row"
+                type="button"
+                className="mobile-row mobile-settings-row"
+                data-testid={`mobile-settings-ai-edit-${action.id}`}
                 onClick={() => openActionEdit(action)}
               >
-                <span>{action.name}</span>
-                <span className="mobile-settings-value" data-testid={`mobile-settings-ai-edit-${action.id}`}>
-                  <IconEdit size={16} strokeWidth={2} />
-                  <IconCaret dir="right" size={17} />
-                </span>
+                <span className="mobile-row-title">{action.name}</span>
+                <IconEdit size={16} strokeWidth={2} />
+                <svg className="mobile-icon mobile-icon--small" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m9 5 7 7-7 7" />
+                </svg>
               </button>
             ))}
-            <button type="button" className="mobile-settings-row mobile-settings-row--add" onClick={() => openActionEdit()}>
-              <span>{t("ai.action_add")}</span>
+            <button
+              type="button"
+              className="mobile-row mobile-settings-row mobile-settings-row--add"
+              data-testid="mobile-settings-ai-add"
+              onClick={() => openActionEdit()}
+            >
+              <span className="mobile-row-title">{t("ai.action_add")}</span>
             </button>
           </>
+        ) : (
+          <p className="mobile-hint" data-testid="mobile-settings-presets-off">
+            {t("mobile.settings_presets_off_hint")}
+          </p>
         )}
-        {!aiEnabled && <div className="mobile-settings-section-hint">{t("mobile.settings_ai_off_hint")}</div>}
-      </div>
+      </section>
 
       {editingAction && (
         <MobileModal
@@ -145,17 +140,14 @@ export function MobileSettingsAiPresets() {
           }
         >
           <input
-            className="mobile-preset-ai-input"
+            className="mobile-modal-input"
             value={editingAction.name}
             placeholder={t("ai.action_name_placeholder")}
             onChange={(e) => setEditingAction((cur) => (cur ? { ...cur, name: e.target.value } : cur))}
           />
-          {/* The metadata prompt IS sent to the model as guidance (repo/ai.rs::
-              compose_organize_system_prompt composes it with the backend's fixed OUTPUT CONTRACT) —
-              same editable posture as desktop's AiActionsSection. */}
           {editingAction.isMetadata && <div className="mobile-ai-disabled-hint">{t("ai.action_metadata_guidance_hint")}</div>}
           <textarea
-            className="mobile-settings-prompt-textarea"
+            className="mobile-settings-prompt"
             rows={4}
             value={editingAction.prompt}
             placeholder={t("ai.action_prompt_placeholder")}

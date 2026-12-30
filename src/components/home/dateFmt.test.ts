@@ -1,12 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  formatTimelineViewBound,
-  formatYearRange,
-  formatMonthShort,
-  formatTimelineTick,
-  isoWeekdayBit,
-  addDaysIso,
-} from "./dateFmt";
+import { formatTimelineViewBound, formatYearRange, formatMonthShort, formatTimelineTick, isoWeekdayBit, addDaysIso, dayLabel, dayParts } from "./dateFmt";
 
 describe("formatYearRange (L5-3 shared join)", () => {
   it("joins two distinct bounds with an en dash", () => {
@@ -91,5 +84,13 @@ describe("addDaysIso — 날짜 더하기의 유일한 구현", () => {
   it("형식이 깨졌으면 null", () => {
     expect(addDaysIso("nope", 1)).toBeNull();
     expect(addDaysIso("2026-8-9", 1)).toBeNull();
+  });
+});
+
+describe("dayLabel / dayParts", () => {
+  it("UTC 로 읽어 날짜가 밀리지 않고, 못 읽으면 입력 그대로", () => {
+    expect(dayLabel("2026-08-09", "en", { month: "short", day: "numeric", weekday: "short" })).toBe("Sun, Aug 9");
+    expect(dayParts("2026-08-09", "en", { day: "numeric" })).toEqual([{ type: "day", value: "9" }]);
+    expect(dayLabel("nope", "en", { day: "numeric" })).toBe("nope");
   });
 });

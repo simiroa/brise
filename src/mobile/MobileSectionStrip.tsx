@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { useUiStore } from "../stores/ui";
 import type { Section } from "../lib/commands.gen";
+import type { HtmlFamilyKind } from "../lib/sectionKind";
 import { t } from "../i18n/t";
 import { IconArrowLeft, IconArrowRight, IconEdit, IconTrash } from "../components/icons";
 import { beginLongPress, cancelLongPress, consumeLongPress, moveLongPress } from "../lib/longPress";
 import { MobileModal } from "./MobileModal";
-import { useBackClosable } from "./useBackClosable";
 
 export interface MobileSectionStripProps {
   sections: Section[];
@@ -17,6 +17,8 @@ export interface MobileSectionStripProps {
   onAddText: () => void;
   onAddDiagram: () => void;
   onAddSheet: () => void;
+  /** 페이지(HTML 계열) — 폰에서도 만든다(2026-12-05). 본문은 시작 서식. */
+  onAddHtml: (kind: HtmlFamilyKind, name: string) => void;
 }
 
 /**
@@ -33,6 +35,7 @@ export function MobileSectionStrip({
   onAddText,
   onAddDiagram,
   onAddSheet,
+  onAddHtml,
 }: MobileSectionStripProps) {
   const [addOpen, setAddOpen] = useState(false);
   const [actionsFor, setActionsFor] = useState<Section | null>(null);
@@ -64,9 +67,6 @@ export function MobileSectionStrip({
       setBusy(false);
     }
   };
-
-  // Held while the long-press sheet OR its rename/delete dialog is up (dialog stacks on top).
-  useBackClosable(actionsFor !== null, () => setActionsFor(null));
 
   const idx = actionsFor ? sections.findIndex((s) => s.id === actionsFor.id) : -1;
 
@@ -110,6 +110,7 @@ export function MobileSectionStrip({
       {addOpen && (
         <MobileModal
           title={t("editor.new_section")}
+          placement="bottom"
           onClose={() => setAddOpen(false)}
           footer={
             <button type="button" className="mobile-text-btn" onClick={() => setAddOpen(false)}>
@@ -151,69 +152,79 @@ export function MobileSectionStrip({
             >
               {t("editor.new_section_sheet")}
             </button>
+            <button
+              type="button"
+              className="menu-row mobile-ai-action"
+              data-testid="mobile-section-add-page"
+              onClick={() => {
+                setAddOpen(false);
+                onAddHtml("page", t("editor.new_section_page"));
+              }}
+            >
+              {t("editor.new_section_page")}
+            </button>
           </div>
         </MobileModal>
       )}
 
       {actionsFor && dialog === null && (
-        <>
-          <div className="mobile-sheet-backdrop" onClick={() => setActionsFor(null)} />
-          <div className="mobile-sheet overlay" role="dialog" aria-modal="true" aria-label={actionsFor.name}>
-            <div className="mobile-ai-actions">
-              <button
-                type="button"
-                className="menu-row mobile-ai-action"
-                data-testid="mobile-section-action-rename"
-                disabled={busy}
-                onClick={() => {
-                  setRenameDraft(actionsFor.name);
-                  setDialog("rename");
-                }}
-              >
-                <IconEdit size={16} strokeWidth={1.8} aria-hidden />
-                {t("ctx.rename")}
-              </button>
-              <button
-                type="button"
-                className="menu-row mobile-ai-action"
-                data-testid="mobile-section-action-forward"
-                disabled={busy || idx <= 0}
-                onClick={() => void run(() => onMove(actionsFor.id, -1))}
-              >
-                <IconArrowLeft size={16} strokeWidth={1.8} aria-hidden />
-                {t("mobile.section_move_forward")}
-              </button>
-              <button
-                type="button"
-                className="menu-row mobile-ai-action"
-                data-testid="mobile-section-action-backward"
-                disabled={busy || idx >= sections.length - 1}
-                onClick={() => void run(() => onMove(actionsFor.id, 1))}
-              >
-                <IconArrowRight size={16} strokeWidth={1.8} aria-hidden />
-                {t("mobile.section_move_backward")}
-              </button>
-              <button
-                type="button"
-                className="menu-row mobile-ai-action"
-                data-testid="mobile-section-action-delete"
-                disabled={busy || sections.length <= 1}
-                onClick={() => setDialog("confirmDelete")}
-                style={{ color: "var(--danger)" }}
-              >
-                <IconTrash size={16} strokeWidth={1.8} aria-hidden />
-                {t("common.delete")}
-              </button>
-            </div>
-            <button
-              type="button"
-              className="mobile-text-btn mobile-sheet-close"
-              onClick={() => setActionsFor(null)}
-            >
+        <MobileModal
+          title={actionsFor.name}
+          placement="bottom"
+          onClose={() => setActionsFor(null)}
+          footer={
+            <button type="button" className="mobile-text-btn" onClick={() => setActionsFor(null)}>
               {t("common.cancel")}
             </button>
+          }
+        >
+          <div className="mobile-ai-actions">
+            <button
+              type="button"
+              className="menu-row mobile-ai-action"
+              data-testid="mobile-section-action-rename"
+              disabled={busy}
+              onClick={() => {
+                setRenameDraft(actionsFor.name);
+                setDialog("rename");
+              }}
+            >
+              <IconEdit size={16} strokeWidth={1.8} aria-hidden />
+              {t("ctx.rename")}
+            </button>
+            <button
+              type="button"
+              className="menu-row mobile-ai-action"
+              data-testid="mobile-section-action-forward"
+              disabled={busy || idx <= 0}
+              onClick={() => void run(() => onMove(actionsFor.id, -1))}
+            >
+              <IconArrowLeft size={16} strokeWidth={1.8} aria-hidden />
+              {t("mobile.section_move_forward")}
+            </button>
+            <button
+              type="button"
+              className="menu-row mobile-ai-action"
+              data-testid="mobile-section-action-backward"
+              disabled={busy || idx >= sections.length - 1}
+              onClick={() => void run(() => onMove(actionsFor.id, 1))}
+            >
+              <IconArrowRight size={16} strokeWidth={1.8} aria-hidden />
+              {t("mobile.section_move_backward")}
+            </button>
+            <button
+              type="button"
+              className="menu-row mobile-ai-action"
+              data-testid="mobile-section-action-delete"
+              disabled={busy || sections.length <= 1}
+              onClick={() => setDialog("confirmDelete")}
+              style={{ color: "var(--danger)" }}
+            >
+              <IconTrash size={16} strokeWidth={1.8} aria-hidden />
+              {t("common.delete")}
+            </button>
           </div>
-        </>
+        </MobileModal>
       )}
 
       {actionsFor && dialog === "rename" && (

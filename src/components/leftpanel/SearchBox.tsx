@@ -37,6 +37,10 @@ export function SearchBox({ hideFilterChrome = false }: SearchBoxProps = {}) {
   const isFiltered = useIsFiltered();
   const activeFilterCount = useActiveFilterCount();
   const hasQuery = query !== "";
+  // 검색 범위(filter-axes W7) — 누를 때마다 전체 → 제목 → 본문. 검색어가 있거나 좁혀져 있을 때만 보인다(좁힌 채 숨지 않게).
+  const searchScope = useSearchStore((s) => s.searchScope);
+  const nextScope = { all: "title", title: "body", body: "all" } as const;
+  const scopeLabel = { all: t("search.scope_all"), title: t("search.scope_title"), body: t("search.scope_body") }[searchScope];
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyIndex, setHistoryIndex] = useState(-1);
@@ -211,6 +215,29 @@ export function SearchBox({ hideFilterChrome = false }: SearchBoxProps = {}) {
               total: matchCount,
             })}
           </span>
+        )}
+        {(hasQuery || searchScope !== "all") && (
+          <button
+            type="button"
+            data-testid="search-scope"
+            data-scope={searchScope}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => useSearchStore.getState().setSearchScope(nextScope[searchScope])}
+            title={t("search.scope_hint")}
+            aria-label={`${t("search.scope_hint")}: ${scopeLabel}`}
+            style={{
+              flex: "none",
+              border: 0,
+              background: "transparent",
+              padding: "0 var(--space-1)",
+              cursor: "pointer",
+              fontSize: "var(--text-label)",
+              color: searchScope === "all" ? "var(--faint)" : "var(--accent)",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {scopeLabel}
+          </button>
         )}
         {hasQuery && (
           <button

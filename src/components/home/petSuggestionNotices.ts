@@ -8,7 +8,6 @@ import { PET_EVENT } from "../../plugins/pet/bridge/petEvents";
 import {
   formatSuggestionCardText,
   pickRenderableSuggestion,
-  suggestionActionLabel,
   type PendingSuggestion,
 } from "../../plugins/pet/bridge/petSuggestionCards";
 import { emitSuggestionAccept, emitSuggestionDismiss, emitSuggestionsRefresh } from "../../plugins/pet/petSuggestionActions";
@@ -59,11 +58,30 @@ function dismissSuggestion(s: PendingSuggestion): void {
   void emitSuggestionDismiss(s.id);
 }
 
+function noticeActionLabel(kind: PendingSuggestion["kind"]): string {
+  if (kind === "overlap") return t("home.notice_suggest_review");
+  if (kind === "link") return t("home.notice_suggest_add");
+  return t("home.notice_suggest_collect");
+}
+
 function publish(s: PendingSuggestion): void {
+  const card = toCard(s);
+  const meta =
+    card.kind === "overlap"
+      ? {
+          title: t("search.suggest_overlap_title"),
+          detail: `${card.noteTitle || t("note.untitled_note")} · ${card.relatedNoteTitle || t("note.untitled_note")}`,
+        }
+      : card.kind === "link"
+        ? { title: t("search.suggest_link_title") }
+        : { title: t("search.suggest_theme_title") };
   pushNotice({
     key: keyOf(s),
-    text: formatSuggestionCardText(toCard(s)),
-    actionLabel: suggestionActionLabel(s.kind),
+    kind: "suggestion",
+    text: formatSuggestionCardText(card),
+    // 벨·브리프 행에서는 모든 제안이 제목 + 설명 두 단. 토스트는 text 문장 그대로.
+    ...meta,
+    actionLabel: noticeActionLabel(s.kind),
     dismissLabel: t("search.chat_dismiss"),
     onAction: () => acceptSuggestion(s),
     // 닫기 = 펫 쪽에 무시를 알린다. 지우는 것은 dismissNotice 가 한다.

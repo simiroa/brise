@@ -22,11 +22,12 @@ import { t } from "../../i18n/t";
 import { useAiStore, selectAiAvailability, getAiDisabledHint } from "../../stores/ai";
 import { useSettingsStore } from "../../stores/settings";
 import { useNotesStore } from "../../stores/notes";
-import type { NoteDetail } from "../../lib/commands.gen";
+import { createNoteIn, noRefresh } from "../../lib/createNote";
 import { PromptDialog } from "../PromptDialog";
 import {
   IconNote,
   IconAsterisk,
+  IconPin,
   IconAi,
   IconCopy,
   IconPaste,
@@ -34,6 +35,8 @@ import {
   IconLink,
   IconCalendar,
 } from "../icons";
+import { getActiveSectionContext } from "../assist/rows";
+import { createTextPoint } from "./pointMark";
 import { applyFootnoteFromSelection, buildFootnoteAssistActions } from "./footnoteMark";
 import { copyEditorSelection, pasteEditorSelection } from "./selectionClipboard";
 import { isValidLinkUrl } from "./toolbar/buttons";
@@ -249,6 +252,19 @@ export function SelectionContextMenu({
     setFootnoteCtx({ from, to });
   };
 
+  // 북마크(= 포인트) — 선택한 글에 data-point 마크를 입히고 첨부 행을 만든다(lib/bookmarks.ts createPoint).
+  const bookmarkSelection = async () => {
+    setSelCtx(null);
+    const sec = getActiveSectionContext().sec;
+    const noteId = useNotesStore.getState().activeNote?.note.id;
+    if (!sec || !noteId) return;
+    try {
+      await createTextPoint(editor, noteId, sec.id);
+    } catch {
+      // silent-ok: call() 이 실패 토스트를 이미 띄웠다.
+    }
+  };
+
   // 5. 발췌하여 새 노트로
   const excerptToNewNote = async () => {
     if (!selCtx) return;
@@ -291,15 +307,14 @@ export function SelectionContextMenu({
         await restore();
         return;
       }
-      const detail = await call<NoteDetail>("note_create", {
-        folder_id: sourceNote.folder_id,
-        title: title || undefined,
-        year: sourceNote.year,
-        month: sourceNote.month,
-        day: sourceNote.day,
+      const created = await createNoteIn({
+        folderId: sourceNote.folder_id,
+        title,
+        date: { year: sourceNote.year, month: sourceNote.month, day: sourceNote.day },
+        afterWrite: noRefresh,
       });
       // 방금 만든 노트의 섹션에 1회 쓰기 — note_create 응답 토큰을 그대로 보낸다(D2②).
-      const first = detail.sections[0];
+      const first = created.sections[0];
       await call("section_update", {
         id: first.id,
         body_md: bodyMd,
@@ -455,6 +470,17 @@ export function SelectionContextMenu({
               <span>{t("ctx.footnote")}</span>
             </button>
 
+            <button
+              type="button"
+              className="menu-row menu-item"
+              data-testid="sel-ctx-bookmark"
+              onClick={() => void bookmarkSelection()}
+              style={{ color: "inherit" }}
+            >
+              <IconPin size={15} strokeWidth={1.8} />
+              <span>{t("points.add")}</span>
+            </button>
+
             {/* 5. 새 노트로 만들기 */}
             <button
               type="button"
@@ -535,6 +561,7 @@ export function SelectionContextMenu({
           <div
             ref={transMenuRef}
             className="overlay"
+            data-float-layer=""
             data-editor-pop=""
             data-testid="translate-popover"
             style={{
@@ -655,6 +682,7 @@ export function SelectionContextMenu({
           <div
             ref={linkMenuRef}
             className="overlay"
+            data-float-layer=""
             data-editor-pop=""
             data-testid="link-popover"
             style={{
@@ -681,7 +709,7 @@ export function SelectionContextMenu({
             <input
               ref={linkInputRef}
               type="text"
-              className="field-input"
+              className="field field--sm"
               value={linkInputUrl}
               onChange={(e) => setLinkInputUrl(e.target.value)}
               placeholder="https://..."
@@ -691,7 +719,7 @@ export function SelectionContextMenu({
                   handleApplyLink();
                 }
               }}
-              style={{ fontSize: "var(--text-xs)", width: "100%" }}
+              style={{ width: "100%" }}
             />
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-1)" }}>

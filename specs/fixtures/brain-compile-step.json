@@ -1,0 +1,2693 @@
+{
+ "_doc": "줄 → 실행 칸 특성 고정(PLAN-2026-11-17 W2). expected = 옛 프런트 stepSavePayload/newStepPayload 의 출력(골든). rust_expected 가 있으면 Rust 가 의도적으로 다르게 낸 칸(why 가 사유).",
+ "folders": [
+  {
+   "id": "fa",
+   "name": "자료"
+  },
+  {
+   "id": "fb",
+   "name": "기록"
+  },
+  {
+   "id": "fw",
+   "name": "위키"
+  },
+  {
+   "id": "fi",
+   "name": "받은편지함"
+  }
+ ],
+ "cases": [
+  {
+   "name": "tidy 그대로",
+   "row": {
+    "kind": "tidy",
+    "name": "tidy",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "roles": [
+      "source"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "report",
+     "move_to": {
+      "roles": [
+       "material",
+       "record"
+      ]
+     }
+    },
+    "config": {
+     "line": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다"
+    },
+    "input_source": "folder"
+   },
+   "line": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "받은편지함 폴더",
+      "to": 22
+     },
+     {
+      "from": 22,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 46
+     },
+     {
+      "from": 57,
+      "kind": "folder",
+      "text": "자료 폴더로 옮긴다",
+      "to": 83
+     },
+     {
+      "from": 47,
+      "kind": "verb",
+      "text": "분류해",
+      "to": 56
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "받은편지함"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "분류한다",
+      "ending": "terminal",
+      "id": "tidy",
+      "is_synonym": false,
+      "kind": "tidy",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "분류해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "tidy",
+    "name": "tidy",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fi"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "report",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다",
+     "verb_word": "분류해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "옮길 곳 폴더 이름이 없는 폴더",
+   "row": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "roles": [
+      "source"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "분류해",
+      "to": 47
+     },
+     {
+      "from": 71,
+      "kind": "verb",
+      "text": "옮긴다",
+      "to": 80
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [
+      {
+       "ambiguous_synonym": false,
+       "canonical": "옮긴다",
+       "ending": "terminal",
+       "id": "move",
+       "is_synonym": false,
+       "kind": "move",
+       "notice": null,
+       "wiki_mode": null,
+       "word": "옮긴다"
+      }
+     ],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": true,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "분류한다",
+      "ending": "terminal",
+      "id": "tidy",
+      "is_synonym": false,
+      "kind": "tidy",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "분류해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "tidy",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+     "verb_word": "분류해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   },
+   "why": "옛 TS 는 글 칸이 조건인 행(지침 비고 조건 있음)에서 파서가 지시를 못 읽으면 조건 칸에 지침 칸의 값(빈 글)을 덮어 조건을 지웠다 — Rust 는 지금 글 그대로 둔다(의도적 차이, 조용히 지우지 않는다)",
+   "rust_expected": {
+    "kind": "tidy",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+     "verb_word": "분류해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "메타 — 채울 칸 유지",
+   "row": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "자료 폴더에 새로 온 노트에 태그를 단다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 새로 온 노트에 태그를 단다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 새로 온 노트에 태그를 단다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트에",
+      "to": 37
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "태그를 단다",
+      "to": 54
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "태그를 단다",
+      "ending": "terminal",
+      "id": "meta",
+      "is_synonym": false,
+      "kind": "meta",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "태그를 단다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "자료 폴더에 새로 온 노트에 태그를 단다",
+     "verb_word": "태그를 단다",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "옮기기 → 요약 (move_to 가 into 로)",
+   "row": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "roles": [
+      "source"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 48,
+      "kind": "folder",
+      "text": "기록 폴더에 둔다",
+      "to": 71
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "요약해",
+      "to": 47
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "요약한다",
+      "ending": "terminal",
+      "id": "summarize",
+      "is_synonym": false,
+      "kind": "summarize",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "요약해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "summarize",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+     "verb_word": "요약해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   },
+   "why": "옛 TS 는 글 칸이 조건인 행(지침 비고 조건 있음)에서 파서가 지시를 못 읽으면 조건 칸에 지침 칸의 값(빈 글)을 덮어 조건을 지웠다 — Rust 는 지금 글 그대로 둔다(의도적 차이, 조용히 지우지 않는다)",
+   "rust_expected": {
+    "kind": "summarize",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+     "verb_word": "요약해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "요약 지시 읽힘",
+   "row": {
+    "kind": "summarize",
+    "name": "summarize",
+    "instruction": "세 줄로",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "report",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 세 줄로 요약해 기록 폴더에 둔다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 새로 온 노트를 세 줄로 요약해 기록 폴더에 둔다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 새로 온 노트를 세 줄로 요약해 기록 폴더에 둔다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 59,
+      "kind": "folder",
+      "text": "기록 폴더에 둔다",
+      "to": 82
+     },
+     {
+      "from": 49,
+      "kind": "verb",
+      "text": "요약해",
+      "to": 58
+     },
+     {
+      "from": 38,
+      "kind": "instr",
+      "text": "세 줄로",
+      "to": 48
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": "세 줄로",
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "요약한다",
+      "ending": "terminal",
+      "id": "summarize",
+      "is_synonym": false,
+      "kind": "summarize",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "요약해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "summarize",
+    "name": "summarize",
+    "instruction": "세 줄로",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "report",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 세 줄로 요약해 기록 폴더에 둔다",
+     "verb_word": "요약해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "위키 추가 — 범위 칸 그대로",
+   "row": {
+    "kind": "wiki",
+    "name": "wiki",
+    "instruction": "",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "new_note",
+     "notify": "report",
+     "into": {
+      "roles": [
+       "wiki"
+      ]
+     }
+    },
+    "config": {
+     "wiki_mode": "update",
+     "line": "기록 폴더에서 바뀐 노트로 주제 노트를 업데이트한다"
+    },
+    "input_source": "folder"
+   },
+   "line": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+   "parsed": {
+    "notify": null,
+    "raw": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "기록 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "주제 노트에 추가한다",
+      "to": 67
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "주제 노트에 추가한다",
+      "ending": "terminal",
+      "id": "wiki_add",
+      "is_synonym": false,
+      "kind": "wiki",
+      "notice": null,
+      "wiki_mode": "add",
+      "word": "주제 노트에 추가한다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "wiki",
+    "name": "wiki",
+    "instruction": "",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "new_note",
+     "notify": "report",
+     "into": {
+      "roles": [
+       "wiki"
+      ]
+     }
+    },
+    "config": {
+     "wiki_mode": "add",
+     "line": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+     "verb_word": "주제 노트에 추가한다",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "위키 업데이트",
+   "row": {
+    "kind": "wiki",
+    "name": "wiki",
+    "instruction": "",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "new_note",
+     "notify": "report",
+     "into": {
+      "roles": [
+       "wiki"
+      ]
+     }
+    },
+    "config": {
+     "wiki_mode": "update",
+     "line": "기록 폴더에서 바뀐 노트로 주제 노트를 업데이트한다"
+    },
+    "input_source": "folder"
+   },
+   "line": "기록 폴더에서 바뀐 노트로 주제 노트를 업데이트한다",
+   "parsed": {
+    "notify": null,
+    "raw": "기록 폴더에서 바뀐 노트로 주제 노트를 업데이트한다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "기록 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에서 바뀐 노트로",
+      "to": 36
+     },
+     {
+      "from": 37,
+      "kind": "verb",
+      "text": "주제 노트를 업데이트한다",
+      "to": 72
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "changed",
+     "subject": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "주제 노트를 업데이트한다",
+      "ending": "terminal",
+      "id": "wiki_update",
+      "is_synonym": false,
+      "kind": "wiki",
+      "notice": null,
+      "wiki_mode": "update",
+      "word": "주제 노트를 업데이트한다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "wiki",
+    "name": "wiki",
+    "instruction": "",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "new_note",
+     "notify": "report",
+     "into": {
+      "roles": [
+       "wiki"
+      ]
+     }
+    },
+    "config": {
+     "wiki_mode": "update",
+     "line": "기록 폴더에서 바뀐 노트로 주제 노트를 업데이트한다",
+     "verb_word": "주제 노트를 업데이트한다",
+     "scope_mode": "changed"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "요약 → 다시 쓰기 (같은 자리, into 는 남는다)",
+   "row": {
+    "kind": "summarize",
+    "name": "summarize",
+    "instruction": "세 줄로",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "report",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 세 줄로 요약해 기록 폴더에 둔다"
+    },
+    "input_source": "folder"
+   },
+   "line": "기록 폴더를 다시 써 그 자리에 둔다",
+   "parsed": {
+    "notify": null,
+    "raw": "기록 폴더를 다시 써 그 자리에 둔다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "기록 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "를",
+      "to": 16
+     },
+     {
+      "from": 28,
+      "kind": "txt",
+      "text": "그 자리에 둔다",
+      "to": 48
+     },
+     {
+      "from": 17,
+      "kind": "verb",
+      "text": "다시 써",
+      "to": 27
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "same_place",
+      "name": null
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "all",
+     "subject": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "다시 쓴다",
+      "ending": "terminal",
+      "id": "rewrite",
+      "is_synonym": false,
+      "kind": "rewrite",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "다시 써"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "rewrite",
+    "name": "summarize",
+    "instruction": "세 줄로",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fb"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "report",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "기록 폴더를 다시 써 그 자리에 둔다",
+     "verb_word": "다시 써",
+     "scope_mode": "all"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "앞 단계 결과 — 글 칸이 조건인 행",
+   "row": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "roles": [
+      "source"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다"
+    },
+    "input_source": "folder"
+   },
+   "line": "이전 결과를 기록 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "이전 결과를 기록 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "prev",
+      "text": "이전 결과",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "를",
+      "to": 16
+     },
+     {
+      "from": 17,
+      "kind": "folder",
+      "text": "기록 폴더로 옮긴다",
+      "to": 43
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": null,
+     "subject": {
+      "kind": "prev",
+      "name": null
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "옮긴다",
+      "ending": "terminal",
+      "id": "move",
+      "is_synonym": false,
+      "kind": "move",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "옮긴다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "roles": [
+      "source"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "이전 결과를 기록 폴더로 옮긴다",
+     "verb_word": "옮긴다"
+    },
+    "input_source": "prev"
+   },
+   "why": "옛 TS 는 글 칸이 조건인 행(지침 비고 조건 있음)에서 파서가 지시를 못 읽으면 조건 칸에 지침 칸의 값(빈 글)을 덮어 조건을 지웠다 — Rust 는 지금 글 그대로 둔다(의도적 차이, 조용히 지우지 않는다)",
+   "rust_expected": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "roles": [
+      "source"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "이전 결과를 기록 폴더로 옮긴다",
+     "verb_word": "옮긴다"
+    },
+    "input_source": "prev"
+   }
+  },
+  {
+   "name": "메타 + 지시",
+   "row": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "자료 폴더에 새로 온 노트에 태그를 단다"
+    },
+    "input_source": "folder"
+   },
+   "line": "이전 결과에 프로젝트 이름으로 태그를 단다",
+   "parsed": {
+    "notify": null,
+    "raw": "이전 결과에 프로젝트 이름으로 태그를 단다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "prev",
+      "text": "이전 결과",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에",
+      "to": 16
+     },
+     {
+      "from": 43,
+      "kind": "verb",
+      "text": "태그를 단다",
+      "to": 59
+     },
+     {
+      "from": 17,
+      "kind": "instr",
+      "text": "프로젝트 이름으로",
+      "to": 42
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": "프로젝트 이름으로",
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": null,
+     "subject": {
+      "kind": "prev",
+      "name": null
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "태그를 단다",
+      "ending": "terminal",
+      "id": "meta",
+      "is_synonym": false,
+      "kind": "meta",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "태그를 단다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "프로젝트 이름으로",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "이전 결과에 프로젝트 이름으로 태그를 단다",
+     "verb_word": "태그를 단다"
+    },
+    "input_source": "prev"
+   }
+  },
+  {
+   "name": "조건 — 글이 같고 파서가 못 읽음",
+   "row": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ],
+     "conds": [
+      {
+       "field": "tag",
+       "op": "is",
+       "value": "업무"
+      }
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에",
+      "to": 16
+     },
+     {
+      "from": 47,
+      "kind": "folder",
+      "text": "기록 폴더로 옮긴다",
+      "to": 73
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "all",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "옮긴다",
+      "ending": "terminal",
+      "id": "move",
+      "is_synonym": false,
+      "kind": "move",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "옮긴다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "conds": [
+      {
+       "field": "tag",
+       "op": "is",
+       "value": "업무"
+      }
+     ],
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다",
+     "verb_word": "옮긴다",
+     "scope_mode": "all"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "조건 — 글을 고쳤고 파서가 못 읽음",
+   "row": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ],
+     "conds": [
+      {
+       "field": "tag",
+       "op": "is",
+       "value": "업무"
+      }
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 새로 온 노트를 분류해 기록 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 새로 온 노트를 분류해 기록 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 48,
+      "kind": "folder",
+      "text": "기록 폴더로 옮긴다",
+      "to": 74
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "분류해",
+      "to": 47
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "분류한다",
+      "ending": "terminal",
+      "id": "tidy",
+      "is_synonym": false,
+      "kind": "tidy",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "분류해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "tidy",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "conds": [
+      {
+       "field": "tag",
+       "op": "is",
+       "value": "업무"
+      }
+     ],
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 기록 폴더로 옮긴다",
+     "verb_word": "분류해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "조건 — 파서가 읽음",
+   "row": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "roles": [
+      "source"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에",
+      "to": 16
+     },
+     {
+      "from": 47,
+      "kind": "folder",
+      "text": "기록 폴더로 옮긴다",
+      "to": 73
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [
+      {
+       "field": "tag",
+       "op": "is",
+       "value": "업무"
+      }
+     ],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "all",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "옮긴다",
+      "ending": "terminal",
+      "id": "move",
+      "is_synonym": false,
+      "kind": "move",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "옮긴다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ],
+     "conds": [
+      {
+       "field": "tag",
+       "op": "is",
+       "value": "업무"
+      }
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다",
+     "verb_word": "옮긴다",
+     "scope_mode": "all"
+    },
+    "input_source": null
+   },
+   "why": "옛 TS 는 글 칸이 조건인 행(지침 비고 조건 있음)에서 파서가 지시를 못 읽으면 조건 칸에 지침 칸의 값(빈 글)을 덮어 조건을 지웠다 — Rust 는 지금 글 그대로 둔다(의도적 차이, 조용히 지우지 않는다)",
+   "rust_expected": {
+    "kind": "move",
+    "name": "옮기기",
+    "instruction": "",
+    "condition": "회의록이면",
+    "scope": {
+     "folders": [
+      "fa"
+     ],
+     "conds": [
+      {
+       "field": "tag",
+       "op": "is",
+       "value": "업무"
+      }
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 태그가 업무인 노트를 기록 폴더로 옮긴다",
+     "verb_word": "옮긴다",
+     "scope_mode": "all"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "동사 없는 줄",
+   "row": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "자료 폴더에 새로 온 노트에 태그를 단다"
+    },
+    "input_source": "folder"
+   },
+   "line": "아무 말이나",
+   "parsed": {
+    "notify": null,
+    "raw": "아무 말이나",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "free",
+      "text": "아무 말이나",
+      "to": 16
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": null,
+     "subject": null,
+     "unknown": [
+      "아무 말이나"
+     ],
+     "vague_words": [],
+     "verb": null
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "아무 말이나"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "아직 파싱 전(parsed 없음)",
+   "row": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "자료 폴더에 새로 온 노트에 태그를 단다"
+    },
+    "input_source": "folder"
+   },
+   "line": "자료 폴더에 새로 온 노트에 태그를 단다",
+   "parsed": null,
+   "expected": {
+    "kind": "meta",
+    "name": "태그·속성",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "status"
+     ],
+     "line": "자료 폴더에 새로 온 노트에 태그를 단다"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "점검",
+   "row": {
+    "kind": "lint",
+    "name": "lint",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "roles": [
+      "wiki"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {},
+    "input_source": "folder"
+   },
+   "line": "위키 폴더를 점검한다",
+   "parsed": {
+    "notify": null,
+    "raw": "위키 폴더를 점검한다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "위키 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "를",
+      "to": 16
+     },
+     {
+      "from": 17,
+      "kind": "verb",
+      "text": "점검한다",
+      "to": 29
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "all",
+     "subject": {
+      "kind": "folder",
+      "name": "위키"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "점검한다",
+      "ending": "terminal",
+      "id": "lint",
+      "is_synonym": false,
+      "kind": "lint",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "점검한다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "lint",
+    "name": "lint",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fw"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "line": "위키 폴더를 점검한다",
+     "verb_word": "점검한다",
+     "scope_mode": "all"
+    },
+    "input_source": null
+   },
+   "why": "옛 TS 는 lint 줄에도 config.scope_mode 를 실었다 — lint 설정 칸은 line·verb_word 뿐이라 저장 관문이 거절했다(기본 세트 \"위키 폴더를 점검한다\" 를 고치면 저장 실패). Rust 는 종류가 받는 칸만 싣는다(2026-11-17 실기 QA).",
+   "rust_expected": {
+    "kind": "lint",
+    "name": "lint",
+    "instruction": "",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fw"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "line": "위키 폴더를 점검한다",
+     "verb_word": "점검한다"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "새 줄 — 요약",
+   "row": null,
+   "line": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 48,
+      "kind": "folder",
+      "text": "기록 폴더에 둔다",
+      "to": 71
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "요약해",
+      "to": 47
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "요약한다",
+      "ending": "terminal",
+      "id": "summarize",
+      "is_synonym": false,
+      "kind": "summarize",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "요약해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "summarize",
+    "name": "summarize",
+    "instruction": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+     "verb_word": "요약해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   },
+   "why": "옛 TS 는 새 줄의 result.where 를 종류와 무관하게 note_itself 로 냈다 — summarize 가 허용하는 결과는 new_note 뿐이라 검사(full) 관문이 거절한다. Rust 는 종류의 첫 허용 결과를 쓴다(2026-11-17 실기 QA).",
+   "rust_expected": {
+    "kind": "summarize",
+    "name": "summarize",
+    "instruction": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "new_note",
+     "notify": "silent",
+     "into": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 요약해 기록 폴더에 둔다",
+     "verb_word": "요약해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "새 줄 — 앞 단계 결과 옮기기",
+   "row": null,
+   "line": "이전 결과를 기록 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "이전 결과를 기록 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "prev",
+      "text": "이전 결과",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "를",
+      "to": 16
+     },
+     {
+      "from": 17,
+      "kind": "folder",
+      "text": "기록 폴더로 옮긴다",
+      "to": 43
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": null,
+     "subject": {
+      "kind": "prev",
+      "name": null
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "옮긴다",
+      "ending": "terminal",
+      "id": "move",
+      "is_synonym": false,
+      "kind": "move",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "옮긴다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "move",
+    "name": "Relocate",
+    "instruction": "이전 결과를 기록 폴더로 옮긴다",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fb"
+      ]
+     }
+    },
+    "config": {
+     "line": "이전 결과를 기록 폴더로 옮긴다",
+     "verb_word": "옮긴다"
+    },
+    "input_source": "prev"
+   }
+  },
+  {
+   "name": "새 줄 — 분류(둘 곳)",
+   "row": null,
+   "line": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "받은편지함 폴더",
+      "to": 22
+     },
+     {
+      "from": 22,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 46
+     },
+     {
+      "from": 57,
+      "kind": "folder",
+      "text": "자료 폴더로 옮긴다",
+      "to": 83
+     },
+     {
+      "from": 47,
+      "kind": "verb",
+      "text": "분류해",
+      "to": 56
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "받은편지함"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "분류한다",
+      "ending": "terminal",
+      "id": "tidy",
+      "is_synonym": false,
+      "kind": "tidy",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "분류해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "tidy",
+    "name": "tidy",
+    "instruction": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fi"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {
+      "folders": [
+       "fa"
+      ]
+     }
+    },
+    "config": {
+     "line": "받은편지함 폴더에 새로 온 노트를 분류해 자료 폴더로 옮긴다",
+     "verb_word": "분류해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "새 줄 — 분류(없는 폴더)",
+   "row": null,
+   "line": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+   "parsed": {
+    "notify": null,
+    "raw": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "자료 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "분류해",
+      "to": 47
+     },
+     {
+      "from": 71,
+      "kind": "verb",
+      "text": "옮긴다",
+      "to": 80
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [
+      {
+       "ambiguous_synonym": false,
+       "canonical": "옮긴다",
+       "ending": "terminal",
+       "id": "move",
+       "is_synonym": false,
+       "kind": "move",
+       "notice": null,
+       "wiki_mode": null,
+       "word": "옮긴다"
+      }
+     ],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": true,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "자료"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "분류한다",
+      "ending": "terminal",
+      "id": "tidy",
+      "is_synonym": false,
+      "kind": "tidy",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "분류해"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "tidy",
+    "name": "tidy",
+    "instruction": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fa"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {}
+    },
+    "config": {
+     "line": "자료 폴더에 새로 온 노트를 분류해 없는폴더 폴더로 옮긴다",
+     "verb_word": "분류해",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "새 줄 — 메타",
+   "row": null,
+   "line": "이전 결과에 프로젝트 이름으로 태그를 단다",
+   "parsed": {
+    "notify": null,
+    "raw": "이전 결과에 프로젝트 이름으로 태그를 단다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "prev",
+      "text": "이전 결과",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에",
+      "to": 16
+     },
+     {
+      "from": 43,
+      "kind": "verb",
+      "text": "태그를 단다",
+      "to": 59
+     },
+     {
+      "from": 17,
+      "kind": "instr",
+      "text": "프로젝트 이름으로",
+      "to": 42
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": "프로젝트 이름으로",
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": null,
+     "subject": {
+      "kind": "prev",
+      "name": null
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "태그를 단다",
+      "ending": "terminal",
+      "id": "meta",
+      "is_synonym": false,
+      "kind": "meta",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "태그를 단다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "meta",
+    "name": "Tags · properties",
+    "instruction": "프로젝트 이름으로",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "fields": [
+      "tags"
+     ],
+     "line": "이전 결과에 프로젝트 이름으로 태그를 단다",
+     "verb_word": "태그를 단다"
+    },
+    "input_source": "prev"
+   }
+  },
+  {
+   "name": "새 줄 — 위키 추가",
+   "row": null,
+   "line": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+   "parsed": {
+    "notify": null,
+    "raw": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "기록 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "에 새로 온 노트를",
+      "to": 37
+     },
+     {
+      "from": 38,
+      "kind": "verb",
+      "text": "주제 노트에 추가한다",
+      "to": 67
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "new",
+     "subject": {
+      "kind": "folder",
+      "name": "기록"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "주제 노트에 추가한다",
+      "ending": "terminal",
+      "id": "wiki_add",
+      "is_synonym": false,
+      "kind": "wiki",
+      "notice": null,
+      "wiki_mode": "add",
+      "word": "주제 노트에 추가한다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "wiki",
+    "name": "wiki",
+    "instruction": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fb"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "line": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+     "verb_word": "주제 노트에 추가한다",
+     "wiki_mode": "add",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   },
+   "why": "옛 TS 는 새 위키 줄에 읽은 폴더를 scope.folders 로 싣고 where=note_itself 로 냈다 — wiki 범위 칸은 notes 뿐·결과는 new_note 뿐이라 저장 관문이 늘 거절해 새 위키 줄을 아예 저장할 수 없었다. Rust 는 기존 위키 행처럼 범위를 비우고 new_note 를 쓴다(2026-11-17 실기 QA).",
+   "rust_expected": {
+    "kind": "wiki",
+    "name": "wiki",
+    "instruction": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "new_note",
+     "notify": "silent"
+    },
+    "config": {
+     "line": "기록 폴더에 새로 온 노트를 주제 노트에 추가한다",
+     "verb_word": "주제 노트에 추가한다",
+     "wiki_mode": "add",
+     "scope_mode": "new"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "새 줄 — 점검",
+   "row": null,
+   "line": "위키 폴더를 점검한다",
+   "parsed": {
+    "notify": null,
+    "raw": "위키 폴더를 점검한다",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "folder",
+      "text": "위키 폴더",
+      "to": 13
+     },
+     {
+      "from": 13,
+      "kind": "txt",
+      "text": "를",
+      "to": 16
+     },
+     {
+      "from": 17,
+      "kind": "verb",
+      "text": "점검한다",
+      "to": 29
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": "all",
+     "subject": {
+      "kind": "folder",
+      "name": "위키"
+     },
+     "unknown": [],
+     "vague_words": [],
+     "verb": {
+      "ambiguous_synonym": false,
+      "canonical": "점검한다",
+      "ending": "terminal",
+      "id": "lint",
+      "is_synonym": false,
+      "kind": "lint",
+      "notice": null,
+      "wiki_mode": null,
+      "word": "점검한다"
+     }
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "lint",
+    "name": "lint",
+    "instruction": "위키 폴더를 점검한다",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fw"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "line": "위키 폴더를 점검한다",
+     "verb_word": "점검한다",
+     "scope_mode": "all"
+    },
+    "input_source": null
+   },
+   "why": "옛 TS 는 lint 줄에도 config.scope_mode 를 실었다 — lint 설정 칸은 line·verb_word 뿐이라 저장 관문이 거절했다(기본 세트 \"위키 폴더를 점검한다\" 를 고치면 저장 실패). Rust 는 종류가 받는 칸만 싣는다(2026-11-17 실기 QA).",
+   "rust_expected": {
+    "kind": "lint",
+    "name": "lint",
+    "instruction": "위키 폴더를 점검한다",
+    "condition": "",
+    "scope": {
+     "folders": [
+      "fw"
+     ]
+    },
+    "result": {
+     "where": "note_itself",
+     "notify": "silent"
+    },
+    "config": {
+     "line": "위키 폴더를 점검한다",
+     "verb_word": "점검한다"
+    },
+    "input_source": null
+   }
+  },
+  {
+   "name": "새 줄 — 동사 없음",
+   "row": null,
+   "line": "아무 말이나",
+   "parsed": {
+    "notify": null,
+    "raw": "아무 말이나",
+    "role": "step",
+    "segments": [
+     {
+      "from": 0,
+      "kind": "free",
+      "text": "아무 말이나",
+      "to": 16
+     }
+    ],
+    "step": {
+     "ambiguous_verb": null,
+     "conds": [],
+     "dest": null,
+     "extra_verbs": [],
+     "guide": null,
+     "guide_is_folder": false,
+     "has_connective": false,
+     "holes": [],
+     "instruction": null,
+     "mixed_notify": null,
+     "mixed_when": null,
+     "scope_mode": null,
+     "subject": null,
+     "unknown": [
+      "아무 말이나"
+     ],
+     "vague_words": [],
+     "verb": null
+    },
+    "when": null
+   },
+   "expected": {
+    "kind": "move",
+    "name": "Relocate",
+    "instruction": "아무 말이나",
+    "condition": "",
+    "scope": {},
+    "result": {
+     "where": "note_itself",
+     "notify": "silent",
+     "move_to": {}
+    },
+    "config": {
+     "line": "아무 말이나"
+    },
+    "input_source": null
+   }
+  }
+ ]
+}

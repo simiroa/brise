@@ -101,7 +101,7 @@ describe("FolderBadge", () => {
 
   it("shows the leaf folder name on the badge", () => {
     render(<FolderBadge noteId="n1" folderId="f1" folders={folders} />);
-    expect(screen.getByTestId("folder-badge").textContent).toContain("Inbox");
+    expect(screen.getByTestId("folder-badge").textContent).toContain("Unsorted");
   });
 
   describe("subfolder menu", () => {

@@ -58,7 +58,9 @@ pub(super) fn import_replace(
         // 노트북이 돌아온 행만 되살린다(부모가 되살아난 자식만). 돌아오지 않은 노트북의 역할은 진단에 센다(함정 11). 가져오기 자신이 이미 심은 행
         // (섹션 역할을 실어 온 번들이면 받는 쪽 정돈 정의 — `ensure_definitions`)과 겹치는 기본 역할은 가져오기 쪽을 두고 켜짐만 옮긴다(OR IGNORE).
         // FK PRAGMA 가 꺼진 연결이어도 결과가 같도록 사라진 노트북의 일가는 명시적으로 지운다. 되돌리기 저널은 노트북에 묶이지 않아 wipe 가 건드리지 않는다.
-        const FAMILY: [&str; 7] = ["automations", "automation_state", "automation_runs", "automation_ledger", "automation_section_roles", "automation_seeds", "collect_seen"];
+        // 그룹(V122)·통과 버전(V123, 그룹 FK CASCADE — 그룹 뒤에 되살린다)도 같은 일가 — automations.group_id 가 FK 라 행보다 **먼저** 되살린다(안 그러면 SELECT * 되살리기가 FK 로 깨진다). 그룹이 원천(V1a)이라 읽는 쪽이 다시 맞추지 않는다 —
+        // 가져오기가 새로 심은 내장 줄(OR IGNORE 로 옛 행을 이긴 것)은 옛 행의 그룹·자리를 받고, 그 바람에 빈 새 그룹은 지우고, 남은 그룹 없는 행은 `groups::adopt_orphans` 가 메운다.
+        const FAMILY: [&str; 10] = ["automation_groups", "automation_group_passed", "automations", "automation_state", "automation_runs", "automation_ledger", "automation_section_roles", "automation_seeds", "collect_seen", "brain_presets"];
         for t in FAMILY {
             tx.execute_batch(&format!("DROP TABLE IF EXISTS temp._replace_keep_{t}; CREATE TEMP TABLE _replace_keep_{t} AS SELECT * FROM main.{t};")).map_err(dberr)?;
         }
@@ -67,26 +69,64 @@ pub(super) fn import_replace(
         tx.execute_batch(
             "DELETE FROM main.collect_seen WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
              DELETE FROM main.automation_seeds WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
-             DELETE FROM main.automation_section_roles WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
+             DELETE FROM main.automation_section_roles WHERE automation_id IS NOT NULL AND automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
              DELETE FROM main.automation_ledger WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
              DELETE FROM main.automation_runs WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
              DELETE FROM main.automation_state WHERE automation_id NOT IN (SELECT a.id FROM main.automations a JOIN main.workspaces w ON w.id=a.workspace_id);
              DELETE FROM main.automations WHERE workspace_id NOT IN (SELECT id FROM main.workspaces);
+             DELETE FROM main.automation_groups WHERE workspace_id NOT IN (SELECT id FROM main.workspaces);
+             DELETE FROM main.automation_event_seen WHERE group_id NOT IN (SELECT id FROM main.automation_groups);
+             INSERT OR IGNORE INTO main.automation_groups SELECT * FROM temp._replace_keep_automation_groups WHERE workspace_id IN (SELECT id FROM main.workspaces);
              INSERT OR IGNORE INTO main.automations SELECT * FROM temp._replace_keep_automations WHERE workspace_id IN (SELECT id FROM main.workspaces);
+             INSERT OR IGNORE INTO main.brain_presets SELECT * FROM temp._replace_keep_brain_presets WHERE workspace_id IN (SELECT id FROM main.workspaces);
              UPDATE main.automation_state SET enabled = (
                  SELECT ks.enabled FROM temp._replace_keep_automations ka JOIN temp._replace_keep_automation_state ks ON ks.automation_id=ka.id
                  JOIN main.automations a2 ON a2.workspace_id=ka.workspace_id AND a2.builtin_key=ka.builtin_key
                  WHERE a2.id=main.automation_state.automation_id AND ka.id<>a2.id)
                WHERE automation_id IN (SELECT a2.id FROM main.automations a2 JOIN temp._replace_keep_automations ka
                                          ON a2.workspace_id=ka.workspace_id AND a2.builtin_key=ka.builtin_key AND ka.id<>a2.id);
+             UPDATE main.automations SET
+                 group_id = (SELECT ka.group_id FROM temp._replace_keep_automations ka
+                             WHERE ka.workspace_id=main.automations.workspace_id AND ka.builtin_key=main.automations.builtin_key AND ka.id<>main.automations.id),
+                 step_no = (SELECT ka.step_no FROM temp._replace_keep_automations ka
+                            WHERE ka.workspace_id=main.automations.workspace_id AND ka.builtin_key=main.automations.builtin_key AND ka.id<>main.automations.id)
+               WHERE builtin_key IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM temp._replace_keep_automations ka JOIN main.automation_groups g ON g.id=ka.group_id
+                 WHERE ka.workspace_id=main.automations.workspace_id AND ka.builtin_key=main.automations.builtin_key AND ka.id<>main.automations.id);
+             DELETE FROM main.automation_groups WHERE id NOT IN (SELECT group_id FROM main.automations WHERE group_id IS NOT NULL)
+               AND id NOT IN (SELECT id FROM temp._replace_keep_automation_groups);
+             INSERT OR IGNORE INTO main.automation_group_passed SELECT * FROM temp._replace_keep_automation_group_passed WHERE group_id IN (SELECT id FROM main.automation_groups);
              INSERT OR IGNORE INTO main.automation_state SELECT * FROM temp._replace_keep_automation_state WHERE automation_id IN (SELECT id FROM main.automations);
              INSERT OR IGNORE INTO main.automation_runs SELECT * FROM temp._replace_keep_automation_runs WHERE automation_id IN (SELECT id FROM main.automations);
              INSERT OR IGNORE INTO main.automation_ledger SELECT * FROM temp._replace_keep_automation_ledger WHERE automation_id IN (SELECT id FROM main.automations);
-             INSERT OR IGNORE INTO main.automation_section_roles SELECT * FROM temp._replace_keep_automation_section_roles WHERE automation_id IN (SELECT id FROM main.automations);
+             INSERT OR IGNORE INTO main.automation_section_roles SELECT * FROM temp._replace_keep_automation_section_roles WHERE automation_id IS NULL OR automation_id IN (SELECT id FROM main.automations);
              INSERT OR IGNORE INTO main.automation_seeds SELECT * FROM temp._replace_keep_automation_seeds WHERE automation_id IN (SELECT id FROM main.automations);
              INSERT OR IGNORE INTO main.collect_seen SELECT * FROM temp._replace_keep_collect_seen WHERE automation_id IN (SELECT id FROM main.automations);",
         )
         .map_err(dberr)?;
+        // 통과 버전(V123) — 가져오기가 새로 심은 내장 줄이 옛 행의 자리를 받았으면 사본 속 옛 id 를 새 id 로 바꾸고 해시를 다시 낸다
+        // (안 그러면 정돈 그룹이 "검사 필요"가 되고 사본의 머리가 없는 행이라 뒤 단계 사슬이 멈춘다). 다시 검사·저장은 하지 않는다 — 이 기기의 검사 안 한 수정이 통과로 바뀌면 안 된다.
+        let swaps: Vec<(String, String)> = {
+            let mut st = tx
+                .prepare("SELECT ka.id, a2.id FROM temp._replace_keep_automations ka JOIN main.automations a2 ON a2.workspace_id=ka.workspace_id AND a2.builtin_key=ka.builtin_key AND a2.id<>ka.id")
+                .map_err(dberr)?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+            rows
+        };
+        if !swaps.is_empty() {
+            let snaps: Vec<(String, String)> = {
+                let mut st = tx.prepare("SELECT group_id, def_json FROM main.automation_group_passed").map_err(dberr)?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+                rows
+            };
+            for (gid, def) in snaps {
+                let fixed = swaps.iter().fold(def.clone(), |d, (old, new)| d.replace(old.as_str(), new.as_str())); // id 는 UUID — 겹치는 글자 없음
+                if fixed != def {
+                    let v: serde_json::Value = serde_json::from_str(&fixed).unwrap_or_default();
+                    tx.execute("UPDATE main.automation_group_passed SET def_json=?2, def_hash=?3 WHERE group_id=?1", rusqlite::params![gid, fixed, crate::repo::automation::passed::hash(&v)]).map_err(dberr)?;
+                }
+            }
+        }
         let dropped: i64 = tx
             .query_row("SELECT COUNT(*) FROM temp._replace_keep_automations WHERE workspace_id NOT IN (SELECT id FROM main.workspaces)", [], |r| r.get(0))
             .map_err(dberr)?;
@@ -95,6 +135,17 @@ pub(super) fn import_replace(
         }
         if dropped > 0 {
             crate::diag::warn("transfer", "replace_roles_dropped", format!("{dropped} role(s) belonged to notebooks not in the bundle and were not restored"));
+        }
+        {
+            let now = crate::util::now_iso();
+            let notebooks: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT id FROM main.workspaces ORDER BY id").map_err(dberr)?;
+                let rows = stmt.query_map([], |r| r.get(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+                rows
+            };
+            for ws in &notebooks {
+                crate::repo::automation::groups::adopt_orphans(&tx, ws, &now)?;
+            }
         }
         super::restore_secret_settings(&tx, &secrets)?;
         // 되살린 질문 답변 역할이 가리키는 프리셋이 없으면(설정은 번들이 아니라 이 설치본 것이지만 손으로 지웠을 수 있다) 행은 두고 진단에 센다 —
@@ -141,7 +192,7 @@ pub(super) fn import_merge(
 ) -> AppResult<ImportResult> {
         let mut imported = 0i64;
         let mut skipped = 0i64;
-        let mut imported_ids: Vec<String> = Vec::new();
+        let mut imported_ids: HashSet<String> = HashSet::new();
         {
             let tx = conn.transaction().map_err(dberr)?;
             for ws in &bundle.workspaces {
@@ -218,6 +269,7 @@ pub(super) fn import_merge(
                     }
                 }
             }
+            let children = super::IndexedNoteChildren::from_bundle(&bundle);
             for note in &bundle.notes {
                 let exists: bool = tx
                     .query_row("SELECT 1 FROM notes WHERE id=?1", [&note.id], |_| Ok(true))
@@ -228,22 +280,22 @@ pub(super) fn import_merge(
                     continue;
                 }
                 super::insert_note(&tx, note)?;
-                for s in bundle.sections.iter().filter(|s| s.note_id == note.id) {
+                for s in children.sections(&note.id) {
                     super::insert_section(&tx, s)?;
                 }
-                for s in bundle.sources.iter().filter(|s| s.note_id == note.id) {
+                for s in children.sources(&note.id) {
                     super::insert_source(&tx, s)?;
                 }
-                for a in bundle.attachments.iter().filter(|a| a.note_id == note.id) {
+                for a in children.attachments(&note.id) {
                     super::insert_attachment(&tx, a)?;
                 }
-                for r in bundle.note_regions.iter().filter(|r| r.note_id == note.id) {
+                for r in children.note_regions(&note.id) {
                     super::insert_note_region(&tx, r)?;
                 }
-                for d in bundle.note_dates.iter().filter(|d| d.note_id == note.id) {
+                for d in children.note_dates(&note.id) {
                     super::insert_note_date(&tx, d)?;
                 }
-                for nt in bundle.note_tags.iter().filter(|nt| nt.note_id == note.id) {
+                for nt in children.note_tags(&note.id) {
                     // 매핑에 없으면(번들이 자기 tags 목록에 없는 tag_id 를 참조하는 기형 케이스)
                     // 원래 id 그대로 시도 — 어차피 tags 에 없으니 FK 위반으로 OR IGNORE 가 조용히
                     // 스킵한다(이전과 동일한 fail-safe, 정상 번들에서는 도달하지 않는다).
@@ -254,12 +306,12 @@ pub(super) fn import_merge(
                     )
                     .map_err(dberr)?;
                 }
-                for rc in bundle.routine_completions.iter().filter(|rc| rc.note_id == note.id) {
+                for rc in children.routine_completions(&note.id) {
                     super::insert_routine_completion(&tx, rc)?;
                 }
                 fts::fts_upsert(&tx, &note.id)?;
                 imported += 1;
-                imported_ids.push(note.id.clone());
+                imported_ids.insert(note.id.clone());
             }
             // note_related_exclusions references TWO notes, so it can't be scoped to "children of
             // one note" the way sections/sources/attachments/note_regions are above — it has to run
@@ -423,6 +475,9 @@ mod tests {
                     size_bytes: None,
                     position: 0,
                     created_at: now.clone(),
+                    transcript: None,
+                    transcript_inserted: 0,
+                    content_hash: None,
                 },
                 // valid: target noteB is part of the bundle.
                 AttachmentRow {
@@ -435,6 +490,9 @@ mod tests {
                     size_bytes: None,
                     position: 1,
                     created_at: now,
+                    transcript: None,
+                    transcript_inserted: 0,
+                    content_hash: None,
                 },
             ],
             tags: vec![],
@@ -640,6 +698,9 @@ mod tests {
                 size_bytes: None,
                 position: 0,
                 created_at: now,
+                transcript: None,
+                transcript_inserted: 0,
+                content_hash: None,
             }],
             tags: vec![],
             note_tags: vec![],
@@ -754,6 +815,9 @@ mod tests {
             size_bytes: None,
             position: 5,
             created_at: now,
+            transcript: None,
+            transcript_inserted: 0,
+            content_hash: None,
         });
 
         let bundle_dir = tempfile::tempdir().unwrap();
@@ -1320,5 +1384,232 @@ mod tests {
             .unwrap();
         assert_eq!(a_archived, Some(now), "archived note must survive a replace import");
         assert_eq!(b_archived, None, "non-archived note must stay non-archived after a replace import");
+    }
+
+    fn self_contained_replace_bundle(version: i64, now: &str) -> Bundle {
+        let mut bundle = bundle_with_dangling_internal("folder1", version);
+        bundle.attachments.clear();
+        bundle.workspaces.push(WorkspaceRow {
+            id: "ws1".to_string(),
+            name: "Workspace".to_string(),
+            created_at: now.to_string(),
+        });
+        bundle.folders.push(FolderRow {
+            id: "folder1".to_string(),
+            workspace_id: "ws1".to_string(),
+            name: "Notes".to_string(),
+            position: 0,
+            is_open: 1,
+            created_at: now.to_string(),
+            color_hue: None,
+            icon: None,
+            rules: None,
+            search_excluded: false,
+            ai_excluded: false,
+            parent_id: None,
+            auto_role: None,
+        });
+        bundle
+    }
+
+    #[test]
+    fn replace_import_skips_unknown_and_retired_setting_keys_and_imports_notes() {
+        use crate::repo::transfer::bundle::{KvRow, WorkspaceSettingRow};
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::run(&mut conn).unwrap();
+        let now = now_iso();
+        let version = migrations::current_version(&conn).unwrap();
+
+        let unknown_key = format!("future_unknown_key_{}", crate::util::new_id());
+        let mut bundle = self_contained_replace_bundle(version, &now);
+        bundle.settings = vec![
+            KvRow { key: unknown_key.clone(), value: "\"hello\"".to_string() },
+            KvRow { key: "dictation_model".to_string(), value: "\"whisper-large\"".to_string() },
+            KvRow { key: "dictation_lang".to_string(), value: "\"ko\"".to_string() },
+            KvRow { key: "dictation_engine".to_string(), value: "\"local\"".to_string() },
+            KvRow { key: "timeline_preset".to_string(), value: "\"korea\"".to_string() },
+            KvRow { key: "emoji_style".to_string(), value: "\"color\"".to_string() },
+            KvRow { key: "header_unfinished_visible".to_string(), value: "true".to_string() },
+            KvRow { key: "briefing_time".to_string(), value: "\"07:45\"".to_string() },
+        ];
+        bundle.workspace_settings = vec![WorkspaceSettingRow {
+            workspace_id: "ws1".to_string(),
+            key: "future_unknown_ws_key".to_string(),
+            value: "42".to_string(),
+        }];
+
+        let bundle_dir = tempfile::tempdir().unwrap();
+        let bundle_path = write_bundle(bundle_dir.path(), &bundle);
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let result = import_bundle(&mut conn, data_dir.path(), &bundle_path, "replace", None, false).unwrap();
+        assert_eq!(result.imported_notes, 2);
+
+        for skipped in [
+            unknown_key.as_str(),
+            "dictation_model",
+            "dictation_lang",
+            "dictation_engine",
+            "timeline_preset",
+            "emoji_style",
+            "header_unfinished_visible",
+        ] {
+            let found: i64 = conn
+                .query_row("SELECT COUNT(*) FROM settings WHERE key=?1", [skipped], |r| r.get(0))
+                .unwrap();
+            assert_eq!(found, 0, "{skipped} must not be written");
+        }
+        let ws_found: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workspace_settings WHERE workspace_id='ws1' AND key='future_unknown_ws_key'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ws_found, 0);
+        let briefing: String = conn
+            .query_row("SELECT value FROM settings WHERE key='briefing_time'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(briefing, "\"07:45\"");
+        assert!(crate::diag::recent(200)
+            .iter()
+            .any(|e| e.feature == "import" && e.code == "unknown_setting_skipped"));
+    }
+
+    #[test]
+    fn replace_import_still_rejects_invalid_known_global_and_notebook_settings() {
+        use crate::repo::transfer::bundle::{KvRow, WorkspaceSettingRow};
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::run(&mut conn).unwrap();
+        let now = now_iso();
+        let version = migrations::current_version(&conn).unwrap();
+
+        let folder_id: String = conn
+            .query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO notes(id, folder_id, title, year, is_favorite, created_at, updated_at)
+             VALUES ('keep-me', ?1, 'Keep Me', 2025, 0, ?2, ?2)",
+            params![folder_id, now],
+        )
+        .unwrap();
+
+        let bundle_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+
+        // Bad known global setting
+        let mut bad_global = self_contained_replace_bundle(version, &now);
+        bad_global.settings = vec![KvRow {
+            key: "briefing_time".to_string(),
+            value: "\"not-a-time\"".to_string(),
+        }];
+        let err = import_bundle(
+            &mut conn,
+            data_dir.path(),
+            &write_bundle(bundle_dir.path(), &bad_global),
+            "replace",
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+
+        // Bad known notebook setting
+        let mut bad_ws = self_contained_replace_bundle(version, &now);
+        bad_ws.workspace_settings = vec![WorkspaceSettingRow {
+            workspace_id: "ws1".to_string(),
+            key: "font_scale".to_string(),
+            value: "999".to_string(),
+        }];
+        let err = import_bundle(
+            &mut conn,
+            data_dir.path(),
+            &write_bundle(bundle_dir.path(), &bad_ws),
+            "replace",
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+
+        // Existing DB must remain completely untouched
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM notes WHERE id='keep-me'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
+    fn attachment_transcript_and_content_hash_roundtrip_all_modes_and_default_on_old_bundles() {
+        let now = now_iso();
+        let make_conn = || {
+            let mut c = Connection::open_in_memory().unwrap();
+            migrations::run(&mut c).unwrap();
+            c
+        };
+        let version = migrations::current_version(&make_conn()).unwrap();
+        let mut bundle = self_contained_replace_bundle(version, &now);
+        bundle.attachments.push(AttachmentRow {
+            id: "att-audio".to_string(),
+            note_id: "noteA".to_string(),
+            name: "memo.m4a".to_string(),
+            kind: "audio".to_string(),
+            rel_path: Some("noteA/memo.m4a".to_string()),
+            url: None,
+            size_bytes: Some(1234),
+            position: 0,
+            created_at: now.clone(),
+            transcript: Some("안녕하세요 받아쓰기".to_string()),
+            transcript_inserted: 1,
+            content_hash: Some("deadbeef".to_string()),
+        });
+        let bundle_dir = tempfile::tempdir().unwrap();
+        let bundle_path = write_bundle(bundle_dir.path(), &bundle);
+        let data_dir = tempfile::tempdir().unwrap();
+        let check = |c: &Connection| {
+            let row: (Option<String>, i64, Option<String>) = c
+                .query_row(
+                    "SELECT transcript, transcript_inserted, content_hash FROM attachments WHERE kind='audio'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(row, (Some("안녕하세요 받아쓰기".to_string()), 1, Some("deadbeef".to_string())));
+        };
+
+        // replace
+        let mut c = make_conn();
+        import_bundle(&mut c, data_dir.path(), &bundle_path, "replace", None, false).unwrap();
+        check(&c);
+
+        // add_notebook
+        let mut c = make_conn();
+        import_bundle(&mut c, data_dir.path(), &bundle_path, "add_notebook", None, false).unwrap();
+        check(&c);
+
+        // hash_merge
+        let mut c = make_conn();
+        let ws: String = c.query_row("SELECT id FROM workspaces LIMIT 1", [], |r| r.get(0)).unwrap();
+        import_bundle(&mut c, data_dir.path(), &bundle_path, "hash_merge", Some(&ws), false).unwrap();
+        check(&c);
+
+        // merge
+        let mut c = make_conn();
+        let folder_id: String = c.query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap();
+        bundle.notes[0].folder_id = folder_id.clone();
+        bundle.notes[1].folder_id = folder_id;
+        let merge_path = write_bundle(bundle_dir.path(), &bundle);
+        import_bundle(&mut c, data_dir.path(), &merge_path, "merge", None, false).unwrap();
+        check(&c);
+
+        // Old bundle without the 3 new fields must deserialize as (None, 0, None).
+        let mut v = serde_json::to_value(&bundle).unwrap();
+        let obj = v["attachments"][0].as_object_mut().unwrap();
+        obj.remove("transcript");
+        obj.remove("transcript_inserted");
+        obj.remove("content_hash");
+        let parsed: Bundle = serde_json::from_value(v).unwrap();
+        let a = &parsed.attachments[0];
+        assert_eq!((a.transcript.as_deref(), a.transcript_inserted, a.content_hash.as_deref()), (None, 0, None));
     }
 }

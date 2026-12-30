@@ -7,13 +7,9 @@
  * this is the same documented cost the §2.8 date-range chips already accepted, not new here.
  */
 
-import { daysInMonth } from "../../../lib/dateUtils";
+import { daysInMonth, pad2 } from "../../../lib/dateUtils";
 
 export type CalendarCell = { day: string; dayOfMonth: number } | { day: null; dayOfMonth: null };
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
 
 function isoDay(year: number, month: number, day: number): string {
   return `${year}-${pad2(month + 1)}-${pad2(day)}`;
@@ -59,21 +55,6 @@ export function monthRange(year: number, month: number): { from: string; to: str
 export function shiftMonth(year: number, month: number, delta: number): { year: number; month: number } {
   const total = year * 12 + month + delta;
   return { year: Math.floor(total / 12), month: ((total % 12) + 12) % 12 };
-}
-
-/**
- * PLAN-2026-09-11 사이드바 W2 D6 — 오늘 할 일 탭의 `day` 가 보는 달 밖이면 그 달({year, month
- * 0-11})을 준다(`dashboard_calendar` 를 하나 더 부를 달). 같은 달이면 null — 호출은 1회 그대로.
- * `day` 는 ISO "YYYY-MM-DD" 라 문자열 자리로 판정한다(Date 왕복 없음, UTC/로컬 표류 없음).
- */
-export function dayFetchMonth(
-  day: string,
-  viewYear: number,
-  viewMonth: number
-): { year: number; month: number } | null {
-  const year = Number(day.slice(0, 4));
-  const month = Number(day.slice(5, 7)) - 1;
-  return year === viewYear && month === viewMonth ? null : { year, month };
 }
 
 /**

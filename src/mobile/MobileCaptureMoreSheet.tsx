@@ -3,8 +3,8 @@ import type { CustomPreset } from "../stores/presets";
 import { IconMoreHorizontal } from "../components/icons";
 import { MobileModal } from "./MobileModal";
 import { t } from "../i18n/t";
-import { useSettingsStore } from "../stores/settings";
-import { useAiStore, selectAiAvailability, getAiDisabledHint } from "../stores/ai";
+import { getAiDisabledHint } from "../stores/ai";
+import { useMobileAiAvailability } from "./useMobileAiAvailability";
 
 export interface MobileCaptureMoreSheetProps {
   customPresets: CustomPreset[];
@@ -30,9 +30,7 @@ export function MobileCaptureMoreSheet({
   onClose,
 }: MobileCaptureMoreSheetProps) {
   const [aiOpen, setAiOpen] = useState(false);
-  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
-  const aiReachable = useAiStore((s) => s.aiReachable);
-  const availability = selectAiAvailability({ aiEnabled }, { aiReachable });
+  const { availability } = useMobileAiAvailability();
   const [aiTopic, setAiTopic] = useState("");
   const [aiPending, setAiPending] = useState(false);
   const [optionsTarget, setOptionsTarget] = useState<CustomPreset | null>(null);
@@ -71,6 +69,7 @@ export function MobileCaptureMoreSheet({
   return (
     <MobileModal
       title={title}
+      placement={!renameTarget && !deleteTarget ? "bottom" : "center"}
       onClose={onClose}
       footer={
         renameTarget ? (
@@ -165,7 +164,7 @@ export function MobileCaptureMoreSheet({
                   </button>
                   <button
                     type="button"
-                    className="mobile-icon-btn"
+                    className="mobile-iconbtn"
                     title="More options"
                     aria-label="More options"
                     onClick={() => setOptionsTarget(p)}
@@ -176,44 +175,48 @@ export function MobileCaptureMoreSheet({
               ))}
             </>
           )}
-          <div className="label-caps">{t("presets.ai_action_title")}</div>
-          <button
-            type="button"
-            className="menu-row mobile-ai-action"
-            disabled={!aiReady}
-            title={aiReady ? undefined : getAiDisabledHint(availability, "presets")}
-            onClick={() => {
-              if (!aiReady) return;
-              setAiOpen((v) => !v);
-            }}
-          >
-            {t("presets.ai_name")}
-          </button>
-          {aiOpen && aiReady && (
-            <div className="mobile-preset-ai-row">
-              <input
-                autoFocus
-                className="mobile-preset-ai-input"
-                value={aiTopic}
-                onChange={(e) => setAiTopic(e.target.value)}
-                placeholder={t("presets.ai_topic_placeholder")}
-                disabled={aiPending}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void submitAi();
-                  }
-                }}
-              />
+          {availability !== "off" && (
+            <>
+              <div className="label-caps">{t("presets.ai_action_title")}</div>
               <button
                 type="button"
-                className="mobile-preset-ai-submit"
-                disabled={aiPending || !aiTopic.trim()}
-                onClick={() => void submitAi()}
+                className="menu-row mobile-ai-action"
+                disabled={!aiReady}
+                title={aiReady ? undefined : getAiDisabledHint(availability, "presets")}
+                onClick={() => {
+                  if (!aiReady) return;
+                  setAiOpen((v) => !v);
+                }}
               >
-                {aiPending ? t("presets.ai_generating") : t("presets.ai_generate_btn")}
+                {t("presets.ai_name")}
               </button>
-            </div>
+              {aiOpen && aiReady && (
+                <div className="mobile-preset-ai-row">
+                  <input
+                    autoFocus
+                    className="mobile-preset-ai-input"
+                    value={aiTopic}
+                    onChange={(e) => setAiTopic(e.target.value)}
+                    placeholder={t("presets.ai_topic_placeholder")}
+                    disabled={aiPending}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void submitAi();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="mobile-preset-ai-submit"
+                    disabled={aiPending || !aiTopic.trim()}
+                    onClick={() => void submitAi()}
+                  >
+                    {aiPending ? t("presets.ai_generating") : t("presets.ai_generate_btn")}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

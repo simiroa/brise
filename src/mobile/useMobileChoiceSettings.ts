@@ -13,13 +13,19 @@ import {
   type MobileLocMode,
 } from "./mobilePrefs";
 
+export interface ChoiceOption {
+  id: string;
+  label: string;
+  desc?: string;
+}
+
 /** One pick-one-of-N setting, collapsed to a single row. */
 export interface ChoiceSetting {
   key: "theme" | "font" | "lang" | "photo" | "voice" | "cleanup" | "loc";
   label: string;
   /** Label of the CURRENTLY selected option — shown on the row itself, right-aligned. */
   value: string;
-  options: { id: string; label: string }[];
+  options: ChoiceOption[];
   selected: string;
   choose: (id: string) => void;
   /** theme/font persist to mobilePrefs.ts (localStorage, per-device) — lang writes the shared
@@ -123,13 +129,16 @@ export function useMobileChoiceSettings(): { choices: ChoiceSetting[]; inputChoi
   // 위치는 기기별 localStorage. 음성 받아쓰기는 오디오가 AI 로 나가므로 ai_enabled 가 꺼져 있으면 잠근다.
   // ponytail: aiReachable(PC 도달성)까지는 보지 않는다 — 설정은 선호값이라 PC 가 잠깐 안 보여도
   // 바꿀 수 있어야 한다. 실제 전사 시점의 도달 실패는 녹음 쪽이 처리한다.
-  const inputOptions = INPUT_MODES.map((v) => ({ id: v, label: modeLabel(v) }));
+  const photoOptions = INPUT_MODES.map((v) => ({ id: v, label: modeLabel(v), desc: photoHint(v) }));
+  const voiceOptions = INPUT_MODES.map((v) => ({ id: v, label: modeLabel(v), desc: voiceHint(v) }));
+  const cleanupOptions = INPUT_MODES.map((v) => ({ id: v, label: modeLabel(v), desc: cleanupHint(v) }));
+  const locOptions = INPUT_MODES.map((v) => ({ id: v, label: modeLabel(v), desc: locHint(v) }));
   const inputChoices: ChoiceSetting[] = [
     {
       key: "photo",
       label: t("mobileSettingsInput.photo_label"),
       value: modeLabel(photoMetaMode),
-      options: inputOptions,
+      options: photoOptions,
       selected: photoMetaMode,
       choose: (v) => void setPhotoMetaMode(v as MobileLocMode), // 실패 롤백은 setSimplePref
       hint: photoHint(photoMetaMode),
@@ -138,7 +147,7 @@ export function useMobileChoiceSettings(): { choices: ChoiceSetting[]; inputChoi
       key: "voice",
       label: t("mobileSettingsInput.voice_label"),
       value: modeLabel(voiceTranscribeMode),
-      options: inputOptions,
+      options: voiceOptions,
       selected: voiceTranscribeMode,
       choose: (v) => void setVoiceTranscribeMode(v as MobileLocMode), // 실패 롤백은 setSimplePref
       hint: aiEnabled ? voiceHint(voiceTranscribeMode) : t("mobileSettingsInput.voice_needs_ai"),
@@ -148,7 +157,7 @@ export function useMobileChoiceSettings(): { choices: ChoiceSetting[]; inputChoi
       key: "cleanup",
       label: t("mobileSettingsInput.cleanup_label"),
       value: modeLabel(voiceCleanupMode),
-      options: inputOptions,
+      options: cleanupOptions,
       selected: voiceCleanupMode,
       choose: (v) => void setVoiceCleanupMode(v as MobileLocMode), // 실패 롤백은 setSimplePref
       hint: cleanupHint(voiceCleanupMode),
@@ -157,7 +166,7 @@ export function useMobileChoiceSettings(): { choices: ChoiceSetting[]; inputChoi
       key: "loc",
       label: t("mobileSettingsInput.loc_label"),
       value: modeLabel(locMode),
-      options: inputOptions,
+      options: locOptions,
       selected: locMode,
       choose: (v) => {
         setLocMode(v as MobileLocMode);

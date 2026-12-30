@@ -113,6 +113,104 @@ fn replace_keeps_roles_and_pointers_and_enable_adds_nothing() {
     assert_recognized_and_enable_is_noop(&mut dst, &ws);
 }
 
+/// 주인 NULL 슬롯(intro·act:* — PLAN-2026-11-19-slots)은 replace 가져오기에서 살아남는다 — 브레인을 안 켠 노트북(번들에 자동화 0)이면 `automation_id NOT IN (빈 집합)` 이
+/// NULL 에도 참이라 옛 조건은 이 행을 지웠다.
+#[test]
+fn replace_keeps_null_owner_slots() {
+    let mut conn = fresh();
+    let ws = workspaces::create(&mut conn, "지침만").unwrap().id;
+    let f = folders::create(&mut conn, "폴더", Some(ws.clone()), None, None, None, None).unwrap().id;
+    let note = crate::repo::notes::create(&mut conn, &f, Some("노트".into()), Some(2026)).unwrap().note.id;
+    let sid: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1 LIMIT 1", [&note], |r| r.get(0)).unwrap();
+    let (data, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let exp = export_workspace_bundle(&conn, data.path(), &ws, dest.path()).unwrap();
+    conn.execute("INSERT INTO automation_section_roles(section_id, automation_id, role) VALUES (?1, NULL, 'intro')", [&sid]).unwrap();
+    import_bundle(&mut conn, data.path(), Path::new(&exp.bundle_path), "replace", None, false).unwrap();
+    let kept: (Option<String>, String) = conn.query_row("SELECT automation_id, role FROM automation_section_roles WHERE section_id=?1", [&sid], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(kept, (None, "intro".to_string()));
+}
+
+/// PLAN-2026-11-19-slots §6: 지침 노트 슬롯(intro·act:*, 주인 NULL)은 내보내기·가져오기를 지나도 NULL 주인으로 남고(자동화 기본 세트도 안 깐다),
+/// rewrite·index 슬롯은 번들에 실리지 않는다.
+#[test]
+fn guide_slots_round_trip_with_null_owner_and_rewrite_slots_stay_local() {
+    let mut src = fresh();
+    let ws = workspaces::create(&mut src, "지침 노트북").unwrap().id;
+    let f = folders::create(&mut src, "폴더", Some(ws.clone()), None, None, None, None).unwrap().id;
+    let note = crate::repo::notes::create(&mut src, &f, Some("지침".into()), Some(2026)).unwrap().note.id;
+    let first: String = src.query_row("SELECT id FROM sections WHERE note_id=?1", [&note], |r| r.get(0)).unwrap();
+    let act = crate::repo::sections::create_with_body(&mut src, &note, Some("동작".into()), "a".into()).unwrap().id;
+    let rw = crate::repo::sections::create_with_body(&mut src, &note, Some("다듬기".into()), "r".into()).unwrap().id;
+    for (sid, role) in [(&first, "intro"), (&act, "act:분류"), (&rw, "rewrite")] {
+        src.execute("INSERT INTO automation_section_roles(section_id, automation_id, role) VALUES (?1, NULL, ?2)", [sid, &role.to_string()]).unwrap();
+    }
+    let (data, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let exp = export_workspace_bundle(&src, data.path(), &ws, dest.path()).unwrap();
+    for mode in ["add_notebook", "replace"] {
+        let mut dst = fresh();
+        let before = workspace_ids(&dst);
+        import_bundle(&mut dst, data.path(), Path::new(&exp.bundle_path), mode, None, false).unwrap();
+        let ws_dst = if mode == "replace" { ws.clone() } else { new_workspace(&dst, &before) };
+        let mut got: Vec<(String, Option<String>)> = dst
+            .prepare("SELECT r.role, r.automation_id FROM automation_section_roles r JOIN sections s ON s.id=r.section_id JOIN notes n ON n.id=s.note_id JOIN folders f ON f.id=n.folder_id WHERE f.workspace_id=?1")
+            .unwrap()
+            .query_map([&ws_dst], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        got.sort();
+        assert_eq!(got, vec![("act:분류".to_string(), None), ("intro".to_string(), None)], "{mode}: rewrite 는 실리지 않고 지침 이름표는 NULL 주인으로");
+        let autos: i64 = dst.query_row("SELECT COUNT(*) FROM automations WHERE workspace_id=?1", [&ws_dst], |r| r.get(0)).unwrap();
+        assert_eq!(autos, 0, "{mode}: NULL 주인 키만으로는 기본 세트를 깔지 않는다");
+    }
+}
+
+/// V1a — 그룹이 원천이라 가져오기(replace)가 그룹을 맞춰 둬야 한다: 번들의 섹션 역할이 정돈 정의를 새로 심어(옛 정돈 행은 OR IGNORE 로 밀림)도
+/// 새 정돈 행이 옛 정돈 그룹의 머리를 받고(실린 역할이 그대로 그 그룹 단계), 빈 새 그룹은 남지 않고, 그룹 없는 행이 없다.
+#[test]
+fn replace_hands_a_reseeded_tidy_row_its_old_group() {
+    use crate::repo::automation::{def, groups, runs};
+    let mut conn = fresh();
+    let ws = workspaces::create(&mut conn, "브레인").unwrap().id;
+    brain::enable(&mut conn, &ws).unwrap();
+    let tidy = runs::state_of(&conn, &ws, "tidy").unwrap().unwrap().id;
+    let riding = def::save(
+        &conn,
+        &def::SaveInput {
+            workspace_id: ws.clone(),
+            kind: "meta".into(),
+            name: "실림".into(),
+            trigger_kind: "arrive".into(),
+            trigger: serde_json::json!({}),
+            scope: serde_json::json!({ "roles": ["source"] }),
+            result: serde_json::json!({}),
+            config: serde_json::json!({ "fields": ["tags"] }),
+            grade_overrides: serde_json::json!({}),
+            ..Default::default()
+        },
+        "t",
+    )
+    .unwrap();
+    let index = pointer(&conn, &ws, "wiki_index_note_id").unwrap();
+    let sid: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1 LIMIT 1", [&index], |r| r.get(0)).unwrap();
+    conn.execute("INSERT OR REPLACE INTO automation_section_roles(section_id, automation_id, role) VALUES (?1, ?2, 'summary')", [&sid, &tidy]).unwrap();
+    let before: Vec<(String, usize)> = groups::list(&conn, &ws).unwrap().into_iter().map(|g| (g.name, g.steps.len())).collect();
+    let tidy_group = groups::kind_group(&conn, &ws, "tidy").unwrap().unwrap();
+    let (data, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let exp = export_workspace_bundle(&conn, data.path(), &ws, dest.path()).unwrap();
+    import_bundle(&mut conn, data.path(), Path::new(&exp.bundle_path), "replace", None, false).unwrap();
+    let after = groups::list(&conn, &ws).unwrap();
+    assert_eq!(after.iter().map(|g| (g.name.clone(), g.steps.len())).collect::<Vec<_>>(), before, "그룹 모양 그대로, 빈 그룹 없음");
+    let new_tidy = runs::state_of(&conn, &ws, "tidy").unwrap().unwrap().id;
+    assert_ne!(new_tidy, tidy, "번들의 섹션 역할이 정돈 정의를 새로 심었다 — 그룹 넘겨받기 경로를 지났다");
+    assert_eq!(groups::kind_group(&conn, &ws, "tidy").unwrap().as_deref(), Some(tidy_group.as_str()), "정돈 행(새로 심겼어도)이 옛 정돈 그룹의 머리");
+    assert_eq!([after[0].steps[0].clone(), after[0].steps[3].clone()], [new_tidy, riding], "실린 역할은 정돈 그룹 단계 그대로(사이에 위키·점검)");
+    let orphans: i64 = conn
+        .query_row("SELECT COUNT(*) FROM automations a JOIN automation_kinds k ON k.id=a.kind WHERE a.workspace_id=?1 AND a.group_id IS NULL AND k.surface='brain'", [&ws], |r| r.get(0))
+        .unwrap();
+    assert_eq!(orphans, 0);
+}
+
 #[test]
 fn duplicate_notebook_carries_the_bundle_too() {
     let (mut conn, ws, _bundle, keep) = enabled_bundle();
@@ -255,6 +353,8 @@ fn bundle_with_topic_and_taint() -> (Connection, String, PathBuf, Vec<tempfile::
     let run = habits::create(&conn, &ws, "달리기", None, None, 127, None, Goal { starts_on: Some("2026-08-01"), ..Goal::default() }).unwrap();
     habits::check(&conn, &run.id, "2026-10-01", true).unwrap();
     habits::check(&conn, &run.id, "2026-10-02", true).unwrap();
+    // 건너뛴 날(B3) — 건너뛰기는 오늘만 받으니 행을 직접.
+    conn.execute("INSERT INTO habit_skips(habit_id, day, created_at) VALUES (?1, '2026-10-03', '2026-10-03T09:00:00.000Z')", [&run.id]).unwrap();
     let old = habits::create(&conn, &ws, "옛 습관", None, None, 127, None, Goal { starts_on: Some("2026-08-01"), ..Goal::default() }).unwrap();
     habits::check(&conn, &old.id, "2026-09-01", true).unwrap();
     conn.execute("UPDATE habits SET archived_at='2026-09-30T00:00:00.000Z' WHERE id=?1", [&old.id]).unwrap();
@@ -278,7 +378,8 @@ fn assert_topic_and_taint_survive(conn: &Connection, ws: &str) {
     let topic = by_title("주제");
     let locked: i64 = conn.query_row("SELECT content_locked FROM notes WHERE id=?1", [&topic], |r| r.get(0)).unwrap();
     assert_eq!(locked, 1, "주제 노트의 잠금이 실려 온다");
-    let tidy: String = conn.query_row("SELECT id FROM automations WHERE workspace_id=?1 AND builtin_key='tidy'", [ws], |r| r.get(0)).unwrap();
+    // 7차 Z5: 주제를 가꾸는 것은 위키 가꾸기 단계.
+    let tidy: String = conn.query_row("SELECT id FROM automations WHERE workspace_id=?1 AND builtin_key='wiki'", [ws], |r| r.get(0)).unwrap();
     let owners: Vec<String> = conn
         .prepare("SELECT r.automation_id FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1")
         .unwrap()
@@ -290,6 +391,10 @@ fn assert_topic_and_taint_survive(conn: &Connection, ws: &str) {
     let wiki = crate::repo::automation::brain::wiki_folder_of(conn, ws).unwrap();
     let t = crate::automation::wiki::load_topics(conn, &wiki, None).unwrap().into_iter().find(|t| t.id == topic).unwrap();
     assert!(t.has_roles && t.summary_editable && t.log_section.is_some(), "주제 노트로 인식되고 요약을 다시 쓸 수 있다");
+    // 받는 쪽 위키 단계가 실제로 요약을 쓸 수 있다 — 번들 섹션의 AI 출처가 보낸 쪽 단계 id 면 주인과 어긋나 쓰기 관문이 영영 거절한다.
+    let sum_sid: String = conn.query_row("SELECT r.section_id FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.role='summary'", [&topic], |r| r.get(0)).unwrap();
+    let wiki_step: String = conn.query_row("SELECT id FROM automations WHERE workspace_id=?1 AND builtin_key='wiki'", [ws], |r| r.get(0)).unwrap();
+    crate::automation::slot::guard_write(conn, &sum_sid, "요약 본문", "새 요약", &wiki_step).expect("가져온 요약은 받는 쪽 위키 단계가 다시 쓸 수 있다");
     // 지식 봉투 세 표 — 노트 id 가 받는 쪽 id 로 옮겨진다(대체한 노트·note:// 출처 대상까지).
     let k = crate::repo::knowledge::get(conn, &topic).unwrap();
     assert_eq!((k.lifecycle.as_str(), k.superseded_by.as_deref(), k.trust.as_str(), k.changed_since_verify), ("past", Some(web.as_str()), "reviewed", false));
@@ -299,7 +404,7 @@ fn assert_topic_and_taint_survive(conn: &Connection, ws: &str) {
     assert_eq!(me, "디자이너다", "노트북 맥락이 받는 노트북으로");
     // 습관: 이름·종류·기한과 체크(보관된 것 포함)가 받는 노트북으로.
     let hs: Vec<(String, String, Option<String>, bool, i64)> = conn
-        .prepare("SELECT h.title, h.kind, h.ends_on, h.archived_at IS NOT NULL, (SELECT COUNT(*) FROM habit_checks c WHERE c.habit_id=h.id) FROM habits h WHERE h.workspace_id=?1 ORDER BY h.title")
+        .prepare("SELECT h.title, h.kind, h.ends_on, h.archived_at IS NOT NULL, (SELECT COUNT(*) FROM habit_checks c WHERE c.habit_id=h.id) + 10 * (SELECT COUNT(*) FROM habit_skips s WHERE s.habit_id=h.id) FROM habits h WHERE h.workspace_id=?1 ORDER BY h.title")
         .unwrap()
         .query_map([ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .unwrap()
@@ -308,7 +413,7 @@ fn assert_topic_and_taint_survive(conn: &Connection, ws: &str) {
     assert_eq!(
         hs,
         vec![
-            ("달리기".to_string(), "habit".to_string(), None, false, 2),
+            ("달리기".to_string(), "habit".to_string(), None, false, 12), // 체크 2 + 건너뜀 1(×10)
             ("시험".to_string(), "dday".to_string(), Some("2026-12-31".to_string()), false, 0),
             ("옛 습관".to_string(), "habit".to_string(), None, true, 1),
         ]
@@ -361,6 +466,22 @@ fn hash_merge_update_in_place_moves_roles_to_the_new_sections_and_keeps_local_ta
         .query_row("SELECT COUNT(*) FROM automation_section_roles WHERE section_id NOT IN (SELECT id FROM sections)", [], |r| r.get(0))
         .unwrap();
     assert_eq!(orphans, 0, "갈아끼운 옛 섹션의 역할이 고아로 남지 않는다");
+}
+
+/// 제자리 갱신은 휴지통 섹션의 슬롯 행도 지운다 — 안 지우면 복구가 옛 슬롯을 새 섹션과 겹쳐 붙인다.
+#[test]
+fn hash_merge_update_in_place_drops_roles_of_trashed_sections_too() {
+    let (_src, _src_ws, bundle, _keep) = bundle_with_topic_and_taint();
+    let mut dst = fresh();
+    let target = workspaces::create(&mut dst, "빈 노트북").unwrap().id;
+    let data = tempfile::tempdir().unwrap();
+    import_bundle(&mut dst, data.path(), &bundle, "hash_merge", Some(&target), false).unwrap();
+    let log: String = dst.query_row("SELECT r.section_id FROM automation_section_roles r WHERE r.role='log'", [], |r| r.get(0)).unwrap();
+    crate::repo::sections::delete(&mut dst, &log).unwrap();
+    dst.execute("UPDATE sections SET body_md='로컬에서 고침' WHERE body_md='요약 본문'", []).unwrap();
+    import_bundle(&mut dst, data.path(), &bundle, "hash_merge", Some(&target), true).unwrap();
+    let stale: i64 = dst.query_row("SELECT COUNT(*) FROM automation_section_roles WHERE section_id=?1", [&log], |r| r.get(0)).unwrap();
+    assert_eq!(stale, 0, "휴지통에 있던 옛 섹션의 슬롯이 남지 않는다");
 }
 
 #[test]

@@ -40,6 +40,8 @@ function showInPanel(key: string): void {
   pushNotice(
     {
       key: noticeKey(key),
+      kind: 'progress',
+      title: labels.get(key) || t('common.notifications'),
       text: labels.get(key) ?? '',
       actionLabel: t('common.show'),
       onAction: () => {

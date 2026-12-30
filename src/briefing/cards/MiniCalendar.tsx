@@ -11,6 +11,7 @@ import { ddayDaysFrom } from "../../lib/ddayDays";
 import { useBriefingWeather, useHabitRange } from "../hooks/useBriefingData";
 import { useMonthCalendar } from "../hooks/useMonthCalendar";
 import { habitTintLevel } from "./habitCells";
+import { dayLabel } from "../../components/home/dateFmt";
 
 /**
  * 작은 월 달력(PLAN-2026-10-19 §12.1 Q3 — "달력은 작게라도 있는 게 좋다"). 일정 있는 날에 점, 날짜를
@@ -70,7 +71,6 @@ export function MiniCalendar({
   }, [weather.status]);
   // D-day 목표일(W12 D4) — 이미 읽어 둔 습관 주간의 목표 행에서(새 조회 없음). 칸을 누르면 그 날로 가는 건 기존 onPick 그대로다.
   const ddays = useMemo(() => ddayDaysFrom(habitWeek?.rows), [habitWeek]);
-  const fullDay = new Intl.DateTimeFormat(uiLang || "en", { month: "long", day: "numeric", weekday: "long", timeZone: "UTC" });
 
   return (
     <div data-testid="brf-mini-cal" role="group" aria-label={t("briefing.calendar_title")} className="brf-mini-cal">
@@ -99,7 +99,7 @@ export function MiniCalendar({
           return {
             data: { "data-tint": level || undefined },
             title: tip || undefined,
-            label: `${fullDay.format(new Date(`${iso}T00:00:00Z`))}${has ? ` · ${t("briefing.cal_has_events")}` : ""}${name ? ` · ${name}` : ""}${habitText ? ` · ${habitText}` : ""}${wxText ? ` · ${wxText}` : ""}${ddText ? ` · ${ddText}` : ""}`,
+            label: `${dayLabel(iso, uiLang, { month: "long", day: "numeric", weekday: "long" })}${has ? ` · ${t("briefing.cal_has_events")}` : ""}${name ? ` · ${name}` : ""}${habitText ? ` · ${habitText}` : ""}${wxText ? ` · ${wxText}` : ""}${ddText ? ` · ${ddText}` : ""}`,
             extra: dd ? <span className="mc-ring" data-testid="brf-cal-dd" aria-hidden /> : undefined,
           };
         }}

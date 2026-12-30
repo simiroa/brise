@@ -7,6 +7,7 @@ import { tileIcon } from "./askAiPresets";
 import { IconEdit, IconNote, IconPlus } from "../icons";
 import { PresetManageModal } from "../../lazySurfaces";
 import { preloadIntentProps } from "../../lib/lazyPreload";
+import { pad2 } from "../../lib/dateUtils";
 
 // 편집·추가 버튼은 AskAiModal 이 렌더하는 지연 PresetManageModal 을 연다 — 버튼에서 미리 받는다.
 const presetManageIntent = preloadIntentProps(PresetManageModal);
@@ -61,8 +62,8 @@ function ctxLabel(ref: CtxRef): string {
 
 function fmtDate(at: number): string {
   const d = new Date(at);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = pad2(d.getMonth() + 1);
+  const dd = pad2(d.getDate());
   return `${mm}/${dd}`;
 }
 

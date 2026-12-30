@@ -308,6 +308,15 @@ UUID 로 바꾸는 방안도 검토했으나:
 | 전파 | `notes` 행에 얹힌다(§8.6 과 같은 논리). 동기화가 행을 옮길 때는 **값을 같이 써야** 받는 쪽 트리거가 재도장하지 않는다 |
 | 번들 왕복 | `NoteRow.status_at`(`serde(default)`). 새 노트는 값 그대로 INSERT, `hash_merge` 제자리 갱신은 상태가 같으면 로컬 값 유지·바뀌면 번들 값(구 번들은 번들 `updated_at`). 테스트: `invariant_export_roundtrip`, `hash_merge_update_existing_adopts_incoming_archived_state`, `test_v116_status_at_trigger_stamps_only_real_transitions` |
 
+### 8.8 `notes.last_opened_at` (V126, GRILL-2026-11-11 E1) — 열람 기록
+
+| 항목 | 규칙 |
+|---|---|
+| 종류 | `notes` 위의 컬럼(`TEXT NULL`, `now_iso`) — 편집기에서 3초 넘게 띄운 마지막 시각. 세컨드 브레인 조건 `opened` 가 읽는다(없으면 고친 날로 대신) |
+| 쓰기 경로 | `note_mark_opened`(`repo::notes::mark_opened`) 하나 — **최댓값으로만** 쓴다(`last_opened_at < 새 값`일 때만). `updated_at` 은 건드리지 않는다(열기 ≠ 고치기, LWW 를 흔들지 않음) |
+| 전파 | 합치기 규칙 = 최댓값(어느 기기의 기록이든 더 늦은 것). 원격(폰)은 같은 커맨드를 `POST /api/v1/invoke` 로 부른다(http:true). 행 단위 LWW 동기화(§5 Phase 2)가 생기면 이 칸은 `updated_at` 비교가 아니라 MAX 로 합친다 |
+| 번들 왕복 | **싣지 않는다**(`bundle::note_cols` 에 없음 — 사생활, 내보내기 제외). `hash_merge` 제자리 갱신은 열 목록을 손으로 적어 이 칸을 건드리지 않는다(로컬 값 유지) |
+
 ## 9. 지식 봉투 세 표 (V107, 2026-11-03)
 
 `note_knowledge`(노트 1:1)·`note_verifications`·`note_citations` — 셋 다 행 단위 `updated_at` 을 갖고(G1 규칙), 지우는 쓰기는
@@ -327,3 +336,45 @@ UUID 로 바꾸는 방안도 검토했으나:
 | 폰 | 읽기·체크 커맨드는 `http: true` 로 데스크톱 서버를 지난다(단일 소유자 쓰기 베타, CLIENT-RULES.md) |
 
 재생성(해제한 날을 다시 체크)에서 묘비와 살아 있는 행 중 무엇이 이기는지는 Phase 2 LWW 가 정한다 — 여기선 재료(`updated_at` + 묘비)만 갖춘다.
+
+## 11. 폰 앱 설치·연결 (2026-12-04, PLAN-2026-12-03-mobile-install · PLAN-2026-12-04-mobile-single-qr)
+
+**흐름: QR 하나.** 설정 → 동기화의 "폰 연결하기" 카드 QR(`SyncStatus.qr_svg`)이 `http://<tailscale-ip>:<port>/connect?token=…` 를 인코딩한다.
+폰 카메라로 스캔하면 안내 페이지가 열리고, 거기서 **앱 설치**(APK 다운로드) · **앱으로 열기**(딥링크, 자동 연결) · **브라우저로 열기**(`/app?token=…`)를 고른다.
+앱 없이 브라우저로 쓰는 길은 그대로다. 설치 직후 앱이 연결 없이 뜨면 브라우저로 돌아가 [앱으로 열기]를 누르거나, 앱의 클립보드 연결 제안을 받아들인다.
+
+### 서버 (`src-tauri/src/sync_server/`)
+| 라우트 | 인증 | 내용 |
+|---|---|---|
+| `GET /connect` | 없음 | 안내 페이지(`assets/connect.html`, `include_str!` 정적, vite·dist 무관). 토큰은 URL 에만 있고 페이지가 `location.search` 에서 읽는다 — 서버는 본문에 토큰을 찍지 않는다. `no-store` · `Referrer-Policy: no-referrer` · 인라인 스크립트만 허용하는 CSP. ko 기본, `navigator.language` 가 en/fr 이면 그 문구 |
+| `GET /api/v1/shell/info` | Bearer 또는 `?token=` | `{available, version_code, version_name, sha256, size_bytes}`. APK 가 번들에 없으면 `available:false` |
+| `GET /api/v1/shell/brise.apk` | 위와 같음 | APK 바이트(`application/vnd.android.package-archive`, `attachment`, `no-store`, 압축 레이어 밖). 없으면 404 |
+
+APK 는 `include_bytes!` 가 아니라 **런타임에** 앱 리소스 폴더(`shell/brise-shell.apk` + `shell.json`)에서 읽는다 — APK 없는 모든 `cargo build` 가 깨지는 것을 피하려는 것이다.
+`shell.json` 의 크기와 APK 길이가 다르면(반쪽 빌드) 없는 것으로 친다. 리소스 글롭이 항상 하나는 매치하도록 `src-tauri/resources/shell/README.txt` 가 추적된다(글롭이 비면 build.rs 가 실패한다).
+
+### 딥링크 `brise://connect?u=<origin>&t=<token>` (셸, `mobile-shell/`)
+`MainActivity` 가 VIEW 필터(`scheme=brise host=connect`)로 받는다. **저장 전에 반드시 확인 창**을 띄운다 — 임의의 웹페이지가 이 링크를 걸 수 있어서, 확인 없이 저장하면 앱이 악성 서버로 재지정되고 이후 올리는 노트·첨부가 그쪽으로 간다.
+창에는 호스트:포트가 보이고, 기존 연결의 origin 이 다르면 "기존 연결을 바꿔요 — 못 올린 노트·첨부는 새 PC 로 올라가요"(대기열은 앱 디스크에 있고 올릴 때마다 저장된 연결을 읽는다), Tailscale 대역이 아닌 호스트면 더 강한 경고(차단은 안 한다)를 덧붙인다.
+확인 후 `Ping` 으로 검증하고 실패하면 저장하지 않는다. 같은 origin·같은 토큰이면 창 없이 둔다.
+`ConnParser` 는 `/connect` 경로를 `/app` 으로 정규화해 저장한다.
+
+**클립보드 제안:** 연결이 없는 첫 실행에서만 1회, 클립보드가 `http(s)://…/(app|connect)?…token=` 모양이면 같은 확인 창으로 제안한다. 값은 로그에 남기지 않고, 거절한 값은 SHA-256 지문으로만 기억해 다시 묻지 않는다.
+
+### 번들·빌드 순서 (릴리즈)
+1. `npm run build:shell` — `mobile-shell` 을 gradle `assembleRelease` 로 서명 빌드해 `src-tauri/resources/shell/brise-shell.apk` 와 `shell.json`(version_code·version_name·sha256·size_bytes)을 만든다. APK·`shell.json` 은 gitignore.
+2. 그다음 `npm run tauri build` — APK 가 설치 파일에 들어간다. **`beforeBuildCommand` 는 `npm run build` 뿐이라 `build:shell` 을 돌리지 않는다.** 순서를 건너뛰면 설치 파일에 APK 가 없고 카드는 조용히 숨는다(릴리즈 빌드에서는 서버가 뜰 때 진단에 `sync/shell_apk_missing` 이 한 번 남는다. dev 빌드는 원래 없으니 남기지 않는다).
+   `beforeBuildCommand` 에 연결하지 않은 이유: 키스토어 없는 환경에서 릴리즈 빌드가 통째로 깨진다.
+3. 서명 확인: `apksigner verify --print-certs` 와 `shell.json` 의 sha256 == 파일 sha256.
+
+### 릴리즈 서명
+- 설정 파일은 `mobile-shell/keystore.properties`(gitignore, 키 이름 `storeFile`·`storePassword`·`keyAlias`·`keyPassword`)이고 키스토어(`.jks`)도 저장소 밖에 둔다. 값은 문서·커밋·로그에 적지 않는다.
+- 없거나 비면 gradle 이 **실패**한다 — 디버그 키로 폴백하지 않는다(서명이 섞이면 폰 앱 덮어쓰기 업데이트가 깨진다).
+- **키스토어를 잃으면** 같은 서명으로 업데이트할 수 없어 폰에서 앱을 지우고 다시 설치해야 한다(앱 안의 연결·미전송 대기열이 사라진다). 백업은 필수다.
+- `versionCode` 는 **내리지 않는다**(`mobile-shell/app/build.gradle.kts`). 같거나 낮으면 덮어쓰기 설치가 안 된다.
+
+### 알려진 한계
+- Tailscale 이 폰과 PC 양쪽에 필요하다(없으면 접속 불가). PC 가 Tailscale 없이 loopback 으로 뜨면 QR 은 숨는다.
+- 설치 주소가 `http` 라 브라우저가 "이 유형의 파일은 기기를 손상…" 경고를 띄울 수 있다(오너 실기: 경고 뒤에도 설치는 진행됨). Play Protect 경고·"알 수 없는 앱 설치" 허용은 기기마다 다르다.
+- 구 셸(v0.2-s1)은 `/connect` 를 경로째 저장해 안내 페이지를 웹 클라이언트로 연다 — 새 APK 로 덮어쓰기/재설치로 해소한다.
+- 인앱 브라우저·일부 카메라 앱·제조사 브라우저는 `intent:`/`brise://` 를 막을 수 있다 — [주소 복사]·클립보드 제안·브라우저로 열기가 대체 경로다.

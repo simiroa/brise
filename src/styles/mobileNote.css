@@ -1,0 +1,11 @@
+/*
+ * 폰 노트 화면(MobileNote)·노트 탭(MobileNotesTab)의 지연 스타일 묶음 — 부팅 CSS(mobileShell.css)와 분리된다.
+ * 공용 표면(시트·모달·칩·섹션 탭·하단 독·아이콘 버튼)은 mobileShell.css 가 한 번만 정의한다.
+ */
+@import "./mobileNote/note-header.css";
+@import "./mobileNote/note-capture.css";
+@import "./mobileNote/note-editor-aids.css";
+@import "./mobileNote/editor-touch.css";
+@import "./mobileNote/attachments.css";
+@import "./mobileNote/image-size.css";
+@import "./mobileNote/notes-tab.css";

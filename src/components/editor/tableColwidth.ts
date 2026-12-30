@@ -220,8 +220,8 @@ export const BriseTable = Table.extend({
     return `${base}${line}\n`;
   },
 
-  parseMarkdown: (token, h) => {
-    const tableNode = baseParseMarkdown(token, h) as JSONContent;
+  parseMarkdown(token, h) {
+    const tableNode = baseParseMarkdown.call(this, token, h) as JSONContent;
     const widths = extractColwidthMarkerRow(tableNode);
     const firstRow = tableNode.content?.[0];
     if (widths && firstRow?.content) {

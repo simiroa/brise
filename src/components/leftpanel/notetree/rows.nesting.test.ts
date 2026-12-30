@@ -36,7 +36,7 @@ describe("flattenRows — 하위 폴더", () => {
   const folders = [folder("p"), folder("c1", "p"), folder("c2", "p", false), folder("other")];
   const filteredByFolder = { p: [note("np")], c1: [note("n1")], c2: [note("n2")], other: [note("no")] };
   const rows = (over: Partial<FlattenRowsInput> = {}) =>
-    flattenRows({ ...base, folders, filteredByFolder, ...over }).map(label).filter((l) => l !== "favorites_hdr" && l !== "divider");
+    flattenRows({ ...base, folders, filteredByFolder, ...over }).map(label).filter((l) => l !== "favorites_hdr" && l !== "recent_hdr" && l !== "divider" && l !== "section_hdr");
 
   it("열린 부모 아래에 하위 폴더 행(들여씀), 열린 하위 폴더의 노트(한 단 더), 그 뒤에 부모 자신의 노트", () => {
     expect(rows()).toEqual([
@@ -52,7 +52,7 @@ describe("flattenRows — 하위 폴더", () => {
 
   it("부모를 접으면 하위 폴더와 그 노트가 함께 숨고, 접힌 부모는 자기 + 하위 폴더의 노트 수를 보인다", () => {
     const closed = [folder("p", null, false), folder("c1", "p"), folder("c2", "p", false)];
-    const got = flattenRows({ ...base, folders: closed, filteredByFolder }).map(label).filter((l) => l !== "favorites_hdr" && l !== "divider");
+    const got = flattenRows({ ...base, folders: closed, filteredByFolder }).map(label).filter((l) => l !== "favorites_hdr" && l !== "recent_hdr" && l !== "divider" && l !== "section_hdr");
     expect(got).toEqual(["folder:p(3)"]);
   });
 
@@ -125,5 +125,32 @@ describe("folderMovePlan — 폴더 끌어 옮기기의 folder_move 인자", () 
     expect(plan("A", "P", "before")).toBeNull(); // 이미 P 앞
     expect(plan("P", "A", "after")).toBeNull();
     expect(plan("c1", "c2", "before")).toBeNull();
+  });
+});
+
+// 묶음 안 깊이 2(PLAN-2026-11-18-brain-methods M2) — 묶음 > 작업 폴더 > 하위 폴더.
+describe("flattenRows · folderMovePlan — 묶음 안 깊이 2", () => {
+  const folders = [
+    folder("b", null, true, { brain_bundle: true }),
+    folder("w", "b", true, { auto_role: "work" }),
+    folder("s", "w"),
+    folder("r", "b", true, { auto_role: "record" }),
+    folder("mine"),
+  ];
+  const filteredByFolder = { s: [note("ns")], w: [note("nw")] };
+
+  it("손주 폴더 행(level2)과 그 노트(deeper)가 부모 노트 앞에", () => {
+    const rows = flattenRows({ ...base, folders, filteredByFolder }).filter((r) => r.kind === "folder" || r.kind === "note");
+    const s = rows.find((r) => r.kind === "folder" && r.folder.id === "s");
+    expect(s && s.kind === "folder" && s.level2).toBe(true);
+    const ns = rows.find((r) => r.kind === "note" && r.note.id === "ns");
+    expect(ns && ns.kind === "note" && ns.deeper).toBe(true);
+    const ids = rows.map((r) => (r.kind === "folder" ? r.folder.id : r.kind === "note" ? r.note.id : ""));
+    expect(ids.indexOf("s")).toBeLessThan(ids.indexOf("nw"));
+  });
+
+  it("작업 폴더 안으로는 놓을 수 있고, 기록 폴더 안으로는 못 놓는다", () => {
+    expect(folderMovePlan(folders, "mine", "w", "inside")).toEqual({ parent_id: "w", before_id: null });
+    expect(folderMovePlan(folders, "mine", "r", "inside")).toBeNull();
   });
 });

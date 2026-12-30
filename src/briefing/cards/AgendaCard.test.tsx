@@ -54,9 +54,60 @@ beforeEach(() => {
 });
 
 describe("AgendaCard — 알림·일정 한 카드 (D12, D20)", () => {
-  it("모든 구역이 비어도 카드는 자리를 지키고 지난 알림 없음 한 줄을 보인다(고정 칸, G4)", () => {
+  it("모든 구역이 비어도 카드는 자리를 지키고 단일 빈 문구(확인할 것이 없어요)만 보인다(QA2 F3)", () => {
     silentMock.mockImplementation(() => Promise.resolve({ items: [] }));
     const { container } = render(
+      <AgendaCard
+        todayIso={today}
+        mode="morning"
+        week={null}
+        toggleHabit={vi.fn()}
+        overdue={mockOverdue([])}
+        collect={mockCollect(null)}
+        showUpcoming
+        showCollectReview
+        notices={{ notices: [], act: vi.fn(), dismiss: vi.fn(), snooze: vi.fn() }}
+        onOpenNote={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="brf-agenda"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="brf-agenda-empty"]')?.textContent).toBe("확인할 것이 없어요");
+    for (const id of ["brf-notices-empty", "brf-overdue-empty", "brf-upcoming-empty", "brf-collect-review-empty"]) {
+      expect(container.querySelector(`[data-testid="${id}"]`)).toBeNull();
+    }
+    expect(container.querySelector('[data-testid="brf-overdue"]')).toBeNull();
+  });
+
+  it("한 구역만 내용이 있으면 다른 구역의 빈 문구와 전체 빈 문구 모두 숨긴다(QA2 F3)", () => {
+    silentMock.mockImplementation(() => Promise.resolve({ items: [] }));
+    const overdue = mockOverdue([
+      { note_id: "n1", title: "하나", fire_at: `${today}T09:00:00Z`, kind: "overdue", related_date_id: "d1" },
+    ]);
+    const { container } = render(
+      <AgendaCard
+        todayIso={today}
+        mode="morning"
+        week={null}
+        toggleHabit={vi.fn()}
+        overdue={overdue}
+        collect={mockCollect({ newCount: 0, items: [], hasSources: true, allHidden: false })}
+        showUpcoming
+        showCollectReview
+        notices={{ notices: [], act: vi.fn(), dismiss: vi.fn(), snooze: vi.fn() }}
+        onOpenNote={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="brf-overdue"]')).not.toBeNull();
+    for (const id of ["brf-agenda-empty", "brf-notices-empty", "brf-overdue-empty", "brf-upcoming-empty", "brf-collect-review-empty"]) {
+      expect(container.querySelector(`[data-testid="${id}"]`)).toBeNull();
+    }
+  });
+
+  it("앱 알림은 벨과 같은 행으로 맨 위에 — 행동·닫기는 주입된 feed 로, 머리 배지 = 일정 알림 + 앱 알림 (2026-11-26 통합)", () => {
+    silentMock.mockImplementation(() => Promise.resolve({ items: [] }));
+    const act = vi.fn();
+    const dismiss = vi.fn();
+    const { container, getByTestId } = render(
       <AgendaCard
         todayIso={today}
         mode="morning"
@@ -67,11 +118,18 @@ describe("AgendaCard — 알림·일정 한 카드 (D12, D20)", () => {
         showUpcoming={false}
         showCollectReview={false}
         onOpenNote={vi.fn()}
+        notices={{ notices: [{ key: "b", kind: "backup", title: "백업 권장", text: "본문", actionLabel: "지금 백업", hasAction: true }], act, dismiss, snooze: vi.fn() }}
       />,
     );
-    expect(container.querySelector('[data-testid="brf-agenda"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="brf-overdue-empty"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="brf-overdue"]')).toBeNull();
+    expect(container.querySelector('[data-testid="brf-notices"] .reminder-notice-title')?.textContent).toBe("백업 권장");
+    expect(getByTestId("brf-agenda-count").textContent).toBe("1");
+    // 접힌 줄 — 눌러야 설명과 행동이 나온다(QA2 F1).
+    expect(container.querySelector('[data-testid="home-notice-action-b"]')).toBeNull();
+    fireEvent.click(container.querySelector('[data-notice-toggle="b"]')!);
+    fireEvent.click(getByTestId("home-notice-action-b"));
+    fireEvent.click(getByTestId("home-notice-dismiss-b"));
+    expect(act).toHaveBeenCalledWith("b");
+    expect(dismiss).toHaveBeenCalledWith("b");
   });
 
   it("지난 알림이 있으면 overdue 구역이 나타나고 dismiss 및 onOpenNote 가 동작한다", async () => {
@@ -233,7 +291,7 @@ describe("AgendaCard — 알림·일정 한 카드 (D12, D20)", () => {
           lifetime_due: 0,
           lifetime_rate: null,
           goal_done: 0,
-          due_today: true,
+          due_today: true, skipped_today: false,
           goal_days: [],
         },
       ],
@@ -259,5 +317,83 @@ describe("AgendaCard — 알림·일정 한 카드 (D12, D20)", () => {
     const recap = await screen.findByTestId("brf-recap");
     expect(recap).toBeTruthy();
     expect(screen.getByText("저녁 스트레칭")).toBeTruthy();
+  });
+
+  it("5개 구역이 모두 있으면 확인할 것 → 오늘 정리 → 지난 알림 → 다가오는 일정 → 새로 모은 글 순서로 선다(QA2 F3)", async () => {
+    const at = new Date(Date.now() + 3_600_000);
+    const day = isoLocal(at);
+    const [y, m, d] = day.split("-").map(Number);
+    const hhmm = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+    silentMock.mockImplementation((cmd: string) => {
+      if (cmd === "dashboard_calendar") {
+        return Promise.resolve({
+          year: y,
+          month: m,
+          items: [
+            {
+              note_id: "n-up-1", folder_id: "f", title: "일정", kind: "event", span_start: day, span_end: day,
+              year: y, month: m, day: d, end_year: null, end_month: null, end_day: null, start_time: hhmm,
+              end_time: null, is_occurrence: null, remind: false, date_id: "d-up", position: 0, remind_offset_min: null, rrule: null,
+            },
+          ],
+        });
+      }
+      if (cmd === "timeline_routine_list") return Promise.resolve({ routines: [] });
+      return Promise.resolve({});
+    });
+    const week: HabitWeek = {
+      from: today, to: today, today,
+      rows: [
+        {
+          habit: { id: "h1", workspace_id: "w1", title: "스트레칭", weekday_mask: 127 } as never,
+          days: [{ day: today, scheduled: true, done: false, count: 0 }],
+          streak: 1, done_count: 0, scheduled_count: 1, rate: 0, lifetime_done: 0, lifetime_due: 0,
+          lifetime_rate: null, goal_done: 0, due_today: true, skipped_today: false, goal_days: [],
+        },
+      ],
+      done_count: 0, scheduled_count: 1, rate: 0,
+    };
+    const collectData: RecentCollect = {
+      newCount: 1,
+      items: [{ note_id: "c1", title: "수집", excerpt: null, source_id: "s1", source_name: "웹", source_kind: "rss", collected_at: new Date().toISOString(), tags: [] }],
+      hasSources: true,
+      allHidden: false,
+    };
+    const { container } = render(
+      <AgendaCard
+        todayIso={today}
+        mode="recap"
+        week={week}
+        toggleHabit={vi.fn()}
+        overdue={mockOverdue([{ note_id: "o1", title: "지난 알림", fire_at: `${today}T09:00:00Z`, kind: "overdue", related_date_id: "d1" }])}
+        collect={mockCollect(collectData)}
+        showUpcoming
+        showCollectReview
+        notices={{ notices: [{ key: "n1", kind: "backup", title: "백업", text: "설명", hasAction: false }], act: vi.fn(), dismiss: vi.fn(), snooze: vi.fn() }}
+        onOpenNote={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("brf-upcoming");
+    const ids = [...container.querySelectorAll(".brf-agenda-section")].map((el) => el.getAttribute("data-testid"));
+    expect(ids).toEqual(["brf-notices", "brf-recap", "brf-overdue", "brf-upcoming", "brf-collect-review"]);
+  });
+});
+
+describe("AgendaCard — 오류는 빈 상태가 아니라 다시 시도(AUDIT-11-27 C6)", () => {
+  it("지난 알림·다가오는 일정·수집 검토가 실패하면 각 구역에 다시 시도", async () => {
+    silentMock.mockImplementation(() => Promise.reject(new Error("down")));
+    const overdue = { ...mockOverdue([]), status: "error" as const };
+    const collect = { status: "error" as const, data: null, reload: vi.fn() };
+    const { queryByTestId } = render(
+      <AgendaCard todayIso={today} mode="morning" week={null} toggleHabit={vi.fn()} overdue={overdue} collect={collect} showUpcoming showCollectReview
+        onOpenNote={vi.fn()} />,
+    );
+    expect(queryByTestId("brf-agenda-empty")).toBeNull();
+    const retry = async (testid: string) => fireEvent.click((await screen.findByTestId(testid)).querySelector("button")!);
+    await retry("brf-overdue-error");
+    await retry("brf-collect-review-error");
+    await retry("brf-upcoming");
+    expect(overdue.reload).toHaveBeenCalled();
+    expect(collect.reload).toHaveBeenCalled();
   });
 });

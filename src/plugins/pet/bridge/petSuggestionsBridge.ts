@@ -59,13 +59,17 @@ async function handleDismiss(id: string): Promise<void> {
  */
 export async function acceptSuggestion(id: string): Promise<void> {
   await callSilent("suggestion_set_status", { id, status: "accepted" });
-  await emit(PET_EVENT.suggestionsRefresh).catch(() => {});
+  await refreshPetSuggestions();
+}
+
+export async function refreshPetSuggestions(): Promise<void> {
+  await emit(PET_EVENT.suggestionsRefresh).catch(() => {}); // silent-ok: pet polls pending suggestions
 }
 
 /** Sibling of acceptSuggestion() — same "set status + refresh" pair, dismissed instead. */
 export async function dismissSuggestion(id: string): Promise<void> {
   await callSilent("suggestion_set_status", { id, status: "dismissed" });
-  await emit(PET_EVENT.suggestionsRefresh).catch(() => {});
+  await refreshPetSuggestions();
 }
 
 /** App.tsx 마운트 시(펫 활성일 때만) 1회 호출 — 반환값은 useEffect cleanup용 해제 함수. */

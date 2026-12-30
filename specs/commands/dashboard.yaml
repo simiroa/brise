@@ -96,6 +96,13 @@ commands:
     input: { workspace_id: uuid, from_year: integer, to_year: integer }
     output: TimelineResult
     errors: [NOT_FOUND, VALIDATION]
+    agent:
+      kind: read
+      description: "지정한 연도 범위(from_year..to_year)에 속한 노트 타임라인 항목과 시대(era) 목록을 조회한다."
+      args:
+        workspace_id: "대상 노트북 id"
+        from_year: "시작 연도(정수)"
+        to_year: "끝 연도(정수)"
     notes: |
       Points/bars + workspace_eras in year range. Cap TIMELINE_ITEM_CAP=2000 — over cap
       returns year_buckets instead of items; total_matched/cap/capped always set (no silent cap).
@@ -164,7 +171,8 @@ commands:
 shared_types:
   BoardTodoItem: "{ section_id: uuid, line_index: integer, text: string, checked: boolean }"
   BoardNote: "{ id: uuid, title: string, year: integer, month: integer|null, day: integer|null, end_year: integer|null, end_month: integer|null, end_day: integer|null, remind: boolean, updated_at: timestamp, unchecked_count: integer, items: BoardTodoItem[] }"
-  BoardColumn: "{ status: string|null, status_label: string|null, notes: BoardNote[] }"
+  # total: 열의 실제 노트 수(캡에 걸리면 notes.len 보다 크다). Rust 는 항상 채운다 — TS 는 기존 픽스처 호환으로 optional.
+  BoardColumn: "{ status: string|null, status_label: string|null, notes: BoardNote[], total?: integer }"
   BoardResult: "{ columns: BoardColumn[], total_matched: integer, cap: integer, capped: boolean }"
   TodoToggleResult: "{ note_id: uuid, section_id: uuid, line_index: integer, checked: boolean, updated_at: timestamp }"
   # docs/PLAN-schedule-system.md §6.3 — W5-5 가 더한 3필드는 전부 optional(§2.3 구버전 호환):

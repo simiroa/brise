@@ -203,7 +203,7 @@ const habitRow = (id: string, title: string, days: { day: string; scheduled: boo
   days: days.map((d) => ({ count: d.done ? 1 : 0, ...d })),
   goal_days: [],
   // 주 목표 없는 습관: 오늘이 체크할 수 있는 날이면 갚아야 한다
-  due_today: days.some((d) => d.day === "2026-09-30" && d.scheduled),
+  due_today: days.some((d) => d.day === "2026-09-30" && d.scheduled), skipped_today: false,
   goal_done: 0,
   streak: 0,
   done_count: done,

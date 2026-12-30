@@ -9,6 +9,7 @@ import { Toggle } from "./Toggle";
 import { ChatMemorySection } from "./ChatMemorySection";
 import { PetPersonaSection } from "./PetPersonaSection";
 import { AiOffLink } from "./AiOffLink";
+import { AiServiceProfileRow } from "./AiServiceProfileRow";
 
 /**
  * 설정 > AI > 채팅
@@ -30,6 +31,9 @@ export function AiChatSection({ onNavigate }: AiChatSectionProps = {}) {
   const filterRoster = useSettingsStore((s) => s.filterRoster);
   const setFilterRoster = useSettingsStore((s) => s.setFilterRoster);
   const isSidebarChatEnabled = filterRoster.find((r) => r.mode === "chat")?.enabled ?? true;
+
+  const chatGhostSuggest = useSettingsStore((s) => s.chatGhostSuggest);
+  const setChatGhostSuggest = useSettingsStore((s) => s.setChatGhostSuggest);
 
   const [nameInput, setNameInput] = useState(userName);
 
@@ -84,7 +88,7 @@ export function AiChatSection({ onNavigate }: AiChatSectionProps = {}) {
               <input
                 type="text"
                 className="field"
-                style={{ width: SETTINGS_CTRL_WIDTH, textAlign: "right" }}
+                style={{ width: SETTINGS_CTRL_WIDTH }}
                 placeholder={t("settings.user_name_placeholder")}
                 maxLength={64}
                 value={nameInput}
@@ -112,6 +116,22 @@ export function AiChatSection({ onNavigate }: AiChatSectionProps = {}) {
               />
             }
           />
+
+          <SettingsRow
+            anchor="chat_ghost_suggest"
+            label={t("settings.chat_ghost_suggest")}
+            hint={t("settings.chat_ghost_suggest_hint")}
+            control={
+              <Toggle
+                checked={chatGhostSuggest}
+                onChange={(v) => void setChatGhostSuggest(v)}
+                aria-label={t("settings.chat_ghost_suggest")}
+                data-testid="settings-ai-chat-ghost-toggle"
+              />
+            }
+          />
+
+          <AiServiceProfileRow settingKey="chat_ai_profile" />
         </div>
       </SettingsCard>
 

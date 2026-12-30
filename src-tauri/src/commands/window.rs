@@ -316,10 +316,12 @@ pub fn window_set_effect<R: Runtime>(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn settings_window_open<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     page: Option<String>,
     anchor: Option<String>,
 ) -> Result<(), String> {
-    crate::settings_window::ensure_settings_window(&app, page.as_deref(), anchor.as_deref()).map_err(|e| e.to_string())
+    // 연 창에 붙인다 — 브리프 창의 ⚙ 에서 열면 본 창을 거치지 않는다.
+    crate::settings_window::ensure_settings_window(&app, page.as_deref(), anchor.as_deref(), Some(window.label())).map_err(|e| e.to_string())
 }
 
 /// 활동 이력 창을 띄운다(이미 있으면 앞으로 가져오기만).

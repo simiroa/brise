@@ -22,7 +22,7 @@ interface SaveBannerProps {
   onRetryUpload: (key: string) => void;
   onRetrySave: () => void;
   onLeaveAnyway: () => void;
-  onConflict: (mode: "copy" | "overwrite") => void;
+  onConflict: (mode: "copy" | "overwrite" | "reload") => void;
 }
 
 /**
@@ -66,7 +66,7 @@ export function MobileSaveBanner({
             disabled={retrying}
             onClick={() => onConflict("copy")}
           >
-            {t("mobile.save_conflict_copy")}
+            {t("mobile.save_conflict_copy_note")}
           </button>
           <button
             type="button"
@@ -76,6 +76,15 @@ export function MobileSaveBanner({
             onClick={() => onConflict("overwrite")}
           >
             {t("mobile.save_conflict_overwrite")}
+          </button>
+          <button
+            type="button"
+            className="mobile-remote-banner-action"
+            data-testid="mobile-conflict-reload"
+            disabled={retrying}
+            onClick={() => onConflict("reload")}
+          >
+            {t("mobile.save_conflict_reload")}
           </button>
         </>
       )}

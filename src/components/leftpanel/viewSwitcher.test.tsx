@@ -8,6 +8,7 @@ import { useNotesStore } from "../../stores/notes";
 import { useSettingsStore, normalizeFilterRoster } from "../../stores/settings";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { assertRenderSettles } from "../../test/renderLoop";
+import { SPRING_OPEN_MS, startNoteDrag } from "../../lib/noteDrag";
 import { t } from "../../i18n/t";
 
 vi.mock("../../lib/invoke", () => ({
@@ -48,6 +49,7 @@ vi.mock("../../lib/noteQuery", () => ({
   hydrateTagNames: vi.fn(async (notes: unknown) => notes),
   buildNoteQueryInput: vi.fn(),
   useNoteQueryVersion: () => 0,
+  subscribeNoteQueryVersion: () => () => {},
 }));
 
 vi.mock("../WorkspaceSwitcher", () => ({
@@ -121,6 +123,29 @@ describe("left panel six-way view switcher", () => {
       activeId: null,
       loaded: true,
     });
+  });
+
+  // chat-answer-ui W7 — 챗의 노트 줄을 끈 채 [노트] 단추 위에 머물면 목록이 떠서 폴더에 놓을 수 있다.
+  it("dwelling on a view tab while dragging a note switches to that view", () => {
+    useSearchStore.setState({ filterMode: "chat" });
+    assertRenderSettles(() => <LeftPanel />);
+    const tab = screen.getByTestId("view-tab-tree");
+    const orig = document.elementFromPoint;
+    document.elementFromPoint = () => tab;
+    vi.useFakeTimers();
+    try {
+      startNoteDrag({ button: 0, clientX: 0, clientY: 0 } as never, "n1", "노트");
+      const move = (x: number) => window.dispatchEvent(new MouseEvent("pointermove", { clientX: x, clientY: 20 }));
+      act(() => void move(20));
+      act(() => void vi.advanceTimersByTime(SPRING_OPEN_MS - 50));
+      expect(useSearchStore.getState().filterMode).toBe("chat");
+      act(() => void vi.advanceTimersByTime(100));
+      expect(useSearchStore.getState().filterMode).toBe("tree");
+      window.dispatchEvent(new MouseEvent("pointerup"));
+    } finally {
+      vi.useRealTimers();
+      document.elementFromPoint = orig;
+    }
   });
 
   it("renders view tabs in default order tree · region · timeline · calendar · gallery · chat", () => {

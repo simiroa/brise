@@ -7,17 +7,18 @@ commands:
 
   section_create_with_body:       # AI 드롭다운(정리/프롬프트)의 결과를 새 탭으로 넣을 때 사용
     input:  { note_id: uuid, name: "string|omit=Section N", body_md: string,
-              kind: "'text'|'diagram'|'sheet'|omit=text", ai_origin: "string?" }
+              kind: "'text'|'diagram'|'sheet'|'page'|omit=text", ai_origin: "string?" }
     output: Section
-    errors: [NOT_FOUND, VALIDATION]   # VALIDATION: kind가 'text'/'diagram'/'sheet' 외의 값 · content_locked: 잠긴 노트
+    errors: [NOT_FOUND, VALIDATION]   # VALIDATION: kind가 허용 목록('text'/'diagram'/'sheet'/'page') 외의 값(slide·document = 폐기, 새로 만들 수 없음 — 옛 행은 읽기만, 2026-12-09) · content_locked: 잠긴 노트
     agent:
       kind: write
-      description: "노트에 마크다운 본문을 가진 새 섹션(탭)을 추가한다."
+      description: "노트에 본문을 가진 새 섹션(탭)을 추가한다. 기본은 마크다운('text')이며 시트('sheet')·관계도('diagram')·HTML 페이지('page')도 만들 수 있다."
       args:
         note_id: "섹션을 추가할 대상 노트 id (note_create 또는 검색 등으로 얻은 id)"
         name: "새 섹션의 이름/탭 제목"
-        body_md: "섹션의 마크다운 본문 내용"
-      hide: [kind, ai_origin]
+        body_md: "섹션 본문(text=마크다운, sheet=SheetDoc JSON v1, diagram=DiagramV2 JSON, page=HTML)"
+        kind: "섹션 유형('text'|'sheet'|'diagram'|'page', 생략 시 'text')"
+      hide: [ai_origin]
     notes: |
       section_create와 동일하되 본문을 빈 문자열이 아니라 body_md로 채워 만든다. 존재 이유:
       commands/ai.yaml의 ai_cleanup_text/ai_generate_from_prompt는 절대 기존 섹션을
@@ -98,6 +99,7 @@ commands:
         docx · pdf      → text   : extraction::extract_markdown 재사용(평문, 서식 손실)
         hwpx            → text   : extraction::extract_hwpx (zip + quick-xml, docx 파서와 같은 꼴)
         pptx            → text   : extraction::extract_pptx (zip + quick-xml, 슬라이드당 ## Slide N 헤딩)
+        html · htm      → page   : 파일 내용 그대로(UTF-8, 실패 시 CP949). 스크립트·외부 요청은 렌더 sanitizer 가 막는다
         csv · tsv       → sheet  : 표 → 시트 JSON v1 (specs/features/sheet.md 스키마)
         xlsx            → sheet  : 워크시트 **한 장당 섹션 하나**. 섹션 이름은 워크시트 이름
                                    (빈 이름이면 파일 stem). 이것이 output 이 배열인 이유다 —
@@ -131,7 +133,7 @@ commands:
   doc_import_html:                # 문서 파일 → 서식 있는 HTML (PLAN-2026-10-07-doc-import-export W1 hwpx · W4 docx)
     http: false   # file_path 는 로컬 경로 — section_import_file 과 같은 이유
     input:  { note_id: uuid, file_path: string }
-    output: { name: string, html: string, image_count: integer, dropped: "DocImportDropped[]", attachment_ids: "string[]" }
+    output: { name: string, html: string, image_count: integer, dropped: "DocImportDropped[]", attachment_ids: "string[]", images: "DocImportImage[]" }
     errors: [NOT_FOUND, VALIDATION, IO]   # VALIDATION: hwpx·docx 아님 · 암호화·옛 .doc · 본문 없음 · 크기 상한 · DOCX DOCTYPE
     notes: |
       섹션을 **만들지 않는다.** 프런트가 html 을 mdSerializeHtml(붙여넣기와 같은 스키마 관문)로 body_md 로
@@ -144,7 +146,27 @@ commands:
       html 은 Brise 스키마가 parseHTML 로 아는 부분집합만 쓴다: p/h1~h3(정렬·들여쓰기 data-brise-*),
       strong/em/u/s/mark/span style=color, a href, ul/ol(start — docx 가 끊긴 번호 목록의 이어 세기를 싣는다)/li, table(th/td colspan·rowspan·colwidth·
       background-color), img(data-rel-path, style width %), br, pre/code.
+      images = 저장한 그림의 (rel_path, attachment_id) 짝 — 페이지(page) 섹션으로 만들 때 `<img>` 를 `att:<id>` 로 바꾸는 데 쓴다.
       name = 파일 stem. dropped = 옮기지 못한 요소의 종류별 개수(본문은 담지 않는다).
+
+  doc_render_pages:               # HWP 5.0·HWPX → 쪽별 SVG(rhwp, MIT) — 첨부 미리보기(DocPreview)가 저장 없이 그린다
+    http: false   # 로컬 경로 인자
+    input:  { file_path: string }
+    output: { pages: "string[]", page_count: integer, truncated: boolean }
+    errors: [VALIDATION]   # VALIDATION: 읽기·파싱·렌더 실패(깨진·암호 문서 포함) · 100MB 초과. 외부 파서 panic 도 같은 에러로 접는다.
+    notes: |
+      원본 쪽 모양 그대로(표 테두리·병합·머리말·꼬리말)가 목적 — 글자 구조를 HTML 로 옮기는 doc_import_html 과 달리 편집은 못 한다.
+      쪽 상한 300(넘으면 앞쪽만, truncated). 파일 하나를 한 번에 메모리로 읽는다. 아무 파일이나 읽는 명령이 아니다(HWP/HWPX 를 못 읽으면 에러).
+
+  section_fetch_remote_images:    # 페이지 섹션의 외부 그림(http/https) 클릭 다운로드
+    http: false
+    input:  { section_id: uuid, expected_updated_at: "timestamp?" }
+    output: { body_md: string, updated_at: timestamp, section_updated_at: timestamp, downloaded: integer, failed: integer, blocked: integer, attachment_ids: "string[]" }
+    errors: [NOT_FOUND, CONFLICT, VALIDATION, IO]
+    notes: |
+      가져오기 때 자동 내려받지 않은 <img src="http(s)://..."> 를 사용자가 눌렀을 때만 SSRF 안전 검사(web_reader::guard_public_host,
+      리다이렉트 홉마다 재검사)를 거쳐 내려받고 노트 첨부로 보관한 뒤 src 값만 att:<id> 로 치환한다.
+      SVG·HTML·비이미지 매직 바이트·크기 초과·내부 IP 는 blocked 로 건너뛴다. 섹션 저장 충돌(CONFLICT) 시 방금 저장한 첨부를 되돌린다.
 
   section_import_scan:            # 드롭/다중선택 경로 펼치기 — 폴더를 가져올 수 있는 파일 목록으로
     http: false   # 로컬 경로 인자
@@ -262,3 +284,4 @@ shared_types:
   # doc_import_html 이 옮기지 못한 요소 한 종류. kind: header_footer · equation · shape · ole · chart · image_format ·
   # field · image_missing · image_limit · comment(docx 메모) · symbol(docx 기호 글꼴 글자) (프런트 라벨 맵 docImport.ts DROPPED_KIND_LABEL_KEYS — 모르는 kind 는 "기타").
   DocImportDropped: "{ kind: string, count: integer }"
+  DocImportImage: "{ rel_path: string, attachment_id: string }"

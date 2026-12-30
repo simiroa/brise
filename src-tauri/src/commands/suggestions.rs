@@ -3,7 +3,7 @@
 use super::AppState;
 use crate::error::AppError;
 use crate::repo::ai::{self, TextTransport};
-use crate::repo::{folders, search, settings, suggestions, web_reader};
+use crate::repo::{folders, search, suggestions, web_reader};
 use serde::Serialize;
 use tauri::State;
 
@@ -77,8 +77,9 @@ pub fn suggestion_set_status(
 pub fn graph_suggestion_accept(
     state: State<AppState>,
     id: String,
+    source_note_id: Option<String>,
 ) -> Result<OkResult, AppError> {
-    let note_id = suggestions::graph_suggestion_accept(&mut state.db.lock(), &id)?;
+    let note_id = suggestions::graph_suggestion_accept(&mut state.db.lock(), &id, source_note_id.as_deref())?;
     crate::events::publish(Some(&note_id), false);
     Ok(OkResult { ok: true })
 }
@@ -154,7 +155,7 @@ pub async fn link_suggest(
     if duplicate {
         return Ok(LinkSuggestResult { ok: false });
     }
-    let Some(p) = link_proposal(&state, workspace_id, &url, Some(&note_id)).await? else {
+    let Some(p) = link_proposal(&state, workspace_id, &url, Some(&note_id), "link_suggest").await? else {
         return Ok(LinkSuggestResult { ok: false });
     };
 
@@ -201,7 +202,7 @@ pub async fn link_preview(
     workspace_id: Option<String>,
     url: String,
 ) -> Result<LinkPreviewResult, AppError> {
-    let Some(p) = link_proposal(&state, workspace_id, &url, None).await? else {
+    let Some(p) = link_proposal(&state, workspace_id, &url, None, "link_preview").await? else {
         return Ok(LinkPreviewResult {
             ok: false,
             title: String::new(),
@@ -234,8 +235,10 @@ async fn link_proposal(
     workspace_id: Option<String>,
     url: &str,
     exclude_note_id: Option<&str>,
+    // 장부 종류(G2) — 수집 탭 "이번 주 AI 호출" 카드가 `link_suggest`·`link_preview` 로 읽는다(`collect_get_stats`).
+    usage_kind: &'static str,
 ) -> Result<Option<LinkProposal>, AppError> {
-    let (ws, creds, model) = {
+    let (ws, adm, model) = {
         let conn = state.db.lock();
         if !suggestions::link_suggestions_active(&conn) {
             return Ok(None);
@@ -244,19 +247,29 @@ async fn link_proposal(
             Some(w) => w,
             None => folders::active_workspace_id(&conn)?,
         };
-        // 설정 조회 오류는 ai::read_ai_creds 와 달리 여기서 전파한다(커맨드 계약).
-        let s = settings::get_all(&conn)?;
-        let creds = ai::read_ai_creds_from(&s);
-        // link_suggestions_model(빈 문자열·부재)이면 전역 ai_model 로 폴백 — 둘 다 trim 후 비면
-        // Ollama 기본 모델이 transport 안에서 정해진다. 프로바이더 자체는 게이트가 검증하므로
-        // 여기서 enum 검증을 다시 하지 않는다.
-        let model = s
-            .get("link_suggestions_model")
-            .and_then(|v| v.as_str())
-            .filter(|m| !m.trim().is_empty())
-            .map(str::to_string)
-            .or_else(|| creds.model.clone());
-        (ws, creds, model)
+        // 관문: 수집 페이지의 "사용할 AI"(`link_ai_profile`, 빈 값·모르는 id = 기본 프로필), Q4 — 로컬이어도 그 노트북의 ai_enabled 필수(`require_enabled`), 거절은 조용히 건너뜀(`Refuse::Skip`, 진단엔 skipped_*).
+        use ai::gateway::{AiRefusal, AiRequest, Budget, ContextUse, Deadline, Gateway, Level, ProfileSel, Refuse};
+        let req = AiRequest {
+            feature: "link:summary",
+            workspace_id: &ws,
+            profile: ProfileSel::Service("link_ai_profile"),
+            level: Level::Exempt("link summary only proposes; the user applies it"),
+            budget: Budget::Exempt("user-enabled link summary: one call per pasted link"),
+            context: ContextUse::None,
+            deadline: Deadline::Interactive,
+            refuse: Refuse::Skip,
+            require_enabled: true,
+        };
+        let adm = match Gateway::admit(&conn, &req) {
+            Ok(a) => a,
+            Err(AiRefusal::ProviderInvalid(m)) => return Err(AppError::Validation(m)),
+            Err(AiRefusal::Storage(m)) => return Err(AppError::Io(m)),
+            Err(_) => return Ok(None),
+        };
+        // 모델은 해석된 프로필의 것(PLAN-2026-11-20 §1 — 예전 link_suggestions_model 은 기본 프로필의 제공자 위에 모델 이름만 덮어써,
+        // 기본 프로필을 다른 회사로 바꾸면 없는 모델로 불렀다). 비면 전송기가 제공자 기본 모델을 고른다.
+        let model = adm.creds.model.clone();
+        (ws, adm, model)
     };
 
     // 락 밖: 외부 fetch — repo::web_reader(attachment_fetch_reader가 쓰는 것과 동일한 추출기).
@@ -271,8 +284,10 @@ async fn link_proposal(
     // 더 엄격한 조건)/프로바이더 해석은 재사용하지만, generate_from_prompt_inner의 "선택적 배경"
     // 프레이밍("use only if relevant … you may write content that goes beyond it")은 "이 텍스트를
     // 정확히 요약"이라는 용도와 안 맞아 시스템 프롬프트를 직접 구성한다.
-    let (p, ep) = ai::resolve_provider_and_endpoint(&creds.provider, creds.endpoint)?;
-    let transport = ai::RealTextTransport::new(crate::commands::ai::fallback_model_setting(state));
+    let real = adm.text_db(&state.db);
+    // 예전엔 `record_history` 의 부수 기록이 이 행을 썼다(6d1fb663 에서 그 부수 기록을 지우며 카드가 0 이 됐다) — 이제 호출이 닿을 때 센다.
+    let transport = adm.counted(&real, &state.db, usage_kind);
+    let (p, ep) = (adm.creds.provider.clone(), adm.creds.endpoint.clone());
     let system_prompt = "You summarize a web page for the user's personal notes app. Respond with \
         EXACTLY two lines and nothing else:\nTITLE: <a short descriptive title, under 60 characters>\n\
         SUMMARY: <a 2-3 sentence summary, written in the same language as the page>"
@@ -282,7 +297,7 @@ async fn link_proposal(
         reader.title.as_deref().unwrap_or("")
     );
     let call_ctx = crate::repo::ai::call_log::CallCtx { op: Some("link:summary".into()), caller: None, note_id: None, request_id: None };
-    let raw = crate::repo::ai::call_log::with_call_ctx(call_ctx, transport.send_text(p, ep, creds.api_key, model, system_prompt, user_text)).await?;
+    let raw = crate::repo::ai::call_log::with_call_ctx(call_ctx, transport.send_text(p, ep, adm.creds.api_key.clone(), model, system_prompt, user_text)).await?;
     let (title, summary) = parse_title_summary(&raw, reader.title.as_deref(), &page_text);
 
     // 다시 락: 대상 노트 후보(FTS 검색, 제외 노트가 있으면 건너뛴다).

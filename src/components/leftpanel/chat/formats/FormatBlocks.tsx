@@ -1,27 +1,47 @@
-import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { call, callSilent, emitNotice } from "../../../../lib/invoke";
+import { folderDisplayName } from "../../../../lib/folderScope";
 import { reportFallback } from "../../../../lib/diag";
 import { t } from "../../../../i18n/t";
 import { useSettingsStore } from "../../../../stores/settings";
-import { useNotesStore } from "../../../../stores/notes";
+import { displayTitle, useNotesStore } from "../../../../stores/notes";
+import { useTaxonomyStore } from "../../../../stores/taxonomy";
+import { statusLabel } from "../../../../lib/status";
+import { MdCell } from "../chatMdRender";
+import { ChatTurnContext, sameNotes, viewNoteIds } from "./turnContext";
 import { insertAiSection } from "../../../../lib/aiSectionBridge";
 import { serializeMap } from "../../../diagram/model";
-import { DiagramStaticSvg } from "../../../diagram/staticSvg";
+import { DiagramStaticSvg, narrowerDir } from "../../../diagram/staticSvg";
 import { LazyChatPlacesMap } from "../../../../lazySurfaces";
-import { IconCalendar, IconCheck, IconMapPin, IconNote, IconTable, IconUndo } from "../../../icons";
+import { IconCalendar, IconCheck, IconMapPin, IconNote, IconTable } from "../../../icons";
+import { ChatCard, DoneState } from "../ChatCard";
 import { sheetFromMatrix } from "../../../../lib/sheet/fromMatrix";
 import { serializeSheet } from "../../../../lib/sheet/types";
 import { nextWaypointPosition } from "../../../attachments/regionDisplay";
-import type { GeocodeResult, NoteRegion } from "../../../../lib/commands.gen";
+import type { GeocodeResult, NoteRegion, NoteSummary } from "../../../../lib/commands.gen";
 import { createScheduleFromChat, recurrenceText, undoSchedule, type ScheduleDone } from "../../../../lib/chatSchedule";
 import {
+  MAX_COMPARE_ITEMS,
+  compareToMatrix,
   parseDatesBlock,
   parseDiagramBlock,
+  parseNotesBlock,
   parsePlacesBlock,
+  readCompareBlock,
+  resolveNoteRefs,
   tableToMatrix,
+  type CompareItem,
   type FormatLang,
   type PlaceRow,
+  tableNoteKey,
+  tableNotes,
 } from "./parse";
+import { chatNoteRow } from "../noteRow";
+import { ViewActions } from "../ViewFoot";
+import { NoteDiff } from "../NoteDiff";
+import { AskNote, AskText } from "../AskIcon";
+import "../chatBlocks.css";
+import { pad2 } from "../../../../lib/dateUtils";
 
 /**
  * 답변 양식 5종의 화면과 칩(PLAN-2026-10-30 W8). 그리기는 읽기 전용이고, 쓰기는 칩을 눌러야만 한다(원칙 1).
@@ -94,36 +114,24 @@ async function removeAll(cmd: "note_region_remove" | "note_date_remove" | "secti
 
 function FormatChip({ id, label, onClick, disabled, icon, title }: { id: string; label: string; onClick: () => void; disabled?: boolean; icon?: ReactNode; title?: string }) {
   return (
-    <button type="button" className="pet-chip pet-chip--plan chat-fmt__chip" data-testid={id} disabled={disabled} aria-label={label} title={title ?? label} onClick={onClick}>
+    <button type="button" className="chip-btn" data-testid={id} disabled={disabled} aria-label={label} title={title ?? label} onClick={onClick}>
       {icon}
       {label}
     </button>
   );
 }
 
-/** 쓰는 칩 — 끝나면 "추가됨 · 되돌리기"로 바뀌고, 진행 중엔 비활성. */
+/** 쓰는 칩 — 끝나면 같은 자리에서 "추가됨 · 되돌리기"로 바뀌고, 진행 중엔 비활성. */
 function RunChip({ id, label, icon, disabled, run, act }: { id: string; label: string; icon?: ReactNode; disabled?: boolean; run: ReturnType<typeof useChipRun>; act: () => Promise<Undo | null> }) {
-  if (run.state === "done") {
-    return (
-      <span className="chat-msg__done" data-testid={`${id}-done`}>
-        <span className="chat-msg__done-ok">
-          <IconCheck size={13} strokeWidth={2} aria-hidden /> {t("search.chat_section_done")}
-        </span>
-        <button type="button" className="pet-chat__icon-btn" data-testid={`${id}-undo`} aria-label={t("search.chat_section_undo")} title={t("search.chat_section_undo")} onClick={() => void run.undo()}>
-          <IconUndo size={13} strokeWidth={2} />
-        </button>
-      </span>
-    );
-  }
+  if (run.state === "done") return <DoneState id={id} onUndo={() => void run.undo()} />;
   return <FormatChip id={id} icon={icon} label={label} disabled={disabled || run.state === "busy"} onClick={() => void run.run(act)} />;
 }
 
-function Frame({ kind, children, chips }: { kind: string; children: ReactNode; chips: ReactNode }) {
+function Frame({ kind, children, chips }: { kind: string; children: ReactNode; chips?: ReactNode }) {
   return (
-    <div className="chat-fmt" data-fmt={kind} data-testid={`chat-fmt-${kind}`}>
+    <ChatCard kind={kind} testId={`chat-fmt-${kind}`} foot={chips}>
       {children}
-      <div className="chat-msg__chips">{chips}</div>
-    </div>
+    </ChatCard>
   );
 }
 
@@ -163,7 +171,7 @@ function DiagramBlock({ code, fallback }: { code: string; fallback: ReactNode })
       }
     >
       <div className="chat-fmt__diagram">
-        <DiagramStaticSvg model={model} fit />
+        <DiagramStaticSvg model={narrowerDir(model)} fit minScale={0.8} />
       </div>
     </Frame>
   );
@@ -267,13 +275,14 @@ function PlacesBlock({ code, fallback }: { code: string; fallback: ReactNode }) 
         </>
       }
     >
-      <ul className="chat-fmt__list" data-testid="chat-fmt-places-list">
+      <ul className="chat-rows chat-rows--wide2" data-testid="chat-fmt-places-list">
         {found.map((f, i) => (
-          <li key={i} data-status={f.status}>
-            <strong>{f.name}</strong>
-            {f.memo ? <span className="chat-fmt__memo"> — {f.memo}</span> : null}
-            {f.status === "missing" ? <span className="chat-fmt__memo"> · {t("search.chat_fmt_places_missing")}</span> : null}
-            {f.status === "pending" ? <span className="chat-fmt__memo"> · …</span> : null}
+          <li key={i} className="chat-row chat-askable" data-chat-ask="" data-status={f.status}>
+            <span className="chat-row__title">{folderDisplayName(f)}</span>
+            <span className="chat-row__meta">
+              {[f.memo, f.status === "missing" ? t("search.chat_fmt_places_missing") : f.status === "pending" ? "…" : ""].filter(Boolean).join(" · ")}
+            </span>
+            <AskText name={folderDisplayName(f)} text={[folderDisplayName(f), f.memo].filter(Boolean).join(" | ")} />
           </li>
         ))}
       </ul>
@@ -340,16 +349,207 @@ function DatesBlock({ code, fallback }: { code: string; fallback: ReactNode }) {
       kind="dates"
       chips={<RunChip id="chat-fmt-dates-add" icon={<IconCalendar size={12} strokeWidth={1.8} aria-hidden />} label={t("search.chat_fmt_dates_add")} run={run} act={addAll} />}
     >
-      <div className="chat-fmt__dates">
+      <ul className="chat-rows chat-rows--when">
         {rows.map((r, i) => (
-          <span key={i} className="pet-chip" data-testid="chat-fmt-date">
-            {`${r.year}-${String(r.month).padStart(2, "0")}-${String(r.day).padStart(2, "0")}`}
-            {r.startTime ? ` ${r.startTime}${r.endTime ? `–${r.endTime}` : ""}` : ""}
-            {r.rrule ? ` · ${recurrenceText(r.rrule) ?? ""}` : ""}
-            {r.title ? ` · ${r.title}` : ""}
-          </span>
+          <li key={i} className="chat-row chat-row--when chat-askable" data-chat-ask="" data-testid="chat-fmt-date">
+            <span className="chat-row__when">
+              {`${r.year}-${pad2(r.month)}-${pad2(r.day)}`}
+              {r.startTime ? ` ${r.startTime}${r.endTime ? `–${r.endTime}` : ""}` : ""}
+            </span>
+            <span className="chat-row__title">{r.title ?? ""}</span>
+            <span className="chat-row__meta">{[r.rrule ? recurrenceText(r.rrule) : "", r.remind ? t("search.chat_fmt_dates_remind") : ""].filter(Boolean).join(" · ")}</span>
+            <AskText
+              name={r.title || t("search.chat_sched_default_title")}
+              text={[`${r.year}-${pad2(r.month)}-${pad2(r.day)}${r.startTime ? ` ${r.startTime}${r.endTime ? `–${r.endTime}` : ""}` : ""}`, r.title, r.rrule ? recurrenceText(r.rrule) : ""].filter(Boolean).join(" | ")}
+            />
+          </li>
         ))}
-      </div>
+      </ul>
+    </Frame>
+  );
+}
+
+// ── 6. compare (chat-answer-ui W1·W5) ────────────────────────────────────────
+/** 항목을 나란히(2항목) 또는 쌓아서 — 표보다 좁은 폭에서 읽힌다. 순위는 순서(모델이 번호를 붙이면 그대로). 6개를 넘으면 접고 알린다. */
+function CompareBlock({ code, fallback }: { code: string; fallback: ReactNode }) {
+  const block = useMemo(() => readCompareBlock(code), [code]);
+  useFallbackReport(!block, "compare");
+  const matrix = useMemo(
+    () => (block ? compareToMatrix(block.items, { pro: t("search.chat_fmt_compare_pro"), con: t("search.chat_fmt_compare_con") }) : null),
+    [block],
+  );
+  const run = useChipRun(`compare\t${code}`);
+  const [all, setAll] = useState(false);
+  // 머리가 이번 턴 근거의 노트를 가리키면(노트 블록과 같은 짚기) 앱이 그 노트로 그린다 — 근거에 없는 이름은 글자 그대로(W8).
+  const turn = useContext(ChatTurnContext);
+  const refs = useMemo(() => block?.items.map((it) => resolveNoteRefs([{ line: it.name }], turn.notes).notes[0]?.id ?? null) ?? [], [block, turn.notes]);
+  const found = useNoteSummaries(refs.filter((x): x is string => !!x));
+  const { onNotesShown } = turn;
+  useLayoutEffect(() => (found?.size ? onNotesShown?.([...found.keys()]) : undefined), [found, onNotesShown]);
+  const [diff, setDiff] = useState(false);
+  if (!block) return <>{fallback}</>;
+  const extra = block.items.length - MAX_COMPARE_ITEMS;
+  const heads = refs.map((id) => (id ? (found?.get(id) ?? null) : null));
+  const pair = heads.length === 2 && heads[0] && heads[1] && heads[0].id !== heads[1].id ? ([heads[0].id, heads[1].id] as const) : null;
+  return (
+    <Frame
+      kind="compare"
+      chips={
+        <>
+          {pair ? <DiffToggle open={diff} onToggle={() => setDiff((v) => !v)} /> : null}
+          {matrix ? <SheetChip matrix={matrix} run={run} /> : null}
+        </>
+      }
+    >
+      {block.intro ? (
+        <div className="chat-card__lead-line" data-testid="chat-fmt-compare-intro">
+          <MdCell text={block.intro} />
+        </div>
+      ) : null}
+      <CompareGrid items={all ? block.items : block.items.slice(0, MAX_COMPARE_ITEMS)} heads={heads} onOpenNote={turn.onOpenNote} />
+      {extra > 0 ? (
+        <button type="button" className="chat-card__more chat-card__more--row" data-testid="chat-fmt-compare-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? t("search.chat_write_less") : t("search.chat_fmt_compare_more", { n: extra })}
+        </button>
+      ) : null}
+      {pair && diff ? <NoteDiff a={pair[0]} b={pair[1]} /> : null}
+    </Frame>
+  );
+}
+
+/**
+ * 항목 × 줄 격자. 항목마다 **같은 줄 순서**(이름·요약·속성 합집합·장점·단점)로 칸을 만들어, 나란히 놓일 때(subgrid) 같은 속성이 같은
+ * 높이에 온다. 좁으면 항목을 쌓는다 — 배치는 전부 chat.css 의 컨테이너 쿼리가 정하고 여기는 순서만 지킨다.
+ */
+/** 비교 항목 하나를 글로 — 이어 묻기 칩에 실린다. */
+function compareItemText(it: CompareItem): string {
+  return [it.name, it.summary, ...it.attrs.map((a) => `${a.key}: ${a.value}`), ...it.pros.map((x) => `+ ${x}`), ...it.cons.map((x) => `- ${x}`)].filter(Boolean).join("\n");
+}
+
+function CompareGrid({ items, heads, onOpenNote }: { items: CompareItem[]; heads: (NoteSummary | null)[]; onOpenNote?: (id: string) => void }) {
+  const folders = useNotesStore((s) => s.folders);
+  const keys = [...new Set(items.flatMap((i) => i.attrs.map((a) => a.key)))];
+  const has = { sum: items.some((i) => i.summary), pro: items.some((i) => i.pros.length), con: items.some((i) => i.cons.length) };
+  const rows = 1 + keys.length + Number(has.sum) + Number(has.pro) + Number(has.con);
+  const lite = items.length > 2 && rows === 2 && keys.length === 1;
+  const signs = (list: string[], kind: "pro" | "con") => (
+    <ul className="chat-cmp__pc" data-empty={!list.length || undefined}>
+      {list.length ? null : <li>–</li>}
+      {list.map((x, j) => (
+        <li key={j} data-pc={kind}>
+          <span role="img" aria-label={t(`search.chat_fmt_compare_${kind}`)}>{kind === "pro" ? "+" : "−"}</span> <MdCell text={x} />
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <ol className="chat-cmp chat-reveal" data-n={lite ? "lite" : Math.min(items.length, 5)} style={{ "--rows": rows } as CSSProperties}>
+      {items.map((it, i) => (
+        <li key={i} className="chat-cmp__item chat-askable" data-chat-ask="" style={{ "--i": i } as CSSProperties} data-testid="chat-fmt-compare-item">
+          <div className="chat-cmp__name">
+            {heads[i] ? (
+              <button type="button" className="chat-cmp__note" data-testid="chat-cmp-note" {...chatNoteRow(heads[i].id, heads[i].title, (id) => onOpenNote?.(id))}>
+                <span>{displayTitle(heads[i].title)}</span>
+                <span className="chat-row__meta">{[folderDisplayName(folders.find((f) => f.id === heads[i]?.folder_id)), dateLabel(heads[i])].filter(Boolean).join(" · ")}</span>
+              </button>
+            ) : (
+              <MdCell text={it.name} />
+            )}
+          </div>
+          <div className="chat-cmp__body">
+          {has.sum ? (
+            <div className="chat-cmp__sum" data-empty={!it.summary || undefined}>
+              {it.summary ? <MdCell text={it.summary} /> : "–"}
+            </div>
+          ) : null}
+          {keys.map((k) => {
+            const vals = it.attrs.filter((a) => a.key === k).map((a) => a.value);
+            return (
+              <dl key={k} className="chat-cmp__cell" data-empty={!vals.length || undefined}>
+                <dt>
+                  <MdCell text={k} />
+                </dt>
+                <dd>{vals.length ? <MdCell text={vals.join("; ")} /> : "–"}</dd>
+              </dl>
+            );
+          })}
+          {has.pro ? signs(it.pros, "pro") : null}
+          {has.con ? signs(it.cons, "con") : null}
+          </div>
+          {heads[i] ? <AskNote id={heads[i].id} title={heads[i].title} /> : <AskText name={it.name} text={compareItemText(it)} />}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** 노트 요약을 트리 캐시에서(없으면 조회해) — 노트 블록·노트 비교가 같이 쓴다. null = 아직. */
+function useNoteSummaries(list: string[]): Map<string, NoteSummary> | null {
+  const [found, setFound] = useState<Map<string, NoteSummary> | null>(null);
+  const ids = list.join("\n");
+  useEffect(() => {
+    if (!ids) return;
+    let alive = true;
+    void useNotesStore
+      .getState()
+      .ensureNoteSummaries(ids.split("\n"))
+      .then((m) => alive && setFound(m));
+    return () => {
+      alive = false;
+    };
+  }, [ids]);
+  return found;
+}
+
+// ── 7. notes (chat-answer-ui W2) ─────────────────────────────────────────────
+function dateLabel(n: NoteSummary): string {
+  if (!n.year) return "";
+  return n.month ? (n.day ? `${n.year}-${pad2(n.month)}-${pad2(n.day)}` : `${n.year}-${pad2(n.month)}`) : String(n.year);
+}
+
+/**
+ * 살아있는 노트 카드 — 모델은 id(또는 근거에 나온 제목)만 쓰고, 제목·폴더·상태·날짜는 앱이 트리 캐시에서 채운다(A2UI 의 바인딩).
+ * 이번 턴 근거 밖의 줄은 버리고 기록한다. 하나도 안 남으면 코드 블록 그대로(읽을 수 있다).
+ */
+function NotesBlock({ code, fallback }: { code: string; fallback: ReactNode }) {
+  const turn = useContext(ChatTurnContext);
+  const resolved = useMemo(() => {
+    const rows = parseNotesBlock(code);
+    return rows ? resolveNoteRefs(rows, turn.notes) : null;
+  }, [code, turn.notes]);
+  const empty = !resolved?.notes.length;
+  useFallbackReport(empty, "notes");
+  const dropped = resolved && !empty ? resolved.dropped : 0;
+  useEffect(() => {
+    if (dropped) reportFallback("chat", "note_ref_dropped", String(dropped));
+  }, [dropped]);
+  const found = useNoteSummaries(resolved?.notes.map((n) => n.id) ?? []);
+  // 카드로 **열 수 있게** 보인 노트만 알린다 — 근거 카드가 같은 노트를 또 보이지 않게(W5). 못 찾은 노트의 근거는 남는다.
+  const { onNotesShown } = turn;
+  useLayoutEffect(() => (found?.size ? onNotesShown?.([...found.keys()], true) : undefined), [found, onNotesShown]);
+  const folders = useNotesStore((s) => s.folders);
+  const statuses = useTaxonomyStore((s) => s.statuses);
+  if (empty) return <>{fallback}</>;
+  const view = found ? turn.views?.find((v) => sameNotes(viewNoteIds(v), [...found.keys()])) : undefined;
+  return (
+    <Frame kind="notes" chips={view ? <ViewActions view={view} /> : undefined}>
+      <ul className="chat-rows chat-rows--wide2 chat-reveal">
+        {resolved!.notes.map((r, i) => {
+          const n = found?.get(r.id);
+          const gone = found && !n;
+          const meta = n ? [folderDisplayName(folders.find((f) => f.id === n.folder_id)), n.status ? statusLabel(n.status, statuses) : "", dateLabel(n)].filter(Boolean).join(" · ") : "";
+          return (
+            <li key={r.id} className="chat-askable" data-chat-ask="" style={{ "--i": i } as CSSProperties}>
+              <button type="button" className="chat-row" data-testid="chat-fmt-note" disabled={!!gone} {...chatNoteRow(r.id, n?.title ?? "", (id) => turn.onOpenNote?.(id))}>
+                <span className="chat-row__title">{gone ? t("search.chat_fmt_note_gone") : displayTitle(n?.title ?? turn.notes.find((x) => x.id === r.id)?.title ?? "")}</span>
+                {meta ? <span className="chat-row__meta">{meta}</span> : null}
+                {r.memo ? <span className="chat-row__sub">{r.memo}</span> : null}
+              </button>
+              {gone ? null : <AskNote id={r.id} title={n?.title ?? ""} />}
+            </li>
+          );
+        })}
+      </ul>
     </Frame>
   );
 }
@@ -358,6 +558,8 @@ function DatesBlock({ code, fallback }: { code: string; fallback: ReactNode }) {
 export function FormatBlock({ lang, code, fallback }: { lang: FormatLang; code: string; fallback: ReactNode }) {
   if (lang === "diagram") return <DiagramBlock code={code} fallback={fallback} />;
   if (lang === "places") return <PlacesBlock code={code} fallback={fallback} />;
+  if (lang === "compare") return <CompareBlock code={code} fallback={fallback} />;
+  if (lang === "notes") return <NotesBlock code={code} fallback={fallback} />;
   return <DatesBlock code={code} fallback={fallback} />;
 }
 
@@ -373,33 +575,89 @@ function useFallbackReport(broken: boolean, kind: string) {
 }
 
 // ── 3·5. 표 · 체크리스트 (일반 마크다운에 칩만 단다) ────────────────────────────────
+/** [시트로] — 표와 비교 블록이 같은 경로(열린 노트에 시트 섹션)를 쓴다. */
+function SheetChip({ matrix, run }: { matrix: string[][]; run: ReturnType<typeof useChipRun> }) {
+  return (
+    <RunChip
+      id="chat-fmt-table-sheet"
+      icon={<IconTable size={12} strokeWidth={1.8} aria-hidden />}
+      label={t("search.chat_fmt_table_sheet")}
+      run={run}
+      act={async () => {
+        const { doc, truncated } = sheetFromMatrix(matrix);
+        const undo = await addSection(t("presets.sheet_name"), serializeSheet(doc), "sheet");
+        if (undo && truncated) emitNotice(t("search.chat_fmt_table_truncated"));
+        return undo;
+      }}
+    />
+  );
+}
+
 export function TableWithChip({ matrix, children }: { matrix: string[][]; children: ReactNode }) {
   const m = tableToMatrix(matrix);
   const run = useChipRun(`table\t${JSON.stringify(matrix)}`);
+  // 머리(또는 첫 열)가 이번 턴 근거의 노트 둘 이상이면 비교 블록과 똑같이 다룬다(W9).
+  const turn = useContext(ChatTurnContext);
+  const named = useMemo(() => tableNotes(matrix, turn.notes), [matrix, turn.notes]);
+  const ids = named ? [...named.values()].map((n) => n.id) : [];
+  const found = useNoteSummaries(ids);
+  const { onNotesShown } = turn;
+  useLayoutEffect(() => (found?.size ? onNotesShown?.([...found.keys()]) : undefined), [found, onNotesShown]);
+  const cells = useMemo(() => {
+    const out = new Map<string, NoteSummary>();
+    for (const [k, n] of named ?? []) {
+      const s = found?.get(n.id);
+      if (s) out.set(k, s);
+    }
+    return { notes: out, onOpenNote: turn.onOpenNote };
+  }, [named, found, turn.onOpenNote]);
+  const pair = cells.notes.size === 2 ? [...cells.notes.values()].map((n) => n.id) : null;
+  const [diff, setDiff] = useState(false);
   return (
-    <div className="chat-fmt" data-fmt="table" data-testid="chat-fmt-table">
-      <div className="chat-fmt__scroll">
-        <table>
-          <tbody>{children}</tbody>
-        </table>
-      </div>
-      {m ? (
-        <div className="chat-msg__chips">
-          <RunChip
-            id="chat-fmt-table-sheet"
-            icon={<IconTable size={12} strokeWidth={1.8} aria-hidden />}
-            label={t("search.chat_fmt_table_sheet")}
-            run={run}
-            act={async () => {
-              const { doc, truncated } = sheetFromMatrix(m);
-              const undo = await addSection(t("presets.sheet_name"), serializeSheet(doc), "sheet");
-              if (undo && truncated) emitNotice(t("search.chat_fmt_table_truncated"));
-              return undo;
-            }}
-          />
+    <TableNotesContext.Provider value={cells}>
+      <Frame
+        kind="table"
+        chips={
+          <>
+            {pair ? <DiffToggle open={diff} onToggle={() => setDiff((v) => !v)} /> : null}
+            {m ? <SheetChip matrix={m} run={run} /> : null}
+          </>
+        }
+      >
+        <div className="chat-fmt__scroll">
+          <table>
+            <tbody>{children}</tbody>
+          </table>
         </div>
-      ) : null}
-    </div>
+        {pair && diff ? <NoteDiff a={pair[0]} b={pair[1]} /> : null}
+      </Frame>
+    </TableNotesContext.Provider>
+  );
+}
+
+const TableNotesContext = createContext<{ notes: Map<string, NoteSummary>; onOpenNote?: (id: string) => void }>({ notes: new Map() });
+
+/** 표 칸 — 노트를 가리키면 그 노트로(열기·끌기·이어 묻기), 아니면 쓰인 그대로. */
+export function TableCell({ head, text, children, ...span }: { head: boolean; text: string; colSpan?: number; rowSpan?: number; children?: ReactNode }) {
+  const { notes, onOpenNote } = useContext(TableNotesContext);
+  const n = notes.get(tableNoteKey(text));
+  const Tag = head ? "th" : "td";
+  if (!n) return <Tag {...span}>{children}</Tag>;
+  return (
+    <Tag {...span} className="chat-askable" data-chat-ask="">
+      <button type="button" className="chat-cmp__note" data-testid="chat-table-note" {...chatNoteRow(n.id, n.title, (id) => onOpenNote?.(id))}>
+        <span>{displayTitle(n.title)}</span>
+      </button>
+      <AskNote id={n.id} title={n.title} />
+    </Tag>
+  );
+}
+
+function DiffToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" className="chip-btn" data-testid="chat-cmp-diff" aria-expanded={open} onClick={onToggle}>
+      {t(open ? "search.chat_cmp_diff_hide" : "search.chat_cmp_diff")}
+    </button>
   );
 }
 
@@ -415,11 +673,11 @@ export function ChecklistWithChip({ items, children }: { items: { text: string; 
     };
   };
   return (
-    <div className="chat-fmt" data-fmt="checklist" data-testid="chat-fmt-checklist">
-      <ul data-type="taskList">{children}</ul>
-      <div className="chat-msg__chips">
-        <RunChip id="chat-fmt-todo-note" icon={<IconCheck size={12} strokeWidth={1.8} aria-hidden />} label={t("search.chat_fmt_todo_note")} disabled={!items.length} run={run} act={make} />
-      </div>
-    </div>
+    <Frame
+      kind="checklist"
+      chips={<RunChip id="chat-fmt-todo-note" icon={<IconCheck size={12} strokeWidth={1.8} aria-hidden />} label={t("search.chat_fmt_todo_note")} disabled={!items.length} run={run} act={make} />}
+    >
+      <ul data-type="taskList" className="chat-fmt__todo">{children}</ul>
+    </Frame>
   );
 }

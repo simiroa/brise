@@ -22,6 +22,11 @@ CREATE INDEX idx_sections_note ON sections(note_id, position);
 -- SQLite 는 CHECK 를 ALTER 못하므로 테이블 재생성(V55 패턴). 'sheet' 섹션의 body_md 는
 -- 시트 JSON 한 덩어리다(specs/features/sheet.md §body_md JSON 스키마 v1). FTS·마크다운
 -- export·AI 컨텍스트는 이 JSON 대신 repo/sheet.rs 의 TSV/표 투영을 쓴다.
+-- HTML sections (migration v136, db/migrations.rs V136_SQL → v137 V137_SQL):
+-- v136 에서 'html' 을 추가했다가 v137(PLAN-2026-12-04-section-kinds-split K1)에서
+-- 'slide'·'document'·'page' 세 kind 로 분리하고 기존 'html' 행을 'page' 로 이행했다.
+-- 'document' 는 2026-12-06 폐기(코드 제거) — CHECK 에는 마이그레이션 템플릿 불변을 위해 호환상 남긴다.
+-- FTS·검색 스니펫·AI 컨텍스트는 repo/sheet.rs::section_text 가 평문만 추출해 색인한다.
 -- Section provenance (migration v67, db/migrations.rs V67_SQL): ALTER TABLE sections ADD COLUMN
 -- ai_origin TEXT NULL — NULL = user-authored, otherwise the AI action id (summarize/organize/
 -- translate/…) that last wrote this section's body_md. 세 갈래 쓰기 계약은

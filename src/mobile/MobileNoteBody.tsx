@@ -1,4 +1,4 @@
-import type { Ref } from "react";
+import { Suspense, type Ref } from "react";
 import type { Editor } from "@tiptap/core";
 import { EditorContent } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
@@ -18,25 +18,28 @@ import { PlainTextBody } from "../components/preview/shared";
 // selection action rows promoted to a real bottom sheet). Duplicating the component to restyle it
 // would have forked the save/undo core, so it stays single-sourced. Not ours to edit:
 // src/components/diagram/**.
-import { DiagramSection } from "../components/diagram/DiagramSection";
-import { MobileSheetEditor } from "./MobileSheetEditor";
+import { DiagramSection, MobileSheetEdit, PageSection } from "../lazySurfaces";
+import { UnknownSectionFallback } from "../components/common/UnknownSectionFallback";
 import { MobileImageSizeControls } from "./MobileImageSizeControls";
 import { MobileAttachmentList, type PendingAttachment, type VoiceRowProps } from "./MobileAttachmentList";
 import { stripHtmlForDisplay } from "./mobileEditorSupport";
 
 interface Props {
   editor: Editor;
-  /** 현재 섹션이 관계도/시트면 그 Section(아니면 null). rev 는 소스를 통째로 바꾼 뒤 다시 마운트시키는 키. */
+  /** 현재 섹션이 관계도/시트면 그 Section(아니면 null) — 폰에선 보기만(D3). */
   diagramSection: Section | null;
-  diagramRev: number;
   sheetSection: Section | null;
-  sheetRev: number;
+  htmlSection?: Section | null;
+  unsupportedSection?: Section | null;
+  offlineReadOnly?: boolean;
   readOnly: boolean;
   /** 읽기 전용 본문 표시용 — 현재 섹션의 본문(sectionRef). 렌더 때 읽는다. */
   sectionRef: { current: { body: string } | null };
   attachments: Attachment[];
   pending: PendingAttachment[];
   onRetryUpload: (key: string) => void;
+  onRemovePending?: (key: string) => void;
+  onInsertImage?: (a: Attachment) => void;
   voiceRow: VoiceRowProps;
   /** Wiki-link(note://) 탭 이동 — MobileApp 이 flushAll -> selectNote -> navigate 로 묶어 둔다. */
   onOpenNote: (id: string) => void;
@@ -51,14 +54,17 @@ interface Props {
 export function MobileNoteBody({
   editor,
   diagramSection,
-  diagramRev,
   sheetSection,
-  sheetRev,
+  htmlSection = null,
+  unsupportedSection = null,
+  offlineReadOnly = false,
   readOnly,
   sectionRef,
   attachments,
   pending,
   onRetryUpload,
+  onRemovePending,
+  onInsertImage,
   voiceRow,
   onOpenNote,
   scrollRef,
@@ -69,7 +75,7 @@ export function MobileNoteBody({
    * 끝으로 포커스한다. 텍스트 섹션·편집 가능할 때만, 그리고 첨부 목록·버튼·링크 같은 제 할 일이 있는 것 위의 탭은 건드리지 않는다.
    */
   const focusBodyOnEmptyTap = (target: HTMLElement) => {
-    if (diagramSection || sheetSection || readOnly || editor.isDestroyed) return;
+    if (diagramSection || sheetSection || htmlSection || unsupportedSection || readOnly || editor.isDestroyed) return;
     if (target.closest?.(".ProseMirror, .mobile-attach-section, button, a, input, textarea, select, [role='button']")) return;
     editor.commands.focus("end");
   };
@@ -105,21 +111,24 @@ export function MobileNoteBody({
         })();
       }}
     >
-      {diagramSection ? (
-        // key={id}: DiagramSection only initializes its internal draft state from `section.body_md`
-        // on mount (see its own header comment — desktop's EditorPanel relies on the exact same
-        // keying for the same reason), so switching to a different diagram section MUST remount it
-        // rather than update it in place, or it would keep showing the previous section's source.
-        <div className="mobile-diagram-host">
-          {/* touch: keep the persistent controls sheet instead of the desktop's in-picture
-              bubbles (no hover on a phone, and an anchored bar would sit under the finger). Same
-              verbs either way — diagram/verbs.tsx is the single source both render. */}
-          <DiagramSection key={`${diagramSection.id}:${diagramRev}`} section={diagramSection} touch />
-        </div>
+      {htmlSection ? (
+        <Suspense fallback={<div style={{ minHeight: 120 }} />}>
+          <PageSection key={htmlSection.id} section={htmlSection} touch readOnly={readOnly || offlineReadOnly} />
+        </Suspense>
+      ) : unsupportedSection ? (
+        <UnknownSectionFallback kind={unsupportedSection.kind} />
+      ) : diagramSection ? (
+        // 2026-12-05: 관계도는 폰에서도 편집한다 — 데스크톱 DiagramSection 을 touch 로(캔버스는 이동·확대, 편집은 텍스트 패널, O5).
+        <Suspense fallback={<div className="mobile-diagram-host" />}>
+          <div className="mobile-diagram-host" data-testid="mobile-diagram-host">
+            <DiagramSection key={diagramSection.id} section={diagramSection} touch readOnly={readOnly || offlineReadOnly} />
+          </div>
+        </Suspense>
       ) : sheetSection ? (
-        <div className="mobile-sheet-host" style={{ height: "100%", minHeight: 300 }}>
-          <MobileSheetEditor key={`${sheetSection.id}:${sheetRev}`} section={sheetSection} />
-        </div>
+        // 시트는 값 입력만(2026-12-05) — 셀을 탭해 고친다. 행·열·차트는 PC.
+        <Suspense fallback={<div className="mobile-section-view" />}>
+          <MobileSheetEdit key={sheetSection.id} section={sheetSection} readOnly={readOnly || offlineReadOnly} />
+        </Suspense>
       ) : readOnly ? (
         <PlainTextBody text={stripHtmlForDisplay(sectionRef.current?.body ?? "")} />
       ) : (
@@ -140,7 +149,14 @@ export function MobileNoteBody({
 
       {/* Independent of body markup — renders (and upload above still works) even for a
           read-only/unsupported-body note (owner brief). */}
-      <MobileAttachmentList attachments={attachments} pending={pending} onRetry={onRetryUpload} voice={voiceRow} />
+      <MobileAttachmentList
+        attachments={attachments}
+        pending={pending}
+        onRetry={onRetryUpload}
+        onRemovePending={onRemovePending}
+        onInsertImage={onInsertImage}
+        voice={voiceRow}
+      />
     </div>
   );
 }

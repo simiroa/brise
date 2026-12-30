@@ -142,7 +142,8 @@ describe("M-15 숨김 시 보관", () => {
     });
     await act(async () => setVisibility("hidden"));
     await settle(800);
-    expect(localStorage.length).toBe(0);
+    expect(localStorage.getItem("brise.unsavedStash.v1")).toBeNull();
+    expect(stashed()).toHaveLength(0);
     await act(async () => setVisibility("visible"));
   });
 });

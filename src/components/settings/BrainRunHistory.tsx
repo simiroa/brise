@@ -3,6 +3,7 @@ import { t } from "../../i18n/t";
 import { callSilent, emitNotice } from "../../lib/invoke";
 import type { AutomationRunChangesOutput, BrainRun, NoteChange, UndoReport } from "../../lib/commands.gen";
 import { NoteChangeList } from "../brain/NoteChangeList";
+import { verbHistoryLabel } from "../brain/verbCatalog";
 import { Pill } from "../common/Pill";
 import { formatDateTime } from "../../lib/dateUtils";
 import { useSettingsStore } from "../../stores/settings";
@@ -26,15 +27,11 @@ function statusLabel(s: BrainRun["status"]): string | null {
   }
 }
 
-/** 실행한 역할 유형의 이름 — 브레인(정돈·보고서·옮기기·메타·질문 답변)과 수집(들여오기 역할 `fetch_*`, W6)이 같은 기록 조각을 쓴다. 키는 리터럴로. */
+/** 실행한 역할 유형의 이름 — 브레인은 동사 카탈로그(`verbHistoryLabel`)를 우선 쓰고, 수집(`fetch_*`, W6)·질문 답변은 고유 키를 쓴다. */
 function runKindLabel(kind: string): string {
   switch (kind) {
     case "report":
-      return t("brain.run_kind_report");
-    case "move":
-      return t("roles.kind_move");
-    case "meta":
-      return t("roles.kind_meta");
+      return verbHistoryLabel(kind) ?? t("brain.run_kind_report");
     case "answer":
       return t("roles.kind_answer");
     case "fetch_rss":
@@ -50,7 +47,7 @@ function runKindLabel(kind: string): string {
     case "fetch_browser_history":
       return t("settings.collect_kind_browser_history");
     default:
-      return t("brain.run_kind_tidy");
+      return verbHistoryLabel(kind) ?? t("brain.run_kind_tidy");
   }
 }
 
@@ -110,7 +107,7 @@ export function BrainRunHistory({
       const rep = await onUndo(c.run_id, [c.note_id]);
       if (rep) {
         emitNotice(t("brain.run_undo_done", { n: rep.undone }));
-        const left = rep.conflicts + rep.unrestorable;
+        const left = rep.skipped.length; // 충돌·복원 불가·되돌릴 수 없음 전부(레드팀 U1)
         if (left > 0) emitNotice(t("brain.run_undo_skipped", { n: left }));
       }
       await loadChanges(c.run_id);
@@ -132,7 +129,7 @@ export function BrainRunHistory({
     const rep = await onUndo(id);
     if (!rep) return; // call() 이 토스트를 띄웠다
     emitNotice(t("brain.run_undo_done", { n: rep.undone }));
-    const left = rep.conflicts + rep.unrestorable;
+    const left = rep.skipped.length; // 충돌·복원 불가·되돌릴 수 없음 전부(레드팀 U1)
     if (left > 0) emitNotice(t("brain.run_undo_skipped", { n: left }));
   };
 

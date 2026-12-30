@@ -9,24 +9,23 @@ import {
   type CSSProperties,
 } from "react";
 import type { CalendarItem } from "../../../lib/commands.gen";
-import type { DropPreviewState } from "./useAxisConfirmFlow";
+import { confirmForDelete, type ConfirmState, type DropPreviewState } from "./useAxisConfirmFlow";
 import { IconGrip, IconSettings } from "../../icons";
 import { t } from "../../../i18n/t";
 import { call } from "../../../lib/invoke";
 import { bumpNoteQueryVersion } from "../../../lib/noteQuery";
 import { useDismiss } from "../../../lib/ui";
 import { displayTitle, useFolderColor } from "../../../stores/notes";
-import { toDateInputValue, formatEventBadge } from "../../titlebar/eventDate";
+import { formatEventBadge } from "../../titlebar/eventDate";
 import { formatScheduleSummary } from "../../titlebar/scheduleRrule";
 import {
   itemKey,
   planAllDayDrop,
-  rowIsSameDay,
   formatHhmm,
 } from "../calendarLayout";
 import { RemindBadge } from "./RemindBadge";
 import { NoteDatesList } from "../../attachments/NoteDatesList";
-import { fetchDateRow, commitDateRow, timeChangeLabel } from "./dateWrite";
+import { fetchDateRow, commitDateRow, timeChangeLabel, addDateRow } from "./dateWrite";
 import { useAxisDragSession, type DragHandlers } from "./useAxisDragSession";
 
 /** 시간축이 부모에게 올려 주는 손잡이 — **축의 좌표계를 아는 것은 축뿐**이다(W8 ②).
@@ -130,6 +129,7 @@ export function AllDayPill({
   dragHandlers,
   searchHits,
   folderScope,
+  onDelete,
 }: {
   item: CalendarItem;
   uiLang: string;
@@ -147,23 +147,29 @@ export function AllDayPill({
   dragHandlers: DragHandlers & { onPointerDown: (ev: ReactPointerEvent<Element>) => void };
   searchHits: Set<string> | null;
   folderScope: ReadonlySet<string> | null;
+  onDelete?: () => void;
 }) {
   const { dim, isRelated } = itemVisuals(item, searchHits, folderScope);
   const color = useFolderColor(item.folder_id);
+  const noteBtnRef = useRef<HTMLButtonElement>(null);
   return (
     <div
       className="chip-btn chip-btn--folder"
       data-testid={`cal-detail-card-${item.note_id}`}
       data-related={isRelated || undefined}
+      // 선택 = 살짝 밝아지는 면 + 폴더 색 글로우(.chip-btn--folder[data-focused], 2026-11-26).
+      data-focused={focused || undefined}
+      onClick={(ev) => {
+        const tEl = ev.target instanceof HTMLElement ? ev.target : null;
+        if (tEl?.closest("button, input, textarea, select")) return;
+        noteBtnRef.current?.focus({ preventScroll: true });
+        onFocus();
+      }}
       style={{
         ...({ "--folder-c": color } as CSSProperties),
         flex: "none",
         maxWidth: "100%",
         opacity: dim ? 0.35 : 1,
-        outline: focused ? "2px solid var(--accent)" : "none",
-        // 오너 결정 2026-09-10: 링은 박스 안쪽 — 밖으로 나간 링이 스크롤 경계에서 잘렸다.
-        // 스트립은 가로 스크롤러라 첫 칸/마지막 칸에서 정확히 같은 일이 일어난다.
-        outlineOffset: -2,
         // 그립의 `.icon-btn` 이 자기 여백을 갖는다 — 클래스의 왼쪽 패딩까지 더하면 제목이
         // 280px 패널에서 그만큼 더 잘린다.
         paddingLeft: 0,
@@ -201,6 +207,7 @@ export function AllDayPill({
         <IconGrip size={14} />
       </button>
       <button
+        ref={noteBtnRef}
         type="button"
         data-testid={`cal-detail-note-${item.note_id}`}
         data-search-dim={dim ? "true" : undefined}
@@ -211,6 +218,11 @@ export function AllDayPill({
         onClick={onFocus}
         onDoubleClick={onOpen}
         onKeyDown={(ev) => {
+          if ((ev.key === "Delete" || ev.key === "Backspace") && onDelete) {
+            ev.preventDefault();
+            onDelete();
+            return;
+          }
           // 카드와 같다 — 네이티브 <button> 은 Enter/Space 에서 click(=포커스)만 던지고
           // dblclick 은 절대 안 던진다. 이게 없으면 키보드가 노트를 열 길을 잃는다.
           if (ev.key === "Enter" || ev.key === " ") {
@@ -297,11 +309,9 @@ export function DetailNoteCard({
   searchHits = null,
   folderScope = null,
   onAddDate,
-  timeLabel,
+  onDelete,
 }: {
   item: CalendarItem;
-  /** 하루 목록(W7 — 시간축 없는 달력 상세)에서 시각 있는 항목의 시작 시각 "HH:MM". 제목 앞에 붙는다. */
-  timeLabel?: string;
   /** Single-click focus (map view pattern) — outlined in place, never opens. */
   onFocus: () => void;
   /** Double-click — opens the note tab. */
@@ -317,6 +327,7 @@ export function DetailNoteCard({
   searchHits?: Set<string> | null;
   folderScope?: ReadonlySet<string> | null;
   onAddDate?: (noteId: string, day: string) => Promise<void> | void;
+  onDelete?: () => void;
 }) {
   const meta = itemMeta(item, uiLang);
   const { dim, isRelated } = itemVisuals(item, searchHits, folderScope);
@@ -354,6 +365,11 @@ export function DetailNoteCard({
           onClick={onFocus}
           onDoubleClick={onOpen}
           onKeyDown={(e) => {
+            if ((e.key === "Delete" || e.key === "Backspace") && onDelete) {
+              e.preventDefault();
+              onDelete();
+              return;
+            }
             // Native <button> auto-fires "click" (→ focus) on Enter/Space, never "dblclick" — without
             // this, keyboard would lose the only way to open the note (mouse still has double-click).
             if (e.key === "Enter" || e.key === " ") {
@@ -376,11 +392,6 @@ export function DetailNoteCard({
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <FolderDot color={color} isRelated={isRelated} />
             <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: "var(--text-md)", fontWeight: 400, minWidth: 0 }}>
-              {timeLabel && (
-                <span data-testid={`cal-detail-time-${item.note_id}`} style={{ flex: "none", color: "var(--faint)", fontSize: "var(--text-sm)", fontVariantNumeric: "tabular-nums" }}>
-                  {timeLabel}
-                </span>
-              )}
               <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{titleText}</span>
               {/* 오너 결정 2026-09-10: 아래 행의 벨 버튼(note-date-remind-*)과 겹치므로 목록이
                   보이는 카드에서는 배지를 생략한다 — 벨이 둘이면 어느 쪽이 조작 가능한지 흐려진다. */}
@@ -536,31 +547,10 @@ export interface AllDayStripProps {
   searchHits?: Set<string> | null;
   /** 폴더 필터 */
   folderScope?: ReadonlySet<string> | null;
-  /** 폴더 메타데이터 매핑 */
-  /** 세로 목록(hasAxis=false)에서 항목 앞에 붙는 시각 라벨 — itemKey → "HH:MM". */
-  timeLabels?: Map<string, string>;
   /** 축에 고스트 칩을 표시하고 낙관적 숨김을 반영하기 위한 드롭 미리보기 상태 변경자 */
   setDropPreview?: Dispatch<SetStateAction<DropPreviewState | null>>;
-  /** 다일 span 드롭 시 확인 다이얼로그 요청 콜백 */
-  onRequestSpanDrop?: (req: {
-    key: string;
-    noteId: string;
-    dateId: string;
-    day: string;
-    firstDay: string;
-    startMin: number;
-    title: string;
-  }) => void;
-  /** onRequestSpanDrop의 대체 별칭 */
-  onRequestConfirm?: (req: {
-    key: string;
-    noteId: string;
-    dateId: string;
-    day: string;
-    firstDay: string;
-    startMin: number;
-    title: string;
-  }) => void;
+  /** Delete / Backspace 키로 일정 행을 삭제할 때 확인 다이얼로그 요청 */
+  onRequestConfirm?: (req: ConfirmState) => void;
 }
 
 export function AllDayStrip({
@@ -577,9 +567,7 @@ export function AllDayStrip({
   uiLang = "en",
   searchHits = null,
   folderScope = null,
-  timeLabels,
   setDropPreview,
-  onRequestSpanDrop,
   onRequestConfirm,
 }: AllDayStripProps) {
   // [1] All React hooks placed unconditionally at the very top before any early return!
@@ -596,7 +584,6 @@ export function AllDayStrip({
   useDismiss(openCardKey !== null, [cardMenuRef, cardSettingsRef], () => setOpenCardKey(null), { ignoreSelector: '[role="listbox"]' });
 
   const handleOpen = onOpenNote ?? onOpen;
-  const triggerConfirm = onRequestSpanDrop ?? onRequestConfirm;
 
   const commitDrop = async (it: CalendarItem, startMin: number) => {
     if (!selectedDay) return;
@@ -608,25 +595,20 @@ export function AllDayStrip({
       setDropPreview?.(null);
       return;
     }
-    const firstDay =
-      row.month !== null && row.day !== null ? toDateInputValue(row.year, row.month, row.day) : null;
-    if (firstDay && !rowIsSameDay(row) && firstDay !== selectedDay) {
-      setDropPreview?.({ key, title, startMin, saving: false });
-      triggerConfirm?.({
-        key,
-        noteId: it.note_id,
-        dateId: it.date_id,
-        day: selectedDay,
-        firstDay,
-        startMin,
-        title,
-      });
+    // 무엇을 쓸지는 planAllDayDrop 이 정한다(고치기 / 놓은 날에 새로 만들기) — 여기는 실행만.
+    const plan = planAllDayDrop(row, selectedDay, startMin);
+    if (plan?.kind === "add") {
+      await addDateRow(it.note_id, plan.fields);
+      setDropPreview?.(null);
       return;
     }
     const ok = await commitDateRow(
       it.note_id,
       it.date_id,
-      (r) => planAllDayDrop(r, selectedDay, startMin),
+      (r) => {
+        const p = planAllDayDrop(r, selectedDay, startMin);
+        return p?.kind === "update" ? p.fields : null;
+      },
       timeChangeLabel(row.start_time, formatHhmm(startMin)),
     );
     if (!ok) setDropPreview?.(null);
@@ -735,6 +717,11 @@ export function AllDayStrip({
               }}
               searchHits={searchHits}
               folderScope={folderScope}
+              onDelete={
+                onRequestConfirm
+                  ? () => onRequestConfirm(confirmForDelete({ key: itemKey(it), item: it }))
+                  : undefined
+              }
             />
           ) : (
             <DetailNoteCard
@@ -757,7 +744,11 @@ export function AllDayStrip({
               searchHits={searchHits}
               folderScope={folderScope}
               onAddDate={onAddDate}
-              timeLabel={timeLabels?.get(itemKey(it))}
+              onDelete={
+                onRequestConfirm
+                  ? () => onRequestConfirm(confirmForDelete({ key: itemKey(it), item: it }))
+                  : undefined
+              }
             />
           ),
         )}

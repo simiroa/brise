@@ -2,9 +2,10 @@
 // 반환의 `undo` 를 그대로 history 에 넣으면 되돌아간다.
 
 import { colToLetters, parseRef, refKey } from './a1';
+import { mapPoints, remapPointRows, shiftPointA1 } from './pointPos';
 import { remapRows, shiftFormula } from './rewrite';
 import { literal } from './literal';
-import { SHEET_LIMITS, type Cell, type CellPatch, type ChartSpec, type ColSpec, type SheetDoc } from './types';
+import { SHEET_LIMITS, type Cell, type CellPatch, type ChartSpec, type ColSpec, type SheetDoc, type SheetPoint } from './types';
 
 /** 자동 성장 트리거 — 마지막 N행/N열 안에 내용이 생기면 늘린다(specs/features/sheet.md 크기 결정). */
 const GROW_TRIGGER_ROWS = 10;
@@ -23,6 +24,8 @@ export interface UndoStep {
   charts?: ChartSpec[];
   /** 첫 행 고정 — 0 = 해제(문서에선 필드 자체가 없다). 스텝이 들고 있을 때만 복원(rows/cols 와 같은 규칙). */
   frozenRows?: number;
+  /** 포인트 위치 목록 — 구조 편집·정렬·포인트 추가가 들고 간다(있을 때만 복원). */
+  points?: SheetPoint[];
 }
 
 export interface OpResult {
@@ -98,10 +101,10 @@ function structural(doc: SheetDoc, axis: 'row' | 'col', at: number, delta: numbe
   const step: UndoStep = { patch: undo };
   if (rows !== doc.rows) step.rows = doc.rows;
   if (cols !== doc.cols) step.cols = doc.cols;
-  return {
-    doc: { ...doc, rows, cols, cells: next },
-    undo: step,
-  };
+  // 포인트는 수식 참조처럼 따라 움직인다(삭제되면 a1=null, last 는 남음). 되돌리기 스텝이 이전 목록을 든다.
+  const moved = mapPoints({ ...doc, rows, cols, cells: next }, (a1) => shiftPointA1(a1, { axis, at, delta }));
+  if (doc.points?.length) step.points = doc.points;
+  return { doc: moved, undo: step };
 }
 
 export function insertRows(doc: SheetDoc, at: number, n = 1): OpResult {
@@ -132,6 +135,7 @@ export function deleteRowsAt(doc: SheetDoc, rows: number[]): OpResult {
   const { undo } = diffCells(doc.cells, current.cells);
   const step: UndoStep = { patch: undo };
   if (current.rows !== doc.rows) step.rows = doc.rows;
+  if (doc.points?.length) step.points = doc.points;
   return { doc: current, undo: step };
 }
 
@@ -184,10 +188,12 @@ export function sortByCol(
   }
 
   const { undo } = diffCells(doc.cells, next);
-  // 정렬은 rows/cols 를 건드리지 않는다 — 스텝도 셀 패치만 든다.
+  // 정렬은 rows/cols 를 건드리지 않는다 — 스텝은 셀 패치(+ 포인트가 있으면 그 목록)만 든다.
+  const undoStep: UndoStep = { patch: undo };
+  if (doc.points?.length) undoStep.points = doc.points;
   return {
-    doc: { ...doc, cells: next },
-    undo: { patch: undo },
+    doc: mapPoints({ ...doc, cells: next }, (a1) => remapPointRows(a1, rowMap)),
+    undo: undoStep,
   };
 }
 

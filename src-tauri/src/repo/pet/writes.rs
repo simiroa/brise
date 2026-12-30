@@ -25,6 +25,11 @@ pub const CHAT_AI_ORIGIN: &str = "chat";
 pub const WRITE_TOOLS: &[(&str, &str, &str)] = &[
     ("note_create", "새 노트(받은편지함)를 만들자고 제안한다.", r#"{"title": string, "body": string}"#),
     ("section_create", "노트에 새 섹션을 넣자고 제안한다. note_id 생략 = 열린 노트.", r#"{"note_id"?: string, "title": string, "body": string}"#),
+    (
+        "section_update",
+        "기존 텍스트 섹션 본문 전체를 고쳐 쓰자고 제안한다. section = note_get 의 `## 섹션 이름` 그대로, body = 고친 뒤 전체 본문. note_id 생략 = 열린 노트.",
+        r#"{"note_id"?: string, "section": string, "body": string}"#,
+    ),
     ("note_set_status", "노트 진행 상태를 바꾸자고 제안한다(in_progress·exported·done 또는 노트북 상태 이름).", r#"{"note_id": string, "status": string}"#),
     (
         "todo_toggle",
@@ -128,6 +133,26 @@ fn split_date(d: &str) -> Result<(i64, i64, i64), String> {
     }
 }
 
+/// 그 제안이 든 어시스턴트 메시지(행 id, meta) — 제안 id 는 그 메시지 meta 의 `planned_writes` 에만 있다.
+/// `ws` 를 주면 그 노트북의 메시지에서만 찾는다(챗 맥락 — 다른 노트북의 제안을 실어 오지 않게).
+pub fn writes_message(conn: &Connection, write_id: &str, ws: Option<&str>) -> crate::error::AppResult<Option<(String, serde_json::Map<String, serde_json::Value>)>> {
+    let needle = format!("%{write_id}%");
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT id, meta FROM pet_messages WHERE role='assistant' AND meta LIKE ?1 AND (?2 IS NULL OR workspace_id = ?2) ORDER BY created_at DESC LIMIT 1",
+            rusqlite::params![needle, ws],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(crate::error::db)?;
+    Ok(row.and_then(|(id, meta)| {
+        let obj = serde_json::from_str::<serde_json::Value>(meta.as_deref()?).ok()?.as_object()?.clone();
+        // 정말 그 메시지의 제안인지(LIKE 는 다른 칸에 걸릴 수 있다)
+        let has = obj.get("planned_writes")?.as_array()?.iter().any(|w| w.get("id").and_then(|v| v.as_str()) == Some(write_id));
+        has.then_some((id, obj))
+    }))
+}
+
 /// 쓰기 도구 호출 하나를 검증·정규화한다. Err = 모델(또는 적용 요청)에게 돌려줄 이유 — 쌓지 않는다.
 /// `active_note_id` = 이 턴의 열린 노트(note_id 생략 시 대상). 적용 때는 None(정규화된 args 에 note_id 가 이미 있다).
 pub fn plan(conn: &Connection, ws: &str, active_note_id: Option<&str>, tool: &str, args: &Value) -> Result<PlannedWrite, String> {
@@ -154,6 +179,67 @@ pub fn plan(conn: &Connection, ws: &str, active_note_id: Option<&str>, tool: &st
             let body = s(args, "body").ok_or("body is required")?;
             let name = s(args, "title").map(|t| t.chars().take(120).collect::<String>()).unwrap_or_else(|| short(body, 40));
             Ok(mk(json!({ "note_id": note_id, "title": name, "body": body }), name.clone(), Some((note_id, title))))
+        }
+        // 섹션 고치기(chat-answer-ui W3) — 모델은 섹션 id 를 못 본다(note_get = `## 이름`). 이름 → id 로 풀어 정규화 args 에
+        // section_id·expected_updated_at(충돌 토큰)을 박는다. 적용 때 다시 오면 args 의 id·토큰을 **그대로** 쓴다 — 새로 읽으면
+        // 그 사이 사람이 고친 것을 덮어도 충돌이 안 난다. 적용 관문(UpdateSection)의 거부 조건(텍스트 섹션·소속)을 미리 거울로 본다.
+        "section_update" => {
+            let note_id = note_or_active()?;
+            let title = target_note(conn, ws, &note_id)?;
+            let mut body = s(args, "body").ok_or("body is required (the whole new section body)")?;
+            let (section_id, name, token, base) = match s(args, "section_id") {
+                Some(id) => {
+                    // 정규화된 args 로 다시 온 것(적용) — 본문을 다듬지 않는다. 골라 적용(W9)이 지킨 지금 본문의 끝 개행이 여기서 사라지면 안 된다.
+                    body = args.get("body").and_then(Value::as_str).unwrap_or(body);
+                    let row: Option<(String, String, String, Option<String>, String)> = conn
+                        .query_row("SELECT note_id, COALESCE(kind,'text'), name, updated_at, body_md FROM sections WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    let Some((_, kind, name, now, cur)) = row.filter(|r| r.0 == note_id) else {
+                        return Err(format!("section {id} not found in note {note_id}"));
+                    };
+                    if kind != "text" {
+                        return Err("only text sections can be rewritten".into());
+                    }
+                    let mut token = s(args, "expected_updated_at").ok_or("expected_updated_at is required")?.to_string();
+                    let base = s(args, "base_sha").map(str::to_string);
+                    // 토큰은 달라졌어도 본문이 제안 때와 **바이트까지 같으면** base 는 그대로다(되돌리기·스냅샷 복원은 토큰만 올린다) — 지금 토큰으로 쓴다(W9).
+                    if base.as_deref() == Some(crate::collect::sha256_hex16(&cur).as_str()) {
+                        token = now.unwrap_or(token);
+                    }
+                    (id.to_string(), name, token, base)
+                }
+                None => {
+                    let want = s(args, "section").ok_or("section (the section name) is required")?;
+                    let mut stmt = conn.prepare("SELECT id, COALESCE(kind,'text'), name, updated_at, body_md FROM sections WHERE note_id=?1 ORDER BY position").map_err(|e| e.to_string())?;
+                    let all: Vec<(String, String, String, Option<String>, String)> = stmt
+                        .query_map([&note_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                        .and_then(|rows| rows.collect())
+                        .map_err(|e| e.to_string())?;
+                    let hits: Vec<_> = all.iter().filter(|r| r.2.trim() == want).collect();
+                    let (id, kind, name, token, cur) = match hits.as_slice() {
+                        [one] => (*one).clone(),
+                        [] => {
+                            let names: Vec<&str> = all.iter().map(|r| r.2.as_str()).collect();
+                            return Err(format!("section not found: {want} (sections: {})", names.join(", ")));
+                        }
+                        _ => return Err(format!("{} sections are named {want} — rename one first", hits.len())),
+                    };
+                    if kind != "text" {
+                        return Err("only text sections can be rewritten".into());
+                    }
+                    (id, name, token.ok_or("this section has no edit token yet — open and save it once")?, Some(crate::collect::sha256_hex16(&cur)))
+                }
+            };
+            let mut args = json!({ "note_id": note_id, "section_id": section_id, "section": name, "body": body, "expected_updated_at": token });
+            if let Some(b) = base {
+                args["base_sha"] = json!(b); // 제안 때 본문의 해시 — 적용 때 base 가 그대로인지 본다
+            }
+            Ok(mk(
+                args,
+                name,
+                Some((note_id, title)),
+            ))
         }
         "note_set_status" => {
             let note_id = s(args, "note_id").ok_or("note_id is required")?.to_string();
@@ -292,6 +378,17 @@ pub fn to_action(w: &PlannedWrite, action_id: String, inbox_folder: &str) -> AiP
         "section_create" => (
             AiPlanActionKind::AppendSection,
             AiPlanActionPayload { note_id: st("note_id"), section_name: st("title"), body_md: st("body"), ai_origin: origin, ..Default::default() },
+        ),
+        "section_update" => (
+            AiPlanActionKind::UpdateSection,
+            AiPlanActionPayload {
+                note_id: st("note_id"),
+                section_id: st("section_id"),
+                body_md: a.get("body").and_then(Value::as_str).map(str::to_string), // 다듬지 않는다 — plan 이 확인했다(끝 개행 보존)
+                expected_updated_at: st("expected_updated_at"),
+                ai_origin: origin,
+                ..Default::default()
+            },
         ),
         "note_set_status" => (AiPlanActionKind::SetMeta, AiPlanActionPayload { note_id: st("note_id"), status: st("status"), ..Default::default() }),
         "todo_toggle" => (

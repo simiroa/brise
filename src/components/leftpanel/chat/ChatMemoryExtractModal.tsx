@@ -73,7 +73,7 @@ export function ChatMemoryExtractModal({
                 {allowDecision ? (
                   <button
                     type="button"
-                    className="pet-chip"
+                    className="chip-btn"
                     data-kind={kinds[i]}
                     data-testid={`chat-tidy-kind-${i}`}
                     title={t("search.chat_tidy_kind_toggle")}

@@ -22,9 +22,11 @@ import { useSettingsStore, dateNudgeModeOf } from "../stores/settings";
 import type { InputChip } from "./MobileInputChips";
 import type { NudgeBubbleAction, NudgeBubbleModel } from "./MobileNudgeBubble";
 import { useMobileTypingNudges, type DateNudgeState, type NudgeKind } from "./useMobileTypingNudges";
+import type { DateCandidate } from "./mobileInputFlows";
 import { applyDateMark, stripDateMark, replaceTagToken } from "./mobileNudgeApply";
 import { applyRegionToNote, removeDateRow } from "./mobileNoteInputActions";
 import type { MobileBodyEditor } from "./useMobileBodyEditor";
+import { pad2 } from "../lib/dateUtils";
 
 export interface MobileNudges {
   /** 링크·#태그 — 키보드 위 칩 줄. */
@@ -35,17 +37,28 @@ export interface MobileNudges {
 
 /** 말풍선용 짧은 날짜 — 올해면 연도를 뺀다("10.09 10:00"), 아니면 "2027.01.05". 월이 없으면 연도만. */
 export function shortBubbleDate(p: { year: number; month?: number | null; day?: number | null; start_time?: string | null }, now = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
   let date: string;
   if (p.month == null) date = String(p.year);
   else {
-    const md = `${pad(p.month)}${p.day != null ? `.${pad(p.day)}` : ""}`;
+    const md = `${pad2(p.month)}${p.day != null ? `.${pad2(p.day)}` : ""}`;
     date = p.year === now.getFullYear() ? md : `${p.year}.${md}`;
   }
   return p.start_time ? `${date} ${p.start_time}` : date;
 }
 
-export function useMobileNudgeChips({ ed, activeNote }: { ed: MobileBodyEditor; activeNote: NoteDetail | null }): MobileNudges {
+export function useMobileNudgeChips({
+  ed,
+  activeNote,
+  offlineDraft = false,
+  onLocalDate,
+  onLocalRegion,
+}: {
+  ed: MobileBodyEditor;
+  activeNote: NoteDetail | null;
+  offlineDraft?: boolean;
+  onLocalDate?: (cand: DateCandidate) => boolean;
+  onLocalRegion?: (r: { name: string; lat: number; lng: number }) => boolean;
+}): MobileNudges {
   const { editor, readOnly, diagramSection, sheetSection, activeSectionId } = ed;
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
 
@@ -70,6 +83,9 @@ export function useMobileNudgeChips({ ed, activeNote }: { ed: MobileBodyEditor; 
 
   /** 날짜: note_date_add → 글자에 마크 → 되돌리기 토스트(마크 걷기 + note_date_remove). 자동 모드도 토스트는 띄운다. */
   const applyDateNudge = async (n: DateNudgeState): Promise<boolean> => {
+    if (offlineDraft && onLocalDate) {
+      return onLocalDate(n);
+    }
     const noteId = await nudgeNoteId();
     if (!noteId) return false;
     let id: string;
@@ -91,12 +107,15 @@ export function useMobileNudgeChips({ ed, activeNote }: { ed: MobileBodyEditor; 
         if (editor && !editor.isDestroyed) stripDateMark(editor, id);
         void removeDateRow(id);
       },
-      { actionLabel: t("attachmentMeta.undo") },
+      { actionLabel: t("attachmentMeta.undo"), isUndo: true },
     );
     return true;
   };
 
   const applyRegionNudge = async (r: { name: string; lat: number; lng: number }): Promise<boolean> => {
+    if (offlineDraft && onLocalRegion) {
+      return onLocalRegion(r);
+    }
     const noteId = await nudgeNoteId();
     if (!noteId) return false;
     let res: { waypointId: string | null };
@@ -123,7 +142,7 @@ export function useMobileNudgeChips({ ed, activeNote }: { ed: MobileBodyEditor; 
           }
         })();
       },
-      { actionLabel: t("attachmentMeta.undo") },
+      { actionLabel: t("attachmentMeta.undo"), isUndo: true },
     );
     return true;
   };
@@ -193,7 +212,7 @@ export function useMobileNudgeChips({ ed, activeNote }: { ed: MobileBodyEditor; 
 
   // 링크·#태그 → 키보드 위 칩 줄.
   const nudgeChips: InputChip[] = [];
-  if (nudges.url) {
+  if (nudges.url && !offlineDraft) {
     const u = nudges.url;
     nudgeChips.push(nudgeChip("url", t("mobileInput.nudge_link"), () => applyUrlNudge(u)));
   }
@@ -209,6 +228,7 @@ export function useMobileNudgeChips({ ed, activeNote }: { ed: MobileBodyEditor; 
           if (!editor || editor.isDestroyed) return;
           const at = { paraStart: tg.paraStart, paraText: tg.paraText, from: tg.query.from, to: tg.query.to };
           if (!replaceTagToken(editor, at, item.name)) return;
+          if (offlineDraft) return;
           // 전량 교체 계약 — 읽고 덧붙인다(hashTag.tsx::insertHashTagSelection 과 같다). 초안도 setTags 가 처리한다.
           const current = useNotesStore.getState().activeNote?.note.tag_names ?? [];
           if (current.includes(item.name)) return;

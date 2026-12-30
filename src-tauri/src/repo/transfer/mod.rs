@@ -14,6 +14,8 @@ mod nesting_tests;
 mod brain_tests;
 #[cfg(test)]
 mod link_remap_tests;
+#[cfg(test)]
+mod schema_guard_tests;
 
 pub use backup::{backup_create, backup_restore, BackupResult, RestoreResult};
 pub use export::{

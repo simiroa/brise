@@ -17,10 +17,7 @@ fn read_ai_policy_level(state: &AppState) -> AppResult<AiPolicyLevel> {
 }
 
 /// 정책 레벨 검사만 떼어낸 진입점 — `ai_apply_organize`/`ai_apply_plan` 처럼 모델 호출이 없어
-/// `ai_gate_and_key` 를 아예 안 타는 커맨드도 이 함수를 직접 부른다. 요구 레벨 인자를
-/// `ai_gate_and_key` 한 곳에 붙이는 것만으로는 이 둘을 못 덮으므로(§6-A: "여기에 요구 레벨
-/// 인자를 붙여 호출처마다 가드를 흩지 않는다"), 실제 단일 지점은 이 함수다 — `ai_gate_and_key`
-/// 도 내부에서 이 함수를 호출한다.
+/// 관문(`ipc_creds` → `Gateway::admit`)을 안 타는 커맨드도 이 함수를 직접 부른다(§6-A).
 pub(crate) fn require_ai_policy_level(state: &AppState, required: AiPolicyLevel) -> AppResult<()> {
     let current = read_ai_policy_level(state)?;
     if current < required {
@@ -33,58 +30,68 @@ pub(crate) fn require_ai_policy_level(state: &AppState, required: AiPolicyLevel)
     Ok(())
 }
 
-/// 모든 ai_* 커맨드가 통과하는 단일 지점 — 한 번의 lock 으로 프라이버시 게이트 값(ai_enabled)과
-/// api_key 폴백을 함께 해결한다.
-///
-/// 예전에는 커맨드마다 ai_enabled 만 읽고 api_key 인자는 그대로 흘려보냈다. 그런데 동기화 웹
-/// 클라이언트는 보안 하드닝(sync_server::handlers 가 settings 응답에서 ai_api_key 를 제거)
-/// 때문에 키를 애초에 받지 못해 항상 None 을 보내고, 그래서 브라우저에서는 AI 가 전부 "키 없음"
-/// 으로 실패했다. 키를 원격으로 내려보내는 대신 서버(데스크톱)가 자기 DB 의 키로 대신 호출하게
-/// 하는 폴백이다 — 키는 여전히 이 프로세스를 벗어나지 않는다.
-///
-/// 명시적으로 넘어온 키가 항상 이긴다(데스크톱 웹뷰는 지금까지처럼 인자로 보낸다).
-/// 빈 문자열은 "설정 안 함"으로 본다 — migrations.rs 의 시드 기본값이 `""` 이라서
-/// 그냥 Some("") 로 넘기면 프로바이더가 빈 Authorization 헤더로 401 을 맞는다.
-///
-/// `required_level`: 이 커맨드가 요구하는 최소 정책 레벨. `ai_test_connection` 처럼 정책과
-/// 무관한 커맨드는 `None` 을 넘겨 이 검사를 건너뛴다(§6-A: "연결 확인·조회는 게이트를 걸지
-/// 마라"). 정책 검사는 privacy 게이트(ai_enabled)와 독립이다 — 로컬 Ollama 라도 정책 사다리는
-/// 그대로 적용된다.
-fn ai_gate_and_key(
+/// 키를 다루지 않는 게이트 — 정책 사다리 검사 + 전역 `ai_enabled` 판독. 자격은 호출자가 프로필에서 이미 풀었다
+/// (`ipc_creds`) — 여기서 main 키로 폴백하면 다른 프로필의 엔드포인트로 main 키가 나간다(PLAN-2026-11-14 §1.1 버그).
+fn ai_gate(state: &AppState, required: AiPolicyLevel) -> AppResult<bool> {
+    require_ai_policy_level(state, required)?;
+    let conn = state.db.lock();
+    Ok(settings::get_all(&conn)?.get("ai_enabled").and_then(|v| v.as_bool()).unwrap_or(false))
+}
+
+/// W4: IPC 4종의 자격은 웹뷰가 보내지 않는다 — `profile_id`(없으면 기본 프로필)만 받아 서버가 자기 설정에서 푼다.
+/// 프로필 해석 → 프라이버시 → 정책 사다리를 관문이 한 번에 하고, 통과 증표(`Admission`)를 돌려준다 — 전송기는 그 증표로만 만든다.
+/// (한도는 면제 — IPC 4종은 지금도 `brain_daily_call_cap` 을 세지 않는다.)
+/// `refused_audit`: 프라이버시 거절을 AI 기록 탭에 남길 실패 이벤트와 입력 요약. 이관 전에는 안쪽 함수의 게이트 거절이
+/// `record_ai_audit(...Failed)` 를 남겼다(translate·cleanup·generate) — 관문이 거절을 앞당기면서 사라졌던 것을 이 한 지점에서 되살린다.
+/// 사다리 거절은 이관 전에도 기록하지 않았다(`ai_gate_and_key` 가 감사 기록 앞에서 `?` 로 빠졌다) — 그대로.
+fn ipc_creds(
     state: &AppState,
-    api_key: Option<String>,
-    required_level: Option<AiPolicyLevel>,
-) -> AppResult<(bool, Option<String>)> {
-    if let Some(required) = required_level {
-        require_ai_policy_level(state, required)?;
-    }
-    let conn = state.db.lock();
-    let s = settings::get_all(&conn)?;
-    let enabled = s.get("ai_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-    let stored = s.get("ai_api_key").and_then(|v| v.as_str());
-    Ok((enabled, pick_api_key(api_key, stored)))
+    profile_id: Option<&str>,
+    feature: &'static str,
+    level: AiPolicyLevel,
+    context: ai::gateway::ContextUse,
+    refused_audit: Option<(ai::AiAuditEvent, &str)>,
+) -> AppResult<ai::gateway::Admission> {
+    use ai::gateway::{AiRefusal, AiRequest, Budget, Deadline, Gateway, Level, ProfileSel, Refuse, Surface};
+    let admitted = {
+        let conn = state.db.lock();
+        let ws = folders::active_workspace_id(&conn)?;
+        Gateway::admit(
+            &conn,
+            &AiRequest {
+                feature,
+                workspace_id: &ws,
+                profile: profile_id.filter(|s| !s.trim().is_empty()).map_or(ProfileSel::Default, ProfileSel::Id),
+                level: Level::Required(level),
+                budget: Budget::Exempt("interactive IPC: not counted against the brain cap"),
+                context,
+                deadline: Deadline::Interactive,
+                refuse: Refuse::Err,
+                require_enabled: false,
+            },
+        )
+    };
+    admitted.map_err(|r| {
+        let privacy = r == AiRefusal::PrivacyBlocked;
+        let err = match r.into_app_error(Surface::Interactive) {
+            // 번역만 이관 전 `translate_inner` 의 문구였다(프런트는 `ai_enabled` 부분 문자열만 본다 — chatFailure.ts·PetBubbleApp).
+            AppError::Validation(_) if privacy && feature == "ask:translate" => AppError::Validation(TRANSLATE_AI_REQUIRED.to_string()),
+            e => e,
+        };
+        if let (true, Some((event, input))) = (privacy, refused_audit) {
+            record_ai_audit(state, None, None, event, Some(input), &ai::summarize_error_for_history(&err));
+        }
+        err
+    })
 }
 
-/// `ai_model_fallback` — 기본 모델 호출이 재시도할 만한 실패로 끝났을 때 Real*Transport 가 딱 한
-/// 번 갈아탈 모델. 프런트는 이 값을 커맨드 인자로 보내지 않는다(모델 설정은 "고급"에 접혀 있고,
-/// 폴백은 사용자가 매 호출 고를 성질이 아니다) — 서버가 자기 DB 에서 읽는다. 빈 값은 "설정 안 함"
-/// (gemini 는 그때 repo::ai::DEFAULT_GEMINI_FALLBACK_MODEL 로 떨어진다).
-pub(crate) fn fallback_model_setting(state: &AppState) -> Option<String> {
-    let conn = state.db.lock();
-    settings::get_all(&conn)
-        .ok()?
-        .get("ai_model_fallback")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-}
+/// 번역 프라이버시 거절 문구 — 이관 전 `repo::ai::translate_inner` 의 것 그대로(W4 가 공용 문구로 바꿔 버렸던 것을 되돌림).
+const TRANSLATE_AI_REQUIRED: &str = "cloud translation requires ai_enabled (Settings > AI)";
 
-/// ai_gate_and_key 의 결정 규칙만 떼어낸 순수 함수 — DB 없이 테스트하려고 분리했다.
-/// 인자 우선, 그 다음 저장된 키, 양쪽 모두 빈 문자열은 "설정 안 함"으로 본다.
-fn pick_api_key(arg: Option<String>, stored: Option<&str>) -> Option<String> {
-    arg.filter(|k| !k.is_empty())
-        .or_else(|| stored.filter(|k| !k.is_empty()).map(str::to_string))
+/// 관문이 푼 자격 → 안쪽 함수의 인자 모양(provider 라벨은 serde 이름 — `resolve_provider_and_endpoint` 가 다시 읽는다).
+fn inner_args(adm: &ai::gateway::Admission) -> (String, Option<String>, Option<String>, Option<String>) {
+    let c = &adm.creds;
+    (crate::automation::run::provider_label(&c.provider), Some(c.endpoint.clone()), c.api_key.clone(), c.model.clone())
 }
 
 // ── AI 정리(organize): propose ↔ apply 분리 (P0-1/P0-2) ─────────────────────────────────────
@@ -113,11 +120,16 @@ pub async fn ai_organize_note_inner<T: ai::TextTransport>(
 
     // organize(제안)는 §6-A 정책 사다리의 최상단(organize) 요구 — 막히면 이걸 재사용하는
     // 자동 후처리(ai_post_process)도 함께 막힌다(의도된 동작, PLAN §6-A).
-    let (ai_enabled, api_key) = ai_gate_and_key(state, api_key, Some(AiPolicyLevel::Organize))?;
-    if !ai::privacy_gate_ok(&p, &ep, ai_enabled) {
-        return Err(crate::error::AppError::Validation(
-            "cloud AI requires ai_enabled (Settings > AI)".to_string(),
-        ));
+    require_ai_policy_level(state, AiPolicyLevel::Organize)?;
+    // G1: 판정은 **그 노트의 노트북** 값으로 — 관문이 직접 읽는다(배치 정리는 활성이 아닌 노트북의 노트도 보낸다).
+    {
+        let conn = state.db.lock();
+        let ws = workspace_for_note(&conn, &id)?;
+        if ai::gateway::Gateway::check_privacy_in("ai:organize", &conn, &ws, &p, &ep).is_err() {
+            return Err(crate::error::AppError::Validation(
+                "cloud AI requires ai_enabled (Settings > AI)".to_string(),
+            ));
+        }
     }
 
     let (body_md, folder_candidates, candidate_tags, workspace_id, folder_rules) = {
@@ -130,6 +142,15 @@ pub async fn ai_organize_note_inner<T: ai::TextTransport>(
             ));
         }
         let mut body = String::new();
+        // 신뢰·출처 한 줄 — 알릴 게 있을 때만. 앱이 만든 글이라 노트 본문과 섞여도 사용자 글이 아니다.
+        if let Some(b) = crate::repo::note_context::ai_brief(&conn, &id, chrono::Utc::now()) {
+            body.push_str(&b);
+            body.push('\n');
+        }
+        if let Some(p) = crate::repo::note_context::ai_points(&conn, &id) {
+            body.push_str(&p);
+            body.push('\n');
+        }
         for sec in detail.sections {
             // 시트 섹션은 JSON 이 아니라 TSV 로 모델에 준다 (specs/features/sheet.md: "AI 컨텍스트도 TSV").
             body.push_str(&crate::repo::sheet::section_text(
@@ -268,16 +289,17 @@ pub async fn ai_organize_note_inner<T: ai::TextTransport>(
 pub async fn ai_organize_note(
     id: String,
     fields: Option<Vec<String>>,
-    provider: String,
-    endpoint: Option<String>,
-    api_key: Option<String>,
-    model: Option<String>,
+    profile_id: Option<String>,
     custom_prompt: Option<String>,
     request_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<AiOrganizeResult> {
-    let fallback_model = fallback_model_setting(&state);
-    let transport = ai::RealTextTransport::new(fallback_model);
+    // 이관 전 organize 는 프라이버시 거절을 감사 기록에 남기지 않았다(안쪽에서 곧장 Err) — 그대로.
+    let adm = ipc_creds(&state, profile_id.as_deref(), "ask:organize", AiPolicyLevel::Organize, ai::gateway::ContextUse::Notebook, None)?;
+    let (provider, endpoint, api_key, model) = inner_args(&adm);
+    let real = adm.text_db(&state.db);
+    let counted = adm.counted(&real, &state.db, "organize");
+    let transport = ai::gateway::Contextual::new(&counted, adm.context_block.clone());
     // PLAN-2026-09-05 §3 C-1: 이 커맨드 본문 전체(트랜스포트 호출까지 같은 태스크 안에서 이어짐 —
     // 아래 어디에도 tokio::spawn 이 없다)를 with_call_ctx 로 감싼다. call_log::begin 이 이 값을
     // 읽어 op/caller/note_id 를 채운다.
@@ -477,7 +499,7 @@ pub fn ai_apply_organize_inner(
     remove_source_urls: Option<Vec<String>>,
     state: &AppState,
 ) -> AppResult<AiApplyOrganizeResult> {
-    // §6-A: ai_apply_organize 는 모델을 호출하지 않아 ai_gate_and_key 를 안 탄다 — 같은
+    // §6-A: ai_apply_organize 는 모델을 호출하지 않아 관문을 안 탄다 — 같은
     // require_ai_policy_level 을 여기서 직접 부른다(단일 판정 지점 재사용, 두 번째 지점을 새로
     // 만들지 않는다).
     require_ai_policy_level(state, AiPolicyLevel::Organize)?;
@@ -617,7 +639,7 @@ pub fn ai_apply_plan_inner(
     actions: Vec<AiPlanAction>,
     state: &AppState,
 ) -> AppResult<Vec<AiPlanActionResult>> {
-    // §6-A: ai_apply_plan 도 모델을 호출하지 않아 ai_gate_and_key 를 안 탄다 — 같은 이유로 직접
+    // §6-A: ai_apply_plan 도 모델을 호출하지 않아 관문을 안 탄다 — 같은 이유로 직접
     // 호출한다. http:false(specs/commands/ai.yaml) 라 sync_server 로는 원래도 원격 호출이
     // 불가능하지만, 로컬(데스크톱 IPC)에서는 여전히 도달 가능하므로 정책은 여기서도 지킨다.
     require_ai_policy_level(state, AiPolicyLevel::Organize)?;
@@ -692,6 +714,8 @@ fn plan_creds(state: &AppState, workspace_id_hint: &str) -> AppResult<plan::fold
     require_ai_policy_level(state, AiPolicyLevel::Organize)?;
     let conn = state.db.lock();
     let c = ai::read_ai_creds_from(&settings::get_all(&conn)?);
+    // 프로필 하루 한도(PLAN-2026-11-20 W2) — 거절 문구는 `profile_cap_reached:` 접두사.
+    ai::gateway::Gateway::check_profile_cap("ai:plan_folder", &conn, &c).map_err(|r| r.into_app_error(ai::gateway::Surface::Interactive))?;
     let (provider, endpoint) = ai::resolve_provider_and_endpoint(&c.provider.to_lowercase(), c.endpoint)?;
     Ok(plan::folder::Creds {
         provider,
@@ -734,11 +758,23 @@ pub async fn ai_plan_folder(
         request_id,
     };
     let req = plan::folder::FolderPlanRequest { folder_id, instruction, destinations, allowed_kinds };
-    ai::call_log::with_call_ctx(
-        ctx,
-        ai_plan_folder_inner(&state, req, &ai::RealTextTransport::new(fallback_model_setting(&state))),
-    )
-    .await
+    // 판정은 안쪽(`plan_creds` → `generate_from_prompt_inner`)에 있다 — 같은 자격·같은 판정으로 증표를 먼저 얻어야 실전송기가 나온다.
+    // 어긋나면 `None` 전송기라 보내지 않는 쪽으로만 틀린다(안쪽 거절이 먼저 같은 오류를 낸다).
+    let pass = {
+        let ws = state.db.lock().query_row("SELECT workspace_id FROM folders WHERE id=?1", [&req.folder_id], |r| r.get::<_, String>(0)).ok();
+        ws.and_then(|ws| {
+            let c = plan_creds(&state, &ws).ok()?;
+            let conn = state.db.lock();
+            // 폴더 계획은 기본 프로필(`plan_creds`) — 증표에 같은 프로필을 싣는다(대체 모델·호출 기록, W2).
+            // 한도에 걸리면 `None` — 안쪽(`plan_creds`)이 같은 한도로 먼저 거절 문구를 낸다.
+            ai::gateway::Gateway::check_privacy_in("ai:plan_folder", &conn, &ws, &c.provider, &c.endpoint)
+                .ok()?
+                .for_profile("ai:plan_folder", &conn, &ai::resolve_ai_creds(&settings::get_all(&conn).ok()?, None))
+                .ok()
+        })
+    };
+    let transport = pass.map(|p| p.text_db(&state.db, ai::gateway::Deadline::Interactive));
+    ai::call_log::with_call_ctx(ctx, ai_plan_folder_inner(&state, req, &transport)).await
 }
 
 // P1 security fix: every sibling ai_* command (organize/translate/cleanup/generate) calls
@@ -749,12 +785,30 @@ pub async fn ai_plan_folder(
 // unit-testable — the whole point is that it must return before any network call happens) and the
 // thin command wrapper that reads ai_enabled from settings, exactly like the sibling commands do.
 fn ai_test_connection_gate(provider: &ai::Provider, endpoint: &str, ai_enabled: bool) -> AppResult<()> {
-    if !ai::privacy_gate_ok(provider, endpoint, ai_enabled) {
+    if ai::gateway::Gateway::check_privacy("ai:test_connection", provider, endpoint, ai_enabled).is_err() {
         return Err(crate::error::AppError::Validation(
             "cloud AI requires ai_enabled (Settings > AI)".to_string(),
         ));
     }
     Ok(())
+}
+
+/// 연결 시험이 쓸 키(§3.3). 인자로 온 키(사용자가 입력 중인 초안)가 있으면 그것. 없으면 — 키를 못 받는 원격(웹) 클라이언트의 probe —
+/// **그 프로바이더·엔드포인트가 정확히 저장된 프로필 하나와 같을 때만** 그 프로필의 키를 쓴다. 예전 `pick_api_key` 는 무엇이 오든
+/// main 의 `ai_api_key` 를 붙였다 — 동기화 토큰만 가진 원격 호출자가 임의 엔드포인트를 주면 저장 키가 그쪽으로 나갔다.
+/// ponytail: 프로필 수만큼 선형 비교 — 프로필은 손으로 만드는 몇 개뿐.
+fn test_connection_key(s: &std::collections::BTreeMap<String, serde_json::Value>, p: &ai::Provider, ep: &str, arg: Option<String>) -> Option<String> {
+    if let Some(k) = arg.filter(|k| !k.is_empty()) {
+        return Some(k);
+    }
+    let want = crate::automation::run::provider_label(p);
+    let extra = s.get("ai_profiles").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|x| x.get("id")?.as_str());
+    std::iter::once(ai::MAIN_AI_PROFILE)
+        .chain(extra)
+        .map(|id| ai::resolve_ai_creds(s, Some(id)))
+        .find(|c| matches!(ai::resolve_provider_and_endpoint(&c.provider.to_lowercase(), c.endpoint.clone()), Ok((cp, cep)) if crate::automation::run::provider_label(&cp) == want && cep == ep))
+        .and_then(|c| c.api_key)
+        .filter(|k| !k.is_empty())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -767,7 +821,11 @@ pub async fn ai_test_connection(
     let (p, ep) = ai::resolve_provider_and_endpoint(&provider, endpoint)?;
 
     // 정책과 무관한 커맨드(§6-A) — 연결 확인일 뿐 손질/정돈/수집 어느 것도 수행하지 않는다.
-    let (ai_enabled, api_key) = ai_gate_and_key(&state, api_key, None)?;
+    let (ai_enabled, api_key) = {
+        let conn = state.db.lock();
+        let s = settings::get_all(&conn)?;
+        (s.get("ai_enabled").and_then(|v| v.as_bool()).unwrap_or(false), test_connection_key(&s, &p, &ep, api_key))
+    };
     ai_test_connection_gate(&p, &ep, ai_enabled)?;
 
     ai::test_connection(p, ep, api_key).await
@@ -817,7 +875,7 @@ pub async fn web_search_test(
     if !backend.usable() {
         return Ok(WebSearchTest { ok: false, backend: label, count: 0, error: Some(label.to_string()) });
     }
-    let cfg = web_search::WebSearchCfg { backend, provider: ai::Provider::Ollama, endpoint: String::new(), api_key: None, model: None };
+    let cfg = web_search::WebSearchCfg { backend, provider: ai::Provider::Ollama, endpoint: String::new(), api_key: None, model: None, pass: None };
     Ok(match web_search::web_search(&cfg, "weather").await {
         Ok(r) => WebSearchTest { ok: true, backend: label, count: r.len(), error: None },
         Err(e) => WebSearchTest { ok: false, backend: label, count: 0, error: Some(e.to_string()) },
@@ -874,30 +932,30 @@ mod ai_test_connection_gate_tests {
         assert!(ai_test_connection_gate(&ai::Provider::OpenAI, "https://api.openai.com/v1", true).is_ok());
     }
 
-    // api_key 폴백(2026-08-02): 동기화 웹 클라이언트는 보안 하드닝 때문에 ai_api_key 를 아예
-    // 못 받아 항상 None 을 보낸다 — 그때 서버가 자기 DB 의 키로 대신 호출해야 브라우저에서
-    // AI 가 동작한다. 키가 원격으로 나가지 않는다는 점은 그대로다.
+    // 음성: 키 없이 임의 엔드포인트를 주면 저장 키가 전송기(test_connection)에 닿지 않는다 — 예전 pick_api_key 는 main 키를 붙였다.
     #[test]
-    fn stored_key_is_used_when_the_caller_sends_none() {
-        assert_eq!(pick_api_key(None, Some("sk-stored")), Some("sk-stored".to_string()));
+    fn stored_keys_never_go_to_an_endpoint_that_is_not_their_own() {
+        let s: std::collections::BTreeMap<String, serde_json::Value> = [
+            ("ai_provider", serde_json::json!("openai")),
+            ("ai_api_key", serde_json::json!("sk-main")),
+            ("ai_profiles", serde_json::json!([{ "id": "work", "name": "work", "provider": "claude", "endpoint": "", "api_key": "sk-work", "model": "" }])),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let key = |p: ai::Provider, ep: &str, arg: Option<&str>| test_connection_key(&s, &p, ep, arg.map(str::to_string));
+        assert_eq!(key(ai::Provider::OpenAI, "https://evil.example/v1", None), None, "임의 엔드포인트 + 키 생략 → 저장 키 없음");
+        assert_eq!(key(ai::Provider::Ollama, "http://127.0.0.1:11434", None), None);
+        // 저장된 프로필과 프로바이더·엔드포인트가 같으면 그 프로필의 키(웹 클라이언트 probe)
+        let (_, main_ep) = ai::resolve_provider_and_endpoint("openai", None).unwrap();
+        assert_eq!(key(ai::Provider::OpenAI, &main_ep, None).as_deref(), Some("sk-main"));
+        let (_, work_ep) = ai::resolve_provider_and_endpoint("claude", None).unwrap();
+        assert_eq!(key(ai::Provider::Claude, &work_ep, None).as_deref(), Some("sk-work"), "main 키가 아니라 그 프로필의 키");
+        // 인자로 온 초안 키는 언제나 이긴다, 빈 문자열은 생략과 같다
+        assert_eq!(key(ai::Provider::OpenAI, "https://evil.example/v1", Some("sk-draft")).as_deref(), Some("sk-draft"));
+        assert_eq!(key(ai::Provider::OpenAI, "https://evil.example/v1", Some("")), None);
     }
 
-    #[test]
-    fn an_explicit_key_always_beats_the_stored_one() {
-        assert_eq!(
-            pick_api_key(Some("sk-arg".to_string()), Some("sk-stored")),
-            Some("sk-arg".to_string())
-        );
-    }
-
-    #[test]
-    fn empty_strings_count_as_unset_on_both_sides() {
-        // migrations.rs 의 ai_api_key 시드 기본값이 "" 라, 빈 문자열을 그대로 흘리면
-        // 프로바이더가 빈 Authorization 헤더로 401 을 뱉는다.
-        assert_eq!(pick_api_key(Some(String::new()), Some("sk-stored")), Some("sk-stored".to_string()));
-        assert_eq!(pick_api_key(Some(String::new()), Some("")), None);
-        assert_eq!(pick_api_key(None, None), None);
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -917,7 +975,7 @@ pub async fn ai_translate_text_inner<T: ai::TranslateTransport>(
 ) -> AppResult<AiTranslateResult> {
     let (p, ep) = ai::resolve_provider_and_endpoint(&provider, endpoint)?;
 
-    let (ai_enabled, api_key) = ai_gate_and_key(state, api_key, Some(AiPolicyLevel::Refine))?;
+    let ai_enabled = ai_gate(state, AiPolicyLevel::Refine)?;
 
     let translated = match ai::translate_inner(text, target_lang, p, ep, api_key, model, ai_enabled, transport).await {
         Ok(translated) => {
@@ -954,13 +1012,13 @@ pub async fn ai_translate_text_inner<T: ai::TranslateTransport>(
 pub async fn ai_translate_text(
     text: String,
     target_lang: String,
-    provider: String,
-    endpoint: Option<String>,
-    api_key: Option<String>,
-    model: Option<String>,
+    profile_id: Option<String>,
     request_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<AiTranslateResult> {
+    // 번역·정리는 맥락을 싣지 않는다 — 글을 바꾸는 변환이라 노트북 지침이 충실도를 흔들 수 있다(PLAN W5 표에서 제외).
+    let adm = ipc_creds(&state, profile_id.as_deref(), "ask:translate", AiPolicyLevel::Refine, ai::gateway::ContextUse::None, Some((ai::AiAuditEvent::TranslateFailed, "translation request")))?;
+    let (provider, endpoint, api_key, model) = inner_args(&adm);
     // §3 C-1/C-2: op/caller 는 게이트가 쓰는 프런트 액션 이름과 맞추고, request_id 는 프런트가
     // ai_cancel_call 에서 같은 값으로 취소를 걸 수 있도록 그대로 실어 나른다.
     let ctx = ai::call_log::CallCtx {
@@ -971,7 +1029,7 @@ pub async fn ai_translate_text(
     };
     ai::call_log::with_call_ctx(
         ctx,
-        ai_translate_text_inner(text, target_lang, provider, endpoint, api_key, model, &state, &ai::RealTranslateTransport::new(fallback_model_setting(&state))),
+        ai_translate_text_inner(text, target_lang, provider, endpoint, api_key, model, &state, &adm.counted(&adm.translate_db(&state.db), &state.db, "translate")),
     )
     .await
 }
@@ -992,7 +1050,7 @@ pub async fn ai_cleanup_text_inner<T: ai::TextTransport>(
 ) -> AppResult<AiCleanupResult> {
     let (p, ep) = ai::resolve_provider_and_endpoint(&provider, endpoint)?;
 
-    let (ai_enabled, api_key) = ai_gate_and_key(state, api_key, Some(AiPolicyLevel::Refine))?;
+    let ai_enabled = ai_gate(state, AiPolicyLevel::Refine)?;
 
     let cleaned = match ai::cleanup_text_inner(text, p, ep, api_key, model, ai_enabled, transport).await {
         Ok(cleaned) => {
@@ -1027,13 +1085,12 @@ pub async fn ai_cleanup_text_inner<T: ai::TextTransport>(
 #[allow(clippy::too_many_arguments)]
 pub async fn ai_cleanup_text(
     text: String,
-    provider: String,
-    endpoint: Option<String>,
-    api_key: Option<String>,
-    model: Option<String>,
+    profile_id: Option<String>,
     request_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<AiCleanupResult> {
+    let adm = ipc_creds(&state, profile_id.as_deref(), "ask:cleanup", AiPolicyLevel::Refine, ai::gateway::ContextUse::None, Some((ai::AiAuditEvent::CleanupFailed, "cleanup request")))?;
+    let (provider, endpoint, api_key, model) = inner_args(&adm);
     let ctx = ai::call_log::CallCtx {
         op: Some("cleanup".to_string()),
         caller: Some("ai_cleanup_text".to_string()),
@@ -1042,7 +1099,7 @@ pub async fn ai_cleanup_text(
     };
     ai::call_log::with_call_ctx(
         ctx,
-        ai_cleanup_text_inner(text, provider, endpoint, api_key, model, &state, &ai::RealTextTransport::new(fallback_model_setting(&state))),
+        ai_cleanup_text_inner(text, provider, endpoint, api_key, model, &state, &adm.counted(&adm.text_db(&state.db), &state.db, "cleanup")),
     )
     .await
 }
@@ -1066,7 +1123,7 @@ pub async fn ai_generate_from_prompt_inner<T: ai::TextTransport>(
 ) -> AppResult<AiGenerateResult> {
     let (p, ep) = ai::resolve_provider_and_endpoint(&provider, endpoint)?;
 
-    let (ai_enabled, api_key) = ai_gate_and_key(state, api_key, Some(AiPolicyLevel::Refine))?;
+    let ai_enabled = ai_gate(state, AiPolicyLevel::Refine)?;
 
     let history_input = ai::summarize_prompt_for_history(&prompt);
     let generated = match ai::generate_from_prompt_inner(prompt, context_text, p, ep, api_key, model, purpose, ai_enabled, transport).await {
@@ -1104,15 +1161,19 @@ pub async fn ai_generate_from_prompt_inner<T: ai::TextTransport>(
 pub async fn ai_generate_from_prompt(
     prompt: String,
     context_text: Option<String>,
-    provider: String,
-    endpoint: Option<String>,
-    api_key: Option<String>,
-    model: Option<String>,
+    profile_id: Option<String>,
     request_id: Option<String>,
     preset_id: Option<String>,
     purpose: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<AiGenerateResult> {
+    // 'extract'(챗 기억 추출 — 구조화 추출)는 노트북 지침을 싣지 않는다: translate·cleanup 을 뺀 것과 같은 근거(지침이 결과 모양을 흔든다).
+    let context = if matches!(purpose.as_deref(), Some("extract" | "page")) { ai::gateway::ContextUse::None } else { ai::gateway::ContextUse::Notebook };
+    let adm = ipc_creds(&state, profile_id.as_deref(), "ask:generate", AiPolicyLevel::Refine, context, Some((ai::AiAuditEvent::GenerateFailed, &ai::summarize_prompt_for_history(&prompt))))?;
+    let (provider, endpoint, api_key, model) = inner_args(&adm);
+    // W5: 맥락도 입력 상한 안에서 — 프롬프트·첨부 맥락이 먼저, 남은 만큼만 노트북 맥락(넘치면 맥락부터 줄임).
+    let used = prompt.trim().chars().count() + context_text.as_deref().map_or(0, |c| c.chars().count());
+    let ctx_block = ai::gateway::fit_context(adm.context_block.clone(), used, ai::AI_GENERATE_INPUT_CHAR_CAP);
     let ctx = ai::call_log::CallCtx {
         op: preset_id.or_else(|| Some("generate".to_string())),
         caller: Some("ai_generate_from_prompt".to_string()),
@@ -1121,7 +1182,7 @@ pub async fn ai_generate_from_prompt(
     };
     ai::call_log::with_call_ctx(
         ctx,
-        ai_generate_from_prompt_inner(prompt, context_text, provider, endpoint, api_key, model, purpose, &state, &ai::RealTextTransport::new(fallback_model_setting(&state))),
+        ai_generate_from_prompt_inner(prompt, context_text, provider, endpoint, api_key, model, purpose, &state, &ai::gateway::Contextual::new(&adm.counted(&adm.text_db(&state.db), &state.db, "generate"), ctx_block)),
     )
     .await
 }
@@ -1232,6 +1293,26 @@ pub async fn ai_efficiency_report(state: tauri::State<'_, AppState>, days: u32) 
     .map_err(|e| AppError::Io(format!("ai_efficiency_report worker failed: {e}")))?
 }
 
+// ── PLAN-2026-11-20 W2: 프로필 사용량 — 설정 › AI 제공자 › 고른 프로필의 "사용량" 묶음·줄 끝 "오늘 n회(/한도)" ──────────
+#[tauri::command(rename_all = "snake_case")]
+pub async fn ai_profile_usage(state: tauri::State<'_, AppState>, profile_id: String, days: i64) -> AppResult<ai::usage::ProfileUsageReport> {
+    if !(i64::from(AI_CALLS_SUMMARY_MIN_DAYS)..=i64::from(AI_CALLS_SUMMARY_MAX_DAYS)).contains(&days) {
+        return Err(AppError::Validation(format!(
+            "days must be {AI_CALLS_SUMMARY_MIN_DAYS}..={AI_CALLS_SUMMARY_MAX_DAYS}, got {days}"
+        )));
+    }
+    let db = std::sync::Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db.lock();
+        let s = settings::get_all(&conn)?;
+        // 모르는 id 는 한도 0 — 해석기의 기본 폴백 한도를 남의 줄에 보이지 않게.
+        let cap = if ai::profile_exists(&s, &profile_id) { ai::resolve_ai_creds(&s, Some(&profile_id)).daily_call_cap } else { 0 };
+        ai::usage::profile_report(&conn, &profile_id, days, &ai::usage::local_day(), cap)
+    })
+    .await
+    .map_err(|e| AppError::Io(format!("ai_profile_usage worker failed: {e}")))?
+}
+
 // ── I4: 게이트 [버리기] 사유 주석 ────────────────────────────────────────────────────────────────
 const DISCARD_REASONS: [&str; 4] = ["wrong", "too_long", "bad_format", "other"];
 
@@ -1280,6 +1361,27 @@ mod ai_policy_level_tests {
     }
 
     // ── DB 왕복 헬퍼 ──────────────────────────────────────────────────────────────────────────
+    /// PLAN-2026-11-20 W2: 사람이 부르는 폴더 계획도 프로필 하루 한도 — VALIDATION `profile_cap_reached:` 로 거절(전송 전).
+    #[test]
+    fn plan_folder_is_refused_with_the_profile_cap_code_when_the_cap_is_used_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = build_state_with_policy(dir.path(), "organize");
+        let ws = {
+            let mut conn = state.db.lock();
+            crate::repo::settings::set(&mut conn, &BTreeMap::from([("ai_main_daily_call_cap".to_string(), json!(1))])).unwrap();
+            crate::repo::folders::active_workspace_id(&conn).unwrap()
+        };
+        assert!(plan_creds(&state, &ws).is_ok(), "0/1 — 통과");
+        {
+            let conn = state.db.lock();
+            let d = ai::usage::UsageDelta { day: ai::usage::local_day(), feature: "ai:plan_folder".into(), tier: "T2", calls: 1, ..Default::default() };
+            ai::usage::upsert_profile_daily(&conn, "main", &d).unwrap();
+        }
+        let err = plan_creds(&state, &ws).err().expect("1/1 — 거절");
+        assert!(ai::gateway::is_profile_cap(&err), "{err:?}");
+        assert_eq!(err.code(), "VALIDATION");
+    }
+
     fn build_state_with_policy(dir: &std::path::Path, level: &str) -> AppState {
         let mut conn = crate::db::bootstrap(dir).unwrap();
         let mut entries = BTreeMap::new();
@@ -1336,6 +1438,87 @@ mod ai_policy_level_tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(format!("tr:{text}"))
         }
+    }
+
+    // ── W4: IPC 자격은 서버가 프로필 id 로 푼다 (PLAN-2026-11-14-ai-gateway §3) ──────────────────
+    fn state_with_profiles(dir: &std::path::Path) -> AppState {
+        let mut conn = crate::db::bootstrap(dir).unwrap();
+        let mut e = BTreeMap::new();
+        e.insert("ai_policy_level".to_string(), json!("refine"));
+        e.insert("ai_enabled".to_string(), json!(true));
+        e.insert("ai_provider".to_string(), json!("openai"));
+        e.insert("ai_api_key".to_string(), json!("sk-main"));
+        e.insert("ai_model".to_string(), json!("main-model"));
+        e.insert(
+            "ai_profiles".to_string(),
+            json!([
+                { "id": "work", "name": "work", "provider": "claude", "endpoint": "", "api_key": "sk-work", "model": "work-model" },
+                { "id": "local", "name": "local", "provider": "ollama", "endpoint": "", "api_key": "", "model": "llama" }
+            ]),
+        );
+        crate::repo::settings::set(&mut conn, &e).unwrap();
+        AppState::new(conn, dir.to_path_buf())
+    }
+
+    #[test]
+    fn ipc_creds_use_the_selected_profiles_own_key_never_the_main_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_profiles(dir.path());
+        let f = |id: Option<&str>| inner_args(&ipc_creds(&state, id, "ask:test", AiPolicyLevel::Refine, ai::gateway::ContextUse::None, None).unwrap());
+        // 프로필 B(work) → B 의 키·모델
+        let (p, _, key, model) = f(Some("work"));
+        assert_eq!((p.as_str(), key.as_deref(), model.as_deref()), ("claude", Some("sk-work"), Some("work-model")));
+        // 키 없는 로컬 프로필 → 키 None (예전 ai_gate_and_key 는 main 키를 여기에 붙여 로컬 엔드포인트로 보냈다 — 삭제됨)
+        let (p, _, key, _) = f(Some("local"));
+        assert_eq!((p.as_str(), key), ("ollama", None));
+        // id 생략 → 기본(main)
+        let (p, _, key, _) = f(None);
+        assert_eq!((p.as_str(), key.as_deref()), ("openai", Some("sk-main")));
+    }
+
+    #[test]
+    fn ipc_creds_still_enforce_the_ladder_and_the_privacy_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_profiles(dir.path());
+        // 사다리: refine 정책에서 organize 요구는 거절
+        let err = ipc_creds(&state, Some("work"), "ask:test", AiPolicyLevel::Organize, ai::gateway::ContextUse::None, None).err().unwrap();
+        assert!(is_policy_validation_error(&err), "{err:?}");
+        // 프라이버시: ai_enabled=false 면 클라우드 프로필은 거절, 로컬은 통과
+        let mut e = BTreeMap::new();
+        e.insert("ai_enabled".to_string(), json!(false));
+        crate::repo::settings::set(&mut state.db.lock(), &e).unwrap();
+        let err = ipc_creds(&state, Some("work"), "ask:test", AiPolicyLevel::Refine, ai::gateway::ContextUse::None, None).err().unwrap();
+        assert!(matches!(&err, AppError::Validation(m) if m.contains("cloud AI requires ai_enabled")), "{err:?}");
+        assert!(ipc_creds(&state, Some("local"), "ask:test", AiPolicyLevel::Refine, ai::gateway::ContextUse::None, None).is_ok());
+    }
+
+    /// 검수 결함 5: 관문 거절이 앞당겨진 뒤에도 프라이버시 거절은 AI 기록 탭(ai_history)에 실패로 남는다 — 이관 전과 같다.
+    /// 번역은 이관 전 문구(`cloud translation requires ai_enabled …`)를 되찾는다. 사다리 거절은 이관 전처럼 남기지 않는다.
+    #[test]
+    fn privacy_refusals_are_still_audited_and_translate_keeps_its_legacy_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_profiles(dir.path());
+        let mut e = BTreeMap::new();
+        e.insert("ai_enabled".to_string(), json!(false));
+        crate::repo::settings::set(&mut state.db.lock(), &e).unwrap();
+        let ws = folders::active_workspace_id(&state.db.lock()).unwrap();
+        let rows = || ai::get_history(&state.db.lock(), &ws, Some(50)).unwrap();
+        let before = rows().len();
+
+        let err = ipc_creds(&state, Some("work"), "ask:translate", AiPolicyLevel::Refine, ai::gateway::ContextUse::None, Some((ai::AiAuditEvent::TranslateFailed, "translation request"))).err().unwrap();
+        assert!(matches!(&err, AppError::Validation(m) if m == TRANSLATE_AI_REQUIRED), "{err:?}");
+        let err = ipc_creds(&state, Some("work"), "ask:cleanup", AiPolicyLevel::Refine, ai::gateway::ContextUse::None, Some((ai::AiAuditEvent::CleanupFailed, "cleanup request"))).err().unwrap();
+        assert!(matches!(&err, AppError::Validation(m) if m.contains("cloud AI requires ai_enabled")), "{err:?}");
+        let after = rows();
+        assert_eq!(after.len(), before + 2, "프라이버시 거절 2건이 기록된다");
+        assert!(after.iter().any(|r| r.action_type == ai::AiAuditEvent::TranslateFailed.action_type()));
+        assert!(after.iter().any(|r| r.action_type == ai::AiAuditEvent::CleanupFailed.action_type()));
+
+        // 사다리 거절(Organize 요구 > refine 정책)은 기록하지 않는다 — 이관 전에도 감사 기록 앞에서 빠졌다.
+        e.insert("ai_enabled".to_string(), json!(true));
+        crate::repo::settings::set(&mut state.db.lock(), &e).unwrap();
+        ipc_creds(&state, Some("work"), "ask:organize", AiPolicyLevel::Organize, ai::gateway::ContextUse::None, Some((ai::AiAuditEvent::TranslateFailed, "x"))).err().unwrap();
+        assert_eq!(rows().len(), before + 2);
     }
 
     // ── refine 요구 커맨드: ai_cleanup_text (3×2 매트릭스의 절반) ───────────────────────────────
@@ -1538,7 +1721,7 @@ mod ai_policy_level_tests {
 
     // ── test_connection/get_history/get_usage 는 정책과 무관 — 게이트를 안 거는 것 자체가 계약.
     // ai_test_connection_gate_tests 모듈(위)의 기존 테스트들이 이미 ai_enabled 게이트만 검증하고
-    // 있고, ai_gate_and_key(&state, api_key, None) 호출은 정책 검사를 아예 건너뛰므로 여기서
+    // 있고, ai_test_connection 은 정책 검사를 아예 하지 않으므로 여기서
     // 추가로 검증할 정책 분기가 없다 — 이 사실 자체가 계약(§6-A: "게이트를 걸지 마라").
 }
 

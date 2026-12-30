@@ -9,6 +9,7 @@ import {
   IconClock,
   IconMap,
   IconTimeline,
+  IconQuote,
   type IconProps,
 } from "../icons";
 
@@ -34,6 +35,7 @@ export const BUILTIN_CHIPS: { id: BuiltinPresetId; labelKey: string; Icon: Compo
   { id: "budget", labelKey: "presets.budget_name", Icon: IconWallet },
   { id: "sheet_schedule", labelKey: "presets.sheet_schedule_name", Icon: IconClock },
   { id: "sheet_tracker", labelKey: "presets.sheet_tracker_name", Icon: IconCheck },
+  { id: "sheet_phrases", labelKey: "presets.sheet_phrases_name", Icon: IconQuote },
 ];
 
 /** ⑨ 어시스트 패널 전용 동사형 라벨(오너 3차 피드백) — "+" 메뉴/관리 모달은 명사형 그대로 두고
@@ -51,6 +53,7 @@ export const BUILTIN_VERB_LABEL_KEY: Partial<Record<BuiltinPresetId, string>> = 
   budget: "presets.budget_verb",
   sheet_schedule: "presets.sheet_schedule_verb",
   sheet_tracker: "presets.sheet_tracker_verb",
+  sheet_phrases: "presets.sheet_phrases_verb",
 };
 
 /** 목록에 그릴 항목 하나 — 행(PresetRow)이든 칩(PresetChip)이든 같은 데이터에서 나온다. */

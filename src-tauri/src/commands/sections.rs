@@ -146,15 +146,14 @@ pub struct SectionImportFileOutput {
 /// 확장자로 파서를 고르고 결과를 section_create_with_body 와 같은 repo 함수
 /// (create_with_body_and_kind_and_origin, ai_origin=None)에 넘긴다 — 새 섹션 생성 경로를
 /// 두 벌로 만들지 않는다. 이름은 파일 stem, 빈/없으면 create_internal 의 기본 이름 규칙에 맡긴다.
-#[tauri::command(rename_all = "snake_case")]
-pub fn section_import_file(
-    state: State<AppState>,
-    note_id: String,
-    file_path: String,
-) -> Result<SectionImportFileOutput, AppError> {
+/// 파일 하나를 읽어 만든 섹션 후보 — (이름, 본문, 종류, 절단 여부). xlsx 만 워크시트 개수만큼.
+type ImportPart = (Option<String>, String, &'static str, bool);
+
+/// 확장자로 파서를 골라 파일을 읽는다 — **DB 를 건드리지 않는 무거운 쪽**(pdf·docx 추출은 수 초가 걸릴 수 있다).
+fn import_parts(file_path: &str) -> Result<Vec<ImportPart>, AppError> {
     use crate::repo::import_ext::{import_kind_for_ext, ImportKind};
 
-    let path = std::path::Path::new(&file_path);
+    let path = std::path::Path::new(file_path);
     if path.is_dir() {
         return Err(AppError::Validation(format!(
             "cannot import a directory as a section: {file_path} (use section_import_scan to expand it first)"
@@ -172,7 +171,7 @@ pub fn section_import_file(
         .map(|s| s.to_string());
 
     // (name, body_md, kind, truncated) 하나 이상 — xlsx 만 워크시트 개수만큼.
-    let mut parts: Vec<(Option<String>, String, &str, bool)> = Vec::new();
+    let mut parts: Vec<ImportPart> = Vec::new();
     match import_kind_for_ext(&ext) {
         Some(ImportKind::PlainText) => {
             parts.push((stem, std::fs::read_to_string(path).map_err(crate::error::io)?, "text", false));
@@ -182,6 +181,11 @@ pub fn section_import_file(
             // 상한용이었는데, 같은 앱에서 csv 200열은 알리고 pptx 2000장은 안 알릴 이유가 없다.
             let (body, truncated) = crate::repo::extraction::extract_markdown(&file_path)?;
             parts.push((stem, body, "text", truncated));
+        }
+        Some(ImportKind::Html) => {
+            // UTF-8 우선, 실패 시 CP949 — csv 와 같은 읽기(한국어 윈도우 저장본). 스크립트·외부 요청은 렌더 sanitizer 가 막는다.
+            let body = crate::repo::csv_import::read_text_with_fallback(path)?;
+            parts.push((stem, body, "page", false));
         }
         Some(ImportKind::Csv) => {
             let (json, truncated) = crate::repo::csv_import::import_csv(path, ',')?;
@@ -201,23 +205,76 @@ pub fn section_import_file(
         None => return Err(AppError::Validation(format!("unsupported import extension: .{ext}"))),
     };
 
+    Ok(parts)
+}
+
+/// 파일 하나 → 새 섹션 (BREAKING: sections — xlsx 한 파일이 워크시트 여러 장 = 섹션 여러 개를
+/// 만들 수 있어서 배열이다. 나머지 형식은 항상 길이 1.)
+/// (specs/commands/sections.yaml section_import_file, extraction.yaml, import_ext.rs 매트릭스).
+/// 확장자로 파서를 고르고 결과를 section_create_with_body 와 같은 repo 함수
+/// (create_with_body_and_kind_and_origin, ai_origin=None)에 넘긴다 — 새 섹션 생성 경로를
+/// 두 벌로 만들지 않는다. 이름은 파일 stem, 빈/없으면 create_internal 의 기본 이름 규칙에 맡긴다.
+///
+/// async + spawn_blocking 인 이유: 큰 pdf·docx 추출이 동기 커맨드(Tauri 가 직렬로 돌려 다른 IPC 전부가 기다림)로 돌면 앱이 그동안 멈춘다
+/// (실측: 18MB pdf 에서 IPC 응답 1.4초 정체 — doc_import_html 이 async 인 것과 같은 이유). 읽기는 풀에서, DB 쓰기만 잠깐 락을 잡는다.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn section_import_file(
+    state: State<'_, AppState>,
+    webview: tauri::Webview,
+    note_id: String,
+    file_path: String,
+) -> Result<SectionImportFileOutput, AppError> {
+    section_import_file_in(state, Some(webview.label()), note_id, file_path).await
+}
+
+/// section_import_file 의 본체 — `window` = 호출한 웹뷰 라벨(테스트처럼 창 없이 부르면 None).
+pub(crate) async fn section_import_file_in(
+    state: State<'_, AppState>,
+    window: Option<&str>,
+    note_id: String,
+    file_path: String,
+) -> Result<SectionImportFileOutput, AppError> {
+    let parts = tauri::async_runtime::spawn_blocking(move || import_parts(&file_path))
+        .await
+        .map_err(|e| AppError::Io(format!("import worker failed: {e}")))??;
+
     let truncated = parts.iter().any(|(_, _, _, t)| *t);
-    let mut conn = state.db.lock();
-    sections::ensure_unlocked(&conn, &note_id)?;
     let mut sections = Vec::with_capacity(parts.len());
-    for (name, body_md, kind, _) in parts {
-        let section = sections::create_with_body_and_kind_and_origin(
-            &mut conn,
-            &note_id,
-            name,
-            body_md,
-            Some(kind.to_string()),
-            None,
-        )?;
-        sections.push(section);
+    {
+        let mut conn = state.db.lock();
+        sections::ensure_unlocked(&conn, &note_id)?;
+        for (name, body_md, kind, _) in parts {
+            let section = sections::create_with_body_and_kind_and_origin(
+                &mut conn,
+                &note_id,
+                name,
+                body_md,
+                Some(kind.to_string()),
+                None,
+            )?;
+            sections.push(section);
+        }
     }
-    crate::events::publish(Some(&note_id), false);
+    crate::events::publish_as(window, Some(&note_id), false); // async 커맨드 — 창 라벨을 직접(events::publish_as)
     Ok(SectionImportFileOutput { sections, truncated })
+}
+
+#[derive(Serialize, Debug)]
+pub struct DocRenderPagesOutput {
+    pub pages: Vec<String>,
+    pub page_count: u32,
+    pub truncated: bool,
+}
+
+/// HWP/HWPX 쪽별 SVG(rhwp) — 첨부 미리보기(DocPreview)가 저장 없이 그린다. 무거운 렌더라 spawn_blocking — IPC 가 막히지 않는다(repo/doc_import/hwp_pages.rs).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn doc_render_pages(file_path: String) -> Result<DocRenderPagesOutput, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = crate::repo::doc_import::hwp_pages::render_pages(&file_path)?;
+        Ok(DocRenderPagesOutput { pages: r.pages, page_count: r.page_count, truncated: r.truncated })
+    })
+    .await
+    .map_err(|e| AppError::Io(format!("hwp render worker failed: {e}")))?
 }
 
 /// 문서 파일 → 서식 있는 HTML (specs/commands/sections.yaml doc_import_html, PLAN-2026-10-07 W1 hwpx · W4 docx).
@@ -254,6 +311,38 @@ pub(crate) async fn doc_import_html_in(
     // 첨부가 생겼을 때만 — 그림 없는 문서는 데이터가 바뀌지 않았다.
     if out.image_count > 0 {
         crate::events::publish_as(window, Some(&note_id), false); // async 커맨드 — 창 라벨을 직접(events::publish_as)
+    }
+    Ok(out)
+}
+
+/// 페이지 섹션의 외부 `<img src="http(s)://...">` 를 사용자가 눌렀을 때만 SSRF 안전 검사 후 내려받아 첨부(`att:<id>`)로 보관한다.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn section_fetch_remote_images(
+    state: State<'_, AppState>,
+    webview: tauri::Webview,
+    section_id: String,
+    expected_updated_at: Option<String>,
+) -> Result<crate::repo::doc_import::FetchRemoteImagesOutput, AppError> {
+    section_fetch_remote_images_in(state, Some(webview.label()), section_id, expected_updated_at).await
+}
+
+pub(crate) async fn section_fetch_remote_images_in(
+    state: State<'_, AppState>,
+    window: Option<&str>,
+    section_id: String,
+    expected_updated_at: Option<String>,
+) -> Result<crate::repo::doc_import::FetchRemoteImagesOutput, AppError> {
+    let db = std::sync::Arc::clone(&state.db);
+    let data_dir = state.data_dir.clone();
+    let (note_id, out) = crate::repo::doc_import::fetch_remote_images_for_section(
+        db,
+        data_dir,
+        section_id,
+        expected_updated_at,
+    )
+    .await?;
+    if out.downloaded > 0 {
+        crate::events::publish_as(window, Some(&note_id), false);
     }
     Ok(out)
 }
@@ -615,12 +704,7 @@ mod import_command_tests {
         let note_id = seeded_note_id(&app);
         let dir = tempfile::tempdir().unwrap();
 
-        let err = section_import_file(
-            app.state::<AppState>(),
-            note_id,
-            dir.path().to_string_lossy().into_owned(),
-        )
-        .unwrap_err();
+        let err = tauri::async_runtime::block_on(section_import_file_in(app.state::<AppState>(), None, note_id, dir.path().to_string_lossy().into_owned())).unwrap_err();
         assert!(matches!(err, AppError::Validation(_)));
     }
 
@@ -631,12 +715,7 @@ mod import_command_tests {
         let mut tmp = tempfile::NamedTempFile::with_suffix(".csv").unwrap();
         tmp.write_all(b"a,b\n1,2\n").unwrap();
 
-        let out = section_import_file(
-            app.state::<AppState>(),
-            note_id,
-            tmp.path().to_string_lossy().into_owned(),
-        )
-        .unwrap();
+        let out = tauri::async_runtime::block_on(section_import_file_in(app.state::<AppState>(), None, note_id, tmp.path().to_string_lossy().into_owned())).unwrap();
         assert_eq!(out.sections.len(), 1);
         assert!(!out.truncated);
     }
@@ -649,12 +728,7 @@ mod import_command_tests {
         let note_id = seeded_note_id(&app);
         let tmp = crate::repo::xlsx_import::test_support::two_sheet_fixture();
 
-        let out = section_import_file(
-            app.state::<AppState>(),
-            note_id,
-            tmp.path().to_string_lossy().into_owned(),
-        )
-        .unwrap();
+        let out = tauri::async_runtime::block_on(section_import_file_in(app.state::<AppState>(), None, note_id, tmp.path().to_string_lossy().into_owned())).unwrap();
         assert_eq!(out.sections.len(), 2);
         assert_eq!(out.sections[0].name, "Revenue");
         assert_eq!(out.sections[1].name, "Costs");
@@ -667,12 +741,7 @@ mod import_command_tests {
         let note_id = seeded_note_id(&app);
         let tmp = tempfile::NamedTempFile::with_suffix(".exe").unwrap();
 
-        let err = section_import_file(
-            app.state::<AppState>(),
-            note_id,
-            tmp.path().to_string_lossy().into_owned(),
-        )
-        .unwrap_err();
+        let err = tauri::async_runtime::block_on(section_import_file_in(app.state::<AppState>(), None, note_id, tmp.path().to_string_lossy().into_owned())).unwrap_err();
         assert!(matches!(err, AppError::Validation(_)));
     }
 

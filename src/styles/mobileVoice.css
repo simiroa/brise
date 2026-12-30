@@ -1,6 +1,5 @@
-/* Voice recorder sheet (MobileVoiceRecorder) — imported by the component itself, like mobile.css is
- * imported by MobileApp. Colours/sizes are tokens only; `--m-*` are defined on `.mobile-app` in
- * mobile/shell.css (the sheet renders inside that tree).
+/* Voice recorder sheet (MobileVoiceRecorder) — imported by the component itself.
+ * Colours/sizes are tokens only; `--m-*` are defined on `.mobile-app` in mobileShell.css.
  *
  * ONE frame for every phase (data-phase on .voice-rec: starting · recording · paused · confirm · interrupted ·
  * saving · saved · failed, then the result stage: uploading · offer · transcribing · done · result_failed). Every phase fills the same slots — state line, timer, meter, a two-line message,
@@ -139,7 +138,7 @@
 
 .voice-rec-swap { display: inline-block; animation: voice-rec-in var(--dur-slow) ease-out; }
 
-.voice-rec-recover { width: 100%; display: flex; flex-direction: column; gap: var(--space-2); border-top: 1px solid var(--divider); padding-top: var(--space-4); }
+.voice-rec-recover { width: 100%; display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); padding-top: var(--space-3); }
 .voice-rec-recover-title { color: var(--m-accent-text); font-size: var(--text-sm); font-weight: 600; text-align: left; }
 .voice-rec-recover-row { display: flex; align-items: center; gap: var(--space-2); }
 .voice-rec-recover-row > span { flex: 1; text-align: left; font-size: var(--text-sm); }

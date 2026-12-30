@@ -1,0 +1,4 @@
+/* 설정 › 제품·업데이트 — 설치 뒤 변경 내용(앱 알림 "변경 사항 보기"의 목적지, lib/updateNotice.ts). */
+.settings-update-installed { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--divider); display: flex; flex-direction: column; gap: var(--space-3); }
+.settings-update-installed-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--text-sm); font-weight: 600; }
+.settings-update-installed-body { font-size: var(--text-sm); color: var(--muted); line-height: var(--lh-ui); white-space: pre-line; overflow-wrap: anywhere; }

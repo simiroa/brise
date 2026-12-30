@@ -1,11 +1,13 @@
 import { useEffect, useState, useRef, type ReactNode } from "react";
+import { SwapText, useCopied } from "../common/CopyFeedback";
 import { t } from "../../i18n/t";
 import { useAiResultGateStore, type AiResultGateDecision, type AiResultGateSession, type AiResultGateKind } from "../../stores/aiResultGate";
 import { useSettingsStore } from "../../stores/settings";
-import { reportFallback } from "../../lib/diag";
 import { classifyAiError, type AiErrorKind } from "../../lib/aiErrorKind";
 import { ResultBody } from "./ResultBody";
 import { openSettings } from "../../lib/openSettings";
+import { armOneShotProfile } from "../../lib/oneShotProfile";
+import { AiProfileSelect } from "../settings/AiProfileSelect";
 
 /**
  * AI 결과 게이트의 몸통 (PLAN-2026-09-27 §3) — 한 틀(머리·몸·발 / 행동 줄).
@@ -73,8 +75,10 @@ export function ResultPreview({ text, inline, kind, showRaw }: { text: string; i
 export function AiResultPanel({ session, inline, pager, refine }: { session: AiResultGateSession; inline?: boolean; pager?: ReactNode; refine?: ReactNode }) {
   const decide = useAiResultGateStore((s) => s.decide);
   const [now, setNow] = useState(() => Date.now());
-  const [pullCopied, setPullCopied] = useState(false);
+  const { copied: pullCopied, copy: copyPull } = useCopied("ai_result", "pull_command_copy_failed");
   const [showRaw, setShowRaw] = useState(false);
+  // 한도 실패 줄의 [다른 프로필로 다시] 에서 고른 프로필("" = 기본). 이번 재시도 한 번에만 쓰고 저장하지 않는다.
+  const [capPick, setCapPick] = useState("");
 
   const seenBriefs = useSettingsStore((s) => s.seenFeatureBriefs);
   const setSeenFeatureBriefs = useSettingsStore((s) => s.setSeenFeatureBriefs);
@@ -100,16 +104,6 @@ export function AiResultPanel({ session, inline, pager, refine }: { session: AiR
   const isEmptyResult = session.status === "result" && !(session.resultText ?? "").trim();
   const errorKind = session.status === "error" ? classifyAiError(session.errorText ?? "") : null;
   const errorAction = errorKind ? errorActionKind(errorKind) : "none";
-
-  const copyPullCommand = () => {
-    void navigator.clipboard
-      .writeText(`ollama pull ${session.model}`)
-      .then(() => {
-        setPullCopied(true);
-        setTimeout(() => setPullCopied(false), 1600);
-      })
-      .catch((e: unknown) => reportFallback("ai_result", "pull_command_copy_failed", String(e)));
-  };
 
   // 주 버튼 400ms 오클릭 방지 가드 (§3.2 P3): 역할이 바뀐 직후 400ms 동안 클릭 무시
   const primaryRole =
@@ -218,7 +212,7 @@ export function AiResultPanel({ session, inline, pager, refine }: { session: AiR
                   {t("aiResult.insert_disabled_empty")}
                 </p>
               ) : (
-                <ResultBody text={session.resultText ?? ""} kind={session.kind} showRaw={showRaw} inline={inline} />
+                <ResultBody text={session.resultText ?? ""} kind={session.kind} showRaw={showRaw} inline={inline} compareBase={session.compareBase} />
               )}
             </>
           )}
@@ -228,6 +222,11 @@ export function AiResultPanel({ session, inline, pager, refine }: { session: AiR
               <p role="alert" className="ai-result-panel__error-hint">
                 {t(errorHintKey(errorKind))}
               </p>
+              {errorKind === "profile_cap" && (
+                <div className="ai-result-panel__error-subhint" data-testid="ai-result-cap-pick">
+                  <AiProfileSelect value={capPick} onChange={setCapPick} />
+                </div>
+              )}
               {errorKind === "input_too_long" && (
                 <p className="ai-result-panel__error-subhint">
                   {t("aiResult.input_too_long_hint")}
@@ -330,10 +329,12 @@ export function AiResultPanel({ session, inline, pager, refine }: { session: AiR
             {errorAction === "settings" && (
               <>
                 {errorKind === "model_missing" && session.provider === "ollama" && session.model && (
-                  <button type="button" onClick={copyPullCommand} className="btn" data-testid="ai-result-copy-pull">
-                    {pullCopied
-                      ? t("aiResult.copy_pull_command_copied", { command: `ollama pull ${session.model}` })
-                      : t("aiResult.copy_pull_command_button")}
+                  <button type="button" onClick={() => void copyPull(`ollama pull ${session.model}`)} className="btn" data-testid="ai-result-copy-pull">
+                    <SwapText>
+                      {pullCopied
+                        ? t("aiResult.copy_pull_command_copied", { command: `ollama pull ${session.model}` })
+                        : t("aiResult.copy_pull_command_button")}
+                    </SwapText>
                   </button>
                 )}
                 <button type="button" onClick={() => finalizeGateDecision("discard")} className="btn" data-testid="ai-result-close">
@@ -356,11 +357,16 @@ export function AiResultPanel({ session, inline, pager, refine }: { session: AiR
                 </button>
                 <button
                   type="button"
-                  onClick={() => handlePrimaryClick(() => decide("retry"))}
+                  onClick={() =>
+                    handlePrimaryClick(() => {
+                      if (errorKind === "profile_cap") armOneShotProfile(capPick);
+                      decide("retry");
+                    })
+                  }
                   className="btn btn-primary"
                   data-testid="ai-result-retry"
                 >
-                  {t("aiResult.retry_button")}
+                  {errorKind === "profile_cap" ? t("aiResult.profile_cap_retry") : t("aiResult.retry_button")}
                 </button>
               </>
             )}

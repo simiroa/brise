@@ -12,6 +12,7 @@ vi.mock("../lib/invoke", () => ({
 }));
 
 import { MobileAiResultSheet } from "./MobileAiResultSheet";
+import { t } from "../i18n/t";
 import { openAiResultGate, useAiResultGateStore } from "../stores/aiResultGate";
 
 // P6/Q1 — 버리기 이유(K3) 제거: [버리기]를 누르면 즉시 discard 결정되고 이유 칩이 뜨지 않는다.
@@ -49,5 +50,16 @@ describe("MobileAiResultSheet — discard behavior (K3 removed)", () => {
 
     expect(await decision).toBe("discard");
     expect(callSilentMock).not.toHaveBeenCalledWith("ai_call_annotate", expect.anything());
+  });
+});
+
+// PLAN-2026-11-20 W2 — 모바일은 한도 UI 를 두지 않는다(프로필 고르기 없음). 그래도 오류가 읽히는 문장으로 보인다.
+describe("MobileAiResultSheet — 프로필 하루 한도 실패", () => {
+  it("profile_cap_reached 오류가 읽히는 안내 문장으로 보인다", () => {
+    useAiResultGateStore.setState({ session: null });
+    const gate = openAiResultGate({ title: "요약", target: "새 섹션으로 삽입 예정", kind: "text" });
+    gate.setError("profile_cap_reached: today's AI call limit (5) for this profile is used up");
+    render(<MobileAiResultSheet />);
+    expect(screen.getByText(t("aiResult.error_hint_profile_cap"))).toBeTruthy();
   });
 });

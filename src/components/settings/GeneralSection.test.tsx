@@ -218,7 +218,7 @@ describe("GeneralSection", () => {
     render(<GeneralSection onClose={onClose} />);
     const toggle = screen.getByTestId("switch-grid-toggle-autostart");
     fireEvent.click(toggle);
-    await waitFor(() => expect(emitNotice).toHaveBeenCalledWith("자동 실행 설정을 바꾸지 못했습니다."));
+    await waitFor(() => expect(emitNotice).toHaveBeenCalledWith("자동 실행 설정을 바꾸지 못했어요."));
     expect(mockReportFallback).toHaveBeenCalledWith("autostart", "enable_failed", expect.stringContaining("registry denied"));
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
   });

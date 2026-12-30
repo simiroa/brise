@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { applyChatSection, applyChatSectionDetailed, applyChatSectionFromPet } from "./petChatSection";
 import { applyHistory, resetChatExtrasCache } from "./petChatHistory";
 import { useNotesStore } from "../../../stores/notes";
+import { AI_GLOW_KEYS, useAiStore } from "../../../stores/ai";
 
 const insertAiSection = vi.fn();
 const emitNotice = vi.fn();
@@ -44,6 +45,8 @@ describe("applyChatSection", () => {
       aiOrigin: undefined,
     });
     expect(emitNotice).toHaveBeenCalled();
+    // chat-answer-ui W4 — 채워진 섹션 탭이 잠깐 빛난다(열린 노트라 다시 열지 않는다).
+    await vi.waitFor(() => expect(useAiStore.getState().aiGlowTargets.get(AI_GLOW_KEYS.section("s1"))).toBe("active"));
   });
 
   it("A3: grounds become a source line of note:// links; no grounds -> model-knowledge label", async () => {
@@ -96,6 +99,18 @@ describe("applyChatSection", () => {
     createInboxMemo.mockResolvedValue({ note_id: "m1", title: "메모" });
     await expect(applyChatSectionDetailed({ title: "메모", body: "x" })).resolves.toEqual({ noteId: "m1", sectionId: "", newNote: true });
     expect(createInboxMemo).toHaveBeenCalledWith("x", "메모");
+    expect(insertAiSection).not.toHaveBeenCalled();
+  });
+
+  it("newNoteOnly=true ignores stale activeNote when note_id is absent (mobile chat)", async () => {
+    createInboxMemo.mockReset();
+    createInboxMemo.mockResolvedValue({ note_id: "m2", title: "새 메모" });
+    await expect(applyChatSectionDetailed({ title: "새 메모", body: "본문", newNoteOnly: true })).resolves.toEqual({
+      noteId: "m2",
+      sectionId: "",
+      newNote: true,
+    });
+    expect(createInboxMemo).toHaveBeenCalledWith("본문", "새 메모");
     expect(insertAiSection).not.toHaveBeenCalled();
   });
 });

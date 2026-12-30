@@ -135,10 +135,13 @@ describe("popoverRoot — data-float-layer (PLAN-2026-11-09 S6)", () => {
     document.body.innerHTML = "";
   });
 
-  it("ModalShell 스크림·CreatePopover 가 표식을 단다", async () => {
+  it("높은 층(z 70 이상) 표면이 표식을 단다", async () => {
     const { readFileSync } = await import("node:fs");
-    for (const f of ["src/components/ModalShell.tsx", "src/components/home/CreatePopover.tsx"]) {
-      expect(readFileSync(f, "utf8")).toContain("data-float-layer");
+    for (const f of [
+      "ModalShell", "home/CreatePopover", "common/ContextMenuShell", "editor/DateEntryPopover", "editor/RegionEntryPopover",
+      "editor/SelectionContextMenu", "IconPicker", "presets/PresetStylePopover", "leftpanel/NewFolderDialog", "SourcePanel", "ImportSourcesPanel",
+    ]) {
+      expect(readFileSync(`src/components/${f}.tsx`, "utf8"), f).toContain("data-float-layer");
     }
   });
 });

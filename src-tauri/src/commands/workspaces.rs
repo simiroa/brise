@@ -154,6 +154,19 @@ pub fn workspace_set_icon(
 }
 
 #[derive(Serialize)]
+pub struct WorkspaceReorderResult {
+    pub ok: bool,
+}
+
+/// 노트북 순서 바꾸기 — 스위처에서 길게 눌러 옮긴 결과(repo::workspaces::reorder).
+#[tauri::command(rename_all = "snake_case")]
+pub fn workspace_reorder(state: State<AppState>, ids: Vec<String>) -> Result<WorkspaceReorderResult, AppError> {
+    let conn = state.db.lock();
+    workspaces::reorder(&conn, &ids)?;
+    Ok(WorkspaceReorderResult { ok: true })
+}
+
+#[derive(Serialize)]
 pub struct WorkspaceBgBaseDir {
     pub base: String,
 }

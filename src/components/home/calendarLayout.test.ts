@@ -32,9 +32,11 @@ import {
   rowIsSameDay,
   planLinkedMove,
   planLinkedResize,
+  computeChipSeams,
   nowLineTop,
   DRAG_THRESHOLD_PX,
   buildCalendarGridCustom,
+  hourLabelStep,
   tickIntervalMinFor,
   layoutTimedEvents,
   MIN_RESIZE_MIN,
@@ -202,8 +204,8 @@ describe("calendarLayout", () => {
   // wall") — planDayCell caps spans + events under ONE MAX_CELL_LINES budget.
   describe("planDayCell", () => {
     it("hides spans past the week-stable track budget and counts them in overflow", () => {
-      // 4 spans all overlapping the same day → greedy tracks 0,1,2,3. MAX_CELL_LINES=3 means
-      // only tracks 0-2 are visible; track 3 is hidden.
+      // 4 spans all overlapping the same day → greedy tracks 0,1,2,3. 3 lines with "+n" INSIDE the
+      // budget → bars get 2 rows (tracks 0-1), the last line is "+n".
       const items: CalendarItem[] = ["a", "b", "c", "d"].map((id) =>
         item({ note_id: id, kind: "span", span_start: "2026-07-12", span_end: "2026-07-12" }),
       );
@@ -212,8 +214,8 @@ describe("calendarLayout", () => {
       expect(trackOf.get("d")).toBe(3); // sanity: 4th span pushed to track 3
 
       const plan = planDayCell(items, "2026-07-12", trackOf);
-      expect(plan.visibleSpans.map((l) => l.item.note_id).sort()).toEqual(["a", "b", "c"]);
-      expect(plan.overflow).toBe(1); // the hidden 4th span
+      expect(plan.visibleSpans.map((l) => l.item.note_id).sort()).toEqual(["a", "b"]);
+      expect(plan.overflow).toBe(2); // hidden 3rd + 4th span
     });
 
     it("folds hidden spans + hidden events into one combined overflow count", () => {
@@ -228,11 +230,11 @@ describe("calendarLayout", () => {
       const trackOf = assignWeekSpanTracks(items, week);
 
       const plan = planDayCell(items, "2026-07-12", trackOf);
-      // 3 visible spans already fill the whole budget → 0 event slots left.
-      expect(plan.visibleSpans.length).toBe(3);
+      // 2 bar rows + the "+n" line fill the whole budget → 0 event slots left.
+      expect(plan.visibleSpans.length).toBe(2);
       expect(plan.visibleEvents.length).toBe(0);
-      // 1 hidden span + 2 hidden events = 3.
-      expect(plan.overflow).toBe(3);
+      // 2 hidden spans + 2 hidden events = 4.
+      expect(plan.overflow).toBe(4);
     });
 
     it("eventBudget is based on VISIBLE (post-cap) span rows, not the raw max track index", () => {
@@ -246,8 +248,8 @@ describe("calendarLayout", () => {
       const trackOf = new Map([["s", 0]]);
       const plan = planDayCell([span, ...events], "2026-07-12", trackOf);
       expect(plan.visibleSpans.length).toBe(1); // 1 row reserved, not 3
-      expect(plan.visibleEvents.length).toBe(2); // budget = 3 - 1 = 2
-      expect(plan.overflow).toBe(1); // 1 hidden event
+      expect(plan.visibleEvents.length).toBe(1); // 3 - 1 bar row - 1 "+n" line
+      expect(plan.overflow).toBe(2); // 2 hidden events
     });
 
     it("keeps spans/events under the budget fully visible with zero overflow", () => {
@@ -414,6 +416,19 @@ describe("calendarLayout", () => {
       const mid = planTimedDay([trip], "2026-08-10");
       expect(mid.timed).toEqual([]);
       expect(mid.allDay.map((i) => i.note_id)).toEqual(["conf"]);
+    });
+
+    it("같은 노트가 이 날 축에 칩을 가졌으면 그 노트의 기간 카드는 종일 칸에서 빠진다 — 하루짜리 종일 카드·다른 노트는 남는다", () => {
+      const trip = item({ note_id: "trip", date_id: "d-trip", kind: "span", span_start: "2026-08-01", span_end: "2026-08-20" });
+      const tripSlot = { ...timed("trip", "14:00", "14:30"), date_id: "d-trip-slot" }; // 기간을 8/9 에 놓아 만든 관련 행
+      const other = item({ note_id: "camp", date_id: "d-camp", kind: "span", span_start: "2026-08-05", span_end: "2026-08-12" });
+      const dayCard = item({ note_id: "memo", date_id: "d-memo", kind: "event", span_start: "2026-08-09", span_end: "2026-08-09" });
+      const memoSlot = { ...timed("memo", "16:00", "16:30"), date_id: "d-memo-slot" };
+      const plan = planTimedDay([trip, tripSlot, other, dayCard, memoSlot], "2026-08-09");
+      expect(plan.allDay.map((i) => i.note_id).sort()).toEqual(["camp", "memo"]);
+      expect(plan.timed.map((e) => e.item.note_id)).toEqual(["trip", "memo"]);
+      // 다른 날엔 칩이 없으니 기간 카드가 다시 보인다.
+      expect(planTimedDay([trip, tripSlot], "2026-08-10").allDay.map((i) => i.note_id)).toEqual(["trip"]);
     });
 
     // A repeating note contributes several items sharing one note_id — React keys and the track
@@ -765,74 +780,29 @@ describe("calendarLayout", () => {
       expect(rowIsSameDay(row({ end_year: 2026, end_month: 9, end_day: 17 }))).toBe(false);
     });
 
-    it("정밀도 낮음 → 놓은 날로 날짜를 확정하고 종료 트리플을 비운다", () => {
-      // 연 정밀도 + 연 범위. 특정 날의 축에 놓았다는 제스처가 곧 "이 날 이 시각"이다.
-      const write = planAllDayDrop(
-        row({ year: 2026, month: null, day: null, end_year: 2027 }),
-        DROP_DAY,
-        600,
-      );
-      expect(write).toEqual({
-        year: 2026,
-        month: 9,
-        day: 10,
-        end_year: null,
-        end_month: null,
-        end_day: null,
-        start_time: "10:00",
-        end_time: "10:30",
-      });
-    });
-
-    it("month 만 있고 day 가 없어도 정밀도 낮음이다 (I1: 시각엔 day 정밀도가 필요)", () => {
-      expect(planAllDayDrop(row({ month: 9, day: null }), DROP_DAY, 600)).toMatchObject({
-        month: 9,
-        day: 10,
-        start_time: "10:00",
-      });
-    });
-
-    it("날짜 있는 하루짜리 → 시각만 얹는다, 날짜 트리플은 그대로", () => {
-      // 반복 씨앗(7/5)을 9/10 축에 놓아도 날짜는 씨앗 값이다 — 옮기는 게 아니라 시각을 얹는다.
-      expect(planAllDayDrop(row({ year: 2026, month: 7, day: 5 }), DROP_DAY, 600)).toEqual({
-        year: 2026,
-        month: 7,
-        day: 5,
-        end_year: null,
-        end_month: null,
-        end_day: null,
-        start_time: "10:00",
-        end_time: "10:30",
-      });
-    });
-
-    it("여러 날 span → 시작 시각만. 범위도 end_time 도 건드리지 않는다", () => {
-      // 접으면 사용자가 만든 기간이 조용히 사라지고, 이 행의 end_time 은 **마지막 날**(9/17)의
-      // 시각이라 여기서 쓰면 남의 날짜를 망친다 — keepDurationMin 이 고쳐진 것과 같은 이유.
-      expect(
-        planAllDayDrop(
-          row({ month: 9, day: 2, end_year: 2026, end_month: 9, end_day: 17, end_time: "18:00" }),
-          DROP_DAY,
-          600,
-        ),
-      ).toEqual({
-        year: 2026,
-        month: 9,
-        day: 2,
-        end_year: 2026,
-        end_month: 9,
-        end_day: 17,
-        start_time: "10:00",
-        end_time: "18:00",
-      });
+    // 놓기 = 무엇을 쓰는가. 판정은 전부 planAllDayDrop 한 곳(호출부는 kind 대로 실행만 한다).
+    const ON_DROP = { year: 2026, month: 9, day: 10, end_year: null, end_month: null, end_day: null, start_time: "10:00", end_time: "10:30" };
+    const SPAN = { month: 9, day: 2, end_year: 2026, end_month: 9, end_day: 17, end_time: "18:00" };
+    it.each([
+      // 정밀도 낮음 → 놓은 날로 날짜 확정(특정 날의 축에 놓았다 = "이 날 이 시각"), 종료 트리플 비움
+      ["연 정밀도 + 연 범위", row({ month: null, day: null, end_year: 2027 }), DROP_DAY, { kind: "update", fields: ON_DROP }],
+      ["month 만 있음(I1: 시각엔 day 필요)", row({ month: 9, day: null }), DROP_DAY, { kind: "update", fields: ON_DROP }],
+      // 하루짜리 → 시각만. 반복 씨앗(7/5)을 9/10 에 놓아도 날짜는 씨앗 값
+      ["하루짜리", row({ month: 7, day: 5 }), DROP_DAY, { kind: "update", fields: { ...ON_DROP, month: 7, day: 5 } }],
+      // span 첫날 → 시작 시각만. 범위·end_time(마지막 날의 시각) 그대로
+      ["span 첫날", row(SPAN), "2026-09-02", { kind: "update", fields: { year: 2026, ...SPAN, start_time: "10:00" } }],
+      // span 첫날 아님 → 이 행은 그대로, 놓은 날에 새 관련 행(그릴 D2 2026-11-21 개정)
+      ["span 중간 날", row(SPAN), DROP_DAY, { kind: "add", fields: ON_DROP }],
+    ])("%s", (_name, r, day, want) => {
+      expect(planAllDayDrop(r, day, 600)).toEqual(want);
     });
 
     it("길이는 MIN_SLOT_MIN — 자정을 넘으면 23:59 로 눌린다 (I3: 같은 날이면 start <= end)", () => {
-      expect(planAllDayDrop(row(), DROP_DAY, 540)?.end_time).toBe(
+      expect(planAllDayDrop(row(), DROP_DAY, 540)?.fields.end_time).toBe(
         formatHhmm(540 + MIN_SLOT_MIN),
       );
       // 축 바닥은 snapStartMin 이 23:30 으로 clamp 한다 — 거기서 +30 은 "00:00" 이 되어 거절당한다.
-      expect(planAllDayDrop(row(), DROP_DAY, 24 * 60 - MIN_SLOT_MIN)?.end_time).toBe("23:59");
+      expect(planAllDayDrop(row(), DROP_DAY, 24 * 60 - MIN_SLOT_MIN)?.fields.end_time).toBe("23:59");
     });
 
     it("날짜 문자열이 망가졌으면 null — 아무것도 쓰지 않는다", () => {
@@ -853,32 +823,35 @@ describe("planLinkedMove — 이웃을 밀어내는 이동", () => {
     { key: "c", startMin: 660, endMin: 720, linkable: true },
   ];
 
-  it("아래로 옮기면 맞닿은 체인 전부가 델타만큼 밀려난다", () => {
+  it("아래로 옮기면 중심선 전까지는 맞닿은 체인 전부가 델타만큼 밀려난다", () => {
     expect(planLinkedMove(chain, "a", 15)).toEqual({
       deltaMin: 15,
       linked: [
         { key: "b", startMin: 615, endMin: 675 },
         { key: "c", startMin: 675, endMin: 735 },
       ],
+      blocked: false,
     });
   });
 
-  it("위로 옮기면 앞에 맞닿은 것이 밀려난다 — 뒤쪽은 그대로(간격 허용)", () => {
+  it("위로 옮기면 중심선 전까지는 앞에 맞닿은 것이 밀려난다 — 뒤쪽은 그대로(간격 허용)", () => {
     expect(planLinkedMove(chain, "c", -15)).toEqual({
       deltaMin: -15,
       linked: [
         { key: "b", startMin: 585, endMin: 645 },
         { key: "a", startMin: 525, endMin: 585 },
       ],
+      blocked: false,
     });
   });
 
   it("간격이 있으면 겹친 만큼만 밀린다 — 간격 안에서는 아무도 안 밀린다", () => {
     const gapped = [chain[0], { key: "b", startMin: 630, endMin: 690, linkable: true }]; // a 끝과 30분 간격
-    expect(planLinkedMove(gapped, "a", 15)).toEqual({ deltaMin: 15, linked: [] }); // 아직 안 닿는다
+    expect(planLinkedMove(gapped, "a", 15)).toEqual({ deltaMin: 15, linked: [], blocked: false }); // 아직 안 닿는다
     expect(planLinkedMove(gapped, "a", 45)).toEqual({
       deltaMin: 45,
       linked: [{ key: "b", startMin: 645, endMin: 705 }], // 45 - 30 = 15분만 민다
+      blocked: false,
     });
   });
 
@@ -895,30 +868,39 @@ describe("planLinkedMove — 이웃을 밀어내는 이동", () => {
         { key: "b", startMin: 630, endMin: 690 },
         { key: "c", startMin: 690, endMin: 735 }, // b 의 새 끝에 맞춰 15분만
       ],
+      blocked: false,
     });
   });
 
   it("델타가 0 이면 아무것도 안 민다", () => {
-    expect(planLinkedMove(chain, "a", 0)).toEqual({ deltaMin: 0, linked: [] });
+    expect(planLinkedMove(chain, "a", 0)).toEqual({ deltaMin: 0, linked: [], blocked: false });
   });
 
-  it("여러 날 span 이웃은 벽이다 — 칩이 그 앞에서 멈춘다(스냅 한 칸씩 줄여 간다)", () => {
+  it("고정 일정(linkable: false) 위는 blocked: true 로 막히고, 완전히 지나치면 건너뛴다", () => {
     const withSpan = [chain[0], { key: "b", startMin: 600, endMin: 660, linkable: false }];
-    expect(planLinkedMove(withSpan, "a", 15)).toEqual({ deltaMin: 0, linked: [] });
+    expect(planLinkedMove(withSpan, "a", 15)).toEqual({ deltaMin: 15, linked: [], blocked: true });
+    expect(planLinkedMove(withSpan, "a", 120)).toEqual({ deltaMin: 120, linked: [], blocked: false });
     const gapped = [chain[0], { key: "b", startMin: 630, endMin: 690, linkable: false }];
-    expect(planLinkedMove(gapped, "a", 60)).toEqual({ deltaMin: 30, linked: [] }); // 닿기 직전까지
+    expect(planLinkedMove(gapped, "a", 30)).toEqual({ deltaMin: 30, linked: [], blocked: false });
+    expect(planLinkedMove(gapped, "a", 60)).toEqual({ deltaMin: 60, linked: [], blocked: true });
   });
 
-  it("하루 끝(자정)도 벽이다 — 밀려 나가는 이웃이 있으면 칩이 그 전에서 멈춘다", () => {
+  it("하루 끝(자정) — 중심선 전 밀기가 자정을 넘기면 blocked: true, 중심선 지나면 뒤로 맞바꾼다", () => {
     const late = [
       { key: "a", startMin: 22 * 60, endMin: 23 * 60, linkable: true },
       { key: "b", startMin: 23 * 60, endMin: 24 * 60, linkable: true },
     ];
-    expect(planLinkedMove(late, "a", 15)).toEqual({ deltaMin: 0, linked: [] }); // b 가 갈 곳이 없다
+    expect(planLinkedMove(late, "a", 15)).toEqual({ deltaMin: 15, linked: [], blocked: true });
+    expect(planLinkedMove(late, "a", 45)).toEqual({
+      deltaMin: 45,
+      linked: [{ key: "b", startMin: 21 * 60 + 45, endMin: 22 * 60 + 45 }],
+      blocked: false,
+    });
     const almost = [late[0], { key: "b", startMin: 23 * 60, endMin: 23 * 60 + 45, linkable: true }];
     expect(planLinkedMove(almost, "a", 15)).toEqual({
       deltaMin: 15,
       linked: [{ key: "b", startMin: 23 * 60 + 15, endMin: 24 * 60 }],
+      blocked: false,
     });
   });
 
@@ -929,17 +911,179 @@ describe("planLinkedMove — 이웃을 밀어내는 이동", () => {
       { key: "b2", startMin: 600, endMin: 660, linkable: true },
     ];
     const r = planLinkedMove(stacked, "a", 15);
+    expect(r.blocked).toBe(false);
     expect(r.linked.map((p) => p.key).sort()).toEqual(["b1", "b2"].slice(0, r.linked.length));
     expect(r.linked.length).toBeGreaterThanOrEqual(1);
   });
 
   it("이미 겹쳐 저장된 이웃(칩의 원래 범위와 겹침)은 밀지 않는다 — 옛 겹침을 고치는 규칙이 아니다", () => {
     const legacy = [chain[0], { key: "o", startMin: 570, endMin: 630, linkable: true }];
-    expect(planLinkedMove(legacy, "a", 15)).toEqual({ deltaMin: 15, linked: [] });
+    expect(planLinkedMove(legacy, "a", 15)).toEqual({ deltaMin: 15, linked: [], blocked: false });
   });
 
   it("없는 키는 조용히 빈 결과", () => {
-    expect(planLinkedMove(chain, "없음", 15)).toEqual({ deltaMin: 15, linked: [] });
+    expect(planLinkedMove(chain, "없음", 15)).toEqual({ deltaMin: 15, linked: [], blocked: false });
+  });
+});
+
+describe("planLinkedMove Q7 — 중심선 교환 · 불균등 길이 · 고정 일정", () => {
+  it.each([
+    {
+      name: "중심선 직전(+30, he=10:30 <= mid 10:30) → 민다",
+      events: [
+        { key: "a", startMin: 540, endMin: 600, linkable: true },
+        { key: "b", startMin: 600, endMin: 660, linkable: true },
+      ],
+      key: "a",
+      delta: 30,
+      want: { deltaMin: 30, linked: [{ key: "b", startMin: 630, endMin: 690 }], blocked: false },
+    },
+    {
+      name: "중심선 직후(+45, he=10:45 > mid 10:30) → 뒤로 교환",
+      events: [
+        { key: "a", startMin: 540, endMin: 600, linkable: true },
+        { key: "b", startMin: 600, endMin: 660, linkable: true },
+      ],
+      key: "a",
+      delta: 45,
+      want: { deltaMin: 45, linked: [{ key: "b", startMin: 525, endMin: 585 }], blocked: false },
+    },
+    {
+      name: "불균등 길이 아래 교환: 30분(a)을 90분(b) 바닥으로(+90) → b가 09:00–10:30 빈틈 없이 안착",
+      events: [
+        { key: "a", startMin: 540, endMin: 570, linkable: true },
+        { key: "b", startMin: 570, endMin: 660, linkable: true },
+      ],
+      key: "a",
+      delta: 90,
+      want: { deltaMin: 90, linked: [{ key: "b", startMin: 540, endMin: 630 }], blocked: false },
+    },
+    {
+      name: "불균등 길이 위 교환: 90분(b)을 30분(a) 위로(-30, hs=09:00 < mid 09:15) → a가 10:30–11:00 로 이동",
+      events: [
+        { key: "a", startMin: 540, endMin: 570, linkable: true },
+        { key: "b", startMin: 570, endMin: 660, linkable: true },
+      ],
+      key: "b",
+      delta: -30,
+      want: { deltaMin: -30, linked: [{ key: "a", startMin: 630, endMin: 660 }], blocked: false },
+    },
+    {
+      name: "3개 체인 아래로 교환(+105): b, c 순서 유지해 a 뒤로 쌓인다",
+      events: [
+        { key: "a", startMin: 540, endMin: 600, linkable: true },
+        { key: "b", startMin: 600, endMin: 660, linkable: true },
+        { key: "c", startMin: 660, endMin: 720, linkable: true },
+      ],
+      key: "a",
+      delta: 105,
+      want: {
+        deltaMin: 105,
+        linked: [
+          { key: "c", startMin: 585, endMin: 645 },
+          { key: "b", startMin: 525, endMin: 585 },
+        ],
+        blocked: false,
+      },
+    },
+    {
+      name: "3개 체인 위로 교환(-105): a, b 순서 유지해 c 뒤로 쌓인다",
+      events: [
+        { key: "a", startMin: 540, endMin: 600, linkable: true },
+        { key: "b", startMin: 600, endMin: 660, linkable: true },
+        { key: "c", startMin: 660, endMin: 720, linkable: true },
+      ],
+      key: "c",
+      delta: -105,
+      want: {
+        deltaMin: -105,
+        linked: [
+          { key: "a", startMin: 615, endMin: 675 },
+          { key: "b", startMin: 675, endMin: 735 },
+        ],
+        blocked: false,
+      },
+    },
+    {
+      name: "00:00 벽에 걸려 뒤 교환 실패 시(+75, A 0-1h / B 1-3h) 앞으로 밀기 폴백",
+      events: [
+        { key: "a", startMin: 0, endMin: 60, linkable: true },
+        { key: "b", startMin: 60, endMin: 180, linkable: true },
+      ],
+      key: "a",
+      delta: 75,
+      want: { deltaMin: 75, linked: [{ key: "b", startMin: 135, endMin: 255 }], blocked: false },
+    },
+    {
+      name: "고정 일정 뒤로 교환이 막히면 앞으로 밀기 폴백",
+      events: [
+        { key: "a", startMin: 540, endMin: 600, linkable: true },
+        { key: "p", startMin: 600, endMin: 660, linkable: false },
+        { key: "b", startMin: 660, endMin: 720, linkable: true },
+      ],
+      key: "a",
+      delta: 120,
+      want: { deltaMin: 120, linked: [{ key: "b", startMin: 720, endMin: 780 }], blocked: false },
+    },
+    {
+      name: "이미 겹쳐 있던 고정 일정은 드래그를 막지 않는다",
+      events: [
+        { key: "a", startMin: 540, endMin: 600, linkable: true },
+        { key: "legacyPin", startMin: 570, endMin: 630, linkable: false },
+      ],
+      key: "a",
+      delta: 15,
+      want: { deltaMin: 15, linked: [], blocked: false },
+    },
+  ])("$name", ({ events, key, delta, want }) => {
+    expect(planLinkedMove(events, key, delta)).toEqual(want);
+  });
+});
+
+describe("computeChipSeams — 맞닿은 칩 모서리 이음새", () => {
+  it.each([
+    {
+      name: "같은 lane 에서 앞 끝 === 뒤 시작이면 양쪽 모서리를 잇는다",
+      chips: [
+        { key: "a", startMin: 540, endMin: 600, lane: 0 },
+        { key: "b", startMin: 600, endMin: 660, lane: 0 },
+        { key: "c", startMin: 660, endMin: 720, lane: 0 },
+      ],
+      want: {
+        a: { joinTop: false, joinBottom: true },
+        b: { joinTop: true, joinBottom: true },
+        c: { joinTop: true, joinBottom: false },
+      },
+    },
+    {
+      name: "간격이 있거나 lane 이 다르면 잇지 않는다",
+      chips: [
+        { key: "a", startMin: 540, endMin: 600, lane: 0 },
+        { key: "gap", startMin: 615, endMin: 660, lane: 0 },
+        { key: "lane1", startMin: 600, endMin: 660, lane: 1 },
+      ],
+      want: {
+        a: { joinTop: false, joinBottom: false },
+        gap: { joinTop: false, joinBottom: false },
+        lane1: { joinTop: false, joinBottom: false },
+      },
+    },
+    {
+      name: "blocked 칩은 떠 있는 상태라 이음새를 만들지 않는다",
+      chips: [
+        { key: "a", startMin: 540, endMin: 600, lane: 0 },
+        { key: "b", startMin: 600, endMin: 660, lane: 0, blocked: true },
+      ],
+      want: {
+        a: { joinTop: false, joinBottom: false },
+        b: { joinTop: false, joinBottom: false },
+      },
+    },
+  ])("$name", ({ chips, want }) => {
+    const seams = computeChipSeams(chips);
+    for (const [k, expected] of Object.entries(want)) {
+      expect(seams.get(k)).toEqual(expected);
+    }
   });
 });
 
@@ -1059,6 +1203,13 @@ describe("planLinkedResize — 이웃을 줄이는 리사이즈(맞닿은 이음
 });
 
 // ── PLAN-2026-09-13 축 확대 ─────────────────────────────────────────────────────────────────
+describe("hourLabelStep — 시 칸이 라벨보다 낮으면 솎는다", () => {
+  it("라벨 높이 14px 기준 1·2·3·4·6시간", () => {
+    expect([28, 14, 13, 7, 6, 5, 4, 3.5, 3].map((h) => hourLabelStep(h, 14))).toEqual([1, 1, 2, 2, 3, 3, 4, 4, 6]);
+    expect(hourLabelStep(20, 21)).toBe(2); // 글꼴 배율 1.5
+  });
+});
+
 describe("tickIntervalMinFor — 스케일에 맞는 눈금 세분화 레벨", () => {
   it("기본 배율(28px/h)에선 시(60분) 눈금뿐이다 — HourRuler 의 기존 화면과 100% 같다", () => {
     expect(tickIntervalMinFor(MIN_HOUR_ROW_H)).toBe(60);
@@ -1267,9 +1418,9 @@ describe("Q11: 겹치는 반복 회차는 하루 한 번(그날 시작 우선) �
     // 10월 18일 검증
     const planOct18 = monthPlans.get("2026-10-18");
     expect(planOct18).toBeDefined();
-    // 4개의 행(daily + long1 + long2 + long3) 중 MAX_CELL_LINES=3에 의해 3개 표시, overflow는 1 (+30 아님!)
-    expect(planOct18!.overflow).toBe(1);
-    expect(planOct18!.visibleSpans.length).toBe(3);
+    // 4개의 행(daily + long1 + long2 + long3) 중 3줄 예산("+n" 포함)에 의해 2개 표시, overflow는 2 (+30 아님!)
+    expect(planOct18!.overflow).toBe(2);
+    expect(planOct18!.visibleSpans.length).toBe(2);
 
     // 10월 18일 시간축(planTimedDay) 검증: 10-18 23:22에 시작하는 회차 1개만 timed에 존재
     const timedPlan = planTimedDay(allItems, "2026-10-18");
@@ -1307,7 +1458,7 @@ describe("buildMonthDayPlans — span title on the first visible piece of every 
 
   it("when the start week folds the span into +n, the next row's first piece carries the name", () => {
     // Three week-long spans take tracks 0..2 of the 10-11 row, so one starting 10-13 lands on
-    // track 3 — past MAX_CELL_LINES, hidden for that whole row.
+    // track 3 — past the 3-line budget, hidden for that whole row (as is track 2: "+n" owns the last line).
     const fillers = ["a", "b", "c"].map((id) =>
       item({ note_id: id, kind: "span", span_start: "2026-10-11", span_end: "2026-10-17" }),
     );
@@ -1316,7 +1467,7 @@ describe("buildMonthDayPlans — span title on the first visible piece of every 
 
     const startPlan = plans.get("2026-10-13")!;
     expect(startPlan.visibleSpans.some((l) => l.item.note_id === "late")).toBe(false);
-    expect(startPlan.overflow).toBe(1);
+    expect(startPlan.overflow).toBe(2);
     expect(titledDays(plans, "late")).toEqual(["2026-10-18"]);
   });
 
@@ -1412,10 +1563,13 @@ describe("익일 구간 — 축의 끝 분 · 자정 규칙", () => {
     const r = planLinkedMove(events, "a", 60, TAIL);
     expect(r.deltaMin).toBe(60);
     expect(r.linked).toEqual([{ key: "n", startMin: 1500, endMin: 1560 }]);
-    // 당일 안의 이웃이 자정 너머로 밀려야 하면 벽
-    const walled = planLinkedMove([ev("a", 1260, 1320), ev("b", 1380, 1440)], "a", 120, TAIL);
-    expect(walled.linked.every((l) => l.endMin <= DAY_MIN)).toBe(true);
-    expect(walled.deltaMin).toBeLessThan(120);
+    // 중심선 전 밀기는 당일 이웃이 자정 너머로 넘치므로 blocked: true, 중심선 지나면 당일 안(22-23)으로 교환
+    const pushWall = planLinkedMove([ev("a", 1260, 1320), ev("b", 1380, 1440)], "a", 75, TAIL);
+    expect(pushWall.blocked).toBe(true);
+    const swapInside = planLinkedMove([ev("a", 1260, 1320), ev("b", 1380, 1440)], "a", 120, TAIL);
+    expect(swapInside.blocked).toBe(false);
+    expect(swapInside.linked).toEqual([{ key: "b", startMin: 1320, endMin: 1380 }]);
+    expect(swapInside.linked.every((l) => l.endMin <= DAY_MIN)).toBe(true);
   });
 
   it("planLinkedMove: 익일 구간이 없으면(기본 인자) 24:00 이 벽 — 예전과 같다", () => {
@@ -1497,5 +1651,71 @@ describe("axisContentPx / maxAxisScrollTop — 스크롤 영역과 상한", () =
   it("상한 = 영역 - 보이는 높이, 음수가 되면 0", () => {
     expect(maxAxisScrollTop(672, 168)).toBe(504);
     expect(maxAxisScrollTop(100, 168)).toBe(0);
+  });
+});
+
+
+// PLAN-2026-11-25 W2 — 줄 수는 칸 높이가 정한다: 예산 N 안에 "+n" 이 들어간다.
+describe("줄 예산 N — 막대·칩·\"+n\"", () => {
+  const D = "2026-10-14";
+  const cells = buildCalendarGridCustom(2026, 9, "sunday");
+  const ev = (id: string, day = D) => item({ note_id: id, date_id: `r-${id}`, kind: "event", span_start: day, span_end: day });
+  const sp = (id: string, a: string, b: string) => item({ note_id: id, date_id: `r-${id}`, kind: "span", span_start: a, span_end: b });
+  const shown = (p: { visibleSpans: unknown[]; visibleEvents: unknown[] }) => p.visibleSpans.length + p.visibleEvents.length;
+  const events = (n: number) => Array.from({ length: n }, (_, i) => ev(`e${i}`));
+
+  it.each([1, 2, 3, 6])("칩 %i줄 예산: 다 들어가면 전부, 한 개 더 오면 N-1 + \"+n\"", (n) => {
+    const fit = buildMonthDayPlans(cells, events(n), n).get(D)!;
+    expect(fit.visibleEvents.length).toBe(n);
+    expect(fit.overflow).toBe(0);
+    const over = buildMonthDayPlans(cells, events(n + 1), n).get(D)!;
+    expect(over.visibleEvents.length).toBe(n - 1);
+    expect(over.overflow).toBe(2);
+    expect(shown(over) + over.overflow).toBe(n + 1);
+  });
+
+  it("N=0 이면 보이는 것 없이 숨은 개수만 남는다(표시는 날짜 줄이 맡는다)", () => {
+    const p = buildMonthDayPlans(cells, [...events(2), sp("s", D, D)], 0).get(D)!;
+    expect(shown(p)).toBe(0);
+    expect(p.overflow).toBe(3);
+    expect(p.hidden.map((i) => i.note_id).sort()).toEqual(["e0", "e1", "s"]);
+    expect(buildMonthDayPlans(cells, [], 0).get(D)!.overflow).toBe(0);
+  });
+
+  it("N=1: 항목 하나는 그대로, 둘이면 \"+n\" 한 줄뿐", () => {
+    expect(buildMonthDayPlans(cells, events(1), 1).get(D)!.visibleEvents.length).toBe(1);
+    const p = buildMonthDayPlans(cells, events(2), 1).get(D)!;
+    expect(shown(p)).toBe(0);
+    expect(p.overflow).toBe(2);
+  });
+
+  it("막대+칩이 섞여도 합계 불변식(보임+overflow=전체)과 \"+n\" 자리(막대 행 ≤ N-1)를 지킨다", () => {
+    for (const n of [1, 2, 3, 4, 6]) {
+      const items = [sp("a", "2026-10-12", "2026-10-16"), sp("b", "2026-10-13", "2026-10-14"), ...events(3)];
+      const plans = buildMonthDayPlans(cells, items, n);
+      for (const day of ["2026-10-12", "2026-10-13", D, "2026-10-15"]) {
+        const p = plans.get(day)!;
+        const total = items.filter((i) => i.span_start <= day && day <= i.span_end).length;
+        expect(shown(p) + p.overflow).toBe(total);
+        const rows = p.visibleSpans.length === 0 ? 0 : Math.max(...p.visibleSpans.map((l) => p.trackOf.get(l.item.date_id) ?? 0)) + 1;
+        expect(rows + p.visibleEvents.length).toBeLessThanOrEqual(p.overflow > 0 ? n - 1 : n);
+      }
+    }
+  });
+
+  it("막대는 한 주 안에서 어떤 날만 사라지지 않는다 — 같은 주의 한 날만 넘쳐도 예산이 모든 날에 같다", () => {
+    // 10-12..10-18 한 주. a 는 주 전체, b·c 는 10-14 하루. 10-14 만 3 막대 + 칩 → 넘침.
+    const items = [sp("a", "2026-10-11", "2026-10-17"), sp("b", D, D), sp("c", D, D), ev("x")];
+    const plans = buildMonthDayPlans(cells, items, 3);
+    const days = ["2026-10-11", "2026-10-12", "2026-10-13", D, "2026-10-15", "2026-10-16", "2026-10-17"];
+    const aVisible = days.map((d) => plans.get(d)!.visibleSpans.some((l) => l.item.note_id === "a"));
+    expect(new Set(aVisible).size).toBe(1);
+    // 넘치는 날 10-14: 막대 2행 + "+n" 1줄, 칩 자리 없음.
+    const p = plans.get(D)!;
+    expect(p.visibleSpans.length).toBe(2);
+    expect(p.visibleEvents.length).toBe(0);
+    expect(p.overflow).toBe(2);
+    // 넘치지 않는 이웃 날도 같은 막대 예산이라 막대는 최대 2행.
+    expect(plans.get("2026-10-12")!.visibleSpans.length).toBe(1);
   });
 });

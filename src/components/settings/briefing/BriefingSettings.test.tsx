@@ -7,7 +7,8 @@ import { invalidate } from "../../../briefing/requestCache";
 import { emitNotice } from "../../../lib/invoke";
 import { HabitsEditor } from "./HabitsEditor";
 import { formFromHabit, toPayload } from "./HabitForm";
-import { BriefingCardsSection } from "./BriefingCardsSection";
+import { BriefBlocksSection, blockForAnchor } from "./BriefBlocksSection";
+import { SettingsAnchorContext, anchorId } from "../settingsAnchor";
 import { ScheduleWhenSection } from "./ScheduleWhenSection";
 import { isoLocal } from "../../../lib/dateUtils";
 
@@ -106,6 +107,48 @@ describe("HabitsEditor", () => {
     await waitFor(() =>
       expect(callMock).toHaveBeenCalledWith("habit_create", { title: "운동", icon: "⭐", weekday_mask: 0b0111111, time_of_day: "any" }),
     );
+  });
+
+  // B2(PLAN-2026-12-02): 시간대는 이제 고친다 — 기본 '언제나', 고르면 그 값을 보낸다.
+  it("the time-of-day row sends the picked value (default 'any')", async () => {
+    mockHabits([]);
+    render(<HabitsEditor />);
+    fireEvent.click(await screen.findByTestId("habit-add-btn"));
+    expect(pressed("habit-time-any")).toBe(true);
+    fireEvent.change(screen.getByTestId("habit-title-input"), { target: { value: "스트레칭" } });
+    fireEvent.click(screen.getByTestId("habit-time-morning"));
+    fireEvent.click(screen.getByTestId("habit-form-save-btn"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("habit_create", expect.objectContaining({ title: "스트레칭", time_of_day: "morning" })));
+  });
+
+  // B2: 보관 = 확인창 없이 habit_set_archived + 되돌리기 토스트, 보관함 줄의 [되살리기] = 같은 명령 false.
+  it("archive from the edit form, then restore from the archive list", async () => {
+    const stored = { ...habit("h1", "독서"), icon: "📚" };
+    const old = { ...habit("h2", "영어"), archived_at: "2026-11-01T00:00:00Z" };
+    mockHabits([stored], { habit_list_archived: () => Promise.resolve({ habits: [old] }) });
+    render(<HabitsEditor />);
+    expect(await screen.findByTestId("habit-archived-row-h2")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("habit-edit-h1"));
+    fireEvent.click(screen.getByTestId("habit-archive-btn"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("habit_set_archived", { id: "h1", archived: true }));
+    await waitFor(() => expect(screen.queryByTestId("habit-form-save-btn")).toBeNull());
+    fireEvent.click(screen.getByTestId("habit-restore-h2"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("habit_set_archived", { id: "h2", archived: false }));
+  });
+
+  // B3: [오늘 건너뛰기]는 날마다 하는 습관의 고치기 모달에만, 누르면 habit_skip(오늘, true) 후 닫힌다.
+  it("skip today: daily habits only, sends habit_skip for today", async () => {
+    const daily = { ...habit("h1", "독서"), icon: "📚" };
+    const weekly = { ...habit("h2", "운동"), icon: "🏃", target_per_week: 3 };
+    mockHabits([daily, weekly]);
+    render(<HabitsEditor />);
+    fireEvent.click(await screen.findByTestId("habit-edit-h2"));
+    expect(screen.queryByTestId("habit-skip-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("modal-close-btn"));
+    fireEvent.click(await screen.findByTestId("habit-edit-h1"));
+    fireEvent.click(screen.getByTestId("habit-skip-btn"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("habit_skip", { habit_id: "h1", day: isoLocal(new Date()), skipped: true }));
+    await waitFor(() => expect(screen.queryByTestId("habit-form-save-btn")).toBeNull());
   });
 
   it("has no time-of-day control (create sends 'any'); weekday chips live in the popover next to the daily cycle; the period is its own row", async () => {
@@ -483,8 +526,8 @@ describe("HabitsEditor", () => {
     expect(bell().getAttribute("title")).not.toContain("off"); // 벨 꺼짐 — 안내 없음
     const before = bell().parentElement!.parentElement!.children.length;
     fireEvent.click(bell());
-    expect(bell().getAttribute("title")).toContain("Notifications are off");
-    expect(bell().getAttribute("aria-description")).toContain("Notifications are off");
+    expect(bell().getAttribute("title")).toContain("notifications are off");
+    expect(bell().getAttribute("aria-description")).toContain("notifications are off");
     expect(screen.queryByTestId("habit-remind-hint")).toBeNull();
     expect(bell().parentElement!.parentElement!.children.length).toBe(before); // 켜도 줄의 자식 수가 같다
     useSettingsStore.setState({ notificationsEnabled: true } as any);
@@ -1424,7 +1467,8 @@ describe("HabitHistoryCalendar — 기간 표시", () => {
   const cell = (day: string) => screen.getAllByTestId("habit-cal-cell").find((c) => c.dataset.day === day) as HTMLButtonElement;
 
   it("editing loads starts_on (period set) and the history calendar dims days before it (no band)", async () => {
-    const start = dayAfter(TODAY, -3);
+    // 시작일은 이번 달 안이어야 한다 — 달력은 이번 달을 그린다. 월초(1~3일)엔 오늘−3일이 지난달이라 칸이 없어 실패했다(2026-12-01).
+    const start = dayAfter(TODAY, -3) >= first ? dayAfter(TODAY, -3) : first;
     setup({ created_at: new Date(Date.parse(first + "T12:00:00")).toISOString(), starts_on: start });
     await open();
     expect((screen.getByTestId("habit-starts-input") as HTMLInputElement).value).toBe(start);
@@ -1451,7 +1495,11 @@ describe("HabitHistoryCalendar — 기간 표시", () => {
     const endFirst = monthBounds(end).first;
     setup({ created_at: new Date(Date.parse(prevFirst + "T12:00:00")).toISOString(), ends_on: end });
     await open();
-    expect(screen.getByTestId("habit-cal-period").textContent).toMatch(/^\d{1,2}\/\d{1,2} ~ \d{1,2}\/\d{1,2}$/);
+    // 끝이 다른 해면 끝 쪽에 연도가 붙는다(오늘+40일이라 11월 말 이후 실행이면 해를 넘긴다).
+    const crossesYear = end.slice(0, 4) !== prevFirst.slice(0, 4);
+    expect(screen.getByTestId("habit-cal-period").textContent).toMatch(
+      crossesYear ? /^\d{1,2}\/\d{1,2} ~ \d{4} \d{1,2}\/\d{1,2}$/ : /^\d{1,2}\/\d{1,2} ~ \d{1,2}\/\d{1,2}$/,
+    );
     // 이번 달 → 끝 달까지 갈 수 있다
     while (!(screen.getByTestId("habit-cal-next") as HTMLButtonElement).disabled) {
       fireEvent.click(screen.getByTestId("habit-cal-next"));
@@ -1478,22 +1526,54 @@ function monthLongLabelFor(first: string): string {
   return new Intl.DateTimeFormat("en", { year: "numeric", month: "long", timeZone: "UTC" }).format(new Date(first + "T00:00:00Z"));
 }
 
-describe("BriefingCardsSection — 오른쪽 열 카드 가감", () => {
+describe("BriefBlocksSection — 브리프 블록 표(PLAN-2026-11-27-brief-blocks-table W1)", () => {
   beforeEach(() => {
     callMock.mockReset().mockResolvedValue({ ok: true });
-    useSettingsStore.setState({ uiLang: "en", briefingShowUpcoming: true, briefingShowCollectReview: true } as any);
+    useSettingsStore.setState({ uiLang: "en", briefingHiddenBlocks: ["axis"] } as any);
   });
 
-  it("두 토글은 기본 켬이고, 누르면 각자의 키로 settings_set 을 부른다(허용 목록 키)", async () => {
-    render(<BriefingCardsSection />);
-    const up = screen.getByTestId("briefing-show-upcoming-toggle");
-    const rv = screen.getByTestId("briefing-show-collect-review-toggle");
-    expect(up.getAttribute("aria-checked")).toBe("true");
-    expect(rv.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(up);
-    await waitFor(() => expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { briefing_show_upcoming: false } }));
-    fireEvent.click(rv);
-    await waitFor(() => expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { briefing_show_collect_review: false } }));
+  it("모든 블록의 켜기는 briefing_hidden_blocks 하나로 저장한다", async () => {
+    render(<BriefBlocksSection />);
+    expect(screen.getByTestId("brief-block-axis-toggle").getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("brief-block-upcoming-toggle").getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByTestId("brief-block-upcoming-toggle"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { briefing_hidden_blocks: ["axis", "upcoming"] } }));
+    fireEvent.click(screen.getByTestId("brief-block-habits-toggle"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { briefing_hidden_blocks: ["axis", "upcoming", "habits"] } }));
+    fireEvent.click(screen.getByTestId("brief-block-axis-toggle"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { briefing_hidden_blocks: ["upcoming", "habits"] } }));
+  });
+
+  it("기본값으로 = 켜기만 전부 복원, 다가오는 일정 줄을 펼치면 범위 선택", async () => {
+    render(<BriefBlocksSection />);
+    fireEvent.click(screen.getByTestId("brief-blocks-reset"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { briefing_hidden_blocks: [] } }));
+    expect(screen.queryByTestId("briefing-upcoming-hours")).toBeNull();
+    fireEvent.click(screen.getByTestId("brief-block-upcoming-expand"));
+    expect(screen.getByTestId("briefing-upcoming-hours")).toBeTruthy();
+  });
+
+  it("W2 펼침: 빠른 노트 = 저장 위치(quick_note_folder_id), 시간축 = 근무 시간 칸으로 가는 링크", async () => {
+    callMock.mockImplementation((cmd: string) => Promise.resolve(cmd === "folder_list_meta" ? { folders: [{ id: "f1", name: "일기", color_hue: null, auto_role: null }] } : { ok: true }));
+    useSettingsStore.setState({ quickNoteFolderId: "" } as any);
+    render(<BriefBlocksSection />);
+    fireEvent.click(screen.getByTestId("brief-block-quick_note-expand"));
+    expect(screen.getByTestId("brief-block-quick-note-folder")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("brief-block-axis-expand"));
+    fireEvent.click(screen.getByTestId("brief-block-axis-go"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("settings_window_open", expect.objectContaining({ anchor: "calendar_work_hours" })));
+  });
+
+  it("W3: 딥링크로 도착한 앵커가 줄 안에 있으면 그 줄이 펼쳐진다", () => {
+    expect(blockForAnchor("phrase_sources")).toBe("hero_phrase");
+    expect(blockForAnchor("brief_block_quick_note")).toBe("quick_note");
+    expect(blockForAnchor("brief_block_update")).toBeNull(); // 펼칠 게 없는 줄
+    render(
+      <SettingsAnchorContext.Provider value={{ name: "briefing_upcoming_hours" }}>
+        <BriefBlocksSection />
+      </SettingsAnchorContext.Provider>,
+    );
+    expect(document.getElementById(anchorId("briefing_upcoming_hours"))).not.toBeNull();
   });
 });
 

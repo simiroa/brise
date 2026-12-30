@@ -24,14 +24,13 @@ vi.mock("../lib/noteSummaries", () => ({ fetchNoteSummary: vi.fn() }));
 vi.mock("../lib/regionRegistry", () => ({ loadRegionRegistry: vi.fn(async () => []) }));
 vi.mock("../components/home/useNoteWaypoints", () => ({ useNoteWaypoints: () => [] }));
 vi.mock("../lib/tauriListen", () => ({ listenMany: () => () => {} }));
+// 2026-12-05: 관계도는 폰에서도 데스크톱 DiagramSection(touch)으로 편집한다 — 그림 렌더는 이 시험의 일이 아니라 스텁.
 vi.mock("../components/diagram/DiagramSection", () => ({
   DiagramSection: ({ section }: { section: { id: string } }) => <div data-testid="diagram-stub">{section.id}</div>,
 }));
-vi.mock("./MobileSheetEditor", () => ({
-  MobileSheetEditor: ({ section }: { section: { id: string } }) => <div data-testid="sheet-stub">{section.id}</div>,
-}));
 
 import { loadRegionRegistry } from "../lib/regionRegistry";
+import { setLastSection } from "../lib/lastSection";
 import { MobileNote, type MobileNoteHandle } from "./MobileNote";
 import { FAB_CLEARANCE_PX } from "./MobileNoteFab";
 
@@ -68,6 +67,7 @@ const liveEditor = (): Editor => (document.querySelector(".ProseMirror") as any)
 let updateSectionBody: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers();
   updateSectionBody = vi.fn(async () => {});
   useSettingsStore.setState({ aiEnabled: false, uiLang: "en", dateNudgeEnabled: false } as any);
@@ -199,6 +199,19 @@ describe("MobileNote — real Tiptap assembly smoke", () => {
     });
     await settle();
     expect(liveEditor().getText()).toContain("edited"); // 고치기 전엔 "beta" 만 — 낡은 스토어 본문이 칠해졌다
+  });
+
+  it("restores the last active section saved for the note (even when it is not the last section)", async () => {
+    setLastSection("note-1", "s1");
+    useNotesStore.setState({
+      activeNote: note([
+        { id: "s1", name: "One", body_md: "alpha" },
+        { id: "s2", name: "Two", body_md: "beta" },
+      ]),
+    } as any);
+    mount();
+    await settle();
+    expect(liveEditor().getText()).toBe("alpha");
   });
 
   it("keeps hook order when activeNote goes null → note → null (early return sits below every hook)", async () => {

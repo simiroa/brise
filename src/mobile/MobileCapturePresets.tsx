@@ -59,7 +59,7 @@ export function MobileCapturePresets({
       {!hidden.has("todo") && (
         <button
           type="button"
-          className="mobile-filter-pill"
+          className="mobile-chip"
           onClick={() => onApply({ title: null, bodyMd: todoBodyMd })}
         >
           {t("presets.todo_name")}
@@ -69,7 +69,7 @@ export function MobileCapturePresets({
         <button
           key={p.id}
           type="button"
-          className="mobile-filter-pill"
+          className="mobile-chip"
           onClick={() => onApply({ title: null, bodyMd: p.bodyMd() })}
         >
           {t(p.nameKey)}
@@ -77,7 +77,7 @@ export function MobileCapturePresets({
       ))}
       <button
         type="button"
-        className="mobile-filter-pill"
+        className="mobile-chip"
         data-testid="mobile-preset-more"
         onClick={() => setMoreOpen(true)}
       >

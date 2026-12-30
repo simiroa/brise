@@ -14,16 +14,9 @@
   position: relative;
 }
 
-/* W22 ⑦: 높이·패딩·하단 경계선은 공용 .section-toolbar 소유(tokens.css) — 여기는 시트 고유
-   레이아웃만 남긴다. JSX는 className="scroll noscroll sheet-toolbar section-toolbar".
-   W26: flex-wrap:wrap 은 고정 행 높이와 충돌하므로 제거하고 가로 스크롤로 전환(행 높이 단일 소스 유지). */
-.sheet-toolbar {
-  gap: var(--space-2);
-  min-width: 0;
-  overflow-x: auto;
-  flex-wrap: nowrap;
-}
-
+/* 하단 도크(EditorDock)가 서는 칸 — 가상 스크롤 그리드(react-window)는 끝 여백을 못 둬서 칸 자체에 도크 높이를 비워 둔다.
+   ponytail: 그만큼 그리드 보이는 높이가 줄어든다. 가상 그리드가 스크롤 끝 여백을 지원하게 되면 이 여백 대신 그쪽으로. */
+.sheet-dock-pad { padding-bottom: var(--dock-h); box-sizing: border-box; }
 
 .sheet-formula-bar {
   display: flex;
@@ -379,10 +372,6 @@
   z-index: 2;
 }
 
-
-/* W22 ⑦: 높이·패딩·상단 경계선·타이포는 공용 .section-statusbar 소유(tokens.css) — 시트 고유
-   시각 속성은 없다. JSX는 className="sheet-footer-info section-statusbar" (테스트/훅용으로
-   sheet-footer-info 셀렉터는 유지). */
 
 .sheet-modal-backdrop {
   position: fixed;

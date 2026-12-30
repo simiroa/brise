@@ -1,4 +1,5 @@
 import { t } from "../../i18n/t";
+import { joinSectionsText } from "../../lib/sectionPlainText";
 import { emitNotice, flushAll } from "../../lib/invoke";
 import { useAiStore, ensureAiAskGate } from "../../stores/ai";
 import { useAiPresetsStore } from "../../stores/aiPresets";
@@ -18,7 +19,7 @@ export async function noteBodyForAi(noteId: string): Promise<string | null> {
   const active = useNotesStore.getState().activeNote;
   if (active?.note.id !== noteId) return null;
   const live = getActiveSection();
-  return active.sections.map((s) => (live && s.id === live.id ? live.body_md : s.body_md)).join("\n\n");
+  return joinSectionsText(active.sections.map((s) => (live && s.id === live.id ? { ...s, body_md: live.body_md } : s)));
 }
 
 export function findPreset(id: string) {

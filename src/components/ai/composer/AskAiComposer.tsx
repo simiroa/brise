@@ -14,11 +14,12 @@ import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { TextSelection } from "@tiptap/pm/state";
 import { t } from "../../../i18n/t";
-import { useDismiss, useMenuPos } from "../../../lib/ui";
+import { useDismiss, useMenuPos, popoverRoot } from "../../../lib/ui";
 import { dismissTopOverlay } from "../../../lib/overlayStack";
 import { TRANSLATE_LANGUAGES } from "../askAiTypes";
 import { docToPM, pmToDoc, TONE_KEYS } from "./serialize";
 import { AtCtx, SlashCtx, type CtxItem } from "./slashSuggestion";
+import { GhostSuggest, type SuggestSource } from "./GhostSuggest";
 import { SLOT_NODE, SlotNode } from "./slotNode";
 import type { ComposerDoc, SlotKind } from "./types";
 
@@ -39,6 +40,8 @@ export interface AskAiComposerProps {
   /** 호버 미리보기(D11) — 있으면 에디터 위에 흐린 비대화 오버레이로 그린다. */
   ghost?: ComposerDoc | null;
   autoFocus?: boolean;
+  /** 문장 제안(사이드바 챗, chat-answer-ui W11) — 넘기지 않으면 예전 그대로다. 호버 미리보기(`ghost`)와 동시에 뜨지 않는다. */
+  suggest?: SuggestSource | null;
   /** 에디터 인스턴스를 밖에 빌려준다(동작 줄에서 `focus()` 하기·테스트). */
   editorRef?: { current: Editor | null };
 }
@@ -91,7 +94,7 @@ interface SlotPick {
 }
 
 export function AskAiComposer({
-  value, onChange, placeholder, ctxItems, atItems, onBackspaceEmpty, onSubmit, disabled, ghost, autoFocus, editorRef,
+  value, onChange, placeholder, ctxItems, atItems, onBackspaceEmpty, onSubmit, disabled, ghost, autoFocus, suggest, editorRef,
 }: AskAiComposerProps) {
   // 콜백·항목은 ref 로 — 에디터는 한 번만 만들고(함정 #2) 옵션 함수가 최신 값을 읽는다.
   const onChangeRef = useRef(onChange);
@@ -219,9 +222,11 @@ export function AskAiComposer({
           </p>
         </div>
       ) : null}
+      {suggest ? <GhostSuggest editor={editor} source={suggest} off={!!ghost || !!disabled} /> : null}
       {pick ? (
         <SlotPicker
           kind={pick.kind}
+          root={popoverRoot(editor?.view.dom)}
           anchor={pick}
           onPick={pickSlot}
           onClose={() => setPick(null)}
@@ -231,10 +236,11 @@ export function AskAiComposer({
   );
 }
 
-/** lang·tone 슬롯 선택지 — body 포탈(모달의 backdrop-filter 가 fixed 의 기준이 되는 것을 피한다). */
-function SlotPicker({ kind, anchor, onPick, onClose }: {
+/** lang·tone 슬롯 선택지 — 컴포저가 모달 안이면 그 층(popoverRoot)에 올린다. body 로 나가면 inert 라 안 눌린다. */
+function SlotPicker({ kind, anchor, root, onPick, onClose }: {
   kind: "lang" | "tone";
   anchor: { x: number; y: number };
+  root: HTMLElement;
   onPick: (label: string) => void;
   onClose: () => void;
 }) {
@@ -258,6 +264,6 @@ function SlotPicker({ kind, anchor, onPick, onClose }: {
         ))}
       </div>
     </div>,
-    document.body,
+    root,
   );
 }

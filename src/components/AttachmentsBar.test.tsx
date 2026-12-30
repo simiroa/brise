@@ -93,6 +93,7 @@ vi.mock("./attachments/useAttachmentsDragDrop", () => ({
 // mutable so the promote-tile tests below can flip on a desktop-style baseDir without a
 // separate mock file — every other describe block leaves it null (unchanged behavior).
 let attachmentsBaseDir: string | null = null;
+
 vi.mock("../lib/attachmentsBase", () => ({
   useAttachmentsBase: () => ({ baseDir: attachmentsBaseDir, convert: null }),
 }));
@@ -626,8 +627,8 @@ describe("AttachmentsBar footnote tile", () => {
     } as never);
 
     render(<AttachmentsBar />);
-    // "Footnotes · 3" (title/aria) — one tile, not three.
-    const tiles = screen.getAllByRole("button", { name: /Footnotes · 3/ });
+    // "Points · 3" (title/aria) — one tile, not three.
+    const tiles = screen.getAllByRole("button", { name: /Points · 3/ });
     expect(tiles).toHaveLength(1);
     expect(screen.queryByTitle(/f1\.md/)).toBeNull();
     expect(screen.queryByTitle(/f2\.md/)).toBeNull();
@@ -642,7 +643,7 @@ describe("AttachmentsBar footnote tile", () => {
     } as never);
 
     render(<AttachmentsBar />);
-    const tile = screen.getByRole("button", { name: /Footnotes · 2/ });
+    const tile = screen.getByRole("button", { name: /Points · 2/ });
     await user.click(tile);
 
     await waitFor(() => {
@@ -659,7 +660,25 @@ describe("AttachmentsBar footnote tile", () => {
     useUiStore.setState({ previewItem: { kind: "footnotes", focusId: "f2" } });
 
     render(<AttachmentsBar />);
-    expect(screen.getByRole("button", { name: /Footnotes · 2/ }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: /Points · 2/ }).getAttribute("data-active")).toBe("true");
+  });
+
+  it("포인트 타일 하나 — 직접 찍은 것 + 형광펜 + 각주를 합친 개수, 첨부 행은 안 보인다", () => {
+    const bm = { id: "b1", name: "합계", kind: "bookmark", rel_path: "", url: "s1#pt-aa11", size_bytes: 0, position: 0 } as Attachment;
+    const d = makeDetail("n1", [fn("f1"), bm]);
+    d.sections = [{ id: "s1", name: "본문", kind: "text", body_md: "앞 ==노랑== 뒤 `==코드 안==` ==둘째==", position: 0 } as never];
+    useNotesStore.setState({ activeNote: d, ensureNoteSummaries: async () => new Map() } as never);
+    render(<AttachmentsBar />);
+    expect(screen.getAllByRole("button", { name: /Points · 4/ })).toHaveLength(1); // 1 포인트 + 1 각주 + 형광펜 2(코드 안은 제외)
+    expect(screen.queryByTitle(/합계/)).toBeNull();
+  });
+
+  it("형광펜만 있어도 포인트 타일이 뜬다", () => {
+    const d = makeDetail("n1", []);
+    d.sections = [{ id: "s1", name: "본문", kind: "text", body_md: "==하나==", position: 0 } as never];
+    useNotesStore.setState({ activeNote: d, ensureNoteSummaries: async () => new Map() } as never);
+    render(<AttachmentsBar />);
+    expect(screen.getByRole("button", { name: /Points · 1/ })).toBeTruthy();
   });
 
   it("no tile at all when the note has no footnotes", () => {
@@ -668,7 +687,7 @@ describe("AttachmentsBar footnote tile", () => {
       ensureNoteSummaries: async () => new Map(),
     } as never);
     render(<AttachmentsBar />);
-    expect(screen.queryByRole("button", { name: /Footnotes/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Points/ })).toBeNull();
   });
 
   it("clicking tab title while collapsed switches tab and expands bar", async () => {
@@ -766,7 +785,7 @@ describe("AttachmentsBar — promote tile to section (섹션으로 가져오기)
     attachmentsBaseDir = "C:/attach-base";
     callMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "section_import_scan") return { files: args.paths, skipped: 0 };
-      if (cmd === "doc_import_html") return { name: "보고서", html: "<p>본문</p>", image_count: 0, dropped: [] };
+      if (cmd === "doc_import_html") return { name: "보고서", html: "<p>본문</p>", image_count: 0, dropped: [], images: [] };
       if (cmd === "section_create_with_body") {
         return { id: "sec3", name: args.name, body_md: args.body_md, position: 0, kind: "text" };
       }
@@ -796,16 +815,13 @@ describe("AttachmentsBar — promote tile to section (섹션으로 가져오기)
         file_path: "C:/attach-base/n1/보고서.hwpx",
       });
     });
-    // 서식형은 mdSerialize(TipTap 스키마)를 동적 import 한다 — 부하가 큰 전체 실행에서는 첫 변환이 느려
-    // 기본 waitFor(1s)·테스트(5s) 시간을 넘길 수 있다(앱에서는 에디터가 이미 올려 둔 모듈이라 해당 없음).
     await waitFor(
       () => {
         expect(callMock).toHaveBeenCalledWith(
           "section_create_with_body",
-          expect.objectContaining({ note_id: "n1", name: "보고서", body_md: "본문" }),
+          expect.objectContaining({ note_id: "n1", name: "보고서", body_md: "<p>본문</p>", kind: "page" }),
         );
       },
-      { timeout: 20000 },
     );
     expect(callMock).not.toHaveBeenCalledWith("section_import_file", expect.anything());
   }, 30000);

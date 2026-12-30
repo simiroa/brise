@@ -11,7 +11,7 @@ import {
   IconUndo, IconRedo,
 } from "../../icons";
 import { IMAGE_WIDTH_DEFAULT, formatImageWidth } from "../imageResize";
-import { useFloatingPopover } from "../../../lib/ui";
+import { useFloatingPopover, popoverRoot } from "../../../lib/ui";
 import { markCoverageRatio, markPressFromRatio } from "./markCoverage";
 import { Select } from "../../Select";
 import { FormError } from "../../common/FormError";
@@ -182,7 +182,7 @@ export function ParagraphStyleSelect({ editor }: { editor: NonNullable<ReturnTyp
 }
 
 /** Link toolbar control — popover accepts both URL and display text when no selection exists (2-6). */
-export function LinkButton({ editor }: { editor: NonNullable<ReturnType<typeof useEditor>> }) {
+export function LinkButton({ editor, editExisting = false }: { editor: NonNullable<ReturnType<typeof useEditor>>; editExisting?: boolean }) {
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState("");
   const [text, setText] = useState("");
@@ -196,6 +196,8 @@ export function LinkButton({ editor }: { editor: NonNullable<ReturnType<typeof u
   const validUrl = isValidLinkUrl(trimmedUrl);
 
   const openPopover = () => {
+    // 도크 링크 맥락의 "편집" — 캐럿만 링크 안에 있어도 그 링크 전체를 고쳐 쓴다(아니면 캐럿 자리에 새 링크가 끼어든다).
+    if (editExisting && editor.state.selection.empty && editor.isActive("link")) editor.chain().extendMarkRange("link").run();
     const { from, to } = editor.state.selection;
     setCapturedRange({ from, to });
     const selectedText = editor.state.doc.textBetween(from, to, " ");
@@ -352,7 +354,7 @@ export function LinkButton({ editor }: { editor: NonNullable<ReturnType<typeof u
             </button>
           </div>
         </div>,
-        document.body
+        popoverRoot(anchorRef.current)
       )}
     </div>
   );
@@ -571,7 +573,7 @@ export function ColorButton({ editor }: { editor: NonNullable<ReturnType<typeof 
             </button>
           )}
         </div>,
-        document.body
+        popoverRoot(anchorRef.current)
       )}
     </div>
   );
@@ -686,7 +688,7 @@ export function TableButton({ editor }: { editor: NonNullable<ReturnType<typeof 
             {t("editor.table_first_row_header")}
           </label>
         </div>,
-        document.body,
+        popoverRoot(anchorRef.current),
       )}
     </div>
   );

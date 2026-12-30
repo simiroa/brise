@@ -110,7 +110,7 @@ export function AiAgentReviewModal({ plan, onClose, onSuccess, onBundleApplied }
       const writes = approvedActions.flatMap((a) => (a.write ? [a.write] : []));
       const done = await applyChatWrites(plan.actions[0]?.id ?? "", writes);
       setExecuting(false);
-      if (done) {
+      if (done && done !== "changed") {
         onBundleApplied?.(done);
         onClose();
       }

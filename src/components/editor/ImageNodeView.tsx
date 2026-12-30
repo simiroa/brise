@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { formatImageWidth, parseImageWidth, widthFromDrag } from "./imageResize";
 import { isSafeRelPath, isSafeImgSrc } from "./imageExtension";
@@ -49,12 +49,10 @@ export function resolveImageDisplaySrc(
 }
 
 export function ImageNodeView({ node, updateAttributes, selected }: NodeViewProps) {
-  // Owner QA 6, item 7 (multiple images per line): a <span>, not a <div> — the outer
-  // ReactNodeViewRenderer wrapper already auto-switches to <span> once the node is inline
-  // (`this.node.isInline ? "span" : "div"`, @tiptap/react's ReactNodeView), and nesting a <div>
-  // inside it would be invalid HTML for no benefit — `display: inline-block` (tokens.css) makes a
-  // <span> just as capable of carrying an explicit width as a div would.
+  // Q2 (2026-12-19 W3): percentage width sits on `.brise-image-node` (direct inline-block item in the
+  // paragraph) with `box-sizing: border-box` inner padding so 40%+40%, 50%+50%, 33%×3 stay on one row.
   const wrapRef = useRef<HTMLSpanElement>(null);
+  const [dragging, setDragging] = useState(false);
   const width = (node.attrs.width as string) || "40%";
   const rawSrc = (node.attrs.src as string) || "";
   const alt = (node.attrs.alt as string) || "";
@@ -80,6 +78,7 @@ export function ImageNodeView({ node, updateAttributes, selected }: NodeViewProp
 
       const handle = e.currentTarget;
       handle.setPointerCapture(e.pointerId);
+      setDragging(true);
 
       const startClientX = e.clientX;
       const startWidthPct = parseImageWidth(width);
@@ -101,6 +100,7 @@ export function ImageNodeView({ node, updateAttributes, selected }: NodeViewProp
       };
 
       const onUp = (ev: PointerEvent) => {
+        setDragging(false);
         if (handle.hasPointerCapture(ev.pointerId)) {
           handle.releasePointerCapture(ev.pointerId);
         }
@@ -124,17 +124,12 @@ export function ImageNodeView({ node, updateAttributes, selected }: NodeViewProp
     <NodeViewWrapper
       as="span"
       className={`brise-image-node${selected ? " brise-image-node--selected" : ""}`}
+      // Percentage width + pixel cap (--editor-img-max, tokens.css) sit directly on the
+      // paragraph's inline-block item so sibling images share a row regardless of intrinsic px.
+      style={{ width, maxWidth: "min(100%, var(--editor-img-max))" }}
       data-drag-handle
     >
-      <span
-        ref={wrapRef}
-        className="brise-image-wrap"
-        // Absolute pixel cap (--editor-img-max, tokens.css) on top of the percent-of-column
-        // width — owner: images must not balloon in full-width mode ("fixed feel"). min()
-        // composes both constraints in one declaration; the stored width attr keeps meaning
-        // "% of column" either way (resize still writes a %), display just clamps it.
-        style={{ width, maxWidth: "min(100%, var(--editor-img-max))" }}
-      >
+      <span ref={wrapRef} className="brise-image-wrap">
         <img
           src={src}
           alt={alt}
@@ -152,6 +147,7 @@ export function ImageNodeView({ node, updateAttributes, selected }: NodeViewProp
           aria-valuemax={100}
           aria-valuenow={widthPct}
           aria-valuetext={width}
+          data-dragging={dragging ? "true" : undefined}
           tabIndex={0}
           onPointerDown={onHandlePointerDown}
           onKeyDown={(e) => {

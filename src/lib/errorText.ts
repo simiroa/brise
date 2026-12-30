@@ -85,6 +85,9 @@ export function getFriendlyErrorMessage(code: string, message: string): string {
   // 내용 잠긴 노트의 섹션 쓰기(repo::sections::ensure_unlocked) — 에디터 잠금 툴팁과 같은 문구.
   if (message.includes('content_locked:')) return t('editor.content_locked_tooltip');
 
+  // 챗의 섹션 고치기 제안 — 제안 뒤 섹션이 바뀌었다(commands::pet CHAT_SECTION_CHANGED). 카드와 같은 문구.
+  if (message.includes('chat_section_changed:')) return t('search.chat_write_changed_since');
+
   // 2. Leave user-facing messages untouched (e.g. contains Hangul and didn't match technical patterns above)
   if (/[가-힣]/.test(message)) {
     return message;

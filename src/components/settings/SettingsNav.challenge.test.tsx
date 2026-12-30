@@ -20,7 +20,7 @@ const ALL_14_PAGES: SettingsNavItem[] = [
   { id: "appearance", label: "모양", group: "general", icon: <span data-testid="icon-appearance">🎨</span> },
   { id: "view", label: "지역", group: "general", icon: <span data-testid="icon-view">📍</span> },
   { id: "dashboard", label: "대시보드", group: "general", icon: <span data-testid="icon-dashboard">📊</span> },
-  { id: "collect", label: "수집", group: "feature", badge: 3, icon: <span data-testid="icon-collect">📥</span> },
+  { id: "collect", label: "수집", group: "feature", icon: <span data-testid="icon-collect">📥</span> },
   { id: "connect", label: "연결", group: "feature", icon: <span data-testid="icon-connect">🔗</span> },
   { id: "ai", label: "AI", group: "ai", icon: <span data-testid="icon-ai">✨</span> },
   { id: "ai_permissions", label: "권한", group: "ai", icon: <span data-testid="icon-ai_permissions">🛡️</span> },
@@ -155,92 +155,6 @@ describe("Challenger 1 M2: SettingsNav Empirical Adversarial Challenge", () => {
   });
 
   /* ─────────────────────────────────────────────────────────────────────────
-   * 3. Badge Rendering & Right Alignment with Long Labels Stress
-   * ───────────────────────────────────────────────────────────────────────── */
-  describe("Badge Rendering and Layout Stress", () => {
-    it("does NOT render badge element for 0, negative values, or undefined", async () => {
-      const items: SettingsNavItem[] = [
-        { id: "zero_badge", label: "0 뱃지", badge: 0 },
-        { id: "neg_badge", label: "음수 뱃지", badge: -10 },
-        { id: "undef_badge", label: "미정 뱃지", badge: undefined },
-      ];
-
-      await renderNav(items, "zero_badge");
-
-      expect(screen.queryByTestId("settings-nav-badge-zero_badge")).toBeNull();
-      expect(screen.queryByTestId("settings-nav-badge-neg_badge")).toBeNull();
-      expect(screen.queryByTestId("settings-nav-badge-undef_badge")).toBeNull();
-    });
-
-    it("renders badge element with correct styling and count for positive values", async () => {
-      const items: SettingsNavItem[] = [
-        { id: "b1", label: "뱃지 1", badge: 1 },
-        { id: "b99", label: "뱃지 99", badge: 99 },
-        { id: "b999", label: "뱃지 999", badge: 999 },
-      ];
-
-      await renderNav(items, "b1");
-
-      const badge1 = screen.getByTestId("settings-nav-badge-b1");
-      expect(badge1.textContent).toBe("1");
-      expect(badge1.style.marginLeft).toBe("auto");
-      expect(badge1.style.background).toBe("var(--accent)");
-      expect(badge1.style.color).toBe("var(--on-accent)");
-      expect(badge1.style.borderRadius).toBe("var(--radius-pill)");
-      expect(badge1.style.fontWeight).toBe("600");
-      expect(badge1.getAttribute("aria-label")).toBeTruthy();
-
-      const badge99 = screen.getByTestId("settings-nav-badge-b99");
-      expect(badge99.textContent).toBe("99");
-
-      const badge999 = screen.getByTestId("settings-nav-badge-b999");
-      expect(badge999.textContent).toBe("999");
-    });
-
-    it("anchors badge to the right edge with marginLeft: auto even alongside an ultra-long label", async () => {
-      const ultraLongLabel =
-        "자동으로 감지된 정기 수집 파이프라인의 실시간 동기화 상태와 시스템 이벤트 로그를 통합 관리하는 초장문 설정 메뉴 라벨입니다 ".repeat(3);
-
-      const items: SettingsNavItem[] = [
-        {
-          id: "long_with_badge",
-          label: ultraLongLabel,
-          badge: 42,
-          icon: <span data-testid="long-icon">📦</span>,
-        },
-      ];
-
-      await renderNav(items, "long_with_badge");
-
-      const btn = screen.getByTestId("settings-nav-long_with_badge");
-      const labelSpan = btn.querySelector<HTMLElement>("span:nth-of-type(2)");
-      const badgeSpan = screen.getByTestId("settings-nav-badge-long_with_badge");
-
-      expect(labelSpan).not.toBeNull();
-      expect(labelSpan?.textContent).toBe(ultraLongLabel);
-      expect(labelSpan?.style.flexGrow).toBe("1");
-      expect(labelSpan?.style.textAlign).toBe("left");
-
-      expect(badgeSpan.style.marginLeft).toBe("auto");
-      expect(badgeSpan.textContent).toBe("42");
-    });
-
-    it("renders badges simultaneously on multiple items across different groups", async () => {
-      const items: SettingsNavItem[] = [
-        { id: "c1", label: "수집 1", group: "feature", badge: 5 },
-        { id: "c2", label: "수집 2", group: "feature", badge: 12 },
-        { id: "a1", label: "AI 1", group: "ai", badge: 1 },
-      ];
-
-      await renderNav(items, "c1");
-
-      expect(screen.getByTestId("settings-nav-badge-c1").textContent).toBe("5");
-      expect(screen.getByTestId("settings-nav-badge-c2").textContent).toBe("12");
-      expect(screen.getByTestId("settings-nav-badge-a1").textContent).toBe("1");
-    });
-  });
-
-  /* ─────────────────────────────────────────────────────────────────────────
    * 4. Keyboard and Mouse Interactions on All 14 Page Buttons
    * ───────────────────────────────────────────────────────────────────────── */
   describe("Interaction on All 14 Page Buttons", () => {
@@ -363,7 +277,6 @@ describe("Challenger 1 M2: SettingsNav Empirical Adversarial Challenge", () => {
         {
           id: "special_!@#",
           label: "<특수문자 & 이모지 🤖🔥>",
-          badge: 7,
           icon: <span>🧪</span>,
         },
       ];
@@ -372,7 +285,6 @@ describe("Challenger 1 M2: SettingsNav Empirical Adversarial Challenge", () => {
 
       expect(screen.getByTestId("settings-nav-special_!@#")).toBeTruthy();
       expect(screen.getByText("<특수문자 & 이모지 🤖🔥>")).toBeTruthy();
-      expect(screen.getByTestId("settings-nav-badge-special_!@#").textContent).toBe("7");
     });
 
     it("maintains the exact 20 direct children contract: 14 pages, 5 group headers, footer", async () => {
@@ -412,7 +324,6 @@ describe("Challenger 1 M2: SettingsNav Empirical Adversarial Challenge", () => {
         id: `item_${i}`,
         label: `대용량 항목 ${i}`,
         group: groups[i % groups.length],
-        badge: i % 5 === 0 ? i : undefined,
       }));
 
       await renderNav(massiveItems, "item_0");
@@ -421,20 +332,6 @@ describe("Challenger 1 M2: SettingsNav Empirical Adversarial Challenge", () => {
       expect(nav).toBeTruthy();
       expect(screen.getByTestId("settings-nav-item_0")).toBeTruthy();
       expect(screen.getByTestId("settings-nav-item_99")).toBeTruthy();
-    });
-
-    it("handles boundary badge values like NaN or non-positive gracefully", async () => {
-      const boundaryItems: SettingsNavItem[] = [
-        { id: "nan_badge", label: "NaN 뱃지", badge: Number.NaN },
-        { id: "zero_dot_five", label: "소수 뱃지", badge: 0.5 },
-      ];
-
-      await renderNav(boundaryItems, "nan_badge");
-
-      // NaN > 0 is false, so it must not render
-      expect(screen.queryByTestId("settings-nav-badge-nan_badge")).toBeNull();
-      // 0.5 > 0 is true, renders 0.5
-      expect(screen.getByTestId("settings-nav-badge-zero_dot_five").textContent).toBe("0.5");
     });
   });
 });

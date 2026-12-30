@@ -85,7 +85,6 @@ pub const PET_ALLOWED_COMMANDS: &[&str] = &[
     // pet_session_list / new / open 은 사이드바 전용 — 펫 창은 pet-chat-updated 미러만.
     "pet_note_create",
     "pet_conversation_save",
-    "pet_notifications",
     "pet_open_main",
     "pet_close",
     // 우클릭 = 트레이 메뉴 사본을 네이티브로 띄운다(tray::popup_menu_on). 항목 동작은 Rust 쪽 핸들러.

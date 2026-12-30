@@ -6,6 +6,8 @@ import {
   bucketByYear,
   bucketByStep,
   isTimelineDense,
+  collapseCrowdedStacks,
+  maxVisibleSubLanes,
   formatBucketLabel,
   itemIntersectsView,
   yearToX,
@@ -157,9 +159,8 @@ describe("bucketByYear", () => {
   });
 });
 
-describe("isTimelineDense (Q12 기하학적 밀도 기반 판정)", () => {
+describe("isTimelineDense (W8 Q12 기하학적 밀도 기반 판정)", () => {
   it("오늘날의 데이터(3년간 53개 아이템, subCount 5, 폭 1000px)는 dense가 아니다 (bars 렌더링)", () => {
-    // 53 items / 1000px = 0.053 < 0.25, subCount = 5 < 25
     const dummyItems = Array.from({ length: 53 }, (_, i) => ({
       noteId: `n${i}`,
       title: `Item ${i}`,
@@ -174,7 +175,33 @@ describe("isTimelineDense (Q12 기하학적 밀도 기반 판정)", () => {
     expect(isTimelineDense(dummyItems, 1000, 5)).toBe(false);
   });
 
-  it("한 달에 500개가 몰린 합성 데이터는 dense로 판정된다 (버킷 모드 전환)", () => {
+  it("하루에 40개 몰린 날 + 다른 날 10개(subCount=40, 폭 1000px)는 전체 dense가 아니다", () => {
+    const crowded = Array.from({ length: 40 }, (_, i) => ({
+      noteId: `c${i}`,
+      title: `Crowd ${i}`,
+      kind: "point" as const,
+      startYear: 2026.45,
+      endYear: 2026.45,
+      folderId: "f1",
+      lane: 0,
+      subLane: i,
+      precision: "day" as const,
+    }));
+    const spread = Array.from({ length: 10 }, (_, i) => ({
+      noteId: `s${i}`,
+      title: `Spread ${i}`,
+      kind: "point" as const,
+      startYear: 2026 + i * 0.09,
+      endYear: 2026 + i * 0.09,
+      folderId: "f2",
+      lane: 0,
+      subLane: 0,
+      precision: "day" as const,
+    }));
+    expect(isTimelineDense([...crowded, ...spread], 1000, 40)).toBe(false);
+  });
+
+  it("가로 픽셀당 0.25개를 넘는 500개 데이터는 dense로 판정된다 (버킷 모드 전환)", () => {
     const crowdedItems = Array.from({ length: 500 }, (_, i) => ({
       noteId: `c${i}`,
       title: `Crowded ${i}`,
@@ -186,12 +213,73 @@ describe("isTimelineDense (Q12 기하학적 밀도 기반 판정)", () => {
       subLane: i % 40,
       precision: "day" as const,
     }));
-    // 500 items / 1000px = 0.5 > 0.25, subCount = 40 > 25
     expect(isTimelineDense(crowdedItems, 1000, 40)).toBe(true);
   });
 
   it("아이템이 없으면 false", () => {
     expect(isTimelineDense([], 1000, 0)).toBe(false);
+  });
+});
+
+describe("collapseCrowdedStacks (W8 Q12 몰린 날 +N 접기)", () => {
+  const mk = (id: string, startYear: number, subLane: number, folderId = "f1") => ({
+    noteId: id,
+    title: `Note ${id}`,
+    kind: "point" as const,
+    startYear,
+    endYear: startYear,
+    folderId,
+    lane: 0,
+    subLane,
+    precision: "day" as const,
+  });
+
+  it("maxVisibleSubLanes 는 최소 3줄을 보장한다", () => {
+    expect(maxVisibleSubLanes(100)).toBe(3);
+    expect(maxVisibleSubLanes(420)).toBeGreaterThanOrEqual(10);
+  });
+
+  it("하루 40개 + 다른 날 10개(maxRows=12) → 다른 날 10개는 유지되고 몰린 날만 +29", () => {
+    const crowded = Array.from({ length: 40 }, (_, i) => mk(`c${i}`, 2026.5, i));
+    const spread = Array.from({ length: 10 }, (_, i) =>
+      mk(`s${i}`, 2026.05 + (i >= 5 ? 0.55 + (i - 5) * 0.08 : i * 0.08), 0, "f2"),
+    );
+    const res = collapseCrowdedStacks([...crowded, ...spread], { from: 2026, to: 2027 }, 1000, 12);
+    expect(res.overflows).toHaveLength(1);
+    expect(res.overflows[0]!.items).toHaveLength(29);
+    expect(res.overflows[0]!.subLane).toBe(11);
+    for (const s of spread) {
+      expect(res.shown.some((x) => x.noteId === s.noteId)).toBe(true);
+    }
+    expect(res.effectiveSubCount).toBe(12);
+  });
+
+  it("딱 들어맞는 열(12개, maxRows=12)은 +N 을 만들지 않는다", () => {
+    const exact = Array.from({ length: 12 }, (_, i) => mk(`e${i}`, 2026.5, i));
+    const res = collapseCrowdedStacks(exact, { from: 2026, to: 2027 }, 1000, 12);
+    expect(res.overflows).toEqual([]);
+    expect(res.shown).toHaveLength(12);
+  });
+
+  it("고정(pinned) 노트가 subLane=35 에 있어도 접지 않고 보여 준다", () => {
+    const crowded = Array.from({ length: 40 }, (_, i) => mk(`c${i}`, 2026.5, i));
+    const res = collapseCrowdedStacks(crowded, { from: 2026, to: 2027 }, 1000, 12, new Set(["c35"]));
+    expect(res.shown.some((x) => x.noteId === "c35" && x.subLane < 11)).toBe(true);
+    expect(res.overflows[0]!.items.some((x) => x.noteId === "c35")).toBe(false);
+    expect(res.overflows[0]!.items).toHaveLength(29);
+  });
+
+  it("상단 슬롯이 모두 고정(15개 고정 + 5개 일반)이면 고정 15개를 모두 표시하고 +5 를 아래에 둔다", () => {
+    const pinned = Array.from({ length: 15 }, (_, i) => mk(`p${i}`, 2026.5, i));
+    const unpinned = Array.from({ length: 5 }, (_, i) => mk(`u${i}`, 2026.5, 15 + i));
+    const pinSet = new Set(pinned.map((p) => p.noteId));
+    const res = collapseCrowdedStacks([...pinned, ...unpinned], { from: 2026, to: 2027 }, 1000, 12, pinSet);
+    for (const p of pinned) {
+      expect(res.shown.some((x) => x.noteId === p.noteId)).toBe(true);
+    }
+    expect(res.overflows).toHaveLength(1);
+    expect(res.overflows[0]!.items).toHaveLength(5);
+    expect(res.overflows[0]!.subLane).toBe(15);
   });
 });
 

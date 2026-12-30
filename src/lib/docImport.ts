@@ -1,7 +1,7 @@
 import { call, callSilent, emitNotice } from "./invoke";
 import { DOC_IMPORT_HTML_EXTS, fileExt } from "./fileKinds";
 import { reportFallback } from "./diag";
-import { yieldFrame } from "./yieldFrame";
+import { importedDocHtml, isEmptyDocHtml } from "./docImportHtml";
 import type {
   DocImportDropped,
   DocImportHtmlOutput,
@@ -23,7 +23,16 @@ export interface ImportedFile {
   dropped: DocImportDropped[];
   /** 서식형 대상이었는데 글자만 가져왔다(U-1) — 배치 끝에 한 번 알린다. */
   fellBackToText?: boolean;
+  /** .html 에서 첨부로 꺼낸 그림 수 — 배치 끝 알림("그림 3개를 가져왔어요")에 합산한다. docx·hwpx 는 세지 않는다. */
+  imagesImported?: number;
+  /** 가져온 본문이 페이지 보기 한도를 넘었다(KB) — 코드로만 보인다. 배치 끝에 알린다. */
+  oversizeKb?: number;
 }
+
+/** .html/.htm — 본문은 그대로 두고 그림만 첨부로 꺼내는 갈래(Rust doc_import::html_import). docx·hwpx 와 달리 결과 html 이 이미 페이지 본문이다. */
+const HTML_PAGE_EXTS: ReadonlySet<string> = new Set(["html", "htm"]);
+/** ponytail: sanitizeHtml.ts 의 HTML_SECTION_MAX_BYTES(512KB)의 리터럴 미러 — 그 모듈은 dompurify 를 끌고 와서 여기서 import 하지 않는다. */
+const PAGE_MAX_BYTES = 512 * 1024;
 
 /** 거절 값에서 에러 **코드만** 꺼낸다 — 진단 기록에 경로·본문이 새면 안 되므로 message 는 쓰지 않는다.
  *  Tauri 는 인자 오류 같은 경우 AppError 가 아니라 맨 문자열로 거절하므로 객체가 아닐 수도 있다. */
@@ -83,18 +92,11 @@ async function importRichHtml(noteId: string, path: string, ext: string): Promis
     reportFallback("doc-import", `${ext}_rich_failed`, `ext=${ext} code=${rejectionCode(e)}`);
     return null;
   }
-  let bodyMd: string;
-  try {
-    const { mdSerializeHtml } = await import("./mdSerialize");
-    await yieldFrame();
-    bodyMd = mdSerializeHtml(out.html);
-  } catch (e) {
-    await cleanupAttachments(out.attachment_ids);
-    // 직렬화 예외의 message 는 입력 조각을 품을 수 있다 — 이름만 남긴다(safeErrorDetail 과 같은 이유).
-    reportFallback("doc-import", `${ext}_rich_serialize_failed`, `ext=${ext} error=${e instanceof Error ? e.name : "error"}`);
-    return null;
-  }
-  if (!bodyMd.trim()) {
+  // 페이지(page) 섹션 — 본문은 일반 HTML(그림은 att:<id>). 렌더는 sandbox 가 하고 sanitizer 가 거른다.
+  // .html 은 Rust 가 이미 `src` 를 att:<id> 로 바꿔 돌려준다 — importedDocHtml 은 data-rel-path 가 없는 그림을 지우고 표에 테두리를 입히므로 거치지 않는다.
+  const isPage = HTML_PAGE_EXTS.has(ext);
+  const body = isPage ? out.html : importedDocHtml(out.html, out.images ?? []);
+  if (isEmptyDocHtml(body)) {
     await cleanupAttachments(out.attachment_ids);
     reportFallback("doc-import", `${ext}_rich_empty`, `ext=${ext} falling back to text extraction`);
     return null;
@@ -103,10 +105,17 @@ async function importRichHtml(noteId: string, path: string, ext: string): Promis
     const section = await call<Section>("section_create_with_body", {
       note_id: noteId,
       name: out.name,
-      body_md: bodyMd,
+      body_md: body,
+      kind: "page",
     });
     // `?? []` — 섹션은 이미 만들어졌다. dropped 가 빠진 응답 때문에 합산에서 던지면 만든 섹션을 실패로 세게 된다.
-    return { sections: [section], truncated: false, dropped: out.dropped ?? [] };
+    const file: ImportedFile = { sections: [section], truncated: false, dropped: out.dropped ?? [] };
+    if (isPage) {
+      file.imagesImported = out.image_count ?? 0;
+      const bytes = new TextEncoder().encode(body).length;
+      if (bytes > PAGE_MAX_BYTES) file.oversizeKb = Math.ceil(bytes / 1024);
+    }
+    return file;
   } catch (e) {
     await cleanupAttachments(out.attachment_ids);
     throw e;
@@ -121,7 +130,7 @@ async function importRichHtml(noteId: string, path: string, ext: string): Promis
  */
 export async function importOneFile(noteId: string, path: string): Promise<ImportedFile> {
   const ext = fileExt(path);
-  if (DOC_IMPORT_HTML_EXTS.has(ext)) {
+  if (DOC_IMPORT_HTML_EXTS.has(ext) || HTML_PAGE_EXTS.has(ext)) {
     const rich = await importRichHtml(noteId, path, ext);
     if (rich) return rich;
     const out = await call<SectionImportFileOutput>("section_import_file", {
@@ -152,6 +161,7 @@ const DROPPED_KIND_LABEL_KEYS = new Map<string, string>([
   ["image_limit", "editor.doc_import_kind_image_limit"],
   ["comment", "editor.doc_import_kind_comment"], // docx 메모
   ["symbol", "editor.doc_import_kind_symbol"], // docx w:sym 중 옮기지 못한 기호 글꼴 글자
+  ["image_remote", "editor.doc_import_kind_image_remote"], // .html 의 인터넷 그림 — 내려받지 않는다
 ]);
 const DROPPED_KIND_OTHER_KEY = "editor.doc_import_kind_other";
 
@@ -164,8 +174,11 @@ export function addDropped(acc: Map<string, number>, dropped: DocImportDropped[]
   }
 }
 
-/** 배치 합계 → "그대로 못 가져온 것 3개 — 머리말·꼬리말 1, 수식 2". 없으면 null. "기타" 는 맨 뒤. */
-export function droppedNotice(acc: Map<string, number>): string | null {
+/**
+ * 배치 합계 → "그대로 못 가져온 것 3개 — 머리말·꼬리말 1, 수식 2". 없으면 null. "기타" 는 맨 뒤.
+ * `imported`(.html 에서 꺼낸 그림 수)가 있으면 한 문장으로 묶는다 — "그림 3개를 가져왔어요 · 빠진 것 3개 — 인터넷 그림 2, 찾을 수 없는 그림 1".
+ */
+export function droppedNotice(acc: Map<string, number>, imported = 0): string | null {
   let total = 0;
   const entries = [...acc].sort(
     ([a], [b]) => Number(a === DROPPED_KIND_OTHER_KEY) - Number(b === DROPPED_KIND_OTHER_KEY),
@@ -175,5 +188,15 @@ export function droppedNotice(acc: Map<string, number>): string | null {
     total += n;
     parts.push(`${t(labelKey)} ${n}`);
   }
+  if (imported > 0) {
+    return total > 0
+      ? t("editor.doc_import_images_dropped", { n: imported, total, detail: parts.join(", ") })
+      : t("editor.doc_import_images", { n: imported });
+  }
   return total > 0 ? t("editor.doc_import_dropped", { n: total, detail: parts.join(", ") }) : null;
+}
+
+/** 가져온 .html 이 페이지 보기 한도를 넘었을 때의 알림 — 코드로만 보이는 까닭과 한도를 말한다. */
+export function oversizeNotice(kb: number): string {
+  return t("editor.doc_import_oversize", { kb });
 }

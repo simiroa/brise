@@ -1,5 +1,5 @@
 {
-  "new_workspace": "+ Nouveau carnet",
+  "new_workspace": "Nouveau carnet",
   "new_workspace_placeholder": "Nom du carnet",
   "rename": "Renommer le carnet",
   "icon": "Icône",
@@ -34,5 +34,8 @@
   "scope_switched": "Carnet changé : {{name}}",
   "duplicate": "Dupliquer le carnet",
   "copy_name": "{{name}} (copie)",
-  "duplicated": "« {{name}} » dupliqué"
+  "duplicated": "« {{name}} » dupliqué",
+  "list_label": "Carnets · {{n}}",
+  "more": "Menu du carnet",
+  "settings": "Réglages du carnet"
 }

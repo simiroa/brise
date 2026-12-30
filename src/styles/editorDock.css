@@ -1,0 +1,80 @@
+/* 에디터 도크 — 본문 하단 중앙에 뜨는 반응형 서식 도구(PLAN-2026-11-26-editor-dock).
+   [되돌리기] | [섹션 고정 도구] | [맥락 경로 + 맥락 도구] | [⋯].
+   - 가로 위치 = 경계 중앙: 고정 칸이 끝나는 지점(= 맥락 칸 시작)이 본문 칸의 가로 중앙선에 선다(--dock-pivot 은 EditorDock 이
+     ResizeObserver 로 잰다). 맥락이 바뀌어도 되돌리기·굵게는 안 움직이고 맥락 칸만 오른쪽으로 자란다. `left` 는 전환하지 않는다.
+   - 모션 = transform/opacity 만. 스크롤 중엔 빠르게 내려가고(.is-hidden), 멈추면 천천히 올라온다(useDockScrollHide). */
+
+/* 도크가 서는 본문 칸 — 좁은 폭에서 우하단 도구(.editor-corner)와 겹치지 않게 컨테이너 쿼리로 올린다. */
+.editor-dock-host{position:relative;container-type:inline-size;container-name:editor-dock-host}
+
+.editor-dock{
+  --dock-dur-in:.45s;--dock-dur-out:.18s;
+  --dock-left:max(var(--dock-gap), calc(50% - var(--dock-pivot, 0px)));
+  /* 층 = --z-overlay(캔버스 내 패널) — 본문 위, 모든 떠 있는 표면(--z-dropdown 이상) 아래. 예전 --z-sticky(30)는 드롭다운(20)보다 높아
+     날짜 팝오버의 알림 시점 목록 같은 떠 있는 표면을 도크가 덮었다(오너 실기 2026-11-26). */
+  position:absolute;left:var(--dock-left);bottom:var(--dock-gap);z-index:var(--z-overlay);
+  display:flex;align-items:center;gap:var(--space-2xs);
+  max-width:calc(100% - var(--dock-left) - var(--dock-gap));
+  padding:var(--space-1) var(--space-2);box-sizing:border-box;
+  white-space:nowrap;
+  transition:transform var(--dock-dur-in) var(--ease-out-smooth), opacity var(--dock-dur-in) ease-out;
+  animation:editor-dock-in var(--dock-dur-in) var(--ease-out-smooth);
+}
+@keyframes editor-dock-in{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:none}}
+/* 스크롤 중 — 빠르게 아래로 비켜선다. 멈추면 이 클래스가 빠지며 위 기본 전환(느린 ease-out)으로 돌아온다. */
+.editor-dock.is-hidden{
+  transform:translateY(calc(100% + var(--dock-gap) + var(--space-3)));opacity:0;pointer-events:none;
+  transition:transform var(--dock-dur-out) ease-in, opacity var(--dock-dur-out) ease-in;
+}
+
+.editor-dock-fixed,.editor-dock-more{display:flex;align-items:center;gap:var(--space-2xs);flex:none}
+.editor-dock-ctx{display:flex;align-items:center;gap:var(--space-2xs);min-width:0;flex:0 1 auto}
+/* ponytail: 맥락 도구가 폭을 넘으면 칸 안에서 가로로 스크롤한다(스크롤바는 숨김). 뒤쪽 도구부터 ⋯ 로 접는 안은
+   도구 배열을 우선순위 순으로 두고 있어 가능하지만, 도구마다 팝오버를 품고 있어 ⋯ 로 옮기면 중첩 팝오버가 된다 — 실사용에서 넘치면 그때. */
+.editor-dock-tools{display:flex;align-items:center;gap:var(--space-2xs);min-width:0;overflow-x:auto;scrollbar-width:none;animation:editor-dock-ctx-in var(--dur-med) ease}
+.editor-dock-tools::-webkit-scrollbar{display:none}
+@keyframes editor-dock-ctx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+/* 맥락 경로 — `표 › 링크`. 현재 칸은 강조, 앞 칸은 눌러 바깥 맥락 도구로. */
+.editor-dock-path{display:inline-flex;align-items:center;gap:var(--space-2xs);flex:none;margin:0 var(--space-1) 0 var(--space-2xs)}
+.editor-dock-seg{
+  display:inline-flex;align-items:center;height:22px;padding:0 var(--space-2);border:none;border-radius:var(--radius-xs);
+  background:transparent;color:var(--faint);font:inherit;font-size:var(--text-sm);font-weight:600;cursor:pointer;
+}
+.editor-dock-seg:hover{color:var(--text);background:color-mix(in srgb, var(--text) 8%, transparent)}
+.editor-dock-seg:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
+.editor-dock-seg[aria-current="true"]{color:var(--accent);background:color-mix(in srgb, var(--accent) 14%, transparent)}
+.editor-dock-seg.is-pulse{animation:editor-dock-pulse .5s ease}
+@keyframes editor-dock-pulse{
+  from{box-shadow:0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent)}
+  to{box-shadow:0 0 0 var(--space-3) color-mix(in srgb, var(--accent) 0%, transparent)}
+}
+.editor-dock-chev{color:var(--faint);font-size:var(--text-xs)}
+
+.editor-dock-width{font-size:var(--text-xs);padding:0 var(--space-2);color:var(--muted);font-variant-numeric:tabular-nums;cursor:col-resize;user-select:none}
+.editor-dock-stat{padding:0 var(--space-2);color:var(--muted);font-size:var(--text-sm);font-variant-numeric:tabular-nums}
+.editor-dock-chip{display:inline-flex;align-items:center;gap:var(--space-1);max-width:180px;padding:0 var(--space-2);height:22px;border-radius:var(--radius-xs);color:var(--muted);font-size:var(--text-sm);background:color-mix(in srgb, var(--text) 8%, transparent)}
+.editor-dock-chip>span{overflow:hidden;text-overflow:ellipsis}
+.editor-dock .editor-dock-danger{color:var(--danger)}
+
+/* ⋯ 더보기 팝오버 — 맥락 도구가 아닌, 늘 필요하진 않은 것(정렬·블록·서식 지우기·너비·맞춤법). */
+.editor-dock-more-pop{min-width:180px;padding:var(--space-1);box-shadow:var(--shadow-lg)}
+.editor-dock-more-title{padding:var(--space-1) var(--space-3) var(--space-2xs);font-size:var(--text-xs);color:var(--faint);font-weight:600}
+
+/* 본문 스크롤 칸 하단 여백 — 도크가 마지막 줄을 덮지 않게(--dock-h = 도크 높이 + 여백, 본문 칸 .editor-dock-host 가 정의). */
+.editor-dock-host{--dock-h:calc(var(--ctrl-h-sm) + var(--space-4) + var(--space-1)*2 + var(--space-4) + var(--space-3))}
+.editor-dock-host .editor-desktop{padding-bottom:var(--dock-h)}
+
+/* 좁은 본문 칸 — 도크가 우하단 도구(.editor-corner)와 같은 줄에서 겹칠 폭이면 도구를 도크 위로 올린다. */
+@container editor-dock-host (max-width: 760px){
+  .editor-dock-host .editor-corner{bottom:calc(var(--dock-h) - var(--space-3))}
+}
+
+/* 감소 모션 — 올라오고 내려가는 대신 페이드만. */
+@media (prefers-reduced-motion: reduce){
+  .editor-dock{animation:editor-dock-fade var(--dock-dur-in) ease-out;transition:opacity var(--dock-dur-in) ease-out}
+  .editor-dock.is-hidden{transform:none;transition:opacity var(--dock-dur-out) ease-in}
+  .editor-dock-tools{animation:none}
+  .editor-dock-seg.is-pulse{animation:none}
+}
+@keyframes editor-dock-fade{from{opacity:0}to{opacity:1}}

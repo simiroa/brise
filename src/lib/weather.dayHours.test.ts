@@ -37,10 +37,9 @@ describe("rememberTodayHours — 지나간 오늘 시간은 앞서 받아 둔 �
     expect(rememberTodayHours("35.1,129.0", hourly([10, 11]), store)).toBeUndefined();
   });
 
-  it("곡선은 지나간 시간까지 이어 그리고, 지금 x 왼쪽을 흑백 구간(pastX)으로 표시한다", () => {
-    const now = new Date(2026, 10, 9, 12, 0);
-    const curve = buildHeroCurve({ ...hourly([12, 13, 14]), earlier: hourly([9, 10, 11]) }, now)!;
-    expect(curve.hours).toEqual([9, 10, 11, 12, 13, 14]);
-    expect(curve.pastX).toBeCloseTo(((12 - 6) / 17) * 100, 5);
+  it("지나간 시간은 곡선에 안 그리고(왼쪽 끝 = 지금) 지금 기온의 보간에만 쓴다", () => {
+    const curve = buildHeroCurve({ ...hourly([13, 14, 15]), earlier: hourly([9, 10, 11, 12]) }, new Date(2026, 10, 9, 12, 30))!;
+    expect(curve.points.map((q) => q.hour)).toEqual([12, 13, 14, 15]);
+    expect(curve.nowTempC).toBeCloseTo(12.5, 6);
   });
 });

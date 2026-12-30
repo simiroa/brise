@@ -56,7 +56,7 @@ export function MobileNoteToolbar({ editor, readOnly, mode }: Props) {
     <div className="mobile-dock-tools" role="group" aria-label={t("mobile.format_group")}>
       <button
         type="button"
-        className="mobile-icon-btn"
+        className="mobile-iconbtn"
         disabled={readOnly}
         data-active={editor.isActive("taskList")}
         aria-label={t("mobile.checklist")}
@@ -68,7 +68,7 @@ export function MobileNoteToolbar({ editor, readOnly, mode }: Props) {
       </button>
       <button
         type="button"
-        className="mobile-icon-btn"
+        className="mobile-iconbtn"
         disabled={readOnly}
         data-active={editor.isActive("bold")}
         aria-label={t("editor.bold")}
@@ -80,7 +80,7 @@ export function MobileNoteToolbar({ editor, readOnly, mode }: Props) {
       </button>
       <button
         type="button"
-        className="mobile-icon-btn"
+        className="mobile-iconbtn"
         disabled={readOnly}
         data-active={editor.isActive("italic")}
         aria-label={t("editor.italic")}

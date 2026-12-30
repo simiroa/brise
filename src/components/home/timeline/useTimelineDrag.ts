@@ -356,9 +356,10 @@ export function useTimelineDrag({
         return;
       }
 
-      // 3) Never start a canvas drag from popovers / the axis strip.
+      // 3) Never start a canvas drag from popovers / the axis strip / interactive controls (+N, buckets).
       if (target?.closest?.("[data-tl-popover]")) return;
       if (target?.closest?.("[data-tl-axis]")) return;
+      if (target?.closest?.("[data-tl-control]")) return;
 
       const wantPan = e.button === 1 || (e.button === 0 && e.altKey);
       const wantCreate = e.button === 0 && !e.altKey;

@@ -13,6 +13,7 @@ import { buildNoteDateAddPayload } from "./noteDatePayload";
 import type { NlDateParseResult } from "./nlDate/types";
 import { useNotesStore } from "../stores/notes";
 import { t } from "../i18n/t";
+import { formatHhmm, parseHhmm } from "./dateUtils";
 
 export interface ScheduleDraft {
   title: string;
@@ -75,15 +76,13 @@ export function weekdayMaskFromRrule(rrule: string | null | undefined): number |
   return mask || null;
 }
 
-const toMin = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
-const toHhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-
 /** 끝 시각 — 없거나 시작보다 늦지 않으면 시작 + 60분, 자정을 넘기면 23:59 로 자른다(자정 넘김 v1 미지원). 시작이 23:59 이후면 null. */
 export function bandEndTime(start: string, end?: string): string | null {
-  if (end && toMin(end) > toMin(start)) return end;
-  const s = toMin(start);
+  const s = parseHhmm(start);
+  if (s === null) return null;
+  if (end && (parseHhmm(end) ?? -1) > s) return end;
   if (s >= 23 * 60 + 59) return null;
-  return toHhmm(Math.min(s + BAND_DEFAULT_MIN, 23 * 60 + 59));
+  return formatHhmm(Math.min(s + BAND_DEFAULT_MIN, 23 * 60 + 59));
 }
 
 /** 이 초안을 띠로 만들 수 있는가 — 데스크톱 + 시작 시각 + 띠로 표현되는 규칙. */

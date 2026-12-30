@@ -1,8 +1,8 @@
-import { useEffect, useReducer, useRef } from "react";
 import type { Editor } from "@tiptap/core";
 import type { CustomPreset } from "../stores/presets";
 import { MobileCapturePresets } from "./MobileCapturePresets";
 import { MobileNoteToolbar } from "./MobileNoteToolbar";
+import { useEditorFlagsRefresh } from "../components/editor/dock/useEditorFlagsRefresh";
 import { MobileSpeedDial, type SpeedDialHandlers } from "./MobileSpeedDial";
 
 /** 독 슬롯이 지금 보여 주는 것. */
@@ -39,12 +39,7 @@ export function dockSlotKind(o: {
   return "format";
 }
 
-/**
- * 슬롯 안 버튼의 눌림·선택 표시가 낡지 않게 한다. Tiptap v3 의 useEditor 는 트랜잭션마다 다시 그리지 않아서
- * (shouldRerenderOnTransaction 기본 꺼짐) 캐럿만 옮겨도 "이미지 선택됨 → 크기 3단"·굵게 눌림 표시·"본문이 비었나"가
- * 부모가 우연히 다시 그려질 때까지 안 바뀐다. 그려질 때의 값(진실)을 ref 에 두고, 트랜잭션 뒤 값이 달라졌을 때만 한 번 다시 그린다.
- * useEditorState 를 안 쓰는 건 MobileNote 계열 테스트가 `@tiptap/react` 를 useEditor 만으로 목하기 때문이다.
- */
+/** 슬롯 안 버튼의 눌림·선택 표시가 낡지 않게 하는 키 — 갱신 규칙은 공용 훅(editor/dock/useEditorFlagsRefresh). */
 function editorFlagsKey(editor: Editor): string {
   // isEmpty 도 여기 든다 — 첫 글자가 들어가는 트랜잭션에서 슬롯이 프리셋 → 서식으로 바뀐다(dockSlotKind 주석).
   return [
@@ -56,21 +51,6 @@ function editorFlagsKey(editor: Editor): string {
   ]
     .map((b) => (b ? "1" : "0"))
     .join("");
-}
-function useEditorFlagsRefresh(editor: Editor): void {
-  const [, bump] = useReducer((n: number) => n + 1, 0);
-  const paintedRef = useRef("");
-  paintedRef.current = editorFlagsKey(editor);
-  useEffect(() => {
-    const sync = () => {
-      if (editor.isDestroyed) return;
-      if (editorFlagsKey(editor) !== paintedRef.current) bump();
-    };
-    editor.on("transaction", sync);
-    return () => {
-      editor.off("transaction", sync);
-    };
-  }, [editor]);
 }
 
 interface Props {
@@ -110,7 +90,7 @@ export function MobileDockSlot({
   onGenerateAi,
   speedDial,
 }: Props) {
-  useEditorFlagsRefresh(editor);
+  useEditorFlagsRefresh(editor, editorFlagsKey);
   const kind = dockSlotKind({
     textSection,
     readOnly,

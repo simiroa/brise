@@ -34,6 +34,7 @@
   "preview_footnotes": "Footnotes",
   "preview_footnote_anchor": "Attached to",
   "preview_footnotes_empty": "No footnotes on this note.",
+  "preview_points": "Points",
   "preview_note_unavailable": "This note is no longer available.",
   "preview_note_empty": "This note has no content yet.",
   "preview_reader_loading": "Fetching a readable view…",
@@ -42,6 +43,7 @@
   "preview_import_to_section": "Import to section",
   "preview_import_to_section_failed": "Couldn't import to section — try again.",
   "go_to_section": "Go to section",
+  "preview_section_default_title": "{{kind}} · Section {{n}}",
   "keep_original_title": "Keep the original file?",
   "keep_original_body": "This document's text will be extracted and made searchable. Also keep the original file as an attachment?",
   "keep_original_reference_note": "Originals over 32MB are not copied — the attachment points at the file where it is. Move or delete it and the preview stops working, and it is not stored in backups.",
@@ -69,5 +71,9 @@
   "chart_missing_title": "Source missing",
   "chart_missing_hint": "The sheet section or chart this attachment pointed to was deleted. Remove the attachment if you no longer need it.",
   "chart_live_label": "Drawn live from the sheet",
-  "code_lines": "{{n}} lines"
+  "code_lines": "{{n}} lines",
+  "preview_page_n": "Page {{n}}",
+  "preview_pages_loading": "Rendering pages…",
+  "preview_pages_more": "Show {{n}} more pages",
+  "preview_pages_truncated": "Too many pages — only the first ones are shown."
 }

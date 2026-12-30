@@ -1,11 +1,17 @@
 import { useMemo } from "react";
-import type { PetChatView } from "../../../lib/commands.gen";
-import { emptySheet, type ChartSpec } from "../../../lib/sheet/types";
+import type { HabitTodayItem, PetChatView } from "../../../lib/commands.gen";
 import { recurrenceText } from "../../../lib/chatSchedule";
 import { displayTitle } from "../../../stores/notes";
-import { SheetChart } from "../../sheet/SheetChart";
+import { useTaxonomyStore } from "../../../stores/taxonomy";
+import { isoLocal } from "../../../lib/dateUtils";
+import { statusLabel } from "../../../lib/status";
 import { IconCheck } from "../../icons";
+import { BoardChecks, HabitChecks, RoutineChecks } from "./ChatViewChecks";
+import { chatNoteRow } from "./noteRow";
+import { AskNote } from "./AskIcon";
+import { ViewActions } from "./ViewFoot";
 import { t } from "../../../i18n/t";
+import "./chatBlocks.css";
 
 type ViewRow = { noteId?: string; title: string; sub?: string; when?: string; rrule?: string | null; done?: boolean };
 type ViewModel =
@@ -55,7 +61,7 @@ function viewModel(v: PetChatView): ViewModel | null {
         }),
       };
     case "note_query":
-      return { kind: "notes", groups: [{ rows: arr(d.notes).map((r) => ({ noteId: str(r.note_id), title: str(r.title), sub: [str(r.folder), str(r.status)].filter(Boolean).join(" · ") })) }] };
+      return { kind: "notes", groups: [{ rows: arr(d.notes).map((r) => ({ noteId: str(r.note_id), title: str(r.title), sub: [str(r.folder), r.status ? statusLabel(str(r.status), useTaxonomyStore.getState().statuses) : ""].filter(Boolean).join(" · ") })) }] };
     case "note_related":
       return { kind: "notes", groups: [{ rows: arr(d.notes).map((r) => ({ noteId: str(r.note_id), title: str(r.title), sub: r.year ? String(r.year) : "" })) }] };
     case "collected_recent":
@@ -74,50 +80,76 @@ function viewModel(v: PetChatView): ViewModel | null {
 }
 
 
-/** 막대로 그릴 최대 항목 수 — 넘으면 글 표(좁은 폭에서 막대가 뭉개진다). */
-const MAX_BARS = 12;
-
 /**
- * 보기 칩을 펼친 패널(지연 로드 — lazySurfaces.ChatViewPanel). 도구가 돌려준 값을 그대로 그린다.
- * 통계는 시트 차트 렌더러(SheetChart)를 그대로 쓴다 — 작은 SheetDoc(A=이름, B=수)를 만들어 막대 한 장.
+ * 보기 칩을 펼친 패널(지연 로드 — lazySurfaces.ChatViewPanel). 테두리는 바깥 카드(ViewChips) 몫. 도구가 돌려준 값을 그리되, 체크할 수 있는
+ * 보기(습관·루틴·보드)는 지금 값을 읽어 체크까지(ChatViewChecks), 바닥 줄에는 대시보드·필터로 가는 동작(W7).
+ * `live` = 노트 본문의 살아 있는 보기(W10) — 값이 이미 지금 것이고, 챗에 이어 묻기·노트에 붙이기는 내지 않는다.
  */
-export function ChatViewPanel({ view, onOpenNote }: { view: PetChatView; onOpenNote: (noteId: string) => void }) {
+export function ChatViewPanel({ view, createdAt, live, onOpenNote }: { view: PetChatView; createdAt?: string; live?: boolean; onOpenNote: (noteId: string) => void }) {
   const model = useMemo(() => viewModel(view), [view]);
   if (!model) return null;
+  const d = (view.data ?? {}) as Record<string, unknown>;
+  // "오늘" 보기는 그 답을 받은 날에만 체크한다 — 어제 카드로 오늘을 체크하지 않게(읽기 전용 사본이 남는다).
+  const sameDay = !!createdAt && isoLocal(new Date(createdAt)) === isoLocal();
   const empty = model.kind === "notes" ? model.groups.every((g) => !g.rows.length) : !model.rows.length;
   return (
     <div className="chat-view" data-testid="chat-view-panel">
+      <div className="chat-view__scroll">
       {empty ? (
         <span className="chat-view__empty">{t("search.chat_view_empty")}</span>
       ) : model.kind === "counts" ? (
         <CountsView rows={model.rows} />
       ) : model.kind === "schedule" ? (
-        <RowList rows={model.rows} onOpenNote={onOpenNote} />
+        view.tool === "habit_today" && sameDay ? (
+          <HabitChecks items={arr(d.items) as unknown as HabitTodayItem[]} saved={<RowList rows={model.rows} live={live} onOpenNote={onOpenNote} />} />
+        ) : view.tool === "routine_today" && sameDay ? (
+          <RoutineChecks ids={model.rows.flatMap((r) => r.noteId ?? [])} saved={<RowList rows={model.rows} live={live} onOpenNote={onOpenNote} />} />
+        ) : (
+          <RowList rows={model.rows} live={live} onOpenNote={onOpenNote} />
+        )
+      ) : view.tool === "dashboard_board" ? (
+        <BoardChecks columns={model.groups.map((g) => ({ label: g.label ?? "", notes: g.rows.flatMap((r) => (r.noteId ? [{ note_id: r.noteId, title: r.title }] : [])) }))} saved={<Groups groups={model.groups} live={live} onOpenNote={onOpenNote} />} onOpenNote={onOpenNote} />
       ) : (
-        model.groups.map((g, i) => (
-          <div key={i}>
-            {g.label ? <div className="chat-view__head">{g.label}</div> : null}
-            <RowList rows={g.rows} onOpenNote={onOpenNote} />
-          </div>
-        ))
+        <Groups groups={model.groups} live={live} onOpenNote={onOpenNote} />
+      )}
+      </div>
+      {empty ? null : (
+        <div className="chat-card__foot">
+          <ViewActions view={view} live={live} />
+        </div>
       )}
     </div>
   );
 }
 
-function RowList({ rows, onOpenNote }: { rows: ViewRow[]; onOpenNote: (noteId: string) => void }) {
+function Groups({ groups, live, onOpenNote }: { groups: { label?: string; rows: ViewRow[] }[]; live?: boolean; onOpenNote: (noteId: string) => void }) {
   return (
-    <ul className="chat-view__list">
+    <>
+      {groups.map((g, i) => (
+        <div key={i}>
+          {g.label ? <div className="chat-view__head">{g.label}</div> : null}
+          <RowList rows={g.rows} live={live} onOpenNote={onOpenNote} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+function RowList({ rows, live, onOpenNote }: { rows: ViewRow[]; live?: boolean; onOpenNote: (noteId: string) => void }) {
+  return (
+    <ul className="chat-rows">
       {rows.map((r, i) => {
         const rec = recurrenceText(r.rrule);
         const meta = [r.when, rec, r.sub].filter(Boolean).join(" · ");
         return (
-          <li key={`${r.noteId}-${i}`}>
-            <button type="button" className="chat-view__row" data-testid="chat-view-row" disabled={!r.noteId} onClick={() => r.noteId && onOpenNote(r.noteId)}>
-              {r.done ? <IconCheck size={12} strokeWidth={2} aria-hidden /> : null}
-              <span className="chat-view__title">{displayTitle(r.title)}</span>
-              {meta ? <span className="chat-view__meta">{meta}</span> : null}
+          <li key={`${r.noteId}-${i}`} className={r.noteId && !live ? "chat-askable" : undefined} data-chat-ask={r.noteId && !live ? "" : undefined}>
+            <button type="button" className="chat-row" data-testid="chat-view-row" disabled={!r.noteId} {...(r.noteId ? chatNoteRow(r.noteId, r.title, onOpenNote) : {})}>
+              <span className="chat-row__title">
+                {r.done ? <IconCheck size={12} strokeWidth={2} aria-hidden /> : null} {displayTitle(r.title)}
+              </span>
+              {meta ? <span className="chat-row__meta">{meta}</span> : null}
             </button>
+            {r.noteId && !live ? <AskNote id={r.noteId} title={r.title} /> : null}
           </li>
         );
       })}
@@ -125,31 +157,22 @@ function RowList({ rows, onOpenNote }: { rows: ViewRow[]; onOpenNote: (noteId: s
   );
 }
 
+/** 통계 — 이름 · 막대 · 값이 한 줄(챗 폭에선 축·범례 있는 차트보다 읽힌다, chat-answer-ui W6). */
 function CountsView({ rows }: { rows: { label: string; count: number }[] }) {
-  const chart = useMemo(() => {
-    if (rows.length > MAX_BARS) return null;
-    const doc = emptySheet();
-    rows.forEach((r, i) => {
-      // 이름이 '=' 로 시작해도 수식으로 읽히지 않게 한 칸 띄운다.
-      doc.cells[`A${i + 1}`] = { raw: r.label.startsWith("=") ? ` ${r.label}` : r.label };
-      doc.cells[`B${i + 1}`] = { raw: String(r.count) };
-    });
-    const spec: ChartSpec = { id: "chat-view", type: "bar", x: `A1:A${rows.length}`, series: [`B1:B${rows.length}`] };
-    return { doc, spec };
-  }, [rows]);
+  const max = Math.max(1, ...rows.map((r) => r.count));
   return (
-    <>
-      {chart ? <SheetChart doc={chart.doc} spec={chart.spec} height={180} compact /> : null}
-      <table className="chat-view__table" data-testid="chat-view-table">
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>
-              <td>{r.label}</td>
-              <td>{r.count}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </>
+    <table className="chat-view__table" data-testid="chat-view-table">
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={i}>
+            <td>{r.label}</td>
+            <td aria-hidden>
+              <span className="chat-view__bar" style={{ width: `${(r.count / max) * 100}%` }} />
+            </td>
+            <td>{r.count}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

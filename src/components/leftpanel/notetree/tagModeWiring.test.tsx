@@ -43,11 +43,7 @@ describe("L5 tag_mode wiring acceptance tests", () => {
         region: null,
         statuses: [],
       }),
-      selectedTags: ["alpha", "beta"],
-      tagMode: "and" as const,
-      regionFilter: null,
-      statusFilter: [],
-      dateRange: null,
+      axes: { selectedTags: ["alpha", "beta"], tagMode: "and" as const, excludedTags: [], regionFilter: null, statusFilter: [], excludedStatuses: [], dateRange: null },
     };
 
     renderHook(() => useFolderWindows(input));

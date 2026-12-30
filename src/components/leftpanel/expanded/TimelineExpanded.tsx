@@ -9,7 +9,7 @@ import {
 } from "react";
 import { List, type ListImperativeAPI } from "react-window";
 import { useNotesStore } from "../../../stores/notes";
-import { useSearchStore } from "../../../stores/search";
+import { useFilterAxes, useSearchStore } from "../../../stores/search";
 import { createNoteWithDates } from "../../../lib/primaryDate";
 import { useUiStore } from "../../../stores/ui";
 import { IconPlus } from "../../icons";
@@ -51,11 +51,7 @@ export function TimelineExpanded() {
     x: number;
     y: number;
   } | null>(null);
-  const selectedTags = useSearchStore((s) => s.selectedTags);
-  const tagMode = useSearchStore((s) => s.tagMode);
-  const regionFilter = useSearchStore((s) => s.regionFilter);
-  const statusFilter = useSearchStore((s) => s.statusFilter);
-  const dateRange = useSearchStore((s) => s.dateRange);
+  const axes = useFilterAxes();
   const query = useSearchStore((s) => s.query);
   // Server FTS hits (title+body). Same store the dashboard brush reads — no extra IPC.
   // Cap: search_notes returns ≤500 (stores/search.ts); ticks under-mark past that.
@@ -75,11 +71,7 @@ export function TimelineExpanded() {
           {
             yearFrom,
             yearTo,
-            selectedTags,
-            tagMode,
-            regionFilter,
-            statusFilter,
-            dateRange,
+            ...axes,
             sort: "year_asc",
           },
           { maxNotes: EXPANDED_BOARD_MAX_NOTES }
@@ -94,7 +86,7 @@ export function TimelineExpanded() {
     return () => {
       cancelled = true;
     };
-  }, [yearFrom, yearTo, selectedTags, tagMode, regionFilter, statusFilter, dateRange, noteQueryVersion]);
+  }, [yearFrom, yearTo, axes, noteQueryVersion]);
 
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(new Set());
 

@@ -6,7 +6,7 @@ import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table
 import { AllSelection } from "@tiptap/pm/state";
 import { CellSelection } from "@tiptap/pm/tables";
 import {
-  TableMenuButtons, TableBubbleMenu, TableContextMenu,
+  TableMenuButtons, TableContextMenu,
   fillSelectedTableCells, findTableAncestorPos, getTableDimensions, runTableAction,
   type TableContextMenuOpen,
 } from "./TableMenu";
@@ -19,7 +19,7 @@ afterEach(() => cleanup());
 
 // Table v1 UI (item 5) — TableMenuButtons wraps the free ProseMirror-tables commands only (no
 // merge/split, no resize — owner decision). Rendered standalone here (not inside
-// TableBubbleMenu's BubbleMenu/portal) — same "extract the pure/testable piece" approach as
+// the dock) — same "extract the pure/testable piece" approach as
 // buttons.test.tsx's ColorButton/LinkButton, just one layer further: this is a smoke test of the
 // seven commands, not the floating-menu positioning.
 function makeTableEditor() {
@@ -50,7 +50,7 @@ function countNodesOfType(editor: TiptapEditor, typeName: string): number {
   return n;
 }
 
-describe("findTableAncestorPos — TableBubbleMenu's anchor lookup", () => {
+describe("findTableAncestorPos", () => {
   it("finds the table's start position from a caret inside a cell", () => {
     const editor = makeTableEditor();
     placeCursorIn(editor, "A1");
@@ -69,9 +69,7 @@ describe("findTableAncestorPos — TableBubbleMenu's anchor lookup", () => {
 
   it("returns null (not a throw) under an AllSelection (Ctrl+A) — depth-0 $from", () => {
     const editor = makeTableEditor();
-    const tr = editor.state.tr.setSelection(new AllSelection(editor.state.doc));
-    editor.view.dispatch(tr);
-    expect(() => findTableAncestorPos(editor.state.selection.$from)).not.toThrow();
+    editor.view.dispatch(editor.state.tr.setSelection(new AllSelection(editor.state.doc)));
     expect(findTableAncestorPos(editor.state.selection.$from)).toBeNull();
     editor.destroy();
   });
@@ -325,25 +323,6 @@ describe("TableAiModal — proposal selection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: t("editor.table_ai_select_all") }));
     expect(screen.getByText(t("editor.table_ai_selected_count", { selected: 2, total: 2 }))).toBeTruthy();
-    editor.destroy();
-  });
-});
-
-// Owner QA 6, item 1: TableBubbleMenu's own BubbleMenu instance used to default to `window` as
-// its scroll target (@tiptap/extension-bubble-menu's BubbleMenuPlugin: `scrollTarget = options?.
-// scrollTarget ?? window`) — since the editor scrolls inside `.scroll.editor-desktop`, not the
-// window, that listener never fired and the table menu stayed frozen on screen while the table
-// scrolled underneath it. This asserts the plugin now binds to the passed scrollEl instead.
-describe("TableBubbleMenu — scroll tracking (owner QA 6, item 1)", () => {
-  it("registers its scroll listener on the passed scrollEl, not window", () => {
-    const editor = makeTableEditor();
-    placeCursorIn(editor, "A1");
-    const scrollEl = document.createElement("div");
-    const addSpy = vi.spyOn(scrollEl, "addEventListener");
-
-    render(<TableBubbleMenu editor={editor} scrollEl={scrollEl} />);
-
-    expect(addSpy).toHaveBeenCalledWith("scroll", expect.any(Function));
     editor.destroy();
   });
 });

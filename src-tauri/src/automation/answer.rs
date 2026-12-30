@@ -7,7 +7,8 @@
 //
 // 노트북: 엔진(`pet_chat_turn`)이 **활성 노트북**의 범위·게이트로 돌기 때문에 역할의 노트북이 활성일 때만 돈다 — 아니면 밀린 슬롯이 그대로 남아 돌아왔을 때 한 번(1회 따라잡기).
 // ponytail: 노트북 고정 실행이 필요해지면 pet_chat_turn 에 workspace 재정의를 넣는다(지금은 설정 읽기·RAG 가 모두 활성 노트북 기준).
-// 스위치: 사용자 역할이지만 정돈(세컨드 브레인)이 아니라 **챗 기능**이다 — 노트북 브레인 켜짐·기기 일시정지와 무관하게 행별 켜짐만 본다(예전 예약과 같은 동작: 브레인을 꺼도 돈다).
+// 스위치: 행별 켜짐에 더해 **세컨드 브레인 스위치**(기기 일시정지 · 노트북 정돈 켜짐)에 묶인다 — 꺼지면 답변 역할도 멈춘다(GRILL-2026-11-11 Q1, 예전엔 브레인을 꺼도 돌았다).
+// 판정은 워커(`automation::cycle`·`run_role`)가 한다 — 이 파일의 `run_role` 은 행 켜짐·노트북 활성만 본다.
 use crate::commands::AppState;
 use crate::error::{db as dberr, AppError, AppResult};
 use crate::repo::automation::runs::{self, RunCounters};
@@ -25,7 +26,7 @@ pub const ORIGIN: &str = "scheduled_run";
 /// 하루(로컬) 질문 답변 실행 상한 — 모든 역할·[지금 실행] 합계. 한 번 = 도구 루프 포함 최대 6회 호출(원격, W5)이라 60회/일 남짓이 천장.
 /// ponytail: 상수 — 반복은 날짜 단위 rrule 이라 역할당 하루 1회가 보통이고, 실제 폭주 경로는 [지금 실행] 연타뿐이다.
 /// `brain_daily_call_cap`(세컨드 브레인 정돈 호출 수, 노트북별·`ai_usage.action_type='automation'`)과 섞지 않는다.
-pub const DAILY_CAP: i64 = 10;
+pub const ANSWER_RUNS_PER_DAY: i64 = 10;
 /// 결과 노트 본문 상한(출처 줄 제외).
 const BODY_CHARS: usize = 8000;
 
@@ -39,6 +40,8 @@ pub struct Job {
     pub name: String,
     pub prompt: String,
     pub allow_web: bool,
+    /// 역할 `config.profile_id` > 프리셋 `profile_id`. None = 챗 설정(`chat_ai_profile`) → 기본 프로필.
+    pub profile_id: Option<String>,
 }
 
 /// 저장된 프리셋 목록에서 id 로 찾은 프리셋의 프롬프트(없으면 None). 프롬프트가 비었거나 텍스트형이 아니면 못 돈다.
@@ -67,12 +70,13 @@ pub fn changes_referenced(stored: Option<&Value>, incoming: &Value, referenced: 
     referenced.iter().any(|id| preset_prompt(stored, id) != preset_prompt(Some(incoming), id))
 }
 
-/// 켜진 답변 역할(이 노트북) 행들 — (id, 트리거 종류, 트리거 JSON).
+/// 켜진 답변 역할(이 노트북) 행들 — (id, 트리거 종류, 트리거 JSON). 그룹 머리면 그룹의 **통과 사본** 트리거(X1 — 예약은 통과 버전으로, 통과 버전이 없는 그룹은 예약 안 함)·그룹 켜짐,
+/// 그룹 밖(옛 스키마 행)이면 행의 것. 그룹 안 단계(머리 아님)인 답변은 스스로 예약되지 않는다(V1a — 단계의 트리거 칸은 예약에 쓰이지 않는다).
 pub fn enabled_roles(conn: &Connection, ws: &str) -> AppResult<Vec<(String, String, serde_json::Map<String, Value>)>> {
     let mut stmt = conn
         .prepare(
             "SELECT a.id, a.trigger_kind, a.trigger_json FROM automations a JOIN automation_state s ON s.automation_id=a.id
-             WHERE a.workspace_id=?1 AND a.kind='answer' AND s.enabled=1 ORDER BY a.rank, a.created_at, a.id",
+             WHERE a.workspace_id=?1 AND a.kind='answer' AND a.group_id IS NULL AND s.enabled=1 ORDER BY a.rank, a.created_at, a.id",
         )
         .map_err(dberr)?;
     let rows = stmt
@@ -80,7 +84,14 @@ pub fn enabled_roles(conn: &Connection, ws: &str) -> AppResult<Vec<(String, Stri
         .map_err(dberr)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(dberr)?;
-    Ok(rows.into_iter().map(|(id, tk, tj)| (id, tk, serde_json::from_str::<Value>(&tj).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default())).collect())
+    let mut out: Vec<(String, String, serde_json::Map<String, Value>)> =
+        rows.into_iter().map(|(id, tk, tj)| (id, tk, serde_json::from_str::<Value>(&tj).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default())).collect();
+    for g in crate::repo::automation::passed::effective(conn, ws)?.into_iter().filter(|g| g.enabled) {
+        if let Some(head) = g.steps.first().filter(|h| is_answer(conn, h)) {
+            out.push((head.clone(), g.trigger_kind.clone(), g.trigger.as_object().cloned().unwrap_or_default()));
+        }
+    }
+    Ok(out)
 }
 
 /// 이 자동화 행이 질문 답변 역할인가(워커의 큐 처리가 러너를 고른다).
@@ -89,6 +100,11 @@ pub fn is_answer(conn: &Connection, automation_id: &str) -> bool {
 }
 
 /// 역할 id → 실행 거리. 프리셋이 지워졌으면 `Err(NotFound)`.
+/// 이 역할이 고른 AI 프로필(역할 > 프리셋, None = 챗 설정) — 워커가 턴 앞에서 전송기 증표를 얻을 때 쓴다(`automation::run_answer`).
+pub(crate) fn role_profile(conn: &Connection, role_id: &str) -> Option<String> {
+    load_job(conn, role_id).ok().and_then(|(j, _)| j.profile_id)
+}
+
 fn load_job(conn: &Connection, role_id: &str) -> AppResult<(Job, bool)> {
     let row: Option<(String, String, String, String, i64)> = conn
         .query_row(
@@ -102,11 +118,36 @@ fn load_job(conn: &Connection, role_id: &str) -> AppResult<(Job, bool)> {
     if kind != "answer" {
         return Err(AppError::Validation(format!("not an answer role: {role_id}")));
     }
-    let config: Value = serde_json::from_str(&config).unwrap_or(Value::Null);
+    let mut config: Value = serde_json::from_str(&config).unwrap_or(Value::Null);
+    let mut name = name;
+    let mut checked_prompt: Option<String> = None;
+    // 그룹 안이면 통과 사본의 정의로(X1) — AI 프로필(profile_id)은 상태라 지금 값을 둔다. 통과 사본에 없으면(검사 전) 돌지 않는다.
+    let group: Option<String> = conn.query_row("SELECT group_id FROM automations WHERE id=?1", [role_id], |r| r.get(0)).map_err(dberr)?;
+    let mut agent_note = String::new();
+    if group.is_some() {
+        let snap = crate::repo::automation::passed::row_snaps(conn, &workspace_id)?.remove(role_id).ok_or_else(|| AppError::Validation("not_checked: this action has not passed the check yet".into()))?;
+        // 그룹 규칙 "AI 에 늘 함께 줄 말"(Y 계약) — 정의와 같은 통과 사본의 값(레드팀 I1. 프롬프트 끝에, 따로 도는 단계와 같은 모양 `roles::agent_note_block`).
+        agent_note = snap.rules.agent_note;
+        let snap = snap.step;
+        let profile = config.get("profile_id").cloned();
+        config = snap.get("config").cloned().unwrap_or_else(|| json!({}));
+        if let (Some(p), Some(o)) = (profile, config.as_object_mut()) {
+            o.insert("profile_id".into(), p);
+        }
+        name = snap.get("name").and_then(Value::as_str).unwrap_or(&name).to_string();
+        checked_prompt = snap.get("preset_prompt").and_then(Value::as_str).map(str::to_string);
+    }
     let preset_id = config.get("preset_id").and_then(Value::as_str).unwrap_or_default().to_string();
-    let prompt = preset_prompt(settings::get_all(conn)?.get(PRESETS_KEY), &preset_id).ok_or_else(|| AppError::NotFound(format!("preset not found: {preset_id}")))?;
+    let all = settings::get_all(conn)?;
+    let prompt = preset_prompt(all.get(PRESETS_KEY), &preset_id).ok_or_else(|| AppError::NotFound(format!("preset not found: {preset_id}")))?;
+    // 그룹 안이면 통과 사본의 프롬프트 글(X2 리뷰 ⑥ — 검사 없이 고친 프리셋 글로 돌지 않는다). 프리셋 자체가 지워졌으면 위에서 멈춘다.
+    let prompt = format!("{}{}", checked_prompt.filter(|p| !p.trim().is_empty()).unwrap_or(prompt), super::roles::agent_note_block(&agent_note));
     let allow_web = config.get("allow_web").and_then(Value::as_bool).unwrap_or(false);
-    Ok((Job { role_id: role_id.to_string(), workspace_id, preset_id, name, prompt, allow_web }, enabled != 0))
+    // 프로필: 역할 > 프리셋 > (None = 챗 설정 → 기본). 없는 id 는 해석기(`resolve_ai_creds`)가 기본으로 돌리며 diag 에 남긴다.
+    let id_of = |v: &Value| v.get("profile_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let preset = all.get(PRESETS_KEY).and_then(Value::as_array).and_then(|a| a.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(preset_id.as_str())));
+    let profile_id = id_of(&config).or_else(|| preset.and_then(id_of));
+    Ok((Job { role_id: role_id.to_string(), workspace_id, preset_id, name, prompt, allow_web, profile_id }, enabled != 0))
 }
 
 // ── 실행 ───────────────────────────────────────────────────────────────────────────
@@ -177,7 +218,8 @@ fn deliver(conn: &Connection, ws: &str, row: Row<'_>, text: &str, card: Value) {
     let result = match found {
         Some((at, old)) => {
             let old: Value = old.as_deref().and_then(|m| serde_json::from_str(m).ok()).unwrap_or(Value::Null);
-            for k in ["hits", "web_sources", "failed"] {
+            // from_web* — 이 줄의 글은 대화 기록에 남는다. 표식을 떨어뜨리면 다음 턴이 바깥 글인 줄 모른다.
+            for k in ["hits", "web_sources", "failed", "from_web", "from_web_inherited"] {
                 if let Some(v) = old.get(k) {
                     meta[k] = v.clone();
                 }
@@ -194,6 +236,12 @@ fn deliver(conn: &Connection, ws: &str, row: Row<'_>, text: &str, card: Value) {
     }
 }
 
+/// 프리셋 프롬프트 + 결과 노트가 놓일 폴더(기록 폴더)의 지침 — Q17(`run::folder_rules_block`). 기록 폴더가 없으면(받은편지함으로 가는 경우) 붙일 것이 없다.
+pub(crate) fn prompt_with_folder_rules(conn: &Connection, ws: &str, prompt: &str) -> String {
+    let folder: Vec<String> = crate::repo::automation::brain::folder_with_role(conn, ws, "record").ok().flatten().into_iter().collect();
+    format!("{prompt}{}", super::run::folder_rules_block(conn, "scheduled_run", &folder))
+}
+
 /// 프롬프트 하나를 지금 돌린다 — 챗 한 턴(사용자 행 = "예약 실행: 이름" + 프리셋 칩, 모델이 받는 글 = 프롬프트) → 결과 노트 → 배달 카드.
 /// 쓰기 칩은 꺼서(allow_write=false) 보내고, 섹션 초안이 나와도 열린 노트가 아니라 결과 노트 본문이 된다.
 pub async fn run_preset<T: TextTransport, V: VisionTransport, W: WebTools>(state: &AppState, p: &Job, text: &T, vision: &V, web: &W) -> RunOutcome {
@@ -208,16 +256,17 @@ pub async fn run_preset<T: TextTransport, V: VisionTransport, W: WebTools>(state
     };
     let card = |status: &str, note_id: Option<&str>, reason: Option<&str>| json!({ "preset_id": p.preset_id, "name": p.name, "note_id": note_id, "date": date, "status": status, "reason": reason });
     let fail_text = format!("예약 실행 실패: {}", p.name);
-    if runs_today(&state.db.lock()) >= DAILY_CAP {
-        crate::diag::warn("scheduled_run", "daily_cap", format!("{DAILY_CAP}"));
+    if runs_today(&state.db.lock()) >= ANSWER_RUNS_PER_DAY {
+        crate::diag::warn("scheduled_run", "daily_cap", format!("{ANSWER_RUNS_PER_DAY}"));
         deliver(&state.db.lock(), &ws, Row::New, &fail_text, card("failed", None, Some("daily_cap")));
         return RunOutcome { status: "failed", note_id: None, reason: Some("daily_cap".into()) };
     }
     let context = json!([{ "kind": "preset", "label": p.name }]).to_string();
+    let prompt = prompt_with_folder_rules(&state.db.lock(), &ws, &p.prompt);
     let ctx = ai::call_log::CallCtx { op: Some("scheduled_run".into()), caller: Some("scheduled_run".into()), note_id: None, request_id: Some(uuid::Uuid::new_v4().to_string()) };
     // Box::pin — 턴 퓨처는 크다(W5: 디스패처 스레드 스택 오버플로 실측). 이 워커도 기본 스택 스레드다.
     let turn = Box::pin(crate::commands::pet::pet_chat_turn(
-        p.prompt.clone(),
+        prompt,
         Some(format!("예약 실행: {}", p.name)),
         Some(context),
         None,
@@ -236,7 +285,7 @@ pub async fn run_preset<T: TextTransport, V: VisionTransport, W: WebTools>(state
         vision,
         web,
     ));
-    let res = ai::call_log::with_call_ctx(ctx, turn).await;
+    let res = ai::call_log::with_call_ctx(ctx, crate::commands::pet::with_role_profile(p.profile_id.clone(), turn)).await;
     let r = match res {
         Ok(r) => r,
         Err(e) => {
@@ -298,7 +347,14 @@ pub async fn run_role<T: TextTransport, V: VisionTransport, W: WebTools>(
         };
         let (job, enabled) = match load_job(&conn, role_id) {
             Ok(j) => j,
-            Err(e) => return refuse(if matches!(e, AppError::NotFound(_)) { "preset_missing" } else { "internal_error" }, e),
+            Err(e) => {
+                let code = match &e {
+                    AppError::NotFound(_) => "preset_missing",
+                    AppError::Validation(m) if m.starts_with("not_checked") => "not_checked",
+                    _ => "internal_error",
+                };
+                return refuse(code, e);
+            }
         };
         if !enabled {
             return refuse("disabled", AppError::Validation("this role is off — turn it on first".into()));
@@ -339,11 +395,14 @@ pub(crate) mod tests {
         reply: String,
         pub(crate) calls: Arc<AtomicUsize>,
         systems: Arc<parking_lot::Mutex<Vec<String>>>,
+        /// 호출마다 받은 모델 id(프로필 해석이 챗 한 턴까지 닿았는지 본다).
+        models: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
     }
     impl TextTransport for Fake {
-        async fn send_text(&self, _: Provider, _: String, _: Option<String>, _: Option<String>, system: String, _: String) -> AppResult<String> {
+        async fn send_text(&self, _: Provider, _: String, _: Option<String>, model: Option<String>, system: String, _: String) -> AppResult<String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.systems.lock().push(system);
+            self.models.lock().push(model);
             Ok(self.reply.clone())
         }
     }
@@ -364,7 +423,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn fake(reply: &str) -> Fake {
-        Fake { reply: reply.into(), calls: Arc::new(AtomicUsize::new(0)), systems: Arc::new(parking_lot::Mutex::new(vec![])) }
+        Fake { reply: reply.into(), calls: Arc::new(AtomicUsize::new(0)), systems: Arc::new(parking_lot::Mutex::new(vec![])), models: Arc::new(parking_lot::Mutex::new(vec![])) }
     }
 
     /// 파일 DB + 기존 노트 하나 + 프리셋 하나(예약 필드 없음) + 그 프리셋을 참조하는 켜진 답변 역할. brain = 기록 폴더를 만든다(브레인 스위치는 꺼진 채).
@@ -374,7 +433,7 @@ pub(crate) mod tests {
         let ws = pet::active_workspace(&conn).unwrap();
         if brain {
             crate::repo::automation::brain::enable(&mut conn, &ws).unwrap();
-            crate::repo::automation::brain::disable(&conn, &ws).unwrap(); // 브레인이 꺼져 있어도 답변 역할은 돈다
+            crate::repo::automation::brain::disable(&conn, &ws).unwrap(); // 스위치(brain_on)를 내려도 `run_role` 자체는 돈다 — 스위치 판정은 워커·수동 진입(`mod.rs`·`commands`)의 몫
         }
         let (other, _) = pet::create_inbox_note(&mut conn, &ws, None, Some("부산 여행 계획"), "해운대 숙소 예약").unwrap();
         let mut e = std::collections::BTreeMap::new();
@@ -394,6 +453,7 @@ pub(crate) mod tests {
         };
         let role = def::save(&conn, &input, &crate::util::now_iso()).unwrap();
         crate::automation::roles::set_enabled(&conn, &role, true).unwrap();
+        crate::automation::run::tests::pass_group_of(&conn, &role);
         let state = AppState::new_with_read_handle(conn, dir.path().to_path_buf());
         (dir, state, ws, other, role)
     }
@@ -415,6 +475,31 @@ pub(crate) mod tests {
     }
 
     /// 0-B7 — 원격은 답변 역할이 참조하는 프리셋의 프롬프트를 고치거나 지울 수 없고, 참조하지 않는 프리셋은 자유롭다.
+    /// Q17 — 결과 노트가 놓일 기록 폴더의 지침이 모델이 받는 프롬프트에 실린다(지침이 없으면 프롬프트 그대로).
+    #[test]
+    fn the_result_folders_rules_are_appended_to_the_prompt() {
+        let (_d, state, ws, _role, _) = setup(true, false);
+        let record = crate::repo::automation::brain::folder_with_role(&state.db.lock(), &ws, "record").unwrap().unwrap();
+        state.db.lock().execute("UPDATE folders SET rules=NULL WHERE id=?1", [&record]).unwrap();
+        assert_eq!(prompt_with_folder_rules(&state.db.lock(), &ws, "부산 여행"), "부산 여행");
+        state.db.lock().execute("UPDATE folders SET rules='답은 세 줄로' WHERE id=?1", [&record]).unwrap();
+        let p = prompt_with_folder_rules(&state.db.lock(), &ws, "부산 여행");
+        assert!(p.starts_with("부산 여행") && p.contains("[폴더 지침]") && p.contains("답은 세 줄로"), "{p}");
+    }
+
+    /// 배달 카드로 바뀐 줄의 글은 대화 기록에 남는다 — 바깥 글 표식을 떨어뜨리면 다음 턴이 물려받지 못한다. 섹션·계획 칩 열쇠는 예전대로 뗀다.
+    #[test]
+    fn delivery_keeps_the_outside_text_mark() {
+        let (_d, state, ws, _, _) = setup(false, false);
+        let conn = state.db.lock();
+        let m = pet::append_message(&conn, &ws, "assistant", "답", Some(r#"{"from_web":true,"section_title":"x"}"#)).unwrap();
+        deliver(&conn, &ws, Row::Exact(Some(&m.created_at)), "답", json!({ "status": "ok" }));
+        let rows = pet::recent_messages(&conn, &ws, 5).unwrap();
+        let meta: Value = serde_json::from_str(rows[0].meta.as_deref().unwrap()).unwrap();
+        assert_eq!((&meta["from_web"], meta.get("section_title")), (&json!(true), None));
+        assert!(pet::context_refs::history_from_web(&rows));
+    }
+
     #[test]
     fn remote_cannot_touch_a_referenced_presets_prompt() {
         let stored = json!([{ "id": "p1", "prompt": "a" }, { "id": "free", "prompt": "x" }]);
@@ -432,15 +517,63 @@ pub(crate) mod tests {
         assert_eq!((j.preset_id.as_str(), j.prompt.as_str()), ("p1", "부산 여행 계획 정리해줘"));
         let (instruction, config): (String, String) = state.db.lock().query_row("SELECT instruction, config_json FROM automations WHERE id=?1", [&role], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert!(instruction.is_empty() && !config.contains("부산"), "지침 글 복사 금지: {config}");
-        // 프리셋을 고치면 다음 실행부터 그대로 따른다(원본 하나).
+        // 프리셋을 고치면 — 그룹 안 단계는 통과 사본의 글로 돌다가(X2 리뷰 ⑥: 검사 없이 고친 지침으로 안 돈다), [검사]를 통과하면 고친 글로(원본 하나).
         let mut e = std::collections::BTreeMap::new();
         e.insert(PRESETS_KEY.to_string(), json!([{ "id": "p1", "name": "아침 정리", "prompt": "고친 지시", "kind": "text", "isBuiltin": false, "hidden": false }]));
         settings::set(&mut state.db.lock(), &e).unwrap();
+        let gid: Option<String> = state.db.lock().query_row("SELECT group_id FROM automations WHERE id=?1", [&role], |r| r.get(0)).unwrap();
+        if let Some(gid) = gid.filter(|g| crate::repo::automation::passed::get(&state.db.lock(), g).unwrap().is_some()) {
+            assert_eq!(job(&state, &role).prompt, "부산 여행 계획 정리해줘", "검사 전 = 통과 사본의 글");
+            crate::repo::automation::passed::store(&state.db.lock(), &gid, "t").unwrap();
+        }
         assert_eq!(job(&state, &role).prompt, "고친 지시");
+        // 그룹 규칙 agent_note(Y 계약) — 통과 사본의 값이 프롬프트 끝에.
+        let gid: String = state.db.lock().query_row("SELECT group_id FROM automations WHERE id=?1", [&role], |r| r.get::<_, Option<String>>(0)).unwrap().expect("answer role is grouped");
+        state.db.lock().execute("UPDATE automation_groups SET rules_json=?2 WHERE id=?1", rusqlite::params![gid, json!({ "agent_note": "세 줄로" }).to_string()]).unwrap();
+        assert_eq!(job(&state, &role).prompt, "고친 지시", "검사 전 = 통과 사본의 규칙(기본)");
+        crate::repo::automation::passed::store(&state.db.lock(), &gid, "t").unwrap();
+        let p = job(&state, &role).prompt;
+        assert!(p.starts_with("고친 지시") && p.contains("[액션 지침]") && p.contains("세 줄로"), "{p}");
+        state.db.lock().execute("UPDATE automation_groups SET rules_json='{}' WHERE id=?1", [&gid]).unwrap();
+        crate::repo::automation::passed::store(&state.db.lock(), &gid, "t").unwrap();
+        // 프로필: 역할 > 프리셋 > 없음.
+        assert_eq!(job(&state, &role).profile_id, None);
+        e.insert(PRESETS_KEY.to_string(), json!([{ "id": "p1", "name": "아침 정리", "prompt": "고친 지시", "kind": "text", "isBuiltin": false, "hidden": false, "profile_id": "pp" }]));
+        settings::set(&mut state.db.lock(), &e).unwrap();
+        assert_eq!(job(&state, &role).profile_id.as_deref(), Some("pp"));
+        state.db.lock().execute("UPDATE automations SET config_json=json_set(config_json,'$.profile_id','rr') WHERE id=?1", [&role]).unwrap();
+        assert_eq!(job(&state, &role).profile_id.as_deref(), Some("rr"), "역할이 프리셋을 이긴다");
         // 프리셋이 지워지면 못 돈다.
         e.insert(PRESETS_KEY.to_string(), json!([]));
         settings::set(&mut state.db.lock(), &e).unwrap();
         assert!(matches!(load_job(&state.db.lock(), &role), Err(AppError::NotFound(_))));
+    }
+
+    /// W2 — 역할의 AI 프로필이 task-local 을 거쳐 챗 한 턴의 모델까지 닿는다(역할 > 프리셋 > 챗 설정 > 기본). 프로필이 없으면 기본 모델.
+    #[tokio::test]
+    async fn the_role_profile_reaches_the_chat_turn_model() {
+        let (_d, state, _ws, _other, role) = setup(true, false);
+        let mut e = std::collections::BTreeMap::new();
+        e.insert("ai_model".to_string(), json!("default-model"));
+        e.insert("ai_profiles".to_string(), json!([
+            { "id": "pr", "name": "프리셋용", "provider": "ollama", "endpoint": "", "api_key": "", "model": "preset-model" },
+            { "id": "ro", "name": "역할용", "provider": "ollama", "endpoint": "", "api_key": "", "model": "role-model" },
+        ]));
+        settings::set(&mut state.db.lock(), &e).unwrap();
+        let reply = r#"{"action":"create_section","title":"정리","text":"- 해운대 숙소 예약 확인"}"#;
+        let (state_ref, role_ref) = (&state, role.as_str());
+        let run_with = |text: Fake| async move {
+            let (_, out) = run_role(state_ref, role_ref, None, "manual", &text, &NoVision, &NoWeb).await.unwrap();
+            assert_eq!(out.status, "ok", "{out:?}");
+            let models = text.models.lock().clone();
+            models
+        };
+        assert_eq!(run_with(fake(reply)).await.first(), Some(&Some("default-model".to_string())), "프로필 없음 = 기본");
+        e.insert(PRESETS_KEY.to_string(), json!([{ "id": "p1", "name": "아침 정리", "prompt": "부산 여행 계획 정리해줘", "kind": "text", "isBuiltin": false, "hidden": false, "profile_id": "pr" }]));
+        settings::set(&mut state.db.lock(), &e).unwrap();
+        assert_eq!(run_with(fake(reply)).await.first(), Some(&Some("preset-model".to_string())), "프리셋 프로필");
+        state.db.lock().execute("UPDATE automations SET config_json=json_set(config_json,'$.profile_id','ro') WHERE id=?1", [&role]).unwrap();
+        assert_eq!(run_with(fake(reply)).await.first(), Some(&Some("role-model".to_string())), "역할이 프리셋을 이긴다");
     }
 
     #[tokio::test]
@@ -543,12 +676,12 @@ pub(crate) mod tests {
         // 하루 상한 — 마지막 하나는 모델을 부르지 않고 카드로 알린다.
         let mut ok = 0;
         let mut last = None;
-        for _ in 0..DAILY_CAP + 1 {
+        for _ in 0..ANSWER_RUNS_PER_DAY + 1 {
             let (_, out) = run_role(&state, &role, None, "manual", &text, &NoVision, &NoWeb).await.unwrap();
             ok += (out.status == "ok") as i64;
             last = Some(out);
         }
-        assert_eq!(ok, DAILY_CAP);
+        assert_eq!(ok, ANSWER_RUNS_PER_DAY);
         assert_eq!(last.unwrap().reason.as_deref(), Some("daily_cap"));
         assert_eq!(card(&state).pop().unwrap().1["scheduled"]["reason"], "daily_cap", "상한도 카드로 알린다");
     }

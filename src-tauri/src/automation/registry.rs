@@ -5,21 +5,6 @@
 use crate::automation::policy::{self, Action, Grade};
 use crate::error::{db as dberr, AppResult};
 use rusqlite::{params, Connection, OptionalExtension};
-use sha2::{Digest, Sha256};
-
-/// 코드가 노트북마다 심는 기본 역할 — **코드 소유 필드만** 담는다(해시 대상). 사용자 소유 필드(지침·조건·등급 조이기·시험 운행·순위·모델·켜짐)는
-/// 여기 없고 `ensure_definitions` 가 덮지 않는다. 기본 역할의 코드 소유 필드는 저장 관문이 사용자 편집을 거부한다 — 그래서 해시 갱신이 사용자 값을 지울 일이 없다.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Builtin {
-    /// `automations.builtin_key` — 조회 열쇠. 유형 id 와 같은 글자를 쓴다(실행 기록의 `automation_kind` 표시가 그대로).
-    pub key: &'static str,
-    pub name: &'static str,
-    pub trigger_kind: &'static str,
-    pub trigger_json: &'static str,
-    pub scope_json: &'static str,
-    pub result_json: &'static str,
-    pub config_json: &'static str,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindSpec {
@@ -43,15 +28,15 @@ pub struct KindSpec {
     pub graded: &'static [(&'static str, Action)],
     /// `config_json` 에 허용하는 키.
     pub config_fields: &'static [&'static str],
-    /// 혼자 도는 역할이 아니라 다른 유형의 실행 안 단계(W3 — 위키 가꾸기·점검은 정돈 실행의 메모리 분류 결과를 쓴다). `Some` 이면 행을 만들 수 없다.
-    pub part_of: Option<&'static str>,
-    pub builtin: Option<Builtin>,
 }
 
-/// `result_json.notify` 허용값(GRILL Q11) — 모든 유형 공통.
-pub const NOTIFY: [&str; 3] = ["chat", "report", "silent"];
+/// `result_json.notify` 허용값(GRILL Q11 · M5) — 모든 유형 공통. 뜻은 `report::notify_channel` 한 곳:
+/// chat = 실행마다 챗 카드 · report = 다음 보고서에 한 줄 · silent = 둘 다 없음 · fail = 실패(failed·partial)했을 때만 챗 카드 · approve = 승인할 것이 생겼을 때만 챗 카드.
+/// 질문 답변 역할은 fail·approve 를 받지 않는다(배달이 챗 한 턴 자체라 조건부로 거를 수 없다).
+pub const NOTIFY: [&str; 5] = ["chat", "report", "silent", "fail", "approve"];
 /// `result_json` 에 허용하는 키 — 모든 유형 공통(값 검증은 유형별).
-pub const RESULT_FIELDS: [&str; 4] = ["where", "notify", "move_to", "into"];
+/// `missing_folders` = 가져오기가 못 맞춘 폴더 이름(빈칸 표, `group_io`) — 검사가 `missing_folder` 로 막는다.
+pub const RESULT_FIELDS: [&str; 6] = ["where", "notify", "notify_text", "move_to", "into", "missing_folders"];
 
 /// 정돈 분류 입력 빌더(`classify_input::build`)가 내보내는 칸 — 정돈과, 같은 분류 호출에 실려 판정받는 사용자 역할(`move`·`meta`)이 공유한다.
 /// `id` 는 배관이라 뺀다. `roles` = 그 노트에 해당하는 사용자 역할 키(W4).
@@ -61,78 +46,63 @@ const CLASSIFY_CONDITION_FIELDS: &[&str] = &["title", "created", "body", "tags",
 /// `meta` 역할의 `config_json.fields` 허용값(무엇을 채우나).
 pub const META_FIELDS: [&str; 4] = ["tags", "status", "date", "region"];
 
-pub const KINDS: [KindSpec; 13] = [
+/// brain 단계 유형의 행 트리거 칸 허용값. 그룹 안 단계의 언제는 그룹 트리거가 정한다(행 칸은 'manual' 로 둔다).
+const STEP_TRIGGERS: &[&str] = &["arrive", "repeat", "after", "manual"];
+
+/// 정돈 계열 단계(GRILL 7차 Z5) — 분류(`tidy`)·위키 가꾸기(`wiki`)·위키 점검(`lint`). `run::run_step` 이 실행한다.
+pub const TIDY_FAMILY: [&str; 3] = ["tidy", "wiki", "lint"];
+
+pub const KINDS: [KindSpec; 15] = [
     KindSpec {
         id: "tidy",
         surface: "brain",
         stage: "tidy",
-        description: "Classify source-folder notes, move them to role folders and fill tags/dates/region; tends wiki topics in the same run.",
+        description: "Classify step: read source-folder notes, move them to role folders, fill tags/dates/region, follow same-body twins, and leave each note's topic hint for a wiki step.",
         ai_inputs: CLASSIFY_INPUTS,
         condition_fields: CLASSIFY_CONDITION_FIELDS,
-        scope_fields: &["roles", "folders", "tags", "status", "period", "source"],
+        scope_fields: &["roles", "folders", "tags", "status", "period", "source", "conds", "notes"],
         actions: &["move_note", "set_meta", "append_section", "append_to_section", "update_section", "link_notes", "create_note"],
         results: &["note_itself"],
-        triggers: &["arrive", "repeat", "after", "manual"],
+        triggers: STEP_TRIGGERS,
         graded: &[
             ("move_source_to_role", Action::MoveSourceToRole),
             ("add_meta", Action::AddMeta),
             ("append_log", Action::AppendLog),
             ("overwrite_human_meta", Action::OverwriteHumanMeta),
         ],
-        config_fields: &[],
-        part_of: None,
-        builtin: Some(Builtin {
-            key: "tidy",
-            name: "정돈",
-            trigger_kind: "repeat",
-            trigger_json: r#"{"setting":"brain_tidy"}"#,
-            scope_json: r#"{"roles":["source"]}"#,
-            result_json: r#"{"where":"note_itself","notify":"report","move_to":{"roles":["material","record","rules"]}}"#,
-            config_json: "{}",
-        }),
+        // inbox_keep_status = 안 맞아 받은편지함에 남는 노트에 붙일 상태 키(방식 제텔카스텐 '임시', PLAN-2026-11-18-brain-methods M3).
+        config_fields: &["profile_id", "scope_mode", "guide_note_id", "line", "verb_word", "inbox_keep_status"],
     },
     KindSpec {
         id: "report",
         surface: "brain",
         stage: "notify",
-        description: "Write a report note of what the brain did since the last report (code only, no model call).",
+        description: "Report step: write a report note of what the brain did since this step's last report into the record folder (code only, no model call).",
         ai_inputs: &[],
         condition_fields: &[],
-        scope_fields: &[],
+        scope_fields: &["notes"],
         actions: &["create_note", "set_meta"],
         results: &["new_note"],
-        triggers: &["repeat", "manual"],
+        triggers: STEP_TRIGGERS,
         graded: &[],
-        config_fields: &[],
-        part_of: None,
-        builtin: Some(Builtin {
-            key: "report",
-            name: "보고서",
-            trigger_kind: "repeat",
-            trigger_json: r#"{"setting":"brain_report"}"#,
-            scope_json: "{}",
-            result_json: r#"{"where":"new_note","notify":"chat","into":{"roles":["record"]}}"#,
-            config_json: "{}",
-        }),
+        config_fields: &["scope_mode", "guide_note_id", "line", "verb_word"],
     },
     // 사용자 역할 유형(W4, GRILL Q12). 범위가 정돈 원천(받은편지함)이면 **정돈 분류 호출 한 번에** 후보로 실려 판정받는다(역할마다 AI 호출 없음,
-    // `automation::roles`). 옮기기는 권한표상 원천에서만 꺼낼 수 있어(policy::role_allows MoveOut) 언제나 정돈에 실린다.
+    // `automation::roles`). 옮기기는 6차 H3 부터 세컨드 브레인 폴더 어디서든(policy::role_allows MoveOut) — 원천 범위면 정돈에 실리고, 그 밖은 메타처럼 따로 도는 묶음 호출.
     KindSpec {
         id: "move",
         surface: "brain",
         stage: "tidy",
-        description: "User role: when a source-folder note meets the condition, move it to the chosen material/record/rules folder. Judged inside the tidy classify call (rank = candidate order).",
+        description: "User role: when a note meets the condition, move it to the chosen material/record/rules folder. Source scope rides the tidy classify call (rank = candidate order); material/record/rules scope runs as its own batched pass.",
         ai_inputs: CLASSIFY_INPUTS,
         condition_fields: CLASSIFY_CONDITION_FIELDS,
-        scope_fields: &["roles", "folders", "tags"],
+        scope_fields: &["roles", "folders", "tags", "conds", "missing_folders", "notes"],
         actions: &["move_note"],
         results: &["note_itself"],
-        // 정돈에 실려 돈다 — 언제 = 정돈이 돌 때(들어온 노트가 자리 잡으면). 따로 도는 트리거는 없다.
-        triggers: &["arrive"],
+        // 원천 범위 = 정돈이 돌 때(arrive), 그 밖 = 메타와 같은 트리거(그룹 안에선 그룹 트리거가 정한다).
+        triggers: &["arrive", "repeat", "after", "manual"],
         graded: &[("move_source_to_role", Action::MoveSourceToRole)],
-        config_fields: &[],
-        part_of: None,
-        builtin: None,
+        config_fields: &["profile_id", "scope_mode", "guide_note_id", "line", "verb_word"],
     },
     KindSpec {
         id: "meta",
@@ -141,14 +111,13 @@ pub const KINDS: [KindSpec; 13] = [
         description: "User role: when a note meets the condition, fill tags/status/date/region per the instruction. Source scope rides the tidy classify call; material/record scope runs as its own batched pass (one call per batch).",
         ai_inputs: CLASSIFY_INPUTS,
         condition_fields: CLASSIFY_CONDITION_FIELDS,
-        scope_fields: &["roles", "folders", "tags"],
+        scope_fields: &["roles", "folders", "tags", "conds", "missing_folders", "notes"],
         actions: &["set_meta"],
         results: &["note_itself"],
         triggers: &["arrive", "repeat", "after", "manual"],
         graded: &[("add_meta", Action::AddMeta), ("overwrite_human_meta", Action::OverwriteHumanMeta)],
-        config_fields: &["fields"],
-        part_of: None,
-        builtin: None,
+        // tag_values = 이 메타 단계가 붙여도 되는 태그 값(비면 노트북에 이미 있는 태그만 — plan_apply 가 거른다, M4).
+        config_fields: &["fields", "profile_id", "scope_mode", "guide_note_id", "line", "verb_word", "tag_values"],
     },
     // 질문 답변(알려주기, W5 · GRILL Q5) — AI 프리셋 + 반복 = 정해진 시각에 프롬프트 하나를 챗 엔진으로 돌려 결과 노트 + 챗 카드. 프리셋을 **id 로 참조**한다(글 복사 금지).
     // 정돈 분류 호출에 실리지도, 따로 도는 묶음 호출을 쓰지도 않는다(`automation::answer` 가 자기 러너) — 그래서 AI 입력·조건 필드가 없다.
@@ -164,9 +133,7 @@ pub const KINDS: [KindSpec; 13] = [
         results: &["new_note"],
         triggers: &["repeat", "manual"],
         graded: &[],
-        config_fields: &["preset_id", "allow_web"],
-        part_of: None,
-        builtin: None,
+        config_fields: &["preset_id", "allow_web", "profile_id"],
     },
     // 들여오기(수집, W6 · GRILL Q3·Q4) — 어댑터마다 한 유형. surface='collect' 라 브레인 일시정지와 무관하고(0-B4), 화면은 설정 › 수집(같은 역할 폼 틀).
     // 트리거는 이 유형 고유의 `repeat` 모양 `{every_min}` | `{on_open:true}`(창을 열 때) — rrule 이 아니라 수집 스레드(`collect::run_cycle`)가 판정한다.
@@ -177,39 +144,64 @@ pub const KINDS: [KindSpec; 13] = [
     fetch_kind("fetch_claude_prompts", "Fetch role: append the prompts typed in local Claude Code sessions to one note per project and day."),
     fetch_kind("fetch_codex_prompts", "Fetch role: append the prompts typed in local Codex CLI sessions to one note per project and day."),
     fetch_kind("fetch_browser_history", "Fetch role: append visited pages from a local Chromium browser history to one note per day (Windows)."),
-    // 정돈 실행 안의 단계들 — 행이 없다(`part_of`). 표에 실어 AI·사람이 "무엇이 도는지"를 한 곳에서 읽게 한다.
+    // 위키 가꾸기·점검(GRILL 7차 Z5) — 정돈 실행 안 고정 단계였던 것을 보통 단계로. 어느 카드에도 넣고 순서도 바꾼다.
+    // 위키 가꾸기 = 분류 단계가 남긴 주제 힌트(`automation_topic_hints`)를 소비 — 주제 노트 요약·기록·병합·목차. 위키 폴더 = result.into(없으면 위키 역할 폴더).
     KindSpec {
         id: "wiki",
         surface: "brain",
         stage: "tend",
-        description: "Tend wiki topic notes (summary + append-only log + index) from the notes the same tidy run just classified. Runs inside tidy.",
+        description: "Wiki step: tend wiki topic notes (summary + append-only log, merges, index) from the topic hints classify steps left; notes it has tended are in its own ledger.",
         // = wiki.rs run_cluster 의 입력 JSON 최상위 칸(노트 칸은 notes[].{id,title,created,suspicious,body,labels}).
         ai_inputs: &["topic_label", "existing", "known_topics", "notes"],
         condition_fields: &[],
-        scope_fields: &[],
+        scope_fields: &["notes"],
         actions: &["create_note", "append_section", "append_to_section", "update_section", "link_notes"],
-        results: &[],
-        triggers: &[],
+        results: &["new_note"],
+        triggers: STEP_TRIGGERS,
         graded: &[],
-        config_fields: &[],
-        part_of: Some("tidy"),
-        builtin: None,
+        config_fields: &["profile_id", "wiki_mode", "scope_mode", "guide_note_id", "line", "verb_word"],
     },
     KindSpec {
         id: "lint",
         surface: "brain",
         stage: "tend",
-        description: "Check the wiki without a model call: mark log lines whose source is gone or superseded, count orphan topics, broken links, duplicate titles, expired seeds, archive candidates. Runs inside tidy; counts appear in the report.",
+        description: "Wiki check step without a model call: mark log lines whose source is gone or superseded in the wiki folder (scope; default the wiki-role folder). Counts of orphan topics, broken links, duplicate titles appear in the report.",
         ai_inputs: &[],
         condition_fields: &[],
-        scope_fields: &[],
+        scope_fields: &["roles", "folders", "missing_folders"],
         actions: &["update_section"],
-        results: &[],
-        triggers: &[],
+        results: &["note_itself"],
+        triggers: STEP_TRIGGERS,
         graded: &[],
-        config_fields: &[],
-        part_of: Some("tidy"),
-        builtin: None,
+        config_fields: &["line", "verb_word"],
+    },
+    KindSpec {
+        id: "summarize",
+        surface: "brain",
+        stage: "tend",
+        description: "NL action: summarize each scoped note into a new summary note in the destination folder (result.into) with a link back to the source note.",
+        ai_inputs: &["title", "body", "tags", "folder", "guide", "instruction"],
+        condition_fields: &[],
+        scope_fields: &["roles", "folders", "tags", "conds", "missing_folders", "notes"],
+        actions: &["create_note", "link_notes"],
+        results: &["new_note"],
+        triggers: STEP_TRIGGERS,
+        graded: &[],
+        config_fields: &["profile_id", "scope_mode", "guide_note_id", "line", "verb_word"],
+    },
+    KindSpec {
+        id: "rewrite",
+        surface: "brain",
+        stage: "tend",
+        description: "NL action: rewrite each scoped note's body in place according to guide note, line, and instruction, recording full before-images in the undo journal.",
+        ai_inputs: &["title", "body", "tags", "folder", "guide", "instruction"],
+        condition_fields: &[],
+        scope_fields: &["roles", "folders", "tags", "conds", "missing_folders", "notes"],
+        actions: &["update_section", "update_note"],
+        results: &["note_itself"],
+        triggers: STEP_TRIGGERS,
+        graded: &[],
+        config_fields: &["profile_id", "scope_mode", "guide_note_id", "line", "verb_word"],
     },
 ];
 
@@ -228,34 +220,11 @@ const fn fetch_kind(id: &'static str, description: &'static str) -> KindSpec {
         triggers: &["repeat"],
         graded: &[],
         config_fields: &["source", "summary", "dry_run", "briefing"],
-        part_of: None,
-        builtin: None,
     }
 }
 
 pub fn kind(id: &str) -> Option<&'static KindSpec> {
     KINDS.iter().find(|k| k.id == id)
-}
-
-pub fn builtins() -> impl Iterator<Item = (&'static KindSpec, &'static Builtin)> {
-    KINDS.iter().filter_map(|k| k.builtin.as_ref().map(|b| (k, b)))
-}
-
-/// 기본 역할 정의 — 없는 열쇠는 코드 버그다(레지스트리 항목과 호출자가 어긋남).
-pub fn builtin(key: &str) -> &'static Builtin {
-    builtins().find(|(_, b)| b.key == key).map(|(_, b)| b).unwrap_or_else(|| panic!("unknown builtin automation key: {key}"))
-}
-
-impl Builtin {
-    /// 코드 소유 필드의 SHA-256(16진) — 유형 id 포함, NUL 로 경계를 가른다. 사용자 소유 필드는 넣지 않는다(0-B5).
-    pub fn hash(&self, kind: &str) -> String {
-        let mut h = Sha256::new();
-        for part in [kind, self.key, self.name, self.trigger_kind, self.trigger_json, self.scope_json, self.result_json, self.config_json] {
-            h.update(part.as_bytes());
-            h.update([0u8]);
-        }
-        format!("{:x}", h.finalize())
-    }
 }
 
 /// 엄격함 순서 — 자동 < 승인 < 확인 필요 < 금지. 등급 조이기는 이 값이 같거나 커지는 쪽만 허용한다.
@@ -380,18 +349,6 @@ mod tests {
             }
             for (_, a) in k.graded {
                 assert_ne!(policy::grade(*a, &policy::Ctx::default()), Grade::Forbid, "{}: 금지 동작은 조일 게 없다", k.id);
-            }
-            if let Some(parent) = k.part_of {
-                assert!(kind(parent).is_some_and(|p| p.part_of.is_none()) && k.builtin.is_none() && k.triggers.is_empty(), "{}: 단계 유형은 행이 없다", k.id);
-            }
-            if let Some(b) = &k.builtin {
-                assert_eq!(b.key, k.id, "builtin_key = kind id 규약");
-                assert!(k.triggers.contains(&b.trigger_kind));
-                let res: serde_json::Value = serde_json::from_str(b.result_json).unwrap();
-                assert!(k.results.contains(&res["where"].as_str().unwrap()), "{}", k.id);
-                for key in serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(b.scope_json).unwrap().keys() {
-                    assert!(k.scope_fields.contains(&key.as_str()), "{}: scope {key}", k.id);
-                }
             }
         }
     }

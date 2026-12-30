@@ -1,0 +1,22 @@
+/* 라디오 카드 — 고른 카드만 강조색 테두리·틴트. 호버는 중립 틴트(메뉴 행과 같은 결). */
+.import-opts { display: flex; flex-direction: column; gap: var(--space-5); }
+.import-opts__title { margin: 0 0 var(--space-2); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+.choice-cards { display: flex; flex-direction: column; gap: var(--space-2); }
+.choice-card {
+  display: flex; align-items: flex-start; gap: var(--space-3); width: 100%; box-sizing: border-box;
+  padding: var(--space-3) var(--space-4); border: 1px solid var(--divider); border-radius: var(--radius-md);
+  background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+.choice-card:hover { background: var(--hover); }
+.choice-card:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.choice-card[aria-checked="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.choice-card__dot {
+  flex: none; width: 14px; height: 14px; margin-top: var(--space-2xs); box-sizing: border-box; border-radius: 50%;
+  border: 2px solid var(--faint);
+}
+.choice-card[aria-checked="true"] .choice-card__dot { border-color: var(--accent); background: radial-gradient(circle, var(--accent) 0 38%, transparent 42%); }
+.choice-card__icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; color: var(--accent); }
+.choice-card__text { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+.choice-card__label { font-size: var(--text-md); font-weight: 600; }
+.choice-card__desc { font-size: var(--text-xs); color: var(--muted); line-height: 1.45; }

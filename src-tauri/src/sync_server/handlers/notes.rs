@@ -84,7 +84,7 @@ fn build_list_extras(
 ) -> (String, Vec<TagRef>, Option<ChecklistSummary>, Option<String>) {
     let excerpt = sections
         .first()
-        .map(|s| repo::checklist::strip_tags_and_collapse(&s.body_md, 160))
+        .map(|s| repo::checklist::strip_tags_and_collapse(&repo::sheet::section_text(&s.body_md, &s.kind, Some(20)), 160))
         .unwrap_or_default();
 
     let tags = tag_refs
@@ -92,7 +92,8 @@ fn build_list_extras(
         .unwrap_or_default();
 
     let mut all_items: Vec<(bool, String)> = Vec::new();
-    for section in sections.iter().take(CHECKLIST_SECTION_SCAN_LIMIT) {
+    // 체크박스는 글 섹션에만 — HTML 계열 원문의 `[ ]` 류가 카드로 새지 않게.
+    for section in sections.iter().take(CHECKLIST_SECTION_SCAN_LIMIT).filter(|s| s.kind == "text") {
         all_items.extend(repo::checklist::scan_checkboxes(&section.body_md));
     }
     let checklist = if all_items.is_empty() {
@@ -260,5 +261,28 @@ pub(super) async fn note_checklist_toggle(
         }
         Ok(Err(e)) => app_error_response(e),
         Err(e) => join_error_response(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B8(AUDIT-2026-12-05): 모바일 목록 발췌가 HTML 계열의 <style> 글자를 싣거나 체크박스를 긁던 것.
+    #[test]
+    fn list_extras_use_plain_text_for_html_sections() {
+        let page = crate::models::Section {
+            id: "p".into(),
+            name: String::new(),
+            body_md: "<style>.a{color:red}</style><h1>제목</h1><p>- [ ] 할 일</p>".into(),
+            position: 0,
+            kind: "page".into(),
+            ai_origin: None,
+            updated_at: None,
+        };
+        let (excerpt, _, checklist, _) = build_list_extras(&[page], None, None);
+        assert!(!excerpt.contains("color"), "{excerpt}");
+        assert!(excerpt.contains("제목"));
+        assert!(checklist.is_none());
     }
 }

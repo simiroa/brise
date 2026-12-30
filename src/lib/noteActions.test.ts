@@ -66,10 +66,6 @@ vi.mock("../lib/diag", () => ({
 
 // 직렬화 규칙 자체는 docImportHtmlContract.test.ts 가 진짜 함수로 지킨다 — 여기서는 "무엇을 어떤 순서로
 // 부르나" 만 보므로 결정적인 가짜로 바꿔 직렬화 예외·빈 결과 갈래도 만든다.
-const mdSerializeHtmlMock = vi.fn((html: string) => `md:${html}`);
-vi.mock("../lib/mdSerialize", () => ({
-  mdSerializeHtml: (html: string) => mdSerializeHtmlMock(html),
-}));
 
 const showUndoToastMock = vi.fn();
 vi.mock("../lib/undo", () => ({
@@ -81,6 +77,7 @@ const announceSavedMock = vi.fn();
 vi.mock("../components/export/exportSave", () => ({
   announceSaved: (...args: unknown[]) => announceSavedMock(...args),
 }));
+
 
 vi.mock("../lib/progressToast", () => ({
   emitProgress: (...args: unknown[]) => emitProgressMock(...args),
@@ -172,8 +169,6 @@ describe("lib/noteActions", () => {
     });
     callSilentMock.mockClear();
     reportFallbackMock.mockClear();
-    mdSerializeHtmlMock.mockReset();
-    mdSerializeHtmlMock.mockImplementation((html: string) => `md:${html}`);
     flushAllMock.mockClear();
     loadTreeMock.mockClear();
     selectNoteMock.mockClear();
@@ -746,7 +741,7 @@ describe("lib/noteActions", () => {
     });
   });
 
-  // PLAN-2026-10-07-doc-import-export W1-F(hwpx) · W4-F(docx) — hwpx·docx 는 doc_import_html → mdSerializeHtml → section_create_with_body
+  // PLAN-2026-10-07-doc-import-export W1-F(hwpx) · W4-F(docx) — hwpx·docx 는 doc_import_html → section_create_with_body(kind page)
   // (서식형), 못 만들면 section_import_file(텍스트 추출)로 후퇴한다. 호출부(TitleBar·에디터 드롭·첨부 승격)는
   // 전부 importFilesAsSections 를 지나가므로 여기서 한 번 지키면 셋이 같다.
   describe("importFilesAsSections — hwpx 서식형 경로", () => {
@@ -755,6 +750,7 @@ describe("lib/noteActions", () => {
       html: "<p>본문</p>",
       image_count: 0,
       dropped: [],
+      images: [],
       ...over,
     });
     /** 스캔은 그대로 통과, hwpx 마다 doc_import_html 결과를 돌려주고, section_* 는 이름/경로로 id 를 만든다. */
@@ -781,11 +777,11 @@ describe("lib/noteActions", () => {
 
       expect(cmds()).toEqual(["section_import_scan", "doc_import_html", "section_create_with_body"]);
       expect(callMock).toHaveBeenCalledWith("doc_import_html", { note_id: "n1", file_path: "C:/docs/회의록.hwpx" });
-      expect(mdSerializeHtmlMock).toHaveBeenCalledWith("<p>안녕</p>");
       expect(callMock).toHaveBeenCalledWith("section_create_with_body", {
         note_id: "n1",
         name: "회의록",
-        body_md: "md:<p>안녕</p>",
+        body_md: "<p>안녕</p>",
+        kind: "page",
       });
       // 시도는 토스트 없는 경로(callSilent)로만 — 섹션 생성은 사용자 행동이므로 call().
       expect(callSilentMock.mock.calls.map((c) => c[0])).toEqual(["doc_import_html"]);
@@ -809,12 +805,11 @@ describe("lib/noteActions", () => {
       expect(sections.map((s) => s.id)).toEqual(["rich-제안서"]);
     });
 
-    it("서식형 대상이 아니면(md·pptx·xlsx) section_import_file 그대로 — doc_import_html 도 callSilent 도 안 건드린다", async () => {
+    it("서식형 대상이 아니면(md·xlsx) section_import_file 그대로 — doc_import_html 도 callSilent 도 안 건드린다", async () => {
       setup();
-      await importFilesAsSections("n1", ["a.md", "b.pptx", "c.xlsx"]);
-      expect(cmds()).toEqual(["section_import_scan", "section_import_file", "section_import_file", "section_import_file"]);
+      await importFilesAsSections("n1", ["a.md", "c.xlsx"]);
+      expect(cmds()).toEqual(["section_import_scan", "section_import_file", "section_import_file"]);
       expect(callSilentMock).not.toHaveBeenCalled();
-      expect(mdSerializeHtmlMock).not.toHaveBeenCalled();
       expect(reportFallbackMock).not.toHaveBeenCalled();
     });
 
@@ -848,22 +843,8 @@ describe("lib/noteActions", () => {
       expect(cmds()).toContain("section_import_file");
     });
 
-    it("직렬화가 던지면 <ext>_rich_serialize_failed(확장자·에러 이름만) 뒤 후퇴한다", async () => {
-      setup();
-      mdSerializeHtmlMock.mockImplementation(() => {
-        throw new TypeError("Unexpected <p>본문 조각이 들어 있는 메시지");
-      });
-
-      await importFilesAsSections("n1", ["a.hwpx"]);
-
-      expect(reportFallbackMock).toHaveBeenCalledWith("doc-import", "hwpx_rich_serialize_failed", "ext=hwpx error=TypeError");
-      expect(cmds()).not.toContain("section_create_with_body");
-      expect(cmds()).toContain("section_import_file");
-    });
-
-    it("직렬화 결과가 비면 빈 섹션을 만들지 않고 <ext>_rich_empty 뒤 후퇴한다", async () => {
-      setup();
-      mdSerializeHtmlMock.mockImplementation(() => "  \n");
+    it("본문이 비면(글자도 그림도 없음) 빈 섹션을 만들지 않고 <ext>_rich_empty 뒤 후퇴한다", async () => {
+      setup({ rich: () => richOut({ html: "<p> </p>" }) });
 
       await importFilesAsSections("n1", ["a.hwpx"]);
 

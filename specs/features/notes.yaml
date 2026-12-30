@@ -116,6 +116,34 @@ features:
           omitted_to: "updated_to"
         covered_by: "omits updated_from/updated_to when dateRange is absent or null"
 
+      - id: related-date-or-year-alone-is-no-candidate
+        given:
+          sameYearSameDay: true
+        expect:
+          candidates: "same year"
+        covered_by: related_never_makes_a_candidate_from_date_or_year_alone
+
+      - id: related-shared-tag-candidate-has-reason
+        given:
+          sharedTags: 2
+        expect:
+          candidate: "tagged"
+        covered_by: related_shared_tag_is_a_candidate_with_its_reason
+
+      - id: related-skips-search-excluded-and-inherited
+        given:
+          excludedFolderWithChild: true
+        expect:
+          visible: "visible"
+        covered_by: related_skips_search_excluded_and_inherited_excluded_folders
+
+      - id: related-hidden-pair-stays-hidden
+        given:
+          hiddenPair: true
+        expect:
+          other: "other"
+        covered_by: related_hidden_pair_stays_hidden
+
   - id: F-N02
     name: 멀티 섹션 에디터 (마크다운 자동 저장)
     status: shipped
@@ -1150,7 +1178,7 @@ features:
         covered_by: flags the <table> HTML fragment saved for merged/multi-block/shaded cells (the phone schema has no Table — re-saving would cut it)
 
   - id: F-N12
-    name: HWPX 서식형 가져오기 — doc_import_html → mdSerializeHtml → 섹션 (PLAN-2026-10-07 W1)
+    name: HWPX·DOCX 서식형 가져오기 — doc_import_html → 페이지(page) 섹션 (PLAN-2026-10-07 W1, 2026-12 문서 섹션 폐기로 페이지 섹션으로)
     status: shipped
     verify:
       vitest:
@@ -1208,7 +1236,7 @@ features:
           file: "회의록.docx"
         expect:
           commands: "doc_import_html"
-        covered_by: "doc_import_html(callSilent) -> mdSerializeHtml -> section_create_with_body, 텍스트 추출은 부르지 않는다"
+        covered_by: "doc_import_html(callSilent) -> section_create_with_body(kind page), 텍스트 추출은 부르지 않는다"
 
       - id: modal-docx-save-calls-export-docx
         given:

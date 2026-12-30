@@ -5,7 +5,9 @@ import { SidebarChat } from "./SidebarChat";
 import { useNotesStore } from "../../stores/notes";
 import { useAiPresetsStore } from "../../stores/aiPresets";
 import { useSettingsStore } from "../../stores/settings";
-import { LazyAskAiComposer } from "../../lazySurfaces";
+import { rankGhosts } from "../../lib/ghostRank";
+import { LazyChatRichComposer, LazyChatMarkdown, LazyChatSearchToolCard } from "../../lazySurfaces";
+import { useChatInbox } from "../../lib/chatInbox";
 import { builtinDefault } from "../../stores/aiPrompts";
 import { PET_REVIEW_CHAT_PLAN_EVENT } from "../../plugins/pet/bridge/petChatPlan";
 import { PET_CHAT_UPDATED_EVENT, resetChatExtrasCache } from "../../plugins/pet/bridge/petChatHistory";
@@ -15,6 +17,7 @@ const emitMock = vi.fn();
 const emitNoticeMock = vi.fn();
 const applyChatSectionMock = vi.fn().mockResolvedValue(true);
 const applyChatSectionDetailedMock = vi.fn().mockResolvedValue({ noteId: "n-1", sectionId: "sec-1" });
+const recordSectionDoneMock = vi.fn();
 const listenHandlers: Record<string, (e: { payload?: unknown }) => void> = {};
 
 vi.mock("../../lib/invoke", () => ({
@@ -28,6 +31,7 @@ vi.mock("../../lib/invoke", () => ({
 vi.mock("../../plugins/pet/bridge/petChatSection", () => ({
   applyChatSection: (...args: unknown[]) => applyChatSectionMock(...args),
   applyChatSectionDetailed: (...args: unknown[]) => applyChatSectionDetailedMock(...args),
+  recordChatSectionDone: async (...args: unknown[]) => void recordSectionDoneMock(...args),
   PET_APPLY_CHAT_SECTION_EVENT: "pet-apply-chat-section",
 }));
 
@@ -46,7 +50,7 @@ vi.mock("../../lib/env", async (importOrig) => {
   const orig = await importOrig<typeof import("../../lib/env")>();
   return {
   ...orig,
-  isMobileViewport: () => viewport.mobile,
+  isPhoneApp: () => viewport.mobile,
   // 일정 칩의 반복 일정(띠)은 데스크톱 전용 — 기본은 실제 판정, 필요한 테스트만 덮어쓴다.
   isBrowser: () => envOverride.browser ?? orig.isBrowser(),
   };
@@ -59,6 +63,11 @@ if (!URL.createObjectURL) {
   URL.createObjectURL = () => "blob:test";
   URL.revokeObjectURL = () => {};
 }
+
+// 첫 질문이 처음 부르는 조각들 — 파일이 많이 함께 돌 때 첫 변환이 waitFor 1초를 넘겼다(늘 첫 전송 테스트만 실패).
+beforeAll(async () => {
+  await Promise.all([LazyChatSearchToolCard.preload(), LazyChatMarkdown.preload(), import("../../lib/chatScheduleProposal")]);
+}, 30_000);
 
 describe("SidebarChat", () => {
   beforeEach(() => {
@@ -126,6 +135,7 @@ describe("SidebarChat", () => {
       expect(screen.getByTestId("chat-search-tool-card")).toBeTruthy();
       expect(screen.getByText("Alpha")).toBeTruthy();
     });
+    expect(rankGhosts([["other", "find alpha"]]).all[0]).toBe("other"); // 폰은 문장 제안이 없다 — 쌓지 않는다
   });
 
   it("has no image attach button or hidden file picker", async () => {
@@ -663,6 +673,74 @@ describe("SidebarChat", () => {
     expect(screen.queryByText("late")).toBeNull();
   });
 
+  // chat-answer-ui W8 — 앱의 것은 가리킴만 실려 가고, 쓰던 글은 지워지지 않으며, 보내지 않는다.
+  it("app data chips go out as refs (no value), the draft is appended to, and nothing is sent by itself", async () => {
+    useChatInbox.setState({ refs: [], noteIds: [], draft: "" });
+    useSettingsStore.setState({ chatReadFiles: true });
+    render(<SidebarChat />);
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("pet_chat_history", {}));
+    const ta = screen.getByTestId("chat-composer-textarea") as HTMLTextAreaElement;
+    fireEvent.change(ta, { target: { value: "쓰던 글" } });
+    act(() => {
+      useChatInbox.getState().add({ label: "칸반 · 완료", ref: { t: "column", status: "done" } });
+      useChatInbox.getState().put({ draft: "이걸로 자세히" });
+    });
+    await waitFor(() => expect((screen.getByTestId("chat-composer-textarea") as HTMLTextAreaElement).value).toBe("쓰던 글\n이걸로 자세히"));
+    expect(screen.getByText("칸반 · 완료")).toBeTruthy();
+    expect(callMock.mock.calls.some((c) => c[0] === "pet_chat")).toBe(false);
+    fireEvent.keyDown(screen.getByTestId("chat-composer-textarea"), { key: "Enter" });
+    await waitFor(() => expect(callMock.mock.calls.some((c) => c[0] === "pet_chat")).toBe(true));
+    const sent = callMock.mock.calls.find((c) => c[0] === "pet_chat")![1] as { message: string; context: string };
+    expect(sent.message).toBe("쓰던 글\n이걸로 자세히");
+    expect(JSON.parse(sent.context)).toEqual([{ kind: "data", label: "칸반 · 완료", ref: { t: "column", status: "done" } }]);
+    expect(useChatInbox.getState().refs).toEqual([]);
+  });
+
+  it("with file reading off an app chip is left out and says so — a picked line of text still goes", async () => {
+    useChatInbox.setState({ refs: [], noteIds: [], draft: "" });
+    useSettingsStore.setState({ chatReadFiles: false });
+    render(<SidebarChat />);
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("pet_chat_history", {}));
+    act(() => {
+      useChatInbox.getState().add({ label: "11월 28일", ref: { t: "day", day: "2026-11-28" } });
+      useChatInbox.getState().add({ label: "경포호", ref: { t: "text", text: "경포호 | 산책로" } });
+    });
+    fireEvent.change(screen.getByTestId("chat-composer-textarea"), { target: { value: "질문" } });
+    fireEvent.keyDown(screen.getByTestId("chat-composer-textarea"), { key: "Enter" });
+    await waitFor(() => expect(callMock.mock.calls.some((c) => c[0] === "pet_chat")).toBe(true));
+    const chips = JSON.parse((callMock.mock.calls.find((c) => c[0] === "pet_chat")![1] as { context: string }).context) as { label: string; state?: string }[];
+    expect(chips.map((c) => [c.label, c.state])).toEqual([["11월 28일", "dropped"], ["경포호", undefined]]);
+    useSettingsStore.setState({ chatReadFiles: true });
+  });
+
+  it("the message menu opened on a card row offers asking about that row, and only there (chat-answer-ui W8)", async () => {
+    useChatInbox.setState({ refs: [], noteIds: [], draft: "" });
+    await LazyChatMarkdown.preload();
+    callMock.mockImplementation(async (cmd: string) => (cmd === "pet_chat_history" ? { messages: [{ role: "assistant", text: "갈 곳이에요\n\n```places\n경포호 | 산책로\n```", created_at: "a1" }] } : {}));
+    render(<SidebarChat />);
+    fireEvent.contextMenu(await screen.findByText("경포호"), { clientX: 3, clientY: 3 });
+    fireEvent.click(await screen.findByTestId("chat-menu-ask"));
+    await waitFor(() => expect((screen.getByTestId("chat-composer-textarea") as HTMLTextAreaElement).value).toContain("경포호"));
+    expect(screen.getByTestId("askai-ctx-section-0").textContent).toBe("경포호");
+    expect(callMock.mock.calls.some((c) => c[0] === "pet_chat")).toBe(false);
+    fireEvent.contextMenu(screen.getByText("갈 곳이에요"), { clientX: 3, clientY: 3 });
+    await screen.findByTestId("chat-menu-copy");
+    expect(screen.queryByTestId("chat-menu-ask")).toBeNull();
+    useChatInbox.setState({ refs: [] });
+  });
+
+  it("a session switch from another window shows only that session's own cards (chat-answer-ui W7)", async () => {
+    const views = [{ tool: "tag_counts", data: { tags: [{ tag: "a", count: 1 }] } }];
+    let history = { messages: [{ role: "user", text: "q", created_at: "a1" }, { role: "assistant", text: "정리했어요", created_at: "a2", meta: JSON.stringify({ views }) }] as unknown[] };
+    callMock.mockImplementation(async (cmd: string) => (cmd === "pet_chat_history" ? history : {}));
+    render(<SidebarChat />);
+    await waitFor(() => expect(screen.getByTestId("chat-view")).toBeTruthy());
+    history = { messages: [{ role: "user", text: "q", created_at: "b1" }, { role: "assistant", text: "정리했어요", created_at: "b2" }] };
+    act(() => listenHandlers[PET_CHAT_UPDATED_EVENT]({ payload: { reason: "session" } }));
+    await waitFor(() => expect(screen.queryByTestId("chat-view")).toBeNull());
+    expect(screen.getByText("정리했어요")).toBeTruthy();
+  });
+
   it("shows the bracketed preset name in the user bubble, reveals the full prompt on click, and keeps it for rewind", async () => {
     const preset = builtinDefault("ask_note")!;
     callMock.mockImplementation(async (cmd: string) => {
@@ -733,6 +811,40 @@ describe("SidebarChat", () => {
       expect(retry.textContent).toMatch(label);
       unmount();
     }
+  });
+
+  // PLAN-2026-11-20 W2 — 프로필 하루 한도 실패: 프로필을 골라 같은 문장을 그 한 턴만 다른 프로필로 다시 보낸다.
+  it("profile cap failure → pick a profile → [retry with another profile] resends the same message with profile_id, saving nothing", async () => {
+    let turns = 0;
+    callMock.mockReset();
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "pet_chat_history") return { messages: [] };
+      if (cmd === "settings_get_all") return { settings: { ai_profiles: [{ id: "work", name: "회사", provider: "openai" }] } };
+      if (cmd === "pet_chat") {
+        if (++turns === 1) throw { code: "VALIDATION", message: "profile_cap_reached: today's AI call limit (5) for this profile is used up" };
+        return { reply: "ok", action: "answer", user_created_at: "u1", assistant_created_at: "a1" };
+      }
+      return {};
+    });
+    render(<SidebarChat />);
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("pet_chat_history", {}));
+    const input = screen.getByPlaceholderText(/Ask anything|무엇이든|Posez/);
+    fireEvent.change(input, { target: { value: "hello" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    const retry = await screen.findByTestId("chat-failure-retry");
+    expect(retry.textContent).toBe(t("search.chat_retry_other_profile"));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.ai_profile_select_label") }));
+    fireEvent.click(await screen.findByRole("option", { name: "회사" }));
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(callMock.mock.calls.filter((c) => c[0] === "pet_chat")).toHaveLength(2));
+    const second = callMock.mock.calls.filter((c) => c[0] === "pet_chat")[1][1] as Record<string, unknown>;
+    expect(second.profile_id).toBe("work");
+    expect(String(second.message)).toContain("hello");
+    // 첫 시도는 프로필을 싣지 않았고, 설정은 저장하지 않았다.
+    expect((callMock.mock.calls.filter((c) => c[0] === "pet_chat")[0][1] as Record<string, unknown>).profile_id).toBeUndefined();
+    expect(callMock.mock.calls.some((c) => c[0] === "settings_set")).toBe(false);
   });
 
   it("a failed send shows the server-recorded failure once, without a second user row", async () => {
@@ -873,12 +985,6 @@ describe("SidebarChat", () => {
     expect(screen.getByTestId("chat-history-btn")).toBeTruthy();
     fireEvent.click(screen.getByTestId("chat-settings-btn"));
     expect(callMock).toHaveBeenCalledWith("settings_window_open", { page: "ai_chat" });
-    const toggle = screen.getByTestId("chat-write-toggle");
-    expect(toggle.getAttribute("role")).toBe("switch");
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByLabelText(/섹션 제안|Suggest sections|Proposer des sections/)).toBeTruthy();
-    fireEvent.click(toggle);
-    expect(screen.getByTestId("chat-write-toggle").getAttribute("aria-checked")).toBe("false");
     // 도구 메뉴는 포털(document.body)로 뜬다 — 사이드바 overflow 에 잘리지 않게.
     fireEvent.click(screen.getByTestId("chat-tools-btn"));
     const menu = screen.getByTestId("chat-tools-list");
@@ -936,13 +1042,11 @@ describe("SidebarChat", () => {
     });
   });
 
-  it("the header has no persona button; the edit toggle lives on the context line above the input", async () => {
+  it("the header has no persona button and the composer has no write switch — that lives in Settings → AI permissions", async () => {
     render(<SidebarChat />);
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("pet_chat_history", {}));
     expect(screen.queryByTestId("chat-persona-btn")).toBeNull();
-    const toggle = screen.getByTestId("chat-write-toggle");
-    expect(toggle.closest(".pet-chat__write-line")).not.toBeNull();
-    expect(toggle.closest(".pet-chat__session-bar")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 
   describe("session delete", () => {
@@ -1047,11 +1151,10 @@ describe("SidebarChat", () => {
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("pet_session_open", { session_id: "s2" }));
   });
 
-  it("passes allow_write false after the write toggle is off", async () => {
+  it("passes allow_write false when the setting is off", async () => {
+    useSettingsStore.setState({ chatWriteEnabled: false });
     render(<SidebarChat />);
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("pet_chat_history", {}));
-    fireEvent.click(screen.getByTestId("chat-write-toggle"));
-    expect(useSettingsStore.getState().chatWriteEnabled).toBe(false);
     const input = screen.getByPlaceholderText(/Ask anything|무엇이든|Posez/);
     fireEvent.change(input, { target: { value: "find alpha" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -1113,9 +1216,10 @@ describe("SidebarChat section chip result", () => {
     callMock.mockReset();
     callMock.mockImplementation(async (cmd: string) => {
       if (cmd === "pet_chat_history") return { messages: [] };
-      if (cmd === "pet_chat") return { reply: "초안이에요", action: "create_section", section_title: "초안", section_body: "# 초안\n- a", hits: [] };
+      if (cmd === "pet_chat") return { reply: "초안이에요", action: "create_section", section_title: "초안", section_body: "# 초안\n- a", hits: [], assistant_created_at: "a1" };
       return {};
     });
+    recordSectionDoneMock.mockClear();
     render(<SidebarChat />);
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("pet_chat_history", {}));
     const ta = screen.getByTestId("chat-composer-textarea");
@@ -1124,9 +1228,24 @@ describe("SidebarChat section chip result", () => {
     fireEvent.click(await screen.findByTestId("chat-insert-section"));
     await screen.findByTestId("chat-section-done");
     expect(screen.queryByTestId("chat-insert-section")).toBeNull();
-    fireEvent.click(screen.getByTestId("chat-section-done-undo"));
+    expect(recordSectionDoneMock).toHaveBeenCalledWith("a1", expect.objectContaining({ sectionId: "sec-1" })); // 다시 켜도 두 번 넣지 않게(W7)
+    fireEvent.click(screen.getByTestId("chat-section-undo"));
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("section_delete", { id: "sec-1" }));
     await screen.findByTestId("chat-insert-section");
+    expect(recordSectionDoneMock).toHaveBeenLastCalledWith("a1", undefined);
+  });
+
+  it("a reopened create card keeps its body, its inserted state — and says so honestly when the body was not kept (chat-answer-ui W7)", async () => {
+    const row = (created_at: string, meta: object) => ({ role: "assistant", text: "요청을 구체화했습니다.", created_at, meta: JSON.stringify({ action: "create_section", section_title: "계획", ...meta }) });
+    callMock.mockReset();
+    callMock.mockImplementation(async (cmd: string) => (cmd === "pet_chat_history"
+      ? { messages: [row("r1", { section_body: "## 준비\n- 표" }), row("r2", { section_body: "b", section_done: { note_id: "n1", section_id: "s1" } }), row("r3", { section_outline: ["준비", "할 일"] }), row("r4", {})] }
+      : {}));
+    render(<SidebarChat />);
+    expect(await screen.findAllByTestId("chat-insert-section")).toHaveLength(1);
+    expect(screen.getAllByTestId("chat-section-done")).toHaveLength(1);
+    expect(screen.getAllByTestId("chat-section-lost")).toHaveLength(2);
+    expect(screen.getByText("준비 · 할 일")).toBeTruthy();
   });
 });
 
@@ -1156,7 +1275,7 @@ describe("SidebarChat menu 섹션 넣기 shares the chip gate", () => {
     await Promise.resolve();
     expect(applyChatSectionDetailedMock).toHaveBeenCalledTimes(1);
     // 되돌리기도 같은 줄에서.
-    fireEvent.click(screen.getByTestId("chat-section-done-undo"));
+    fireEvent.click(screen.getByTestId("chat-section-undo"));
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("section_delete", { id: "sec-1" }));
   });
 });
@@ -1232,7 +1351,7 @@ describe("SidebarChat message menu (W2)", () => {
 
 describe("SidebarChat desktop composer (AskAi 상자)", () => {
   // 입력 상자(TipTap)는 지연 로드 — 받아 둔 뒤에는 동기로 그려진다.
-  beforeAll(() => LazyAskAiComposer.preload());
+  beforeAll(() => LazyChatRichComposer.preload());
   beforeEach(() => {
     viewport.mobile = false;
     callMock.mockReset();
@@ -1276,6 +1395,7 @@ describe("SidebarChat desktop composer (AskAi 상자)", () => {
     );
     // AI 응답은 말풍선 없이 마크다운으로.
     await waitFor(() => expect(document.querySelector(".chat-msg--assistant strong")?.textContent).toBe("답"));
+    expect(rankGhosts([["다른 글", "요약해"]]).all[0]).toBe("요약해"); // 보낸 글을 배운다(W12)
   });
 
   it("toggling the current-note chip off stops sending its excerpt", async () => {

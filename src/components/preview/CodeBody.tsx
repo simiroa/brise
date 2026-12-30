@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { createLowlight, common } from "lowlight";
 import type { Element, ElementContent } from "hast";
 import { t } from "../../i18n/t";
-import { reportFallback, safeErrorDetail } from "../../lib/diag";
-import { IconCheck, IconCopy, IconFolder } from "../icons";
+import { CopyIcon, useCopied } from "../common/CopyFeedback";
+import { IconFolder } from "../icons";
 
 const lowlight = createLowlight(common);
 
@@ -41,20 +41,7 @@ function renderNode(node: ElementContent, key: number): ReactNode {
  */
 export function CodeBody({ text, ext, name, onReveal }: { text: string; ext: string; name?: string; onReveal?: () => void }) {
   const lang = codeLanguage(ext);
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text); // 에디터 CodeBlockWithCopy 와 같은 경로
-    } catch (e) {
-      reportFallback("attachment-code", "copy_failed", safeErrorDetail(e));
-      return;
-    }
-    setCopied(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 1600);
-  };
+  const { copied, copy } = useCopied("attachment-code", "copy_failed");
   const body = useMemo(() => {
     if (!lang) return text;
     try {
@@ -116,13 +103,13 @@ export function CodeBody({ text, ext, name, onReveal }: { text: string; ext: str
         )}
         <button
           type="button"
-          onClick={() => void copy()}
+          onClick={() => void copy(text)}
           title={copyLabel}
           aria-label={copyLabel}
           data-copied={copied}
           style={{ marginLeft: onReveal ? 0 : "auto", display: "inline-flex", background: "transparent", border: "none", padding: 0, cursor: "pointer", color: "inherit" }}
         >
-          {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+          <CopyIcon copied={copied} />
         </button>
       </div>
     </div>

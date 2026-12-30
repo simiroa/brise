@@ -51,6 +51,14 @@ export interface MapEdge {
   style?: EdgeStyle;
 }
 
+/** 포인트(PLAN-2026-12-07-points) — 첨부 행 url "<section_id>#pt-<id>" 가 가리키는 노드. 노드가 지워지면 끊어짐(last 에 라벨이 남는다). */
+export interface DiagramPoint {
+  id: string;
+  node_id: string;
+  /** 마지막으로 본 노드 라벨(저장 때 갱신). */
+  last: string;
+}
+
 export interface DiagramV2 {
   v: 2;
   /** 배치 방향(기본 right). */
@@ -61,6 +69,8 @@ export interface DiagramV2 {
   pos?: Record<string, [number, number]>;
   /** 시작 템플릿 id — 손대지 않은 예시 표지. 첫 편집에서 지운다(useDiagramDoc.commit). 정돈 등 본문 소비자는 표지 있는 관계도를 빈 것으로 본다. */
   starter?: string;
+  /** 포인트 목록(없음 = 생략). */
+  points?: DiagramPoint[];
 }
 
 export const emptyDiagram = (): DiagramV2 => ({ v: 2, nodes: [], edges: [] });
@@ -140,6 +150,14 @@ function sanitize(raw: Record<string, unknown>): DiagramV2 {
   const out: DiagramV2 = { v: 2, nodes, edges }; // 옛 본문의 `view` 는 읽고 버린다(R1 개정)
   if (isDir(raw.dir) && raw.dir !== "right") out.dir = raw.dir;
   if (isStr(raw.starter)) out.starter = raw.starter;
+  if (Array.isArray(raw.points)) {
+    const points: DiagramPoint[] = [];
+    for (const p of raw.points) {
+      const r = p as Record<string, unknown> | null;
+      if (r && typeof r === "object" && isStr(r.id) && isStr(r.node_id)) points.push({ id: r.id, node_id: r.node_id, last: typeof r.last === "string" ? r.last : "" });
+    }
+    if (points.length) out.points = points; // 노드가 없어도 남긴다 — 끊어짐 표시가 마지막 값을 쓴다
+  }
   const pos = raw.pos;
   if (pos && typeof pos === "object") {
     const p: Record<string, [number, number]> = {};
@@ -166,6 +184,44 @@ function breakCycles(nodes: MapNode[]): void {
 }
 
 export const serializeMap = (d: DiagramV2): string => JSON.stringify(d, null, 2);
+
+/** 포인트 추가(undo 는 문서 스냅샷이 맡는다). last = 노드 라벨. */
+export function addPoint(d: DiagramV2, id: string, nodeId: string): DiagramV2 {
+  const label = d.nodes.find((n) => n.id === nodeId)?.label ?? "";
+  return { ...d, points: [...(d.points ?? []), { id, node_id: nodeId, last: label }] };
+}
+
+/** 저장 때 호출(useDiagramDoc.commit) — 살아 있는 노드의 last 를 지금 라벨로. 바뀐 게 없으면 같은 객체. */
+export function refreshPointLasts(d: DiagramV2): DiagramV2 {
+  if (!d.points?.length) return d;
+  const by = byId(d);
+  let changed = false;
+  const points = d.points.map((p) => {
+    const label = by.get(p.node_id)?.label;
+    if (label === undefined || label === p.last) return p;
+    changed = true;
+    return { ...p, last: label };
+  });
+  return changed ? { ...d, points } : d;
+}
+
+/** 포인트 기록을 지운다(포인트 삭제의 본문 정리). 없으면 null. */
+export function dropDiagramPoint(body: string, id: string): string | null {
+  const d = parseMap(body);
+  if (!d?.points?.some((x) => x.id === id)) return null;
+  const { points, ...rest } = d;
+  const left = points.filter((x) => x.id !== id);
+  return serializeMap(left.length ? { ...rest, points: left } : rest);
+}
+
+/** 본문만으로 풀기 — 노드가 있으면 ok(값 = 라벨), 지워졌으면 끊어짐(값 = last). 포인트가 없으면 null. */
+export function resolveDiagramPoint(body: string, id: string): { status: "ok" | "broken"; value: string; nodeId?: string } | null {
+  const d = parseMap(body);
+  const p = d?.points?.find((x) => x.id === id);
+  if (!d || !p) return null;
+  const node = d.nodes.find((n) => n.id === p.node_id);
+  return node ? { status: "ok", value: node.label, nodeId: node.id } : { status: "broken", value: p.last };
+}
 
 /** 모델이 비어 있나(첫 편집 전 — 열자마자 커서를 첫 노드에 두는 분기에 쓴다). */
 export const isEmptyMap = (d: DiagramV2): boolean => d.nodes.length === 0;

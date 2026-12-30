@@ -5,10 +5,8 @@
 features:
   - id: F-MO01
     name: 필터 탭 뷰 스위처 (트리·지역·타임라인·달력·갤러리)
-    status: shipped
-    notes: 데스크톱 leftpanel/YearFilter.tsx 와 같은 로스터·순서·아이콘·data-testid. 2026-10-06 오너 결정으로 region(보기 전용 지도)·chat(HTTP 개방) 포함 — 예전 D6·D7 제외 해제. chat 은 데스크톱처럼 AI 꺼짐이면 숨김.
-    verify:
-      vitest: src/mobile/MobileViewSwitcher.test.tsx
+    status: removed
+    notes: (2026-12-02 모바일 재시작 W1 — 옛 화면과 테스트 삭제, 새 화면에서 다시 등재)  데스크톱 leftpanel/YearFilter.tsx 와 같은 로스터·순서·아이콘·data-testid. 2026-10-06 오너 결정으로 region(보기 전용 지도)·chat(HTTP 개방) 포함 — 예전 D6·D7 제외 해제. chat 은 데스크톱처럼 AI 꺼짐이면 숨김.
     cases:
       - id: tree-always-first
         given:
@@ -31,11 +29,9 @@ features:
 
   - id: F-MO02
     name: 노트 트리 5섹션 (즐겨찾기·인박스·폴더·휴지통·아카이브)
-    status: shipped
-    notes: notetree/rows.ts::flattenRows 재사용, folder_list_meta + note_query(창 단위)만 — folder_list/loadTree 금지.
+    status: removed
+    notes: (2026-12-02 모바일 재시작 W1 — 옛 화면과 테스트 삭제, 새 화면에서 다시 등재)  notetree/rows.ts::flattenRows 재사용, folder_list_meta + note_query(창 단위)만 — folder_list/loadTree 금지.
     commands: commands/notes.yaml
-    verify:
-      vitest: src/mobile/MobileNoteTree.test.tsx
     cases:
       - id: five-sections-render
         given:
@@ -53,11 +49,9 @@ features:
 
   - id: F-MO03
     name: 롱프레스 액션 시트 7종 (이름변경·이동·즐겨찾기·태그·보관·선택·삭제)
-    status: shipped
-    notes: 전부 lib/noteActions.ts 또는 stores/archive.ts 경유 — 컴포넌트가 call() 을 직접 찍지 않는다.
+    status: removed
+    notes: (2026-12-02 모바일 재시작 W1 — 옛 화면과 테스트 삭제, 새 화면에서 다시 등재)  전부 lib/noteActions.ts 또는 stores/archive.ts 경유 — 컴포넌트가 call() 을 직접 찍지 않는다.
     commands: commands/notes.yaml
-    verify:
-      vitest: src/mobile/MobileActionSheet.test.tsx
     cases:
       - id: exactly-seven-verbs
         given:
@@ -74,10 +68,8 @@ features:
 
   - id: F-MO04
     name: 필터 시트 4축 (상태·태그·연도·기간)
-    status: shipped
-    notes: 상태=OR 다중, 태그=AND 다중(세로 목록, 구름 아님), 연도=최근10/50년+taxonomy 시대 칩(setYearRange, 재탭 해제), 기간=3칩 단일선택(재탭 해제).
-    verify:
-      vitest: src/mobile/MobileFilterSheet.test.tsx
+    status: removed
+    notes: (2026-12-02 모바일 재시작 W1 — 옛 화면과 테스트 삭제, 새 화면에서 다시 등재)  상태=OR 다중, 태그=AND 다중(세로 목록, 구름 아님), 연도=최근10/50년+taxonomy 시대 칩(setYearRange, 재탭 해제), 기간=3칩 단일선택(재탭 해제).
     cases:
       - id: status-axis-or-toggle
         given:
@@ -100,10 +92,8 @@ features:
 
   - id: F-MO05
     name: 확장 뷰 3종 디스패치 (달력·타임라인·갤러리)
-    status: shipped
-    notes: leftpanel/expanded/index.tsx 와 같은 매핑. region → MobileRegionView(보기 전용, maplibre 지연 로드), chat → MobileChatView(SidebarChat 재사용).
-    verify:
-      vitest: src/mobile/MobileExpandedView.test.tsx
+    status: removed
+    notes: (2026-12-02 모바일 재시작 W1 — 옛 화면과 테스트 삭제, 새 화면에서 다시 등재)  leftpanel/expanded/index.tsx 와 같은 매핑. region → MobileRegionView(보기 전용, maplibre 지연 로드), chat → MobileChatView(SidebarChat 재사용).
     cases:
       - id: dispatch-timeline
         given:
@@ -126,10 +116,8 @@ features:
 
   - id: F-MO06
     name: 검색 이력 (데스크톱과 공유하는 search_recent)
-    status: shipped
-    notes: stores/search.ts::recentSearches, 설정 키 search_recent(최대 20) — 데스크톱 SearchBox 와 공유.
-    verify:
-      vitest: src/mobile/MobileSearch.test.tsx
+    status: removed
+    notes: (2026-12-02 모바일 재시작 W1 — 옛 화면과 테스트 삭제, 새 화면에서 다시 등재)  stores/search.ts::recentSearches, 설정 키 search_recent(최대 20) — 데스크톱 SearchBox 와 공유.
     cases:
       - id: loads-shared-history
         given:
@@ -154,7 +142,6 @@ features:
     verify:
       vitest:
         - src/lib/remoteNoteWrite.test.ts
-        - src/mobile/MobileNote.test.tsx
     cases:
       - id: focus-guard-skips-reload-fires-banner-hook
         given:
@@ -163,18 +150,6 @@ features:
         expect:
           hook: "onFocusSkipped"
         covered_by: "skips reloadActive() and fires onFocusSkipped instead when the buffer-protection guard trips"
-      - id: banner-shows-for-open-note
-        given:
-          notifyRemoteChange: 현재 열린 노트 id
-        expect:
-          text: "This note changed on another device."
-        covered_by: "shows the banner when notifyRemoteChange fires for the note currently open"
-      - id: reload-flushes-then-reloads-then-hides-banner
-        given:
-          tap: "[불러오기]"
-        expect:
-          text: "Reload"
-        covered_by: "tapping Reload flushes, calls reloadActive(), and hides the banner"
 
   - id: F-MO08
     name: 폰 설정 노출 정책 (원격 차단 키 제외 + 로스터 왕복)
@@ -186,7 +161,6 @@ features:
     verify:
       vitest:
         - src/lib/remoteSettingsPolicy.test.ts
-        - src/mobile/MobileSettings.test.tsx
     cases:
       - id: phone-keys-never-blocked
         given:
@@ -194,12 +168,6 @@ features:
         expect:
           const: "PHONE_SETTINGS_KEYS"
         covered_by: "폰이 노출하는 키는 하나도 원격 차단이 아니다"
-      - id: roster-toggle-round-trips
-        given:
-          tap: "timeline 행 체크박스"
-        expect:
-          key: "filter_roster"
-        covered_by: "toggling a row's checkbox persists filter_roster with only that entry flipped, order intact"
 
   - id: F-MO09
     name: 태블릿 인앱 설정/활동 (BrowserAuxOverlay, D4/D4-a)
@@ -255,10 +223,8 @@ features:
 
   - id: F-MO11
     name: 섹션 관리 — 이름변경/재정렬/삭제 (K2, W6 신규)
-    status: shipped
+    status: removed
     commands: commands/sections.yaml
-    verify:
-      vitest: src/mobile/MobileNote.test.tsx
     cases:
       - id: rename-updates-strip
         given:
@@ -314,7 +280,6 @@ features:
       vitest:
         - src/mobile/useMobileTypingNudges.test.tsx
         - src/mobile/mobileNudgeApply.test.ts
-        - src/mobile/MobileNote.test.tsx
         - src/mobile/useMobileNudgeChips.test.tsx
         - src/mobile/MobileNudgeBubble.test.tsx
         - src/mobile/useNudgeBubblePlacement.test.ts
@@ -325,31 +290,12 @@ features:
         expect:
           start_time: "15:00"
         covered_by: "날짜: 700ms 디바운스 뒤에 후보가 나온다(커서가 매치 끝을 지난 상태)"
-      - id: date-accept-marks-and-undo
-        given:
-          tap: "일정 등록 칩"
-        expect:
-          command: "note_date_add"
-          undo: "stripDateMark"
-        covered_by: "날짜 칩: 누르면 note_date_add → 매치 범위에 마크 → 되돌리기 토스트(마크 걷기 + note_date_remove)"
-      - id: region-waypoint-undo
-        given:
-          note: "대표 지역 있음 + 지역 칩"
-        expect:
-          command: "note_region_remove"
-        covered_by: "지역 칩: 대표 지역이 있으면 경유지로 넣고, 되돌리면 note_region_remove"
       - id: tag-immediate-top3
         given:
           typed: "메모 #회 (태그 회사·회의·개인)"
         expect:
           items: "회사"
         covered_by: "#태그: 디바운스 없이 즉시, 빈도순 일치 + 정확히 일치가 없으면 새 태그"
-      - id: tag-replace-registers
-        given:
-          tap: "#company 칩"
-        expect:
-          setTags: "company"
-        covered_by: "태그 칩: 누르면 #질의 를 #태그 로 바꾸고 setTags 로 기존 태그 뒤에 덧붙인다"
       - id: ime-composing-skip
         given:
           view: "composing=true"
@@ -362,3 +308,232 @@ features:
         expect:
           region: "경주"
         covered_by: "무시 기억: 같은 텍스트는 다시 안 뜨고, 노트를 바꾸면 초기화된다"
+
+  - id: F-MO14
+    name: 폰 보낼 것 대기열 — 폰이 만든 id 로 멱등하게 올리기 (docs/PLAN-2026-11-28-mobile-restart.md §3.3, W2)
+    status: shipped
+    commands: commands/notes.yaml
+    verify:
+      rust:
+        - src-tauri/src/repo/notes/mod.rs
+        - src-tauri/src/sync_server/dispatch_tests.rs
+      vitest: src/mobile/syncQueue.test.ts
+    notes: 올리는 주체는 셸(코틀린 SyncEngine) 하나 — note_create_queued → 첨부 순서, 한 걸음마다 진행 상태를 디스크에 쓴다. 코틀린은 gradle 컴파일까지, 끊김→재연결 한 번만 올라감은 오너 실기.
+    cases:
+      - id: same-id-twice-one-note
+        given:
+          call: note_create_queued 를 같은 id 로 두 번
+        expect:
+          created: false
+        covered_by: create_queued_twice_with_the_same_id_makes_one_note_and_never_overwrites
+      - id: trashed-note-not-resurrected
+        given:
+          note: 휴지통에 간 같은 id
+        expect:
+          created: false
+        covered_by: create_queued_does_not_resurrect_a_trashed_note
+      - id: lands-in-writing-notebook
+        given:
+          active: PC 는 다른 노트북으로 바꿔 놓음
+        expect:
+          workspace: home
+        covered_by: create_queued_lands_in_the_writing_notebook_even_if_another_is_active
+      - id: multi-section-order-kinds
+        given:
+          sections: 글 · 관계도 · 시트 · 글
+        expect:
+          kinds: diagram
+        covered_by: create_queued_with_sections_keeps_order_kinds_and_names
+      - id: bad-sections-create-nothing
+        given:
+          sections: 잘못된 kind · 빈 배열 · 21개 · body_md 와 동시
+        expect:
+          error: Validation
+        covered_by: create_queued_rejects_bad_sections_without_creating_anything
+      - id: resend-keeps-sections
+        given:
+          call: 같은 id 재전송(다른 섹션 목록)
+        expect:
+          body: PC 수정
+        covered_by: create_queued_resend_does_not_touch_existing_sections
+      - id: reachable-over-http-dispatch
+        given:
+          route: POST /api/v1/invoke note_create_queued
+        expect:
+          created: true
+        covered_by: note_create_queued_is_reachable_and_idempotent_over_dispatch
+      - id: enqueue-chunks-then-seal
+        given:
+          attachment: 청크 2개 이상
+        expect:
+          last_request: queueSeal
+        covered_by: 큰 첨부는 청크로 쪼개 offset 을 이어 붙여 보내고, 마지막에 seal 한다
+
+  - id: F-MO15
+    name: 폰 새 노트 쓰기 — MobileNote 대기열 초안 자동 저장 → 나갈 때 seal (docs/PLAN-2026-11-28-mobile-restart.md W3 설계)
+    status: shipped
+    verify:
+      vitest:
+        - src/mobile/MobileNote.queueDraft.realEditor.test.tsx
+        - src/mobile/writeDraft.test.ts
+    notes: 새 노트는 온/오프라인 모두 MobileNote 한 화면. 오프라인 새 노트·재개·가져오기는 셸 대기열 초안(putDraft/editDraftNote/addDraftAtt) → 나갈 때 seal.
+    cases:
+      - id: draft-then-edit
+        given:
+          typed: 첫 입력, 이어서 한 번 더
+        expect:
+          commands: editDraftNote
+        covered_by: 오프라인 새 노트에서 700ms 자동 저장이 putDraft/editDraftNote 를 부르고, 상태·알림 뱃지와 AI 프로브를 끈다
+      - id: online-fallback-to-queue
+        given:
+          network: 작성 중 끊김
+        expect:
+          commands: putDraft
+        covered_by: 온라인 초안에서 작성 중 서버가 끊기면 자동으로 대기열 초안으로 승격한다
+      - id: empty-leaves-nothing
+        given:
+          action: 아무것도 안 쓰고 뒤로
+        expect:
+          commands: 없음
+        covered_by: 아무것도 안 쓰고 나가면 아무것도 남기지 않는다
+      - id: written-then-cleared-removes-draft
+        given:
+          action: 썼다가 다 지우고 뒤로
+        expect:
+          command: queueRemove
+        covered_by: 재개(resume) 초안은 제목·본문·대기 첨부를 복원하고, 빈 채 나가면 queueRemove 로 지운다
+      - id: seal-failure-stays
+        given:
+          seal: 실패
+        expect:
+          notice: write_leave_failed
+        covered_by: seal 이 실패하면 화면에 머물고 안내를 띄운다 — 글은 셸 초안에 남아 있고 다시 나가면 재시도한다
+      - id: sections-add-diagram
+        given:
+          action: ＋ → 관계도
+        expect:
+          kinds: diagram
+        covered_by: ＋ 로 관계도 섹션을 만들면 sections 배열(글 → 관계도, 순서 보존)로 저장된다
+      - id: photo-creates-draft-first
+        given:
+          action: 사진 고르기
+        expect:
+          order: addDraftAtt
+        covered_by: 사진을 고르면 초안을 먼저 만든 뒤 첨부를 더한다(순서) — 25MB 를 넘으면 거절한다
+      - id: attachment-only-is-not-empty
+        given:
+          action: 첨부만 있고 뒤로
+        expect:
+          commands: sealDraft
+        covered_by: 첨부만 있고 글이 없어도 빈 노트가 아니다 — 나가면 seal 한다
+      - id: folder-saved-in-note
+        given:
+          folder: f-work
+        expect:
+          folderId: f-work
+        covered_by: 초안의 folder_id 가 노트 필드의 folderId 로 보존된다
+
+  - id: F-MO16
+    name: 폰 겹침 처리 — 노트 화면(MobileNote)의 세 선택지 (docs/PLAN-2026-11-28-mobile-restart.md W4·W5)
+    status: shipped
+    verify:
+      vitest:
+        - src/mobile/MobileNote.conflict.realEditor.test.tsx
+      rust: src-tauri/src/sync_server/drill3_tests.rs
+    notes: 저장은 기존 길(updateSectionBody + expected_updated_at)을 그대로 쓴다. 사본은 새 id 의 대기열 항목(오프라인 같은 길). 서버 CONFLICT 왕복은 drill3_tests.
+    cases:
+      - id: conflict-asks-and-keeps-mine
+        given:
+          server: PC 가 먼저 고침
+        expect:
+          ui: mobile-conflict-reload
+        covered_by: PC 가 먼저 고쳤으면 저장을 막고 세 선택지를 묻는다 — 묻는 동안 폰 글은 편집기에 그대로
+      - id: overwrite
+        given:
+          action: 내 것으로 덮기
+        expect:
+          server: 폰에서 쓴 글
+        covered_by: ① 내 것으로 덮기 — 폰 글이 서버에 올라가고 배너가 사라진다
+      - id: reload
+        given:
+          action: 새로 받기
+        expect:
+          editor: PC 에서 고친 글
+        covered_by: ② 새로 받기 — 서버 최신이 편집기에 오고, 내 글은 버려진다(다시 보내지 않는다)
+      - id: copy-as-new-note
+        given:
+          action: 사본으로 남기기
+        expect:
+          queue: enqueue
+        covered_by: ③ 사본으로 남기기 — 내 글이 새 id 의 대기열 항목(새 노트)으로 가고, 서버 최신을 받는다
+      - id: copy-failure-keeps-everything
+        given:
+          queue: 거절
+        expect:
+          ui: mobile-conflict-copy
+        covered_by: ③-b 사본을 못 남기면(대기열 거절) 버리지 않는다 — 충돌과 내 글이 그대로
+  - id: F-MO17
+    name: 폰 노트 탭 — 폴더 트리·검색 칸·보낼 것 줄, PC 안 닿으면 최근에 본 노트 읽기 전용 (docs/PLAN-2026-11-28-mobile-restart.md W5a)
+    status: shipped
+    verify:
+      vitest:
+        - src/mobile/MobileNotesTab.test.tsx
+        - src/mobile/recentViewed.test.ts
+        - src/mobile/MobileNote.conflict.realEditor.test.tsx
+    notes: 목록은 데스크톱 트리의 헤드리스 훅(useFolderWindows 등)을 그대로 쓰고 새 조회를 만들지 않았다. 읽기용 사본은 셸 ReadCache(note:<id>·recent:ids·recent:meta).
+    cases:
+      - id: online-shows-tree
+        given:
+          status: 연결됨
+        expect:
+          ui: tree
+        covered_by: 연결됨 → 폴더 트리
+      - id: offline-lists-viewed-with-reason
+        given:
+          status: PC 안 닿음
+        expect:
+          ui: Last received
+        covered_by: PC 가 안 닿으면 최근에 본 노트만 — 이유와 마지막으로 받은 시각을 말하고, 누르면 사본으로 연다
+      - id: offline-empty-says-why
+        given:
+          cache: 비어 있음
+        expect:
+          ui: No notes saved yet
+        covered_by: 사본이 하나도 없으면 빈칸이 아니라 이유를 말한다
+      - id: draft-line-on-top
+        given:
+          queue: 쓰는 중 초안
+        expect:
+          ui: Draft saved on device · queued when closed
+        covered_by: 쓰는 중 초안은 '쓰는 중' 줄로, 누르면 이어 쓴다 — 목록 맨 위
+      - id: cache-remembers-viewed
+        given:
+          action: 노트 열기
+        expect:
+          keys: recent:ids
+        covered_by: 열어 본 노트를 사본(note:<id>)·최근 목록(recent:meta)·셸 미리받기 id 목록(recent:ids)에 남긴다
+      - id: offline-readonly-note
+        given:
+          note: 사본으로 연 노트
+        expect:
+          ui: read only
+        covered_by: offlineSavedAt 이 있으면 편집을 막고(내용 잠금) 이유와 마지막으로 받은 시각을 말한다 — 저장은 한 번도 나가지 않는다
+  - id: F-MO18
+    name: 폰 노트 화면 — 관계도·시트는 보기만(D3) · 노트 ⋯ 정보 시트 (docs/PLAN-2026-11-28-mobile-restart.md W5b)
+    status: shipped
+    verify:
+      vitest: src/mobile/MobileNoteInfoSheet.test.tsx
+    notes: 관계도·시트 섹션은 데스크톱과 같은 읽기 전용 렌더(SectionBody)와 안내 한 줄뿐 — 편집 UI(DiagramSection·시트 그리드·MobileSheetEditor·MobileDiagramSheet)는 폰에서 지웠다. 섹션 "＋" 는 시작 본문(diagramBody·시트)으로 만들기만 한다.
+    cases:
+      - id: chars-count-text-only
+        given:
+          sections: 글 · 관계도 · 글
+        expect:
+          fn: countNoteChars
+        covered_by: 글자 수는 글 섹션만 센다(관계도·시트 제외, 공백 접기)
+      - id: three-tiles
+        given:
+          note: 섹션 2 · 글자 3
+        expect:
+          ui: 12/2
+        covered_by: 고친 날 · 섹션 n개 · 글자 n자를 같은 숫자로 보여 준다

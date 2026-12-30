@@ -15,7 +15,10 @@ const DELAY_MS = 5000;
 export interface UndoToast {
   id: number;
   label: string;
-  onUndo: () => void;
+  /** `false` 를 돌려주면 "되돌리지 않았다" — Toast.tsx 가 "되돌렸어요"로 바꾸지 않는다. */
+  onUndo: () => unknown;
+  /** 버튼이 진짜 되돌리기인가 — 누르면 토스트가 "되돌렸어요"로 바뀐다. "제안 보기" 같은 행동 토스트는 아니다. */
+  isUndo?: boolean;
   /** 토스트가 화면에 남는 시간. 없으면 Toast.tsx 기본(5초). showUndoToast 는 delayMs 를 그대로 넘긴다. */
   ttlMs?: number;
   /** 버튼 문구. 없으면 "되돌리기"(undo.action). 후처리 "제안 보기"처럼 되돌리기가 아닌 행동 토스트용. */
@@ -27,13 +30,38 @@ export interface UndoToast {
 interface PendingEntry {
   id: number;
   label: string;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
+  /** 확정까지 남은 시간 — 토스트를 펼쳐 두면 멈춘다(holdUndoTimers). */
+  left: number;
+  startedAt: number;
+  finalize: () => void;
   commit: () => Promise<unknown>;
   onRestore: () => void;
 }
 
 const pending = new Map<number, PendingEntry>();
 let nextId = 1;
+let held = false;
+
+const startTimer = (entry: PendingEntry) => {
+  entry.startedAt = Date.now();
+  if (!held) entry.timer = setTimeout(entry.finalize, entry.left);
+};
+
+/**
+ * holdUndoTimers: 토스트를 펼쳐 둔 동안(호버·포커스) 지연 확정도 같이 멈춘다. 화면의 시간 막대만 멈추고 삭제는
+ * 예정대로 확정되면, 커서 밑에서 "실행 취소"가 사라진다. 창 닫기·노트북 전환의 flush 는 멈춤과 무관하게 확정한다.
+ */
+export function holdUndoTimers(on: boolean): void {
+  if (held === on) return;
+  held = on;
+  for (const entry of pending.values()) {
+    if (on) {
+      clearTimeout(entry.timer);
+      entry.left = Math.max(500, entry.left - (Date.now() - entry.startedAt));
+    } else startTimer(entry);
+  }
+}
 
 /**
  * 가장 최근에 뜬 되돌리기 하나. 토스트의 Undo 버튼과 **같은 동작**을 Ctrl+Z 로도 쓰게 하는 용도다
@@ -109,10 +137,6 @@ export function scheduleUndoableDelete(opts: {
     emitDismiss(id);
   };
 
-  const timer = setTimeout(() => {
-    void finalizeCommit();
-  }, DELAY_MS);
-
   const onUndo = () => {
     const entry = pending.get(id);
     if (!entry) return; // already committed (race with the timer) — nothing to undo
@@ -122,9 +146,19 @@ export function scheduleUndoableDelete(opts: {
     emitDismiss(id);
   };
 
-  pending.set(id, { id, label: opts.label, timer, commit: opts.commit, onRestore: opts.onRestore });
+  const entry: PendingEntry = {
+    id,
+    label: opts.label,
+    left: DELAY_MS,
+    startedAt: 0,
+    finalize: () => void finalizeCommit(),
+    commit: opts.commit,
+    onRestore: opts.onRestore,
+  };
+  pending.set(id, entry);
+  startTimer(entry);
   latestUndo = { id, run: onUndo };
-  emitUndoToast({ id, label: opts.label, onUndo });
+  emitUndoToast({ id, label: opts.label, onUndo, isUndo: true });
 }
 
 /**
@@ -137,13 +171,15 @@ export function scheduleUndoableDelete(opts: {
  * flushPendingDeletes()/workspace-switch flushing has nothing to do with this toast — once it's
  * gone (dismissed or timed out), the only way back is the caller's own Trash UI.
  */
-export function showUndoToast(label: string, onUndo: () => void, opts?: { delayMs?: number }): void {
+export function showUndoToast(label: string, onUndo: () => unknown, opts?: { delayMs?: number }): number {
   const id = nextId++;
   const delayMs = opts?.delayMs ?? DELAY_MS;
   // Tier 2 는 pending 항목이 없어 자동 만료 통보가 없다 — 토스트의 수명과 맞춰 슬롯을 비운다.
-  latestUndo = { id, run: () => { clearLatest(id); onUndo(); } };
+  // 버튼으로 되돌렸으면 Ctrl+Z 슬롯을, Ctrl+Z 로 되돌렸으면 토스트를 비운다 — 안 그러면 같은 되돌리기가 두 번 돈다.
+  latestUndo = { id, run: () => { emitDismiss(id); onUndo(); } };
   setTimeout(() => clearLatest(id), delayMs);
-  emitUndoToast({ id, label, onUndo, ttlMs: delayMs });
+  emitUndoToast({ id, label, onUndo: () => { clearLatest(id); return onUndo(); }, ttlMs: delayMs, isUndo: true });
+  return id;
 }
 
 /**
@@ -154,11 +190,11 @@ export function showUndoToast(label: string, onUndo: () => void, opts?: { delayM
  */
 export function showToastOnly(
   label: string,
-  onUndo: () => void,
-  opts?: { ttlMs?: number; actionLabel?: string; extraAction?: { label: string; onAction: () => void } },
+  onUndo: () => unknown,
+  opts?: { ttlMs?: number; actionLabel?: string; isUndo?: boolean; extraAction?: { label: string; onAction: () => void } },
 ): number {
   const id = nextId++;
-  emitUndoToast({ id, label, onUndo, ttlMs: opts?.ttlMs, actionLabel: opts?.actionLabel, extraAction: opts?.extraAction });
+  emitUndoToast({ id, label, onUndo, ttlMs: opts?.ttlMs, actionLabel: opts?.actionLabel, isUndo: opts?.isUndo, extraAction: opts?.extraAction });
   return id;
 }
 

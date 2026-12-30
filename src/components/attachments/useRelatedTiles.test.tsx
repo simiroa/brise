@@ -4,6 +4,7 @@ import { useNotesStore } from "../../stores/notes";
 import { useSuggestionsStore } from "../../stores/suggestions";
 import { callSilent } from "../../lib/invoke";
 import type { Attachment, NoteDetail, NoteSummary, Suggestion } from "../../lib/commands.gen";
+import { t } from "../../i18n/t";
 import { assertHookSettles } from "../../test/renderLoop";
 
 vi.mock("../../lib/invoke", () => {
@@ -150,5 +151,35 @@ describe("useRelatedTiles", () => {
     if (autoTile && autoTile.kind === "auto") {
       expect(autoTile.suggestion).toEqual(suggestion);
     }
+  });
+
+  it("manual links first, at most 3 auto tiles, each with a reason built from matched signals", async () => {
+    const autos = ["a1", "a2", "a3", "a4", "a5"].map((id) => makeSummary(id));
+    const reasons = [
+      { note_id: "a1", backlinks: 1, shared_attachments: 0, shared_tags: 0 },
+      { note_id: "a2", backlinks: 0, shared_attachments: 1, shared_tags: 2 },
+      { note_id: "a3", backlinks: 0, shared_attachments: 0, shared_tags: 1 },
+    ];
+    (callSilent as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (cmd: string) => {
+      if (cmd === "note_related") return { notes: autos, reasons };
+      if (cmd === "note_summaries_map") return { notes: {} };
+      return {};
+    });
+    const manual: Attachment = { id: "m1", name: "M", kind: "internal", rel_path: null, url: "man-1", size_bytes: null, position: 0 };
+    const detail = makeDetail("order-1", [manual]);
+
+    let tiles: ReturnType<typeof useRelatedTiles>["relatedTiles"] = [];
+    await assertHookSettles(() => {
+      tiles = useRelatedTiles(detail, EMPTY_PENDING).relatedTiles;
+    });
+
+    expect(tiles[0].kind).toBe("manual");
+    const auto = tiles.filter((x) => x.kind === "auto");
+    expect(auto.map((x) => x.note.id)).toEqual(["a1", "a2", "a3"]);
+    expect(auto.map((x) => (x.kind === "auto" ? x.reason : undefined))).toEqual([
+      t("related.reason_backlink"),
+      `${t("related.reason_attachment")} · ${t("related.reason_tag", { count: 2 })}`,
+      t("related.reason_tag", { count: 1 }),
+    ]);
   });
 });

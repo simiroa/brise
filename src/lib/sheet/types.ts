@@ -45,6 +45,15 @@ export interface ChartSpec {
   series: string[];
 }
 
+/** 포인트(PLAN-2026-12-07-points) — 첨부 행(kind=bookmark, url "<section_id>#pt-<id>")의 시트 안 위치. lib/sheet/points.ts 가 이동·갱신을 맡는다. */
+export interface SheetPoint {
+  id: string;
+  /** "B2" 또는 "B2:C5". 셀·범위가 지워졌으면 null(끊어짐). */
+  a1: string | null;
+  /** 마지막으로 본 표시값(저장 때 갱신, 끊어져도 남는다). */
+  last: string;
+}
+
 export interface SheetDoc {
   v: 1;
   /** 현재 확보된 행 수(자동 성장 반영). */
@@ -56,6 +65,8 @@ export interface SheetDoc {
   charts: ChartSpec[];
   /** 위에서부터 고정할 행 수(PLAN-2026-09-21 W2). 0/undefined = 고정 없음(생략). 열 고정은 없다. */
   frozenRows?: number;
+  /** 포인트 위치 목록. 없음/빈 배열 = 생략(저장 때 필드 자체를 뺀다). */
+  points?: SheetPoint[];
 }
 
 /**
@@ -180,16 +191,25 @@ export function parseSheet(body: string): SheetDoc | null {
   if (typeof d.frozenRows === 'number' && d.frozenRows > 0) {
     doc.frozenRows = Math.min(Math.floor(d.frozenRows), doc.rows);
   }
+  if (Array.isArray(d.points)) {
+    const points: SheetPoint[] = [];
+    for (const item of d.points) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item as Record<string, unknown>;
+      if (typeof p.id !== 'string' || !p.id) continue;
+      points.push({ id: p.id, a1: typeof p.a1 === 'string' ? p.a1 : null, last: typeof p.last === 'string' ? p.last : '' });
+    }
+    if (points.length) doc.points = points;
+  }
   return doc;
 }
 
 /** 0/undefined 은 저장에서 생략(관계도 layout 이 dagre 를 생략하는 것과 같은 규칙). */
 export function serializeSheet(doc: SheetDoc): string {
-  if (!doc.frozenRows) {
-    const { frozenRows: _drop, ...rest } = doc;
-    return JSON.stringify(rest);
-  }
-  return JSON.stringify(doc);
+  const out = { ...doc };
+  if (!out.frozenRows) delete out.frozenRows;
+  if (!out.points?.length) delete out.points;
+  return JSON.stringify(out);
 }
 
 /** 패치를 적용한 **새** 문서. 원본은 건드리지 않는다. */

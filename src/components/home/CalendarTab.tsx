@@ -26,8 +26,8 @@
  * - Day detail panel: calendar/DayDetailPanel.tsx
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { call, emitNotice } from "../../lib/invoke";
-import type { CalendarItem, CalendarResult } from "../../lib/commands.gen";
+import { emitNotice } from "../../lib/invoke";
+import type { CalendarItem } from "../../lib/commands.gen";
 import { createNoteForRange as createNoteForRangeLib } from "../../lib/primaryDate";
 import { useSettingsStore } from "../../stores/settings";
 import { useNotesStore } from "../../stores/notes";
@@ -39,13 +39,14 @@ import { noteRecordHistogram, useNoteQueryVersion } from "../../lib/noteQuery";
 import { monthRange, shiftMonth } from "../leftpanel/expanded/calendarGrid";
 import {
   parseIsoDay,
-  collapseOccurrencesForDay,
   buildCalendarGridCustom,
 } from "./calendarLayout";
 import { todayLocal, yearMonthPrefix, weekdayShortLabels, monthLongLabel } from "./dateFmt";
 import { MonthGrid } from "./calendar/MonthGrid";
+import { useCalendarMonths } from "./calendar/useCalendarMonths";
 import { YearGrid, type YearScrollRequest } from "./calendar/YearGrid";
 import { DayDetailPanel } from "./calendar/DayDetailPanel";
+import { BriefActiveContext } from "../../briefing/openNote";
 import { CalendarControlHeader, HeaderGroup, type CalendarViewMode } from "./calendar/CalendarControlHeader";
 import { IconFileExport, IconFileImport } from "../icons";
 import { useDayMarkMaps, useTodayIso } from "../../lib/calendarDay";
@@ -62,6 +63,7 @@ import { useDashboardSearchHits } from "./useDashboardSearchHits";
 import { useDashboardReveal } from "./useDashboardReveal";
 import { useMonthForecast } from "./calendar/useMonthForecast";
 import { exportCalendarIcs, importIcsToDatabase, pickAndReadIcsFile } from "../../lib/ical";
+import { pad2 } from "../../lib/dateUtils";
 
 // Re-export AI scheduling helpers and types for external callers and tests
 export type { CalendarScheduleProposal };
@@ -98,12 +100,9 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
     yearScrollSeq.current += 1;
     setYearScroll({ year, month0, align, seq: yearScrollSeq.current });
   }, []);
-  const [items, setItems] = useState<CalendarItem[]>([]);
   const [recordCounts, setRecordCounts] = useState<Map<string, number>>(() => new Map());
-  const [loading, setLoading] = useState(false);
-  // Dashboard audit P1 #3: a fetch failure used to fall into the same empty state as "genuinely
-  // no records this month" (BoardPane.tsx error state + banner pattern, applied here).
-  const [error, setError] = useState(false);
+  const [countsLoading, setCountsLoading] = useState(false);
+  const [countsError, setCountsError] = useState(false);
   // 열자마자 **오늘의 타임라인**이다(오너 결정 2026-09-10). 예전 기본값은 null = 그 달 노트
   // 목록이었는데, 브리핑 헤더(날짜·요일·날씨)도 시간축도 날짜 모드에만 있어서 정작 기본 화면에선
   // 둘 다 안 보였다. 달을 옮기면 아래 효과가 선택을 풀어 그 달 목록으로 돌아간다 — 월 목록이
@@ -123,6 +122,25 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
   const seenNoteQueryVersion = useRef(liveNoteQueryVersion);
   if (active) seenNoteQueryVersion.current = liveNoteQueryVersion; // ponytail: 렌더 중 ref 쓰기 — 같은 값이면 멱등. 숨은 동안엔 옛 값 그대로라 effect 가 안 돈다.
   const noteQueryVersion = seenNoteQueryVersion.current;
+  // dashboard_calendar uses 1-based month.
+  const apiMonth = viewMonth + 1;
+
+  // 일정 층 = useCalendarMonths(scheduleCache — 연 보기는 3년 창의 36개 달, 창이 한 해 밀리면 새 12개 달만 읽는다).
+  // A span crossing months comes back once per month it touches — monthNotes below dedupes by note_id for the detail list,
+  // YearGrid indexes by day.
+  const calendar = useCalendarMonths(
+    workspaceId,
+    viewMode === "year"
+      ? yearWindow.flatMap((year) => Array.from({ length: 12 }, (_, i) => ({ year, month: i + 1 })))
+      : [{ year: viewYear, month: apiMonth }],
+    active,
+  );
+  const { items, reload: reloadCalendar } = calendar;
+  // 두 조회(일정 층·기록 축)를 합쳐 판정한다 — 기록 점이 오기 전에 "빈 달" 문구가 번쩍이지 않게.
+  // Dashboard audit P1 #3: a fetch failure must not fall into the same empty state as "genuinely no records this month".
+  const loading = calendar.loading || countsLoading;
+  const error = calendar.error || countsError;
+
   const weatherLoc = useWeatherLocation();
   // 하루 칸이 있는 뷰(월)에서만 예보를 받는다 — 창 게이트와 fetch 는 사이드바 미니 달력과
   // **같은 훅**이 쥔다(useMonthForecast). 연 보기는 `enabled:false` 로 꺼서 예보를 비운다.
@@ -169,13 +187,13 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
         targetYear = summary.year;
         targetMonth = summary.month - 1;
         const d = summary.day ?? 1;
-        targetDay = `${summary.year}-${String(summary.month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        targetDay = `${summary.year}-${pad2(summary.month)}-${pad2(d)}`;
       } else if (summary.created_at) {
         const parsed = parseIsoDay(summary.created_at.slice(0, 10));
         if (parsed) {
           targetYear = parsed.year;
           targetMonth = parsed.month - 1;
-          targetDay = `${parsed.year}-${String(parsed.month).padStart(2, "0")}-${String(parsed.day).padStart(2, "0")}`;
+          targetDay = `${parsed.year}-${pad2(parsed.month)}-${pad2(parsed.day)}`;
         }
       }
     } else {
@@ -197,62 +215,36 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
     setFocusedNoteId(noteId);
   });
 
-  // dashboard_calendar uses 1-based month.
-  const apiMonth = viewMonth + 1;
-
   useEffect(() => {
     if (!workspaceId) {
-      setItems([]);
       setRecordCounts(new Map());
-      setError(false);
+      setCountsError(false);
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(false);
+    setCountsLoading(true);
+    setCountsError(false);
     void (async () => {
       try {
-        // Year view = the same month query once per month of the 3-year window (36 calls —
-        // ponytail: reuses month clipping, rrule expansion and the span_month index as-is; a range
-        // command, or a per-year cache so a one-year shift refetches 12 not 36, is the upgrade if
-        // the round-trips ever show). A span crossing months comes back once per month it touches —
-        // monthNotes below dedupes by note_id for the detail list, YearGrid indexes by day.
-        const months: { year: number; month: number }[] =
-          viewMode === "year"
-            ? yearWindow.flatMap((year) => Array.from({ length: 12 }, (_, i) => ({ year, month: i + 1 })))
-            : [{ year: viewYear, month: apiMonth }];
         const { from, to } =
           viewMode === "year"
             ? { from: `${yearWindow[0]}-01-01`, to: `${yearWindow[yearWindow.length - 1]}-12-31` }
             : monthRange(viewYear, viewMonth);
-        // One effect, one Promise.all: the event/due/span layer and the record-axis layer
-        // settle together, so the empty-state check below never flashes before the record
-        // dots land, and reloadToken (quick-create / drag-create) refreshes both for free.
-        const [calResults, recordCounts] = await Promise.all([
-          Promise.all(
-            months.map(({ year, month }) =>
-              call<CalendarResult>("dashboard_calendar", { workspace_id: workspaceId, year, month }),
-            ),
-          ),
-          noteRecordHistogram(from, to, "union", workspaceId),
-        ]);
-        if (cancelled) return;
-        setItems(calResults.flatMap((r) => r.items));
-        setRecordCounts(new Map(Object.entries(recordCounts)));
+        const counts = await noteRecordHistogram(from, to, "union", workspaceId);
+        if (!cancelled) setRecordCounts(new Map(Object.entries(counts)));
       } catch {
         if (!cancelled) {
-          setError(true);
-          setItems([]);
+          setCountsError(true);
           setRecordCounts(new Map());
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setCountsLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, viewYear, viewMonth, apiMonth, viewMode, yearWindow, reloadToken, noteQueryVersion]);
+  }, [workspaceId, viewYear, viewMonth, viewMode, yearWindow, reloadToken, noteQueryVersion]);
 
   // Clear selection when navigating away from the month that contains it.
   useEffect(() => {
@@ -281,8 +273,6 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
   // 빨간 날(공휴일 + 빨간 날 표시일)과 기념일 이름표 — 같은 전개를 한 번만(PLAN-2026-09-19-calendar-schedule §3).
   const { off: holidays, labels: dayLabels } = useDayMarkMaps(holidayYears);
 
-  // 브리핑 헤더(달력 W4)는 조립된 한 줄이 아니라 연월/일/요일 **조각**이 필요해 패널이 직접
-  // 만든다(같은 `T00:00:00Z` + UTC 규칙). 여기 있던 selectedDayLabel 은 그래서 사라졌다.
   // When no day is selected, show that month's notes as a list, most-recently-updated first
   // (deduplicated by note_id). In year view the list is the header year's notes — items are
   // month-clipped, so a piece's span_start year is the year it sits in.
@@ -304,11 +294,6 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
         b.note_id.localeCompare(a.note_id),
     );
   }, [items, viewMode, viewYear]);
-
-  const detailNotes = useMemo(
-    () => (selectedDay ? collapseOccurrencesForDay(items, selectedDay) : monthNotes),
-    [items, selectedDay, monthNotes],
-  );
 
   // In year view the same < > buttons step a whole year (header labels follow viewMode): the
   // window re-centres on the new year and the viewport scrolls to its January.
@@ -400,7 +385,10 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
   // 드래그-생성 세션(선생성 → 확정/취소 시 purge)은 사이드바 미니 달력과 **같은 훅**이 쥔다
   // (usePendingRangeNote — 그 안에서 useCalendarDrag 를 부른다). 이 탭만 다른 것은 purge/확정
   // 뒤에 reloadToken 을 한 칸 올린다는 것뿐이라 그것만 onSettled 로 넣는다.
-  const bumpReload = useCallback(() => setReloadToken((n) => n + 1), []);
+  const bumpReload = useCallback(() => {
+    reloadCalendar();
+    setReloadToken((n) => n + 1);
+  }, [reloadCalendar]);
 
   const {
     popover,
@@ -524,7 +512,7 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
                       const ics = await pickAndReadIcsFile();
                       if (!ics) return;
                       await importIcsToDatabase(ics);
-                      setReloadToken((k) => k + 1);
+                      bumpReload();
                     } catch {
                       // call()/callSilent already surfaced the failure; nothing to roll back —
                       // the reload token only advances on success.
@@ -632,19 +620,23 @@ export function CalendarTab({ active = true }: { active?: boolean } = {}) {
         )}
       </div>
 
+      {/* 하루 타임라인의 조회(useLoad)도 이 탭이 숨은 동안 멈추고 보이면 한 번 맞춘다 — 브리프와 같은 동결 규칙. */}
+      <BriefActiveContext.Provider value={active}>
       <DayDetailPanel
         selectedDay={selectedDay}
         monthLabel={monthLabel}
         holidayName={selectedDay ? (holidays.get(selectedDay) ?? null) : null}
         markLabel={selectedDay ? (dayLabels.get(selectedDay) ?? null) : null}
         forecast={forecast}
-        detailNotes={detailNotes}
+        weatherLoc={weatherLoc}
+        monthNotes={monthNotes}
         onOpen={onOpenNote}
         onFocus={onFocusNote}
         focusedNoteId={focusedNoteId}
         searchHits={searchHits}
         folderScope={folderScope}
       />
+      </BriefActiveContext.Provider>
 
       <CalendarEventDialog
         popover={popover}

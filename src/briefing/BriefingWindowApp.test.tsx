@@ -126,8 +126,9 @@ describe("BriefingWindowApp — 날짜 이동", () => {
     fireEvent.keyDown(window, { key: "[" });
     fireEvent.keyDown(window, { key: "[" });
     expect(axisDay()).toBe(dayAfter(today(), -1));
-    // 오늘 버튼이 되돌린다
-    fireEvent.click(screen.getByTestId("brf-day-today"));
+    // 달력 팝오버의 [오늘]이 되돌린다
+    fireEvent.click(screen.getByTestId("brf-day-pick"));
+    fireEvent.click(await screen.findByTestId("brf-day-today"));
     expect(axisDay()).toBe(today());
   });
 
@@ -309,17 +310,17 @@ describe("BriefingWindowApp — 오른쪽 열 선택 카드(다가오는 일정 
 
   it("설정에서 끄면 그 카드만 사라진다", async () => {
     withData();
-    useSettingsStore.setState({ briefingShowUpcoming: false } as never);
+    useSettingsStore.setState({ briefingHiddenBlocks: ["upcoming"] });
     const { unmount } = render(<BriefingWindowApp />);
     await screen.findByTestId("brf-collect-review");
     expect(screen.queryByTestId("brf-upcoming")).toBeNull();
     unmount();
-    useSettingsStore.setState({ briefingShowUpcoming: true, briefingShowCollectReview: false } as never);
+    useSettingsStore.setState({ briefingHiddenBlocks: ["collect_review"] });
     render(<BriefingWindowApp />);
     await screen.findByTestId("brf-upcoming");
     expect(screen.queryByTestId("brf-collect-review")).toBeNull();
     expect(screen.queryByTestId("brf-collect-line")).toBeNull(); // 바닥 줄은 없다 — 끄면 수집 안내도 없다(W11 N5b)
-    useSettingsStore.setState({ briefingShowCollectReview: true } as never);
+    useSettingsStore.setState({ briefingHiddenBlocks: [] });
   });
 
   it("저녁(recap) 모드에서도 다가오는 일정이 나온다", async () => {

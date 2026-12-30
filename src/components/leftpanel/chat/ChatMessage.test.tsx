@@ -1,26 +1,20 @@
 import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
-import { render, fireEvent } from "@testing-library/react";
+import { render, fireEvent, waitFor } from "@testing-library/react";
 
 const openExternalUrl = vi.fn(async (_u: string) => {});
 vi.mock("../../../lib/urls", () => ({ openExternalUrl: (u: string) => openExternalUrl(u) }));
 
-const chartProps = vi.fn();
-vi.mock("../../sheet/SheetChart", () => ({
-  SheetChart: (p: unknown) => {
-    chartProps(p);
-    return <div data-testid="mock-chart" />;
-  },
-}));
-
 import { ChatMessage } from "./ChatMessage";
-import { ChatViewPanel, LazyChatMarkdown } from "../../../lazySurfaces";
+import { ChatViewPanel, LazyChatMarkdown, LazyChatSearchToolCard } from "../../../lazySurfaces";
 
 // 마크다운 렌더러는 지연 로드 — 받아 둔 뒤에는 동기로 그려진다(lazyPreload).
 beforeAll(async () => {
   await LazyChatMarkdown.preload();
   await ChatViewPanel.preload();
+  await LazyChatSearchToolCard.preload();
 });
 import { chatParts } from "./chatParts";
+import { useNotesStore } from "../../../stores/notes";
 import { t } from "../../../i18n/t";
 import { recurrenceText } from "../../../lib/chatSchedule";
 
@@ -199,13 +193,16 @@ describe("view chips (W4)", () => {
     expect(t("search.chat_view_dashboard_calendar", { n: 2 })).toContain("2");
   });
 
-  it("starts collapsed, expands schedule rows with date/time/recurrence, and opens the note on click", () => {
+  it("a single view is the main result — it starts open (chat-answer-ui W2); several start collapsed", () => {
+    const { queryByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [calendar, tags] }} text="답" onOpenNote={() => {}} />);
+    expect(queryByTestId("chat-view-panel")).toBeNull();
+  });
+
+  it("expands schedule rows with date/time/recurrence, opens the note on click, and the chip collapses it", () => {
     const onOpenNote = vi.fn();
     const { getByTestId, queryByTestId, getAllByTestId } = render(
       <ChatMessage item={{ role: "assistant", text: "답", views: [calendar] }} text="답" onOpenNote={onOpenNote} />,
     );
-    expect(queryByTestId("chat-view-panel")).toBeNull();
-    fireEvent.click(getByTestId("chat-view-chip"));
     const rows = getAllByTestId("chat-view-row");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("팀 회의");
@@ -217,32 +214,29 @@ describe("view chips (W4)", () => {
     expect(queryByTestId("chat-view-panel")).toBeNull();
   });
 
-  it("draws counts through the sheet chart renderer with a tiny SheetDoc and also lists the exact numbers", () => {
-    chartProps.mockClear();
-    const { getByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [tags] }} text="답" onOpenNote={() => {}} />);
-    fireEvent.click(getByTestId("chat-view-chip"));
-    const { doc, spec } = chartProps.mock.calls[0][0] as { doc: { cells: Record<string, { raw: string }> }; spec: { type: string; x: string; series: string[] } };
-    expect(spec).toMatchObject({ type: "bar", x: "A1:A2", series: ["B1:B2"] });
-    expect(doc.cells.B1.raw).toBe("7");
-    expect(doc.cells.A2.raw.trim()).toBe("=수식");
-    expect(doc.cells.A2.raw.startsWith("=")).toBe(false);
-    expect(getByTestId("chat-view-table").textContent).toContain("여행7");
+  it("W6: a view that the answer already shows as note cards stays folded, and status keys read as names", () => {
+    const q = { tool: "note_query", data: { notes: [{ note_id: "n1", title: "A", folder: "여행", status: "done" }] } };
+    const plain = render(<ChatMessage item={{ role: "assistant", text: "답", views: [q] }} text="답" onOpenNote={() => {}} />);
+    expect(plain.getByTestId("chat-view-row").textContent).toContain(t("status.done"));
+    plain.unmount();
+    const cards = "찾았어요\n\n```notes\nn1\n```";
+    expect(render(<ChatMessage item={{ role: "assistant", text: cards, views: [q] }} text={cards} onOpenNote={() => {}} />).queryByTestId("chat-view-panel")).toBeNull();
   });
 
-  it("falls back to the text table only when there are too many bars", () => {
-    chartProps.mockClear();
-    const many = { tool: "folder_list_meta", data: { folders: Array.from({ length: 15 }, (_, i) => ({ id: `f${i}`, name: `폴더${i}`, note_count: i })) } };
-    const { getByTestId, queryByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [many] }} text="답" onOpenNote={() => {}} />);
-    fireEvent.click(getByTestId("chat-view-chip"));
-    expect(queryByTestId("mock-chart")).toBeNull();
-    expect(getByTestId("chat-view-table").querySelectorAll("tr")).toHaveLength(15);
+  it("counts: one row per item — name, a bar scaled to the largest, the exact number", () => {
+    const { getByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [tags] }} text="답" onOpenNote={() => {}} />);
+    const rows = [...getByTestId("chat-view-table").querySelectorAll("tr")];
+    expect(rows[0].textContent).toBe("여행7");
+    expect((rows[0].querySelector(".chat-view__bar") as HTMLElement).style.width).toBe("100%");
+    const second = parseFloat((rows[1].querySelector(".chat-view__bar") as HTMLElement).style.width);
+    expect(second).toBeGreaterThan(0);
+    expect(second).toBeLessThan(100);
   });
 
   it("groups board columns and lists related notes", () => {
     const board = { tool: "dashboard_board", data: { columns: [{ status: "todo", label: "할 일", notes: [{ note_id: "a", title: "A", unchecked: 1 }] }, { status: "done", label: "완료", notes: [{ note_id: "b", title: "B", unchecked: 0 }] }] } };
     const { getByTestId, getAllByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [board] }} text="답" onOpenNote={() => {}} />);
     expect(getByTestId("chat-view-chip").textContent).toBe(t("search.chat_view_dashboard_board", { n: 2 }));
-    fireEvent.click(getByTestId("chat-view-chip"));
     expect(getByTestId("chat-view-panel").textContent).toContain("할 일");
     expect(getAllByTestId("chat-view-row")).toHaveLength(2);
   });
@@ -251,8 +245,7 @@ describe("view chips (W4)", () => {
     const habits = { tool: "habit_today", data: { items: [
       { habit_id: "h1", title: "물", icon: "💧", done: false, due_today: true, goal: "하루 8잔 이상", goal_done: 0, streak: 0, lifetime_rate: null, remind_at: null, ends_on: null, count: 5, count_target: 8, count_dir: "min", count_unit: "잔" },
     ] } };
-    const { getByTestId, getAllByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [habits] }} text="답" onOpenNote={() => {}} />);
-    fireEvent.click(getByTestId("chat-view-chip"));
+    const { getAllByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [habits] }} text="답" onOpenNote={() => {}} />);
     const row = getAllByTestId("chat-view-row")[0];
     expect(row.textContent).toContain("5/8잔");
     expect(row.textContent).toContain("하루 8잔 이상");
@@ -266,7 +259,6 @@ describe("view chips (W4)", () => {
     ] } };
     const { getByTestId, getAllByTestId } = render(<ChatMessage item={{ role: "assistant", text: "답", views: [habits] }} text="답" onOpenNote={() => {}} />);
     expect(getByTestId("chat-view-chip").textContent).toBe(t("search.chat_view_habit_today", { n: 2 }));
-    fireEvent.click(getByTestId("chat-view-chip"));
     const rows = getAllByTestId("chat-view-row");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("🏃 운동");
@@ -275,5 +267,41 @@ describe("view chips (W4)", () => {
     expect(rows[1].textContent).toContain("독서");
     expect(rows[1].textContent).not.toContain(t("search.chat_view_habit_owed"));
     expect(rows[1].querySelector("svg")).toBeTruthy(); // ✓
+  });
+});
+
+describe("근거 카드와 노트 카드(chat-answer-ui W5)", () => {
+  const hits = [
+    { note_id: "n1", title: "부산 여행", snippet: "s1" },
+    { note_id: "n2", title: "제주 여행", snippet: "s2" },
+  ];
+  const summary = (id: string) => ({ id, title: id, folder_id: "f", status: null, year: 0 });
+  const show = (known: string[], text: string) => {
+    useNotesStore.setState({ folders: [], ensureNoteSummaries: async (ids: string[]) => new Map(ids.filter((i) => known.includes(i)).map((i) => [i, summary(i)])) } as never);
+    return render(<ChatMessage item={{ role: "assistant", text, hits }} text={text} onOpenNote={() => {}} />);
+  };
+  // 노트 카드가 있는 답의 근거는 한 줄로 접힌다(W7) — 펼쳐서 센다.
+  const evidence = (root: HTMLElement) => {
+    const fold = root.querySelector("[data-testid=chat-evidence-fold][aria-expanded=false]");
+    if (fold) fireEvent.click(fold);
+    return rowsOf(root);
+  };
+  const rowsOf = (root: HTMLElement) => [...root.querySelectorAll("[data-testid=chat-search-tool-card] .chat-row__title")].map((e) => e.textContent);
+
+  it("drops only the hits already shown as note cards", async () => {
+    const { container } = show(["n1", "n2"], "찾았어요\n\n```notes\n부산 여행\n```");
+    await waitFor(() => expect(evidence(container)).toEqual(["제주 여행"]));
+  });
+
+  it("drops the whole evidence card when every hit is a card, but keeps evidence whose card cannot open", async () => {
+    const all = show(["n1", "n2"], "```notes\nn1\nn2\n```");
+    await waitFor(() => expect(evidence(all.container)).toEqual([]));
+    all.unmount();
+    const gone = show(["n2"], "```notes\nn1\nn2\n```");
+    await waitFor(() => expect(evidence(gone.container)).toEqual(["부산 여행"]));
+  });
+
+  it("no note card → evidence untouched", () => {
+    expect(evidence(show([], "그냥 글").container)).toEqual(["부산 여행", "제주 여행"]);
   });
 });

@@ -1,0 +1,659 @@
+# Brise Second Brain Natural Language Actions Lexicon (en) — PLAN 2026-11-13 §1.1~§1.4, §1.7, §4
+{
+  "locale": "en",
+  "conjugation_roots": {
+    "hada": {
+      "dict_suffix": "",
+      "stem_suffix": "",
+      "inflected_prefix": ""
+    },
+    "neunda": {
+      "dict_suffix": "",
+      "stem_suffix": ""
+    },
+    "nda": {
+      "dict_suffix": "",
+      "stem_suffix": ""
+    }
+  },
+  "endings": {
+    "terminal": [
+      "please",
+      "."
+    ],
+    "connective": [
+      "and then",
+      "then",
+      "and",
+      ", then"
+    ]
+  },
+  "verbs": {
+    "summarize": {
+      "kind": "summarize",
+      "wiki_mode": null,
+      "canonical": "summarize",
+      "stems": [
+        "summariz",
+        "shorten",
+        "condens",
+        "digest"
+      ],
+      "synonyms": [
+        "shorten",
+        "condense",
+        "digest",
+        "extract key points",
+        "briefly summarize"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "rewrite": {
+      "kind": "rewrite",
+      "wiki_mode": null,
+      "canonical": "rewrite",
+      "stems": [
+        "rewrit",
+        "revis",
+        "polish",
+        "proofread"
+      ],
+      "synonyms": [
+        "revise",
+        "polish",
+        "touch up",
+        "proofread",
+        "format"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "tidy": {
+      "kind": "tidy",
+      "wiki_mode": null,
+      "canonical": "classify",
+      "stems": [
+        "classif",
+        "categoriz",
+        "sort into folders",
+        "tidy up"
+      ],
+      "synonyms": [
+        "categorize",
+        "sort by folder",
+        "organize by folder",
+        "tidy up",
+        "file into place"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "by folder"
+      ],
+      "split_heads": [
+        "classify",
+        "categorize",
+        "organize",
+        "tidy up"
+      ]
+    },
+    "move": {
+      "kind": "move",
+      "wiki_mode": null,
+      "canonical": "move",
+      "stems": [
+        "mov",
+        "send",
+        "transfer",
+        "archiv"
+      ],
+      "synonyms": [
+        "send",
+        "transfer",
+        "archive"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "meta": {
+      "kind": "meta",
+      "wiki_mode": null,
+      "canonical": "add tags",
+      "stems": [
+        "add tag",
+        "attach tag",
+        "tag",
+        "apply label"
+      ],
+      "synonyms": [
+        "tag",
+        "attach tags",
+        "apply tags",
+        "add labels",
+        "attach labels"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "tags",
+        "tag",
+        "labels",
+        "label"
+      ],
+      "split_heads": [
+        "add",
+        "attach"
+      ]
+    },
+    "wiki_add": {
+      "kind": "wiki",
+      "wiki_mode": "add",
+      "canonical": "append to topic notes",
+      "stems": [
+        "append to topic note",
+        "add to topic note",
+        "add to wiki",
+        "append"
+      ],
+      "synonyms": [
+        "add to topic notes",
+        "append",
+        "stack in topic notes",
+        "collect in topic notes",
+        "keep in topic notes",
+        "add to wiki"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "to topic notes",
+        "to wiki"
+      ],
+      "split_heads": [
+        "append",
+        "add",
+        "stack",
+        "collect",
+        "keep"
+      ]
+    },
+    "wiki_update": {
+      "kind": "wiki",
+      "wiki_mode": "update",
+      "canonical": "update topic notes",
+      "stems": [
+        "update topic note",
+        "refresh topic note",
+        "reflect in topic note",
+        "tend wiki",
+        "put into wiki",
+        "turn into wiki"
+      ],
+      "synonyms": [
+        "refresh topic notes",
+        "reflect in topic notes",
+        "tend as wiki",
+        "put into wiki",
+        "turn into wiki"
+      ],
+      "ambiguous_synonyms": [
+        {
+          "form": "organize into wiki",
+          "notice": "Read as update — use 'reorganize topic notes' to rewrite existing summaries and logs"
+        },
+        {
+          "form": "organize as wiki",
+          "notice": "Read as update — use 'reorganize topic notes' to rewrite existing summaries and logs"
+        }
+      ],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "topic notes",
+        "into wiki",
+        "as wiki"
+      ],
+      "split_heads": [
+        "update",
+        "tend",
+        "refresh",
+        "reflect",
+        "put",
+        "make",
+        "organize"
+      ]
+    },
+    "wiki_rewrite": {
+      "kind": "wiki",
+      "wiki_mode": "rewrite",
+      "canonical": "reorganize topic notes",
+      "stems": [
+        "reorganize topic note",
+        "rebuild topic note",
+        "reorganize from scratch",
+        "restructure topic note",
+        "reorganize wiki"
+      ],
+      "synonyms": [
+        "reorganize from scratch",
+        "organize again",
+        "start over and organize",
+        "restructure topic notes",
+        "reorganize wiki"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "topic notes",
+        "wiki"
+      ],
+      "split_heads": [
+        "reorganize",
+        "organize again",
+        "reorganize from scratch",
+        "start over and organize",
+        "restructure"
+      ]
+    },
+    "lint": {
+      "kind": "lint",
+      "wiki_mode": null,
+      "canonical": "inspect",
+      "stems": [
+        "inspect",
+        "check",
+        "verify",
+        "examin",
+        "find broken link"
+      ],
+      "synonyms": [
+        "check",
+        "verify",
+        "examine",
+        "find broken links"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "report": {
+      "kind": "report",
+      "wiki_mode": null,
+      "canonical": "bundle into a report",
+      "stems": [
+        "bundle into a report",
+        "make a report",
+        "write a report",
+        "compile a report",
+        "bundle into one note"
+      ],
+      "synonyms": [
+        "make a report",
+        "write a report",
+        "compile a report",
+        "bundle into one note"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "into a report",
+        "a report",
+        "into one note"
+      ],
+      "split_heads": [
+        "bundle",
+        "make",
+        "write"
+      ]
+    }
+  },
+  "ambiguous_verbs": [
+    "organize",
+    "fix",
+    "make",
+    "process",
+    "put",
+    "collect"
+  ],
+  "particles": {
+    "object": ["the"],
+    "subject": ["the"],
+    "topic": ["as for"],
+    "direction": ["to", "into"],
+    "conjunction": ["and", "with"],
+    "locative": ["in", "from"],
+    "genitive": ["of"],
+    "guide_suffixes": [
+      "according to",
+      "following",
+      "based on",
+      "like"
+    ],
+    "dest_suffixes": [
+      "put in",
+      "place in",
+      "save in",
+      "move to",
+      "send to",
+      "keep in"
+    ]
+  },
+  "conds": {
+    "separators": ["·", ",", "and"],
+    "fields": {
+      "created": ["Created", "created"],
+      "edited": ["Edited", "edited"],
+      "opened": ["Opened", "opened"],
+      "event": ["Event date in the note", "event date"]
+    },
+    "refs": {
+      "event": ["the note's event"],
+      "created": ["creation"]
+    },
+    "units": {
+      "day": ["{{n}} days"],
+      "day_1": ["{{n}} day"],
+      "week": ["{{n}} weeks"],
+      "week_1": ["{{n}} week"],
+      "month": ["{{n}} months"],
+      "month_1": ["{{n}} month"]
+    },
+    "types": {
+      "clip": ["web clips"],
+      "voice": ["voice memos"],
+      "image": ["image notes"]
+    },
+    "patterns": {
+      "date_before": ["{{field}} over {{amount}} ago", "{{field}} more than {{amount}} ago"],
+      "date_before_from": ["{{field}} over {{amount}} before {{ref}}"],
+      "date_within": ["{{field}} within {{amount}}", "{{field}} in the last {{amount}}"],
+      "date_within_from": ["{{field}} within {{amount}} of {{ref}}"],
+      "date_after": ["{{field}} over {{amount}} from now"],
+      "date_after_from": ["{{field}} over {{amount}} after {{ref}}"],
+      "tag_has": ["tagged “{{value}}”", "tagged \"{{value}}\""],
+      "tag_not": ["not tagged “{{value}}”", "not tagged \"{{value}}\""],
+      "type_is": ["that are {{what}}"],
+      "type_not": ["that aren't {{what}}"],
+      "link_none": ["that no other note links to"],
+      "link_atleast": ["linked from at least {{n}} other notes"],
+      "status_is": ["whose kanban status is “{{status}}”", "whose kanban status is \"{{status}}\""],
+      "status_not": ["whose kanban status isn't “{{status}}”", "whose kanban status isn't \"{{status}}\""],
+      "fav_is": ["that are favorites"],
+      "fav_not": ["that aren't favorites"],
+      "title_has": ["with “{{value}}” in the title", "with \"{{value}}\" in the title"],
+      "title_not": ["without “{{value}}” in the title", "without \"{{value}}\" in the title"],
+      "len_lt": ["shorter than {{n}} lines"],
+      "len_gt": ["longer than {{n}} lines"]
+    }
+  },
+  "scope": {
+    "prev_tokens": ["previous result", "prior result"],
+    "same_place_tokens": ["in place", "original folder"],
+    "folder_word": "folder",
+    "note_word": "note",
+    "new_phrases": [
+      "new notes",
+      "newly arrived notes",
+      "incoming notes",
+      "new note"
+    ],
+    "changed_phrases": [
+      "changed notes",
+      "updated notes",
+      "modified notes",
+      "edited notes"
+    ],
+    "all_phrases": []
+  },
+  "vague_words": [
+    "perfectly",
+    "until done",
+    "automatically",
+    "continuously",
+    "as much as possible"
+  ],
+  "when": {
+    "frequencies": {
+      "daily": ["every day", "daily"],
+      "weekday": ["every weekday", "weekdays"],
+      "weekend": ["every weekend", "weekends"],
+      "weekly": ["every week", "weekly"],
+      "monthly": ["every month", "monthly"]
+    },
+    "weekdays": {
+      "mon": ["monday", "mon"],
+      "tue": ["tuesday", "tue"],
+      "wed": ["wednesday", "wed"],
+      "thu": ["thursday", "thu"],
+      "fri": ["friday", "fri"],
+      "sat": ["saturday", "sat"],
+      "sun": ["sunday", "sun"]
+    },
+    "month_end": ["last day of month", "month end"],
+    "arrive_phrases": [
+      "when a new note arrives",
+      "when new notes arrive"
+    ],
+    "after_suffixes": [
+      "finishes",
+      "completes",
+      "after"
+    ],
+    "manual_phrases": [
+      "only when run manually",
+      "manually only"
+    ],
+    "time_tails": []
+  },
+  "notify": {
+    "channels": {
+      "chat": [
+        "in chat when done",
+        "in chat",
+        "to chat"
+      ],
+      "report": [
+        "bundle in daily report",
+        "in daily report",
+        "to the report",
+        "in the report"
+      ],
+      "silent": [
+        "don't notify",
+        "do not notify",
+        "silently",
+        "no notification"
+      ],
+      "fail": [
+        "only on failure",
+        "on failure",
+        "if it fails"
+      ],
+      "approve": [
+        "when approval is needed",
+        "approval is needed",
+        "needs approval"
+      ]
+    },
+    "unsupported_hints": {
+      "as a toast": "chat",
+      "toast notification": "chat",
+      "kakao": "chat",
+      "kakaotalk": "chat",
+      "slack": "chat",
+      "email": "daily report",
+      "mail": "daily report"
+    },
+    "mixed_notify_triggers": [
+      "notify me",
+      "let me know",
+      "notify"
+    ]
+  },
+  "assumed": {
+    "times": {
+      "morning": "09:00",
+      "noon": "12:00",
+      "evening": "18:00",
+      "after work": "18:00",
+      "night": "22:00",
+      "dawn": "03:00"
+    },
+    "schedules": {
+      "once a week": "every week mon",
+      "weekly": "every week mon",
+      "once a month": "every month 1",
+      "monthly": "every month 1"
+    }
+  },
+  "question_presets": {
+    "max_questions_per_check": 3,
+    "always_show_same_folder_in_dest": true,
+    "items": {
+      "Q-dest": {
+        "ask_template": "Where should {artifact} be placed?",
+        "default_options": [
+          "Same folder as source (do not move)",
+          "Create new folder…"
+        ],
+        "escape_option": "I'll edit it myself",
+        "same_folder_option": "Same folder as source (do not move)",
+        "loop_warning": "⚠ May cause a loop"
+      },
+      "Q-cands": {
+        "ask_template": "Which folders should be considered?",
+        "default_options": [
+          "All notebook folders",
+          "Top 3 recommended only",
+          "Choose manually…",
+          "Keep in place if unsure"
+        ],
+        "escape_option": "Keep in place if unsure",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-guide": {
+        "ask_template": "Which guide should be used to {verb}?",
+        "default_options": [
+          "Create new guide note (AI draft)",
+          "Without a guide (format may vary each run)"
+        ],
+        "escape_option": "Without a guide (format may vary each run)",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-what": {
+        "ask_template": "What should be kept?",
+        "default_options": [
+          "Decisions and action items only",
+          "Three key lines",
+          "Everything evenly",
+          "Write manually"
+        ],
+        "escape_option": "Write manually",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-tag": {
+        "ask_template": "How should tags be chosen?",
+        "default_options": [
+          "Project name",
+          "Topic",
+          "Person",
+          "Fixed tag list…"
+        ],
+        "escape_option": "I'll edit it myself",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-scope": {
+        "ask_template": "Which notes should be included?",
+        "default_options": [
+          "New notes only",
+          "Changed notes only",
+          "All notes"
+        ],
+        "escape_option": "All notes",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-often": {
+        "ask_template": "How often should this run?",
+        "default_options": [
+          "Weekly",
+          "Daily (current)",
+          "Only when run manually"
+        ],
+        "escape_option": "Daily (current)",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-folder": {
+        "ask_template": "Folder \"{target}\" does not exist — which one did you mean?",
+        "default_options": [
+          "Create new folder \"{target}\"",
+          "I'll edit it myself"
+        ],
+        "escape_option": "I'll edit it myself",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-note": {
+        "ask_template": "Note \"{target}\" does not exist",
+        "default_options": [
+          "Create new note \"{target}\"",
+          "Remove guide"
+        ],
+        "escape_option": "Remove guide",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-split": {
+        "ask_template": "Split this line into separate steps?",
+        "default_options": [
+          "Keep as one line and edit myself"
+        ],
+        "escape_option": "Keep as one line and edit myself",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-end": {
+        "ask_template": "When should this stop?",
+        "default_options": [
+          "As specified by the guide",
+          "Run once and stop",
+          "Up to 10 items"
+        ],
+        "escape_option": "Run once and stop",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-verb": {
+        "ask_template": "What did you mean by \"{target}\"?",
+        "default_options": [
+          "Summarize",
+          "Classify by folder",
+          "Update topic notes",
+          "I'll edit it myself"
+        ],
+        "escape_option": "I'll edit it myself",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-free": {
+        "ask_template": "Could not understand what this line should do",
+        "default_options": [],
+        "escape_option": "Edit the line directly and check again",
+        "same_folder_option": null,
+        "loop_warning": null
+      }
+    }
+  }
+}

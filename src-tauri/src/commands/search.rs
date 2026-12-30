@@ -14,8 +14,10 @@ pub async fn search_notes(
     year_to: Option<i64>,
     workspace_id: Option<String>,
     limit: Option<i64>,
+    scope: Option<String>,
 ) -> Result<SearchResult, AppError> {
+    let scope = search::SearchScope::parse(scope.as_deref())?;
     // 읽기 연결에서 돈다(Wave D3) — 검색이 도는 동안 자동 저장 등 쓰기 커맨드가 전역 `db` 잠금을 기다리지 않게.
     // search::search 는 읽기만 한다(활성 노트북 조회 포함). 클로저 안에서 `state.db` 를 다시 잡지 않는다(잠금 순서 db → read).
-    state.with_read(|conn| search::search(conn, &query, year_from, year_to, workspace_id, limit))
+    state.with_read(|conn| search::search_scoped(conn, &query, scope, year_from, year_to, workspace_id, limit))
 }

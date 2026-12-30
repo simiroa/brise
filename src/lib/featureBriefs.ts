@@ -1,81 +1,69 @@
+import type { SettingsTarget } from "./openSettings";
+import type { DataArrow } from "./dataMap";
+
 /**
- * 기능 온보딩 브리핑 SSOT (docs/PLAN-2026-08-30-ai-surface-and-clients.md §4 W7).
+ * 작동 안내 레지스트리 (= 옛 "기능 브리핑". DESIGN.md §안내, PLAN-2026-11-20-guide-structure).
+ * 내부 식별자 `featureBrief*` 는 개명하지 않았다 — 화면 이름은 "작동 안내".
  *
- * "기능을 처음 켤 때 온보딩/경고 모달" — AI 전용이 아니라 범용이다. 여기 등록된 id 만
- * FeatureBriefModal 이 그릴 수 있다. useFeatureBrief.ts 의 트리거 훅과
- * components/onboarding/FeatureBriefModal.tsx(온보딩 모드·읽기 모드 공용)가 이 배열 하나만 읽는다.
+ * 안내 = 개념 도해 하나(figure) + 이 기능 칸 강조(highlight) + 한 줄 요약 + 관련 개념 칩 + [설정 열기].
+ * 개념 6개 자체도 안내 항목이다(관련 개념 칩이 그 id 로 연다). 본문 문단은 없다 — 더 말할 게 있으면
+ * 도해의 칸이 부족한 것이다.
  *
- * i18n 키는 aiCapabilities.ts 와 같은 이유로 전부 **리터럴 문자열**로 쓴다 — check-i18n.mjs 의
- * "미사용 키" 검사는 소스에 리터럴로 등장하는 문자열만 "쓰였다"고 인정한다.
- *
- * ai_post_process/link_suggestions/ai_chat_memory 세 항목은 titleKey/bodyKey 가
- * `aiCapabilities.*` 네임스페이스를 그대로 가리킨다(새 문구를 따로 만들지 않는다) — W2 카탈로그의
- * "자세히 ▸" 가 이 모달을 읽기 모드로 열 때(AiCapabilityCatalog.tsx) 보여주는 문구와 온보딩 모드가
- * 정확히 같은 키를 읽으므로 두 모드가 어긋날 수가 없다(오탈자·오역이 나도 한 곳만 고치면 된다).
+ * i18n 키는 리터럴로 쓴다(check-i18n 의 미사용 키 검사는 소스에 리터럴로 나온 문자열만 인정한다).
  */
+export type ConceptId = "data_map" | "auto_change" | "notebook" | "connect" | "collect" | "automation";
+
 export interface FeatureBrief {
   id: string;
   titleKey: string;
-  bodyKey: string;
-  tone: "welcome" | "caution";
-  /** "사용법 자세히보기" 보조 버튼 — 있으면 모달 안에서 이 키를 인라인으로 펼친다(카탈로그의
-   *  기존 "자세히 ▸" 펼침과 같은 동작, 외부 링크가 아니다). */
-  learnMoreKey?: string;
-  /** 브라우저로 여는 외부 링크(opener 플러그인) — 앱 내 웹뷰로 열지 않는다. */
-  externalLinks?: { labelKey: string; url: string }[];
+  summaryKey: string;
+  figure: ConceptId;
+  highlight?: string;
+  /** 관련 개념 — 다른 안내 id. 0~3개. */
+  related?: string[];
+  settingsTarget?: SettingsTarget;
 }
 
 export const FEATURE_BRIEFS: FeatureBrief[] = [
-  {
-    id: "ai_master",
-    titleKey: "featureBriefs.ai_master_title",
-    bodyKey: "featureBriefs.ai_master_body",
-    tone: "welcome",
-    learnMoreKey: "featureBriefs.ai_master_learn_more",
-    externalLinks: [
-      { labelKey: "featureBriefs.ai_master_privacy_link", url: "https://ai.google.dev/gemini-api/terms" },
-    ],
-  },
-  {
-    id: "ai_post_process",
-    // aiCapabilities.ts::AUTO_CAPABILITIES 의 ai_post_process 항목과 같은 키 — 카탈로그
-    // "자세히 ▸"와 이 온보딩 모달이 글자 하나까지 같은 문구를 읽는다.
-    titleKey: "aiCapabilities.ai_post_process_name",
-    bodyKey: "aiCapabilities.ai_post_process_detail",
-    tone: "caution",
-  },
-  {
-    id: "link_suggestions",
-    titleKey: "aiCapabilities.link_suggestions_name",
-    bodyKey: "aiCapabilities.link_suggestions_detail",
-    tone: "caution",
-  },
-  {
-    id: "ai_chat_memory",
-    titleKey: "aiCapabilities.ai_chat_memory_name",
-    bodyKey: "aiCapabilities.ai_chat_memory_detail",
-    tone: "caution",
-  },
-  {
-    id: "sync_server",
-    titleKey: "featureBriefs.sync_server_title",
-    bodyKey: "featureBriefs.sync_server_body",
-    tone: "caution",
-  },
-  {
-    id: "capture_channel",
-    titleKey: "featureBriefs.capture_channel_title",
-    bodyKey: "featureBriefs.capture_channel_body",
-    tone: "caution",
-  },
+  // ── 개념 6개 ──
+  { id: "data_map", titleKey: "guide.concept_data_map", summaryKey: "guide.sum_data_map", figure: "data_map", related: ["connect", "collect"] },
+  { id: "auto_change", titleKey: "guide.concept_auto_change", summaryKey: "guide.sum_auto_change", figure: "auto_change", related: ["data_map"] },
+  { id: "notebook", titleKey: "guide.concept_notebook", summaryKey: "guide.sum_notebook", figure: "notebook" },
+  { id: "connect", titleKey: "guide.concept_connect", summaryKey: "guide.sum_connect", figure: "connect", related: ["data_map"], settingsTarget: "sync_enable" },
+  { id: "collect", titleKey: "guide.concept_collect", summaryKey: "guide.sum_collect", figure: "collect", related: ["data_map", "auto_change"], settingsTarget: "sources" },
+  { id: "automation", titleKey: "guide.concept_automation", summaryKey: "guide.sum_automation", figure: "automation", related: ["auto_change"], settingsTarget: "brain_enabled" },
+
+  // ── 기능 → 개념 칸 ──
+  { id: "ai", titleKey: "guide.f_ai", summaryKey: "guide.sum_ai", figure: "data_map", highlight: "ai", related: ["auto_change"], settingsTarget: "ai_master" },
+  { id: "ai_chat", titleKey: "guide.f_ai_chat", summaryKey: "guide.sum_ai_chat", figure: "data_map", highlight: "web", related: ["auto_change"], settingsTarget: { page: "ai_chat" } },
+  { id: "ai_features", titleKey: "guide.f_ai_features", summaryKey: "guide.sum_ai_features", figure: "auto_change", highlight: "refine", related: ["data_map"], settingsTarget: { page: "ai_features" } },
+  { id: "ai_permissions", titleKey: "guide.f_ai_permissions", summaryKey: "guide.sum_ai_permissions", figure: "auto_change", highlight: "organize", related: ["data_map"], settingsTarget: { page: "ai_permissions" } },
+  { id: "web_search", titleKey: "guide.f_web_search", summaryKey: "guide.sum_web_search", figure: "data_map", highlight: "web", related: ["auto_change"], settingsTarget: { page: "ai_chat" } },
+  { id: "region", titleKey: "guide.f_region", summaryKey: "guide.sum_region", figure: "data_map", highlight: "location", settingsTarget: "region_enabled" },
+  { id: "data", titleKey: "guide.f_data", summaryKey: "guide.sum_data", figure: "data_map", highlight: "backup", related: ["notebook"], settingsTarget: "backup_auto" },
+  { id: "sync", titleKey: "guide.f_sync", summaryKey: "guide.sum_sync", figure: "connect", highlight: "phone", related: ["data_map"], settingsTarget: "sync_enable" },
+  { id: "nudges", titleKey: "guide.f_nudges", summaryKey: "guide.sum_nudges", figure: "auto_change", highlight: "nudge", settingsTarget: "date_nudge_mode" },
+  { id: "nudge_date", titleKey: "guide.f_nudge_date", summaryKey: "guide.sum_nudge_date", figure: "auto_change", highlight: "nudge", settingsTarget: "date_nudge_mode" },
+  { id: "nudge_region", titleKey: "guide.f_nudge_region", summaryKey: "guide.sum_nudge_region", figure: "auto_change", highlight: "nudge", related: ["data_map"], settingsTarget: "region_nudge_mode" },
+  { id: "nudge_link", titleKey: "guide.f_nudge_link", summaryKey: "guide.sum_nudge_link", figure: "auto_change", highlight: "link", related: ["data_map"], settingsTarget: "paste_link_nudge" },
+  { id: "tier_refine", titleKey: "aiCapabilities.tier_refine_title", summaryKey: "aiCapabilities.tier_refine_hint", figure: "auto_change", highlight: "refine", related: ["data_map"] },
+  { id: "tier_organize", titleKey: "aiCapabilities.tier_organize_title", summaryKey: "aiCapabilities.tier_organize_hint", figure: "auto_change", highlight: "organize", related: ["data_map"] },
+  { id: "tier_gather", titleKey: "aiCapabilities.tier_gather_title", summaryKey: "aiCapabilities.tier_gather_hint", figure: "auto_change", highlight: "collect", related: ["data_map", "collect"] },
 ];
 
 export function getFeatureBrief(id: string): FeatureBrief | undefined {
   return FEATURE_BRIEFS.find((b) => b.id === id);
 }
 
-/** seenFeatureBriefs 배열에 심는 sentinel — "소급 시딩(§4 W7)이 이미 한 번 돌았다"는 표식.
- *  실제 브리핑 id 가 아니므로 FeatureBriefModal 이 이 값으로 열릴 일은 없다(getFeatureBrief 가
- *  undefined 를 반환 — 훅이 그 경우 아무 것도 하지 않는다). 새 설정 키를 또 만들지 않기 위해
- *  seenFeatureBriefs 자기 배열 안에 얹는다(PLAN §4 W7 "소급 금지" 절 참고). */
+/** 데이터 지도에 새 화살표가 생기면 여는 안내(GRILL Q5). */
+export const ARROW_GUIDE: Record<DataArrow, string> = {
+  ai: "ai",
+  web: "web_search",
+  location: "region",
+  collect: "collect",
+  devices: "sync",
+};
+
+/** seenFeatureBriefs 의 시딩 표식. v1 = 옛 기능 단위, v2 = 화살표 단위(2026-11-20). */
 export const FEATURE_BRIEF_SEED_SENTINEL = "__seeded_v1__";
+export const FEATURE_BRIEF_SEED_SENTINEL_V2 = "__seeded_v2__";

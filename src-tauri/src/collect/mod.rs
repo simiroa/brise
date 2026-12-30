@@ -35,6 +35,7 @@ pub(crate) mod summary;
 pub(crate) mod urlfilter;
 pub mod web;
 pub mod ytdlp;
+pub(crate) mod subtitles;
 
 use crate::error::{db as dberr, AppResult};
 use crate::repo::ai::plan_apply::AiPlanActionPayload;
@@ -66,6 +67,7 @@ pub struct CollectedPart {
 /// 어댑터가 정규화해 돌려주는 항목 하나.
 #[derive(Debug)]
 pub struct CollectedItem {
+    pub(crate) subtitle_failure: Option<subtitles::Failure>,
     /// collect_seen 중복 판정 키 — 피드의 `<guid>`/`<id>`, 없으면 링크로 대체(각 어댑터가 결정).
     /// `parts`가 비어있지 않은 항목에서는 식별/미리보기용일 뿐 절대 클레임되지 않는다.
     pub guid: String,
@@ -185,7 +187,7 @@ pub(crate) fn sha256_hex16(input: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
-    format!("{:x}", hasher.finalize())[..16].to_string()
+    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 /// RSS 어댑터가 실어온 항목 중 유튜브 영상 링크가 있는 것만 자막으로 본문을 보강한다. 유튜브
@@ -201,7 +203,7 @@ fn enrich_youtube_subtitles(items: Vec<CollectedItem>, source_id: &str, data_dir
         Ok(c) => c,
         Err(e) => {
             crate::diag::warn("collect", "youtube_enrich_db_open_failed", format!("skipping enrichment: {e}"));
-            return items;
+            return subtitles::defer(items);
         }
     };
     let guids: Vec<String> = items.iter().map(|i| i.guid.clone()).collect();
@@ -209,7 +211,7 @@ fn enrich_youtube_subtitles(items: Vec<CollectedItem>, source_id: &str, data_dir
         Ok(s) => s,
         Err(e) => {
             crate::diag::warn("collect", "youtube_enrich_seen_query_failed", format!("skipping enrichment: {e}"));
-            return items;
+            return subtitles::defer(items);
         }
     };
     drop(conn); // seen 조회는 끝났다 — fetch(네트워크/yt-dlp) 동안 어떤 conn도 들고 있지 않는다.
@@ -239,16 +241,9 @@ fn enrich_youtube_items(
         match fetch(&url) {
             Ok(body_md) => item.body_md = body_md, // 설명은 버리고 자막을 본문으로 삼는다
             Err(e) => {
-                // U6(AUDIT-2026-09-26-fallback-observability.md §4): 예전엔 흔적 없이 설명으로만
-                // ingest되고 guid가 곧장 seen 클레임돼(ingest_item_whole) 다시는 재시도되지 않았다.
-                // 재시도 경로가 없으므로 seen 클레임 자체는 바꾸지 않되(지시대로), 진단에 남기고
-                // 노트 본문에 기존 "(건너뜀)" 안내 관례(skip_notice_part, 위 참고)와 같은 모양의
-                // 눈에 보이는 줄을 추가해 사용자가 "자막이 아니라 설명만 들어왔다"를 알 수 있게 한다.
-                crate::diag::warn("collect", "youtube_enrich_failed", format!("subtitle fetch failed, ingesting description instead: {e}"));
-                if !item.body_md.trim().is_empty() {
-                    item.body_md.push_str("\n\n");
-                }
-                item.body_md.push_str("- (건너뜀) 자막을 가져오지 못해 영상 설명으로 대신 저장했습니다");
+                let failure = subtitles::Failure::classify(&e);
+                crate::diag::warn("collect", "youtube_enrich_failed", failure.code());
+                subtitles::mark_failure(&mut item, failure);
             }
         }
         out.push(item);
@@ -262,6 +257,9 @@ fn is_youtube_url(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
     };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
     match parsed.host_str().unwrap_or("") {
         "youtube.com" | "www.youtube.com" | "m.youtube.com" => {
             parsed.path() == "/watch" && parsed.query_pairs().any(|(k, _)| k == "v")
@@ -396,17 +394,23 @@ fn ingest_item(conn: &mut Connection, source: &repo_collect::CollectSource, item
     ingest_item_with_note_id(conn, source, item, &run_id).map(|note_id| note_id.is_some())
 }
 
-/// 들여온 노트 하나를 이 실행의 되돌리기 저널에 남긴다(0-B1) — 되돌리면 그 노트만 휴지통으로(그 뒤 사람이 고쳤으면 건너뜀).
-/// 노트는 이미 들어갔으므로 기록 실패는 수집을 되돌리지 않고 진단만 남긴다(함정 11).
-fn journal_created(conn: &mut Connection, run_id: &str, note_id: &str) {
-    let now = crate::util::now_iso();
-    let res = conn.transaction().map_err(dberr).and_then(|tx| {
-        journal::record(&tx, run_id, "create_note", note_id, &AiPlanActionPayload::default(), serde_json::json!({}), &now)?;
-        tx.commit().map_err(dberr)
-    });
-    if let Err(e) = res {
-        crate::diag::warn("collect", "journal_failed", format!("run {run_id} note {note_id}: {e}"));
+/// 현재 어댑터는 모두 원본을 다시 조회한다. 이력까지 성공해야 이번 항목의 seen을 확정한다.
+fn create_collected_note(
+    tx: rusqlite::Transaction<'_>, run_id: &str, folder_id: &str, title: &str, body: &str,
+    fallback: Option<(&str, String, subtitles::Failure)>,
+) -> AppResult<(String, String)> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(crate::error::AppError::Validation("collected note text is empty".into()));
     }
+    let title = if title.trim().is_empty() { pet::title_from_body(body) } else { title.trim().to_string() };
+    let id = crate::repo::notes::insert_day_note_tx(&tx, folder_id, &title, body)?;
+    if let Some((source, video, failure)) = fallback {
+        subtitles::record(&tx, &id, source, &video, failure)?;
+    }
+    journal::record(&tx, run_id, "create_note", &id, &AiPlanActionPayload::default(), serde_json::json!({}), &crate::util::now_iso())?;
+    tx.commit().map_err(dberr)?;
+    Ok((id, title))
 }
 
 /// `ingest_item`과 같은 일을 하되, 실제로 노트를 썼으면 그 note id도 돌려준다 — summary
@@ -442,6 +446,7 @@ fn ingest_item_with_note_id(conn: &mut Connection, source: &repo_collect::Collec
 fn sanitize_item(item: &CollectedItem) -> CollectedItem {
     use crate::util::strip_invisible;
     CollectedItem {
+        subtitle_failure: item.subtitle_failure,
         guid: item.guid.clone(),
         title: strip_invisible(&item.title),
         body_md: strip_invisible(&item.body_md),
@@ -456,7 +461,7 @@ fn sanitize_item(item: &CollectedItem) -> CollectedItem {
 }
 
 /// 이미 본 guid는 건너뛴다(멱등, collect_seen). 아니면 인박스(또는 지정 폴더)에 노트로 append 하고 collect_seen에
-/// 기록한다 — 노트 생성은 펫의 "메모해줘"와 같은 경로(repo::pet::create_inbox_note)를 재사용한다.
+/// 기록한다. 일반 항목과 줄 단위 수집은 같은 생성 경로를 쓴다.
 /// 반환값은 실제로 쓴 노트의 id(collect_source_run_now의 added 카운트·summary 후처리 대상 판정용) —
 /// 이미 seen이라 스킵한 경우 None.
 fn ingest_item_whole(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem, run_id: &str) -> AppResult<Option<String>> {
@@ -467,32 +472,18 @@ fn ingest_item_whole(conn: &mut Connection, source: &repo_collect::CollectSource
     if let Some(url) = &item.source_url {
         body.push_str(&format!("\n\n---\n[출처]({url})"));
     }
-    let title = if item.title.trim().is_empty() { None } else { Some(item.title.as_str()) };
-    // Claim before creating the note. The PK-backed INSERT is the concurrency seam: a manual run
-    // and the background runner cannot both create a note for the same source/guid. If note
-    // creation fails, release the claim so the next run can retry it.
-    if !repo_collect::claim_seen(conn, &source.id, &item.guid)? {
+    let folder = resolve_target_folder_id(conn, &source.workspace_id, source.target_folder_id.as_deref())?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(dberr)?;
+    if !repo_collect::claim_seen(&tx, &source.id, &item.guid)? {
         return Ok(None);
     }
-    match pet::create_inbox_note(conn, &source.workspace_id, source.target_folder_id.as_deref(), title, &body) {
-        Ok((note_id, _)) => {
-            journal_created(conn, run_id, &note_id);
-            Ok(Some(note_id))
-        }
-        Err(e) => {
-            if let Err(release_err) = repo_collect::release_seen_claim(conn, &source.id, &item.guid) {
-                // 클레임은 이미 됐는데(위 claim_seen) 노트 생성도 실패하고 release도 실패했다 —
-                // 이 guid는 다시 못 잡는 채로 영영 seen에 남는다(그 항목은 재시도 없이 유실).
-                // record_result_failed보다 심각한 등급(error)으로 남긴다.
-                crate::diag::error(
-                    "collect",
-                    "release_seen_claim_failed",
-                    format!("source {} guid {} stuck seen after ingest error: {release_err}", source.id, item.guid),
-                );
-            }
-            Err(e)
-        }
-    }
+    let fallback = item.subtitle_failure.and_then(|failure| {
+        let video = subtitles::video_id(item.source_url.as_deref()?)?;
+        Some((source.id.as_str(), video, failure))
+    });
+    let (id, title) = create_collected_note(tx, run_id, &folder, &item.title, &body, fallback)?;
+    activity::record_for_note(conn, &id, activity::KIND_CREATE, &title, None);
+    Ok(Some(id))
 }
 
 /// `pet::create_inbox_note`가 target_folder_id를 고르는 규칙과 같다(그 함수는 이 조회를 노트
@@ -519,14 +510,9 @@ fn resolve_target_folder_id(conn: &mut Connection, workspace_id: &str, folder_id
 ///
 /// 자세는 sync_server::ingest.rs::append_visit과 같다: 같은 target 폴더에 item.title 노트가
 /// 있으면 그 첫 섹션에 직접 UPDATE + fts_upsert(activity_log 없음 — 워크스페이스당 2000행
-/// 상한을 하루치 줄 append가 밀어내지 않도록), 없으면 pet::create_inbox_note로 새로 만든다.
+/// 상한을 하루치 줄 append가 밀어내지 않도록), 없으면 같은 트랜잭션에서 일자 노트를 만든다.
 fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource, item: &CollectedItem, run_id: &str) -> AppResult<Option<String>> {
     let folder_id = resolve_target_folder_id(conn, &source.workspace_id, source.target_folder_id.as_deref())?;
-    // 동기화 후 같은 제목의 노트가 두 개 이상 있으면(각 기기가 따로 만든 경우) 여기서 하나로
-    // 합친다 — append_visit도 같은 헬퍼를 써서 두 쓰기 경로가 항상 같은 생존자(가장 오래된
-    // 노트)에 합의한다.
-    let existing = daynote::find_or_merge_day_note(conn, &source.workspace_id, &folder_id, &item.title)?;
-
     // browser_history 어댑터는 conn이 없어 collect_excluded_domains를 스스로 걸러낼 수 없다
     // (PLAN-2026-09-04-local-import §2.3) — 유일하게 conn을 쥐고 있는 여기서 대신 거른다.
     // dedupe_needle이 "(url)" 모양이라는 어댑터 계약에서 URL을 다시 뽑아 판정한다.
@@ -563,6 +549,10 @@ fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource
         })
         .collect();
 
+    // 선점 뒤 어느 줄·본문·색인에서 실패해도 이번 선점은 모두 취소한다. 수동·예약 실행이
+    // 동시에 빈 날짜를 보지 않도록 첫 조회부터 쓰기 잠금을 잡는다.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(dberr)?;
+    let existing = daynote::find_or_merge_day_note_tx(&tx, &source.workspace_id, &folder_id, &item.title)?;
     // Running scratch body used only to decide dedupe_needle hits — starts from the existing
     // note's body (or empty, if we are about to create one) and grows as parts in this same
     // batch are accepted, so two parts in one run that dedupe against each other are also caught.
@@ -570,7 +560,7 @@ fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource
     let mut new_lines: Vec<&str> = Vec::new();
     for part in parts {
         // Claim first — an already-seen part is skipped outright regardless of dedupe_needle.
-        if !repo_collect::claim_seen(conn, &source.id, &part.guid)? {
+        if !repo_collect::claim_seen(&tx, &source.id, &part.guid)? {
             continue;
         }
         if let Some(needle) = &part.dedupe_needle {
@@ -585,21 +575,15 @@ fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource
         new_lines.push(&part.line);
     }
     if new_lines.is_empty() {
+        // 본문에 같은 URL이 이미 있으면 새 처리 키만 확정한다.
+        tx.commit().map_err(dberr)?;
         return Ok(None);
     }
     let appended = new_lines.join("\n");
 
     let note_id = match existing {
-        Some((note_id, section_id, _)) => {
+        Some((note_id, section_id, old_body)) => {
             let now = crate::util::now_iso();
-            let tx = conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) // 첫 문장이 읽기 — 승격 실패 방지
-                .map_err(dberr)?;
-            // 덧붙일 바탕은 트랜잭션 안에서 다시 읽는다 — 위에서 읽은 본문은 claim_seen 루프 동안 낡을 수 있고,
-            // 그 사이 편집기 자동 저장이 들어왔으면 낡은 본문 + 새 줄로 그 편집을 덮게 된다.
-            let old_body: String = tx
-                .query_row("SELECT body_md FROM sections WHERE id=?1", [&section_id], |r| r.get(0))
-                .map_err(dberr)?;
             // 섹션 단위 저널(0-B1) — 되돌리면 이 실행이 붙인 줄만 빠진다(덧붙이기 전 본문으로). 노트 생성으로 남기면 앞선 줄까지 지운다.
             // 같은 트랜잭션이라 쓰기와 기록이 함께 남거나 함께 사라진다. 뒤 실행이 또 붙였으면 해시가 달라 건너뛴다(최근 실행부터 되돌린다).
             let payload = AiPlanActionPayload { section_id: Some(section_id.clone()), ..Default::default() };
@@ -612,10 +596,8 @@ fn ingest_item_parts(conn: &mut Connection, source: &repo_collect::CollectSource
             note_id
         }
         None => {
-            let title = if item.title.trim().is_empty() { None } else { Some(item.title.as_str()) };
-            let (note_id, _) =
-                pet::create_inbox_note(conn, &source.workspace_id, source.target_folder_id.as_deref(), title, &appended)?;
-            journal_created(conn, run_id, &note_id);
+            let (note_id, title) = create_collected_note(tx, run_id, &folder_id, &item.title, &appended, None)?;
+            activity::record_for_note(conn, &note_id, activity::KIND_CREATE, &title, None);
             note_id
         }
     };
@@ -920,6 +902,7 @@ c", 100), "a ⏎ b ⏎ c");
 
     fn item(guid: &str, title: &str, body: &str) -> CollectedItem {
         CollectedItem {
+            subtitle_failure: None,
             guid: guid.to_string(),
             title: title.to_string(),
             body_md: body.to_string(),
@@ -936,6 +919,7 @@ c", 100), "a ⏎ b ⏎ c");
     /// parts를 실어 보내는 항목 하나 — item.guid는 식별용일 뿐 절대 클레임되지 않는다.
     fn item_with_parts(guid: &str, title: &str, parts: Vec<CollectedPart>) -> CollectedItem {
         CollectedItem {
+            subtitle_failure: None,
             guid: guid.to_string(),
             title: title.to_string(),
             body_md: String::new(),
@@ -1013,6 +997,7 @@ c", 100), "a ⏎ b ⏎ c");
         // An entirely empty item is rejected by create_inbox_note. A failed ingest must not
         // leave a collect_seen claim behind, otherwise a later retry would be lost forever.
         let empty = CollectedItem {
+            subtitle_failure: None,
             guid: "retry-me".to_string(),
             title: String::new(),
             body_md: String::new(),
@@ -1034,6 +1019,7 @@ c", 100), "a ⏎ b ⏎ c");
         let mut conn = test_conn();
         let source = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
         let empty = CollectedItem {
+            subtitle_failure: None,
             guid: "bad".to_string(),
             title: String::new(),
             body_md: String::new(),
@@ -1298,6 +1284,32 @@ c", 100), "a ⏎ b ⏎ c");
     /// 0-B1 — 들여오기 실행은 실행 기록 한 행 + 되돌리기 저널: 새 노트는 create_note, 하루치 노트 덧붙이기는 섹션 단위(append_to_section).
     /// 되돌리면 그 실행이 들인 노트만 지워지고, 덧붙인 줄만 빠진다(앞선 줄은 남는다). 최근 실행부터.
     #[test]
+    fn journal_failure_rolls_back_new_notes_and_seen_then_retry_is_undoable_once() {
+        let mut conn = test_conn();
+        let feed = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
+        let items = || Some(Ok(vec![item("a", "A", "x"), item_with_parts("day", "B", vec![part("b", "line", None)])]));
+        conn.execute_batch("CREATE TEMP TRIGGER reject_history AFTER INSERT ON automation_journal
+            BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END;").unwrap();
+        let (out, _, failed) = finish_run_now_collecting_notes(&mut conn, &feed, items(), "manual").unwrap();
+        assert_eq!((out.ok, out.added), (false, 0));
+        for guid in ["a", "b"] {
+            assert!(!repo_collect::is_seen(&conn, &feed.id, guid).unwrap());
+        }
+        assert_eq!(conn.query_row("SELECT count(*) FROM notes", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT applied_count FROM automation_runs WHERE id=?1", [failed.unwrap()], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        conn.execute_batch("DROP TRIGGER reject_history").unwrap();
+        let (out, _, run) = finish_run_now_collecting_notes(&mut conn, &feed, items(), "schedule").unwrap();
+        assert_eq!((out.ok, out.added), (true, 2));
+        let run = run.unwrap();
+        assert_eq!(journal::changes(&conn, Some(&run), None, None).unwrap().len(), 2);
+        conn.execute("UPDATE notes SET title='edited' WHERE title='B'", []).unwrap();
+        let first = journal::undo(&mut conn, &run, None, &now_iso()).unwrap();
+        assert_eq!((first.undone, first.conflicts), (1, 1));
+        assert_eq!(journal::undo(&mut conn, &run, None, &now_iso()).unwrap().undone, 0);
+        assert_eq!(conn.query_row("SELECT title FROM notes WHERE deleted_at IS NULL", [], |r| r.get::<_, String>(0)).unwrap(), "edited");
+    }
+
+    #[test]
     fn a_fetch_run_is_journaled_and_undo_removes_only_what_that_run_wrote() {
         let mut conn = test_conn();
         let feed = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
@@ -1410,6 +1422,7 @@ c", 100), "a ⏎ b ⏎ c");
 
     fn youtube_item(guid: &str, url: &str) -> CollectedItem {
         CollectedItem {
+            subtitle_failure: None,
             guid: guid.to_string(),
             title: "A Video".to_string(),
             body_md: "description only".to_string(),
@@ -1417,6 +1430,93 @@ c", 100), "a ⏎ b ⏎ c");
             published_at: None,
             parts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn phase3_fallback_is_seen_without_losing_the_exact_subtitle_retry_target() {
+        let mut conn = test_conn();
+        let feed = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
+        let item = youtube_item("g1", "https://www.youtube.com/watch?v=abcdefghij1");
+        let items = enrich_youtube_items(vec![item], &Default::default(), |_| {
+            Err(crate::error::AppError::Validation("no subtitles found for video".into()))
+        });
+        assert!(items[0].body_md.contains("description only"));
+        assert!(items[0].body_md.contains("건너뜀"));
+        assert!(ingest_item(&mut conn, &feed, &items[0]).unwrap());
+        assert!(!ingest_item(&mut conn, &feed, &items[0]).unwrap());
+        assert!(repo_collect::is_seen(&conn, &feed.id, "g1").unwrap());
+        let row = conn.query_row("SELECT t.video_id, t.status FROM collect_subtitles t
+            JOIN notes n ON n.id=t.note_id WHERE n.title='A Video' AND t.automation_id=?1",
+            [&feed.id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)));
+        assert_eq!(row.unwrap(), ("abcdefghij1".into(), "unavailable".into()));
+    }
+
+    #[test]
+    fn phase3_retry_revalidates_target_and_keeps_edited_description_and_citation() {
+        use crate::error::AppError;
+        let mut conn = test_conn();
+        let feed = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
+        let url = "https://youtu.be/abcdefghij1";
+        let items = enrich_youtube_items(vec![youtube_item(url, url)], &Default::default(),
+            |_| Err(AppError::Io("yt-dlp is not installed".into())));
+        ingest_item(&mut conn, &feed, &items[0]).unwrap();
+        let target = subtitles::pending(&conn, "ws1").unwrap().remove(0);
+        assert_eq!(target.status, "missing_tool");
+        let (id, video) = (&target.note_id, &target.video_id);
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('active_workspace_id','\"ws1\"')", []).unwrap();
+        assert!(subtitles::needs_retry(&conn, id, video).unwrap());
+        assert!(subtitles::needs_retry(&conn, id, "different01").is_err());
+        assert!(subtitles::pending(&conn, "other").unwrap().is_empty());
+        conn.execute("UPDATE sections SET body_md='my edits' WHERE note_id=?1", [id]).unwrap();
+        conn.execute("UPDATE notes SET content_locked=1 WHERE id=?1", [id]).unwrap();
+        assert!(subtitles::finish(&mut conn, id, video, Ok("blocked".into())).is_err());
+        conn.execute("UPDATE notes SET content_locked=0 WHERE id=?1", [id]).unwrap();
+        assert_eq!(subtitles::finish(&mut conn, id, video, Err(AppError::Io("timeout".into()))).unwrap(), "temporary");
+        assert_eq!(subtitles::pending(&conn, "ws1").unwrap()[0].status, "temporary");
+        conn.execute_batch("CREATE TEMP TRIGGER fail_after_add BEFORE UPDATE ON collect_subtitles
+            BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+        assert!(subtitles::finish(&mut conn, id, video, Ok("rollback".into())).is_err());
+        conn.execute_batch("DROP TRIGGER fail_after_add").unwrap();
+        assert_eq!(subtitles::finish(&mut conn, id, video, Ok("subtitles".into())).unwrap(), "added");
+        assert_eq!(subtitles::finish(&mut conn, id, video, Ok("replay".into())).unwrap(), "already_added");
+        assert!(!subtitles::needs_retry(&conn, id, video).unwrap());
+        assert!(subtitles::pending(&conn, "ws1").unwrap().is_empty());
+        let bodies = conn.prepare("SELECT body_md FROM sections WHERE note_id=?1 ORDER BY position").unwrap()
+            .query_map([id], |r| r.get::<_,String>(0)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+        assert_eq!(bodies, ["my edits", "subtitles"]);
+        assert_eq!(conn.query_row("SELECT resource FROM note_citations WHERE note_id=?1", [id], |r| r.get::<_,String>(0)).unwrap(), url);
+        assert!(repo_collect::is_seen(&conn, &feed.id, url).unwrap());
+    }
+
+    #[test]
+    fn phase3_legacy_requires_matching_video_citation_footer_and_seen_record() {
+        let mut conn = test_conn();
+        let feed = repo_collect::create(&conn, "ws1", "rss", "Feed", FEED).unwrap();
+        for (guid, url) in [("yt:video:abcdefghij1", "https://youtu.be/abcdefghij1"), ("unrelated", "https://youtu.be/abcdefghij2")] {
+            let mut old = youtube_item(guid, url);
+            old.body_md.push_str(subtitles::NOTICE);
+            ingest_item(&mut conn, &feed, &old).unwrap();
+        }
+        let tx = conn.transaction().unwrap();
+        subtitles::backfill(&tx).unwrap();
+        tx.commit().unwrap();
+        let rows = subtitles::pending(&conn, "ws1").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].video_id, "abcdefghij1");
+        assert!(subtitles::video_id("https://youtube.com/watch?v=abcdefghij1&v=abcdefghij2").is_none());
+        assert!(!is_youtube_url("file://youtube.com/watch?v=abcdefghij1"));
+
+        // position=0 섹션이 중복 존재하거나 backfill 이 재실행되어도 PK 충돌 없이 멱등 통과해야 한다.
+        let note_id = rows[0].note_id.clone();
+        let body: String = conn.query_row("SELECT body_md FROM sections WHERE note_id=?1 AND position=0 LIMIT 1", [&note_id], |r| r.get(0)).unwrap();
+        conn.execute(
+            "INSERT INTO sections(id, note_id, name, body_md, position, kind) VALUES ('dup-pos0', ?1, 'dup', ?2, 0, 'text')",
+            rusqlite::params![note_id, body],
+        ).unwrap();
+        let tx = conn.transaction().unwrap();
+        subtitles::backfill(&tx).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(subtitles::pending(&conn, "ws1").unwrap().len(), 1);
     }
 
     /// ① seen guid는 fetch 클로저가 호출되지 않고 원본 body 유지.
@@ -1496,6 +1596,92 @@ c", 100), "a ⏎ b ⏎ c");
     /// 두 번 ingest해도 노트는 하나, 두 번째 run에서 새 줄만 append되고, item.guid는 절대
     /// collect_seen에 클레임되지 않으며(날짜 묶음 자체가 seen이 되면 그 뒤로 늘어난 줄이 영영
     /// 안 들어온다), 각 part guid는 개별적으로 seen에 남는다.
+    fn retry_parts_after_failure(existing: bool, fail_at: &str) {
+        let mut conn = test_conn();
+        let source = repo_collect::create(&conn, "ws1", "claude_prompts", "Prompts", "{}").unwrap();
+        let run = |conn: &mut Connection, parts| {
+            let day = item_with_parts("day", "Daily log", parts);
+            finish_run_now(conn, &source, Some(Ok(vec![day]))).unwrap()
+        };
+        if existing {
+            assert_eq!(run(&mut conn, vec![part("old", "original", None)]).added, 1);
+        }
+        let batch = || vec![part("first", "quartzline", None), part("second", "another line", None)];
+        let search = |conn: &Connection| {
+            crate::repo::search::search(conn, "quartzline", None, None, Some("ws1".into()), None).unwrap().results
+        };
+        conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_part {fail_at} BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
+        )).unwrap();
+        let failed = run(&mut conn, batch());
+        assert!(!failed.ok, "{fail_at}");
+        assert_eq!(failed.added, 0);
+        assert!(search(&conn).is_empty());
+        for guid in ["first", "second"] {
+            assert!(!repo_collect::is_seen(&conn, &source.id, guid).unwrap(), "{guid} stuck after {fail_at}");
+        }
+        conn.execute_batch("DROP TRIGGER fail_part").unwrap();
+        assert_eq!(run(&mut conn, batch()).added, 1);
+        assert_eq!(run(&mut conn, batch()).added, 0);
+        let hits = search(&conn);
+        assert_eq!(hits.len(), 1);
+        let note = crate::repo::notes::note_detail(&conn, &hits[0].id).unwrap();
+        let prefix = if existing { "original\n" } else { "" };
+        assert_eq!(note.sections[0].body_md, format!("{prefix}quartzline\nanother line"));
+    }
+
+    #[test]
+    fn parts_retry_after_new_day_write_fails() {
+        retry_parts_after_failure(false, "AFTER INSERT ON sections");
+    }
+
+    #[test]
+    fn parts_retry_after_append_fails() {
+        retry_parts_after_failure(true, "AFTER UPDATE OF body_md ON sections");
+    }
+
+    #[test]
+    fn parts_retry_after_claim_or_index_failure() {
+        for existing in [false, true] {
+            retry_parts_after_failure(existing, "AFTER INSERT ON collect_seen WHEN NEW.guid = 'second'");
+            retry_parts_after_failure(existing, "AFTER INSERT ON notes_bigram_map");
+        }
+    }
+
+    #[test]
+    fn parts_manual_and_scheduled_runs_share_one_day_and_one_copy_of_each_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent.db");
+        let mut conn = Connection::open(&path).unwrap();
+        crate::db::migrations::run(&mut conn).unwrap();
+        conn.execute("INSERT INTO workspaces(id, name, created_at) VALUES ('ws1', 'ws', ?1)", [now_iso()]).unwrap();
+        crate::repo::folders::ensure_inbox_folder_id(&mut conn, "ws1").unwrap();
+        let source = repo_collect::create(&conn, "ws1", "claude_prompts", "Prompts", "{}").unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for trigger in ["manual", "schedule"] {
+                let source = &source;
+                let start = &start;
+                let mut writer = Connection::open(&path).unwrap();
+                scope.spawn(move || {
+                    let item = item_with_parts("day", "Daily log", vec![
+                        part("shared", "quartzline", None), part(trigger, trigger, None),
+                    ]);
+                    start.wait();
+                    let (out, ..) = finish_run_now_collecting_notes(&mut writer, source, Some(Ok(vec![item])), trigger).unwrap();
+                    assert!(out.ok, "{:?}", out.error);
+                    assert_eq!(out.added, 1);
+                });
+            }
+        });
+        let hits = crate::repo::search::search(&conn, "Daily log", None, None, Some("ws1".into()), None).unwrap().results;
+        assert_eq!(hits.len(), 1);
+        let note = crate::repo::notes::note_detail(&conn, &hits[0].id).unwrap();
+        let mut lines: Vec<_> = note.sections[0].body_md.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["manual", "quartzline", "schedule"]);
+    }
+
     #[test]
     fn parts_append_to_the_same_day_note_and_claim_each_part() {
         let mut conn = test_conn();

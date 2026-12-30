@@ -1,0 +1,23 @@
+{
+  "stat_streak": "Série",
+  "stat_week": "Cette semaine",
+  "stat_month": "Ce mois",
+  "stat_lifetime": "Total",
+  "stat_days": "{{n}} j",
+  "edit_btn": "Modifier",
+  "skip_today": "Passer aujourd'hui",
+  "longpress_hint": "Appui long pour corriger une valeur",
+  "value_title": "{{title}} · Corriger",
+  "value_days": "Jour",
+  "value_zero": "Mettre à 0",
+  "value_clear": "Décocher",
+  "value_done": "Fait",
+  "value_undone": "Pas fait",
+  "value_target": "Objectif {{n}}",
+  "value_input": "Nombre pour {{title}}",
+  "grid_prev": "6 semaines avant",
+  "grid_next": "6 semaines après",
+  "cell_delta": "{{day}} {{delta}}",
+  "cell_hint_count": "Touchez pour +1, appui long pour −1",
+  "cell_hint_check": "Touchez pour valider, appui long pour effacer"
+}

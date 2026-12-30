@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import { call, callSilent } from "../lib/invoke";
+import { folderDisplayName } from "../lib/folderScope";
 import { t } from "../i18n/t";
 import type { NotebookContext } from "../lib/commands.gen";
 
@@ -78,7 +79,7 @@ export function NotebookContextModal({ onClose, onOpenNote }: { onClose: () => v
             <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: "var(--space-1)" }}>{t("settings.context_rule_folders")}</div>
             {ctx.rule_folders.map((f) => (
               <div key={f.id} className="menu-row">
-                {f.name}
+                {folderDisplayName(f)}
               </div>
             ))}
           </section>

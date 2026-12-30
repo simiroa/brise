@@ -1,0 +1,101 @@
+/* 입력창 문장 제안(chat-answer-ui W11) — 모양은 Lucian UX/UI Prompt #456 (MIT License (c) 2026 Seokwoooo), 뜨고 숨는 시간은 더 짧게, 색·글자 크기는 앱 토큰.
+   글꼴·줄높이·안쪽 여백은 tokens.css 의 .askai-ghost 한 규칙에서 온다 — 여기서 다시 정하지 않는다. */
+.askai-composer .askai-suggest {
+  --suggest-ease: cubic-bezier(.2, .8, .2, 1);
+  color: transparent;
+}
+.askai-suggest__rest {
+  opacity: 0;
+  filter: blur(3px);
+  /* type-scale-exempt: 원본 .3s 를 줄였다(오너 2026-11-26) — 숨김은 CLEAR_MS 와 같은 값 */
+  transition: opacity .14s var(--suggest-ease), filter .14s var(--suggest-ease);
+}
+.askai-suggest:is([data-phase="ghost"], [data-phase="take"]) .askai-suggest__rest {
+  opacity: 1;
+  filter: none;
+}
+.askai-suggest__text {
+  background: linear-gradient(90deg, var(--text) 0 44%, var(--faint) 56% 100%);
+  background-size: 240% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.askai-suggest[data-phase="take"] .askai-suggest__text {
+  background-position: 0 0;
+  /* type-scale-exempt: 오너가 준 원본 #456 의 시간 */
+  transition: background-position .42s cubic-bezier(.45, 0, .25, 1);
+}
+.askai-suggest__key {
+  display: inline-block;
+  height: 19px;
+  /* type-scale-exempt: 오너가 준 원본 #456 의 키캡 자리 */
+  margin-left: 7px;
+  /* type-scale-exempt: 오너가 준 원본 #456 의 키캡 자리 */
+  padding: 0 5px;
+  /* type-scale-exempt: 오너가 준 원본 #456 의 키캡 모양 */
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: var(--text-label);
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: .01em;
+  vertical-align: 1px;
+  color: var(--faint);
+  -webkit-text-fill-color: currentColor;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--divider), 0 1.5px 0 var(--divider);
+  transform: translateY(2px) scale(.6);
+  opacity: 0;
+  /* type-scale-exempt: 원본 .5s·지연 .14s 를 줄였다(오너 2026-11-26) */
+  transition: transform .24s cubic-bezier(.34, 1.7, .5, 1), opacity .14s var(--suggest-ease), box-shadow .1s;
+}
+.askai-suggest[data-phase="ghost"] .askai-suggest__key {
+  transform: none;
+  opacity: 1;
+}
+.askai-suggest[data-phase="take"] .askai-suggest__key {
+  transform: translateY(1.5px) scale(.9);
+  box-shadow: inset 0 0 0 1px var(--divider), 0 0 0 var(--divider);
+  opacity: 0;
+  /* type-scale-exempt: 오너가 준 원본 #456 의 시간 */
+  transition: transform .1s var(--suggest-ease), box-shadow .1s, opacity .2s var(--suggest-ease) .12s;
+}
+/* 처음 뜰 때의 출발 자세(원본은 늘 떠 있는 층에 클래스를 붙였다 뗀다 — 여기선 뜰 때 만든다). */
+@starting-style {
+  .askai-suggest[data-phase="ghost"] .askai-suggest__rest {
+    opacity: 0;
+    filter: blur(3px);
+  }
+  .askai-suggest[data-phase="ghost"] .askai-suggest__key {
+    transform: translateY(2px) scale(.6);
+    opacity: 0;
+  }
+}
+/* 받는 동안: 글은 이미 문서에 있다 — 입력의 글자만 잠깐 비치지 않게 하고 거울이 같은 자리에서 물든다. 캐럿은 그대로 보인다. */
+.askai-composer[data-suggest="take"] .askai-composer__editor.field {
+  color: transparent;
+  caret-color: var(--text);
+}
+.askai-suggest[data-phase="take"] .askai-suggest__typed {
+  color: var(--text);
+}
+/* 빈 입력에 뜬 문장은 자리표시자 자리에 선다. */
+.askai-composer[data-suggest-empty] .askai-composer__editor.field p.is-editor-empty:first-child::before {
+  visibility: hidden;
+}
+.askai-suggest__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .askai-suggest *,
+  .askai-suggest[data-phase] * {
+    transition: none !important;
+  }
+}

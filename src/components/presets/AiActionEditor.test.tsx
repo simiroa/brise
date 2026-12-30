@@ -14,6 +14,7 @@ vi.mock("../../lib/invoke", () => ({
 import { AiActionEditor } from "./AiActionEditor";
 import { useAiPresetsStore } from "../../stores/aiPresets";
 import { useSettingsStore } from "../../stores/settings";
+import { t } from "../../i18n/t";
 
 function fourBuiltins() {
   return [
@@ -50,6 +51,19 @@ describe("AiActionEditor — single-column preset editor (프리셋 관리 모�
     callMock.mockReset().mockResolvedValue({ ok: true, settings: {} });
     useSettingsStore.setState({ uiLang: "en" } as never);
     useAiPresetsStore.setState({ list: fourBuiltins(), loaded: true });
+  });
+
+  it("사용할 AI 를 고르면 프리셋에 profile_id 가 저장된다(기본으로 되돌리면 필드가 사라진다)", async () => {
+    callMock.mockReset().mockResolvedValue({ ok: true, settings: { ai_profiles: [{ id: "work", name: "Work AI", provider: "openai", endpoint: "", api_key: "k", model: "m" }] } });
+    render(<AiActionEditor />);
+    const trigger = await screen.findByRole("button", { name: t("settings.ai_profile_select_label") });
+    await waitFor(() => expect(trigger.textContent).toContain(t("settings.ai_profile_default_option", { name: t("settings.ai_profile_main") })));
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("option", { name: "Work AI" }));
+    await waitFor(() => expect((lastPersisted() as { id: string; profile_id?: string }[]).find((p) => p.id === "list")?.profile_id).toBe("work"));
+    fireEvent.click(screen.getByRole("button", { name: t("settings.ai_profile_select_label") }));
+    fireEvent.click((await screen.findAllByRole("option"))[0]); // 첫 항목 = 기본(…)
+    await waitFor(() => expect((lastPersisted() as { id: string; profile_id?: string }[]).find((p) => p.id === "list")?.profile_id).toBeUndefined());
   });
 
   it("offers every visible preset in the dropdown and selects the first one by default", () => {

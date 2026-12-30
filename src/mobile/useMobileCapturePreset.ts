@@ -7,10 +7,14 @@ import { useNotesStore } from "../stores/notes";
 import { useAiStore } from "../stores/ai";
 import { emitNotice } from "../lib/invoke";
 import { reportFallback } from "../lib/diag";
+import { UNTITLED_NOTE_SENTINEL } from "../lib/noteTitle";
 import { t } from "../i18n/t";
 import type { MobileBodyEditor } from "./useMobileBodyEditor";
 
-export function useMobileCapturePreset(ed: MobileBodyEditor) {
+export function useMobileCapturePreset(
+  ed: MobileBodyEditor,
+  queueDraft?: { isActive: () => boolean; scheduleSave: () => void },
+) {
   const { editor, sectionRef } = ed;
   const generateFromPrompt = useAiStore((s) => s.generateFromPrompt);
   // shouldShowCapturePresets 의 래치 — 할 일 목록 프리셋은 텍스트 노드 없는 HTML 이라 activeBodyEmpty 가 계속 true 다.
@@ -43,6 +47,23 @@ export function useMobileCapturePreset(ed: MobileBodyEditor) {
   const applyCapturePreset = async (req: { title: string | null; bodyMd: string }) => {
     if (editor && !editor.isDestroyed && !editor.isEmpty) {
       reportFallback("mobile-capture-preset", "skipped_body_not_empty");
+      return;
+    }
+    if (queueDraft?.isActive()) {
+      const n = useNotesStore.getState().activeNote;
+      const targetId = sectionRef.current?.id ?? n?.sections[n.sections.length - 1]?.id;
+      if (n && targetId) {
+        const nextTitle =
+          req.title && (!n.note.title.trim() || n.note.title === UNTITLED_NOTE_SENTINEL) ? req.title : n.note.title;
+        const nextSections = n.sections.map((s) => (s.id === targetId ? { ...s, body_md: req.bodyMd } : s));
+        useNotesStore.setState({
+          activeNote: { ...n, note: { ...n.note, title: nextTitle }, sections: nextSections },
+          activeBodyEmpty: false,
+        });
+        setPresetApplied(true);
+        if (editor) ed.showPresetBody(targetId, req.bodyMd);
+        queueDraft.scheduleSave();
+      }
       return;
     }
     const secId = await useNotesStore.getState().applyPreset(req.bodyMd, req.title);

@@ -7,12 +7,16 @@ import { parseSheet } from "../../lib/sheet/types";
 import { parseMap, rootsOf } from "../diagram/model";
 import { t } from "../../i18n/t";
 import type { AiResultGateKind } from "../../stores/aiResultGate";
+import { lineDiff } from "../../lib/lineDiff";
+import { DiffLines } from "../leftpanel/chat/DiffLines";
 
 export interface ResultBodyProps {
   text: string;
   kind?: AiResultGateKind;
   showRaw?: boolean;
   inline?: boolean;
+  /** 제자리 교체의 현재 본문 — 있으면 통째 미리보기 대신 줄 diff(HTML 계열 섹션 AI 수정). */
+  compareBase?: string;
 }
 
 export const ResultBody: FC<ResultBodyProps> = ({
@@ -20,6 +24,7 @@ export const ResultBody: FC<ResultBodyProps> = ({
   kind = "text",
   showRaw = false,
   inline,
+  compareBase,
 }) => {
   // 1. 원문 보기 모드
   if (showRaw) {
@@ -37,6 +42,15 @@ export const ResultBody: FC<ResultBodyProps> = ({
     return (
       <div className="ai-result-panel__preview" data-testid="ai-result-preview" data-inline={inline || undefined}>
         {t("aiResult.preview_empty")}
+      </div>
+    );
+  }
+
+  // 1.5 줄 diff — 교체 전후를 견준다(되돌리기가 없는 교체라 무엇이 바뀌는지 먼저 보인다)
+  if (compareBase !== undefined) {
+    return (
+      <div className="ai-result-panel__preview" data-testid="ai-result-preview" data-inline={inline || undefined}>
+        <DiffLines diff={lineDiff(compareBase, text)} testId="ai-result-diff" />
       </div>
     );
   }

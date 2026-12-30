@@ -22,12 +22,15 @@
  * local-day precision) — a chip boundary off by up to a day near local midnight for users far
  * from UTC is an acceptable, documented cost here.
  */
-import type { DateRangeKey } from "../stores/search";
+import type { DateRange } from "../stores/search";
 
 export function resolveDateRange(
-  key: DateRangeKey | null | undefined
+  key: DateRange | null | undefined
 ): { from?: string; to?: string } {
   if (!key) return {};
+  // ponytail: 직접 고른 날짜도 UTC 하루 경계다(위 규칙) — 현지 자정 근처 수정은 하루 어긋날 수 있다.
+  // 정밀도가 필요해지면 현지 날짜→UTC 시각 범위로 바꿔 서버에 시각을 넘긴다(note_query 는 지금 날짜만 받는다).
+  if (typeof key === "object") return { from: key.from || undefined, to: key.to || undefined };
   const now = new Date();
   const to = now.toISOString().slice(0, 10);
   if (key === "thisYear") {

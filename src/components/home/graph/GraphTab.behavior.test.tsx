@@ -46,6 +46,8 @@ vi.mock("@xyflow/react", () => ({
     flowToScreenPosition: (p: { x: number; y: number }) => p,
   }),
   useStore: (selector: (s: any) => any) => selector({ transform: [0, 0, 1] }),
+  useStoreApi: () => ({ getState: () => ({ transform: [0, 0, 1] }), subscribe: () => () => {} }),
+  ViewportPortal: ({ children }: { children: React.ReactNode }) => children,
   useViewport: () => ({ x: 0, y: 0, zoom: 1 }),
   ReactFlow: ({
     nodes,
@@ -538,7 +540,7 @@ describe("GraphTab user boundaries", () => {
 
     // 그래프가 오기 전: 제안 없음을 단정하지 않고 안내만.
     const panel = await screen.findByTestId("graph-suggestions-panel");
-    expect(within(panel).queryByText("지금은 연결 제안이 없습니다")).toBeNull();
+    expect(within(panel).queryByText("지금은 연결 제안이 없어요")).toBeNull();
     expect(callMock.mock.calls.some(([command]) => command === "suggestions_list")).toBe(false);
 
     act(() => {
@@ -556,8 +558,8 @@ describe("GraphTab user boundaries", () => {
     render(<GraphTab />);
 
     const panel = await screen.findByTestId("graph-suggestions-panel");
-    expect(await within(panel).findByText("지금은 연결 제안이 없습니다")).toBeTruthy();
-    expect(within(panel).getByText("그래프에서 노트를 선택하면 연관 노트가 여기에 표시됩니다")).toBeTruthy();
+    expect(await within(panel).findByText("지금은 연결 제안이 없어요")).toBeTruthy();
+    expect(within(panel).getByText("그래프에서 노트를 선택하면 연관 노트가 여기에 표시돼요")).toBeTruthy();
   });
 
   it("accepting a suggestion removes the card at once, then reloads the graph and suggestions", async () => {
@@ -588,7 +590,7 @@ describe("GraphTab user boundaries", () => {
       expect(countOf("dashboard_graph")).toBeGreaterThan(graphCallsBefore);
       expect(countOf("suggestions_list")).toBeGreaterThan(listCallsBefore);
     });
-    expect(await screen.findByText("지금은 연결 제안이 없습니다")).toBeTruthy();
+    expect(await screen.findByText("지금은 연결 제안이 없어요")).toBeTruthy();
     expect(screen.queryByTestId("graph-suggestion-s1")).toBeNull();
   });
 
@@ -666,7 +668,7 @@ describe("GraphTab user boundaries", () => {
       acceptS1.resolve("A-note");
       await acceptS1.promise;
     });
-    expect(await screen.findByText("지금은 연결 제안이 없습니다")).toBeTruthy();
+    expect(await screen.findByText("지금은 연결 제안이 없어요")).toBeTruthy();
     expect(screen.queryByTestId("graph-suggestion-s1")).toBeNull();
   });
 
@@ -1395,7 +1397,6 @@ describe("GraphTab user boundaries", () => {
       await waitFor(() => {
         // folder_id 는 Rust 에서 필수 — 빠지면 생성이 통째로 실패한다(2026-10-28).
         expect(callMock).toHaveBeenCalledWith("note_create", expect.objectContaining({
-          title: "",
           folder_id: expect.any(String),
         }));
         expect(callMock).toHaveBeenCalledWith("attachment_add_internal", expect.objectContaining({

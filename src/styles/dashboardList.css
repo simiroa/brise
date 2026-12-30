@@ -51,17 +51,6 @@
   flex: none;
 }
 
-.dashboard-folder-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-pill);
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-
 .dashboard-folder-chip i,
 .dashboard-list i {
   width: 7px;

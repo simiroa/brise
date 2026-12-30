@@ -1,4 +1,6 @@
-import { useState, type ComponentType } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { popoverRoot } from "../../lib/ui";
 import { IconHelp, type IconProps } from "../icons";
 
 /**
@@ -26,7 +28,7 @@ export function Sep(ch: string): RuleToken {
   return { kind: "sep", ch };
 }
 
-/** 한 행: 왼쪽 키/제스처 칩, 오른쪽 설명. */
+/** 한 행: 왼쪽 설명, 오른쪽 키/제스처 칩. */
 export interface CheatsheetRow {
   rule: string | RuleToken[];
   desc: string;
@@ -39,18 +41,20 @@ export interface CheatsheetHeading {
 
 export type CheatsheetItem = CheatsheetRow | CheatsheetHeading;
 
+const HOVER_CLOSE_MS = 140;
+
 /** Exported so hand-built status bars (SheetSection's footer hint) can render the same three-token
  *  vocabulary without going through the popover shell. */
 export function RuleCell({ rule }: { rule: CheatsheetRow["rule"] }) {
   if (typeof rule === "string") {
     return (
-      <code style={{ fontFamily: "monospace", color: "var(--accent)", background: "var(--hover)", padding: "1px 4px", borderRadius: 3 }}>
+      <code style={{ fontFamily: "monospace", color: "var(--accent)", background: "var(--hover)", padding: "1px 4px", borderRadius: 3, flexShrink: 0 }}>
         {rule}
       </code>
     );
   }
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", gap: 3 }}>
+    <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", gap: 3, flexShrink: 0 }}>
       {rule.map((token, i) => {
         if (token.kind === "sep") {
           return <span key={i} style={{ color: "var(--muted)" }}>{token.ch}</span>;
@@ -87,7 +91,7 @@ export function RuleCell({ rule }: { rule: CheatsheetRow["rule"] }) {
 }
 
 /**
- * The '?' popover that sits at the right end of a bottom bar (프로즈 통계바 · 관계도 힌트바).
+ * The '?' popover that floats at the bottom-right of a canvas (본문 우하단 EditorCornerTools · 대시보드 관계 탭).
  *
  * Extracted from EditorPanel (2026-08-12) when the 관계도 hint bar became the second caller. Both
  * surfaces carry the SAME contract the markdown cheatsheet was written under: only rules/gestures
@@ -95,112 +99,195 @@ export function RuleCell({ rule }: { rule: CheatsheetRow["rule"] }) {
  * diagram's from a line-by-line read of FlowCanvas's own handlers. A cheatsheet that documents a
  * gesture the code doesn't have is worse than no cheatsheet.
  *
- * hover 로 열리고 click 으로 고정된다(owner). 예전엔 `open` state 가 하나 더 있었지만 mouseenter
- * 에서만 true 가 되고 false 로 돌아가는 곳이 없어, 첫 hover 이후로는 항상 참인 죽은 조건이었다 —
- * hovered 하나로 같은 동작이다.
+ * hover 로 열리고 click 으로 고정된다(owner). 포털(popoverRoot)로 띄워 `.editor-corner` 의
+ * 지역 쌓임 맥락을 벗어나므로, 버튼과 패널 사이의 8px 틈을 건너는 동안 닫히지 않도록 짧은 hover-intent 지연을 둔다.
  */
-export function CheatsheetPopover({ title, items }: { title: string; items: CheatsheetItem[] }) {
+export function CheatsheetPopover({
+  title,
+  items,
+  info,
+}: {
+  title: string;
+  items: CheatsheetItem[];
+  /** 제목 아래 한 줄 — 글자 수 같은 참고 정보. 열린 동안만 마운트된다. */
+  info?: ReactNode;
+}) {
   const [pinned, setPinned] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [pos, setPos] = useState<{ bottom: number; right: number; maxHeight?: number }>({ bottom: 8, right: 8 });
+  const hostRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   const isOpen = pinned || hovered;
 
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const openHover = useCallback(() => {
+    clearCloseTimer();
+    setHovered(true);
+  }, [clearCloseTimer]);
+
+  const scheduleCloseHover = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setHovered(false);
+    }, HOVER_CLOSE_MS);
+  }, [clearCloseTimer]);
+
+  useEffect(() => clearCloseTimer, [clearCloseTimer]);
+
+  const measure = useCallback(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const anchor = (host.closest(".editor-corner") as HTMLElement | null) ?? host;
+    const ar = anchor.getBoundingClientRect();
+    let topEdge = ar.top;
+    const dockHost = anchor.closest(".editor-dock-host") ?? anchor.closest(".map-section");
+    const dock = dockHost?.querySelector<HTMLElement>(".editor-dock");
+    if (dock && !dock.classList.contains("is-hidden")) {
+      const dr = dock.getBoundingClientRect();
+      if (dr.height > 0 && dr.top > 0) {
+        topEdge = Math.min(topEdge, dr.top);
+      }
+    }
+    const bottom = ar.top > 0 ? Math.max(8, Math.round(window.innerHeight - topEdge + 8)) : 8;
+    const maxHeight = ar.top > 0 ? Math.max(140, window.innerHeight - bottom - 8) : undefined;
+    const maxRight = Math.max(8, window.innerWidth - 260 - 8);
+    const right = ar.right > 0 ? Math.max(8, Math.min(Math.round(window.innerWidth - ar.right), maxRight)) : 8;
+    setPos((prev) =>
+      prev.bottom === bottom && prev.right === right && prev.maxHeight === maxHeight ? prev : { bottom, right, maxHeight },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    measure();
+    window.addEventListener("resize", measure);
+    document.addEventListener("scroll", measure, true);
+    const host = hostRef.current;
+    const anchor = (host?.closest(".editor-corner") as HTMLElement | null) ?? host;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && anchor) {
+      ro = new ResizeObserver(measure);
+      ro.observe(anchor);
+      if (anchor.parentElement) ro.observe(anchor.parentElement);
+    }
+    return () => {
+      window.removeEventListener("resize", measure);
+      document.removeEventListener("scroll", measure, true);
+      ro?.disconnect();
+    };
+  }, [isOpen, measure]);
+
   return (
     <div
+      ref={hostRef}
       style={{ position: "relative", display: "inline-flex", alignItems: "center" }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={openHover}
+      onMouseLeave={scheduleCloseHover}
     >
       <button
         type="button"
         className="icon-btn icon-btn--sm icon-btn--glow"
         data-testid="cheatsheet-toggle"
         data-pinned={pinned ? "true" : undefined}
-        onClick={() => setPinned((p) => !p)}
-        // 20×20, inline: this button predates icon-btn--sm (26px) and lives in a text-height bar —
-        // the class is here for the shared hover/focus skin, the size stays as it was drawn.
-        style={{
-          width: 18,
-          height: 18,
-          fontSize: "var(--text-xs)",
-          fontWeight: 600,
-          borderRadius: "50%",
-          padding: 0,
-          display: "grid",
-          placeItems: "center",
-          background: "transparent",
-          border: "none",
-          boxShadow: "none",
-          color: pinned ? "var(--accent)" : hovered ? "var(--text)" : "var(--muted)",
-          opacity: pinned || hovered ? 1 : 0.7,
-          filter: pinned
-            ? "drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 60%, transparent))"
-            : hovered
-            ? "drop-shadow(0 0 2px color-mix(in srgb, var(--accent) 45%, transparent))"
-            : "none",
-          transition: "color var(--dur-fast), filter var(--dur-fast), opacity var(--dur-fast)",
-        }}
+        aria-pressed={pinned}
+        onClick={() =>
+          setPinned((p) => {
+            if (p) {
+              clearCloseTimer();
+              setHovered(false);
+            }
+            return !p;
+          })
+        }
+        style={{ padding: 0 }}
         title={title}
       >
-        <IconHelp size={12} strokeWidth={2.2} />
+        <IconHelp size={14} strokeWidth={2.1} />
       </button>
-      {isOpen && (
-        <div
-          className="overlay"
-          data-testid="cheatsheet-panel"
-          style={{
-            position: "absolute",
-            bottom: "calc(100% + 8px)",
-            right: 0,
-            zIndex: "var(--z-dropdown)",
-            width: "min(260px, calc(100vw - var(--space-6)))",
-            padding: "var(--space-3)",
-            border: "2px solid var(--divider)",
-            borderRadius: "var(--radius-md)",
-            boxShadow: "var(--shadow-lg)",
-            fontSize: "var(--text-xs)",
-          }}
-        >
-          <div style={{ fontWeight: 600, marginBottom: "var(--space-2)", color: "var(--text)" }}>{title}</div>
-          {/* className="scroll" 병기 — noscroll 은 쓰지 않는다 (여기서는 스크롤 가능하다는 시각적 단서 필요).
-              제목 줄은 상단에 고정된 채 목록만 스크롤되도록 목록 컨테이너에 maxHeight 및 overflowY 적용. */}
+      {isOpen &&
+        createPortal(
           <div
-            className="scroll"
+            className="overlay"
+            data-testid="cheatsheet-panel"
+            onMouseEnter={openHover}
+            onMouseLeave={scheduleCloseHover}
+            onMouseDown={(e) => e.preventDefault()}
             style={{
+              position: "fixed",
+              bottom: pos.bottom,
+              right: pos.right,
+              zIndex: "var(--z-popover)",
+              width: "min(260px, calc(100vw - var(--space-6)))",
+              maxHeight: pos.maxHeight,
               display: "flex",
               flexDirection: "column",
-              gap: 4,
-              maxHeight: "min(46vh, 360px)",
-              overflowY: "auto",
+              padding: "var(--space-3)",
+              boxShadow: "var(--shadow-lg)",
+              fontSize: "var(--text-xs)",
             }}
           >
-            {items.map((item, i) => {
-              if ("heading" in item) {
+            <div style={{ fontWeight: 600, marginBottom: "var(--space-2)", color: "var(--text)", flexShrink: 0 }}>{title}</div>
+            {info && (
+              <div
+                data-testid="cheatsheet-info"
+                style={{ marginBottom: "var(--space-2)", color: "var(--muted)", fontSize: "var(--text-2xs)", display: "flex", flexWrap: "wrap", gap: "0 var(--space-3)", flexShrink: 0 }}
+              >
+                {info}
+              </div>
+            )}
+            {/* className="scroll" 병기 — noscroll 은 쓰지 않는다 (여기서는 스크롤 가능하다는 시각적 단서 필요).
+                제목 줄은 상단에 고정된 채 목록만 스크롤되도록 목록 컨테이너에 maxHeight 및 overflowY 적용. */}
+            <div
+              className="scroll"
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+                minHeight: 0,
+                maxHeight: "min(46vh, 360px)",
+                overflowY: "auto",
+              }}
+            >
+              {items.map((item, i) => {
+                if ("heading" in item) {
+                  return (
+                    <div
+                      key={i}
+                      style={{
+                        fontSize: "var(--text-2xs)",
+                        color: "var(--muted)",
+                        fontWeight: 600,
+                        marginTop: i === 0 ? 0 : "var(--space-2)",
+                        padding: "var(--space-1) var(--space-1)",
+                      }}
+                    >
+                      {item.heading}
+                    </div>
+                  );
+                }
                 return (
                   <div
                     key={i}
-                    style={{
-                      fontSize: "var(--text-2xs)",
-                      color: "var(--muted)",
-                      fontWeight: 600,
-                      marginTop: i === 0 ? 0 : "var(--space-2)",
-                      padding: "var(--space-1) var(--space-1)",
-                    }}
+                    data-testid="cheatsheet-row"
+                    style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
                   >
-                    {item.heading}
+                    <span style={{ color: "var(--muted)" }}>{item.desc}</span>
+                    <RuleCell rule={item.rule} />
                   </div>
                 );
-              }
-              return (
-                <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <RuleCell rule={item.rule} />
-                  <span style={{ color: "var(--muted)" }}>{item.desc}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+              })}
+            </div>
+          </div>,
+          popoverRoot(hostRef.current),
+        )}
     </div>
   );
 }

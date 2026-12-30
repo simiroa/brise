@@ -1,14 +1,14 @@
 import React from "react";
 import { IconCaret, type CaretDir } from "../../icons";
-import { Pill } from "../../common/Pill";
 
 export interface TreeHeaderRowProps {
   /** 라벨 왼쪽 글리프. 색·fill 은 호출부가 정한다(즐겨찾기 별은 열림에 따라 채워진다). */
   icon: React.ReactNode;
-  /** 펼침/접힘 캐럿 방향. 없으면(휴지통·아카이브처럼 펼칠 것이 없는 행) 캐럿을 그리지 않는다. */
+  /** 펼침/접힘 캐럿 방향(오른쪽 끝 칸에 그린다). 없으면(휴지통·아카이브처럼 펼칠 것이 없는 행) 칸만 비워 둔다. */
   caret?: CaretDir;
   label: string;
-  count: number;
+  /** 생략하면 개수 배지를 숨긴다(빈 정리 전 · 접힌 최근 등). 캐럿은 오른쪽 끝에 그대로 선다. */
+  count?: number;
   onClick: () => void;
   /**
    * 미분류 행만 쓴다 — 우클릭·롱프레스(AI 진입점)와 드롭 타깃 속성. onClick/style/className 은
@@ -36,31 +36,28 @@ export function TreeHeaderRow({
   return (
     <button
       type="button"
-      className="menu-row menu-item"
+      className="menu-row menu-item tr-row"
       onClick={onClick}
       {...buttonProps}
       style={{
-        gap: "var(--space-3)",
-        padding: "var(--space-2) var(--sidebar-pad) var(--space-2) var(--space-3)",
+        gap: "var(--tr-gap)",
+        padding: "0 var(--tr-pad)",
         color: "var(--text)",
         height: "100%",
         width: "100%",
       }}
     >
-      {caret ? (
-        <IconCaret
-          dir={caret}
-          size={13}
-          style={{ color: "var(--faint)", transition: "transform var(--dur-med)" }}
-        />
-      ) : null}
       {icon}
-      <span style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>{label}</span>
-      {/* 색이 다른 검색 개수 칩(notetree/index.tsx, accent)과는 색만 다르다 — tone="soft" 로
-          그 구분을 유지한 채 셸(패딩·radius·굵기)만 Pill 과 공유한다. */}
-      <Pill tone="soft" style={{ marginLeft: "auto", padding: "0 var(--space-2)" }}>
-        {count}
-      </Pill>
+      <span style={{ fontSize: "var(--text-sm)", fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
+      {count !== undefined && (
+        <span className="tr-count" style={{ marginLeft: "auto", flex: "none" }}>
+          {count}
+        </span>
+      )}
+      {/* 접기 화살표는 오른쪽 끝(숫자 뒤). 화살표가 없는 행(휴지통·아카이브)도 같은 폭의 빈 칸을 둬 숫자가 한 세로선에 선다. */}
+      <span className="tr-caret" aria-hidden style={count === undefined ? { marginLeft: "auto" } : undefined}>
+        {caret ? <IconCaret dir={caret} size={13} style={{ transition: "transform var(--dur-med)" }} /> : null}
+      </span>
     </button>
   );
 }

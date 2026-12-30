@@ -1,0 +1,46 @@
+{
+  "scenarios": [
+    {
+      "id": "answer_ui_w1_compare_block",
+      "why": "chat-answer-ui W1 — 선택지 비교는 ```compare 블록(표가 아니라). 프롬프트에 블록 문법이 실려야 하고, 실모델 층에선 답에 블록이 나와야 한다.",
+      "input": "백업 방법 두 가지 비교해줘",
+      "fixture": {
+        "notes": [
+          { "key": "cloud", "title": "백업 방법 클라우드", "body": "월 5천원, 자동 동기화, 용량 100GB" },
+          { "key": "disk", "title": "백업 방법 외장 디스크", "body": "한 번 15만원, 수동 백업, 용량 2TB" }
+        ]
+      },
+      "stub": { "json": [{ "action": "answer", "text": "두 방법을 견줘 봤어요.\n\n```compare\n# 클라우드\n가격: 월 5천원\n용량: 100GB\n+ 자동 동기화\n# 외장 디스크\n가격: 15만원\n용량: 2TB\n- 수동 백업\n```" }] },
+      "expect": { "action": "answer", "sources": true, "reply_contains": ["```compare"], "prompt_contains": ["```compare", "`+ 장점`"] }
+    },
+    {
+      "id": "answer_ui_w2_notes_block_from_tool_ids",
+      "why": "chat-answer-ui W2 — 찾은 노트는 ```notes 블록(id 만, 값은 앱이 채움). 도구 결과(보기)가 근거 집합이 된다.",
+      "input": "여행 관련 노트 보여줘",
+      "fixture": { "notes": [
+        { "key": "busan", "title": "부산 여행 계획", "body": "해운대에서 부산 여행 일정을 정리했다", "tags": ["여행"] },
+        { "key": "jeju", "title": "제주 여행 기록", "body": "성산일출봉과 우도를 다녀왔다", "tags": ["여행"] }
+      ] },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "note_query", "args": { "tags": ["여행"] } },
+        { "action": "answer", "text": "여행 노트 두 개예요.\n\n```notes\n{{note:busan}} | 해운대 일정\n{{note:jeju}}\n```" }
+      ] },
+      "expect": { "action": "answer", "tools": ["note_query"], "views": ["note_query"], "reply_contains": ["```notes"], "prompt_contains": ["```notes"] }
+    },
+    {
+      "id": "answer_ui_w3_section_update_queues_a_rewrite",
+      "why": "chat-answer-ui W3 — 기존 섹션 본문을 고쳐 달라면 section_update(섹션 이름으로)가 승인 목록에 쌓인다. 바로 쓰지 않는다.",
+      "input": "이 노트 할 일 목록을 더 구체적으로 고쳐줘",
+      "fixture": {
+        "notes": [{ "key": "meeting", "title": "회의록", "body": "- [ ] 자료 준비\n- [x] 장소 예약" }],
+        "open_note": "meeting"
+      },
+      "stub": { "json": [
+        { "action": "use_tool", "name": "note_get", "args": { "id": "{{note:meeting}}" } },
+        { "action": "use_tool", "name": "section_update", "args": { "section": "Overview", "body": "- [ ] 발표 자료 10장 준비(금요일까지)\n- [x] 장소 예약" } },
+        { "action": "answer", "text": "할 일 섹션을 더 구체적으로 고치자고 제안했어요." }
+      ] },
+      "expect": { "action": "answer", "planned_writes": ["section_update"], "planned_count": 1, "prompt_contains": ["section_update"] }
+    }
+  ]
+}

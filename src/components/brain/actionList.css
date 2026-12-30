@@ -1,0 +1,121 @@
+/* 세컨드 브레인 액션 목록(4차 V1b, 시안 F) — 토큰만. 카드: 접힌 머리줄 / 펼친 틀(주어·조건·행동·알림 칸, PLAN-2026-11-17-card-frame). */
+.ac-list { display: flex; flex-direction: column; gap: 0; min-width: 0; list-style: none; margin: 0; padding: 0; }
+.ac { border-top: 1px solid var(--divider); min-width: 0; font-size: var(--text-sm); line-height: var(--lh-ui); }
+.ac--drag { opacity: 0.4; }
+.ac:first-child { border-top: 0; }
+.ac--over { box-shadow: inset 0 2px 0 var(--accent); }
+/* 「브레인이 하는 일」 = 이 페이지의 주인공 — 겉 카드만 강조색 테두리, 안은 행 구분선(카드 속 카드 금지). */
+.card:has(> .ac-list), .card:has(.ac-list) { border-color: color-mix(in srgb, var(--ok) 45%, var(--divider)); }
+.ac--off .ac__name-input { opacity: 0.5; }
+/* 머리 = 한 줄 격자 [잡이 | 이름 | 오른쪽 고정 열](2026-11-18 오너: 평소엔 제목만, 언제·단계·알림은 펼친 틀에서). */
+.ac__head { cursor: pointer; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-3) 0; min-width: 0; }
+.ac__head > .ac__name-input { justify-self: start; max-width: 100%; }
+.ac__tail { display: inline-flex; align-items: center; gap: var(--space-2); }
+/* 켜짐 칸은 통과 전에도 같은 폭 — 알약이 줄마다 다른 자리로 밀리지 않게. */
+.ac__tog { display: inline-flex; justify-content: center; min-width: 36px; }
+/* 자주 안 쓰는 단추(▶ ✎ ✕)는 줄에 올리거나 포커스일 때만 — 평소엔 이름·켜짐·▸ 만. */
+.ac:not(:hover):not(:focus-within) .ac__ibtn { opacity: 0; }
+.ac__grip { color: var(--muted); display: inline-flex; flex: none; cursor: grab; }
+/* 이름 — 접어도 펴도 같은 자리 같은 글자. 눌러야 그 자리에서 편집(테두리는 올리거나 포커스일 때만). */
+.ac__name-input { font: inherit; font-size: var(--text-lg); font-weight: 600; color: inherit; background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm); padding: var(--space-1) var(--space-2); min-width: 4ch; max-width: 40%; flex: 0 1 auto; outline: none; }
+.ac__name-input[readonly] { cursor: pointer; }
+.ac__name-input:not([readonly]):focus { border-color: var(--accent); background: var(--surface-raised); }
+.ac__name-input[readonly]:focus-visible { border-color: var(--divider); }
+.ac__run--dim { opacity: 0.45; }
+/* 머리 상태 알약(시안 J pillOf) — 통과 = 초록, 고치는 중·문제 = 주황, 실패 = 빨강. 누르면 검사 칸. */
+.ac__head .ac__pill { flex: none; font: inherit; font-size: var(--text-xs); font-weight: 600; white-space: nowrap; border: 0; border-radius: var(--radius-pill); padding: var(--space-2xs) var(--space-4); cursor: pointer; }
+.ac__pill--ok { background: none; color: var(--faint); font-weight: 400; padding-inline: var(--space-2); }
+.ac__pill--needs { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.ac__pill--fail { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.ac__ibtn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--space-8); height: var(--space-8); background: none; border: 0; border-radius: var(--radius-sm); color: var(--faint); cursor: pointer; font: inherit; font-size: var(--text-xs); }
+.ac__ibtn:hover:not(:disabled) { background: var(--surface-raised); color: var(--text); }
+.ac__ibtn:disabled { opacity: 0.4; cursor: default; }
+.ac__stline { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; border-top: 1px solid var(--divider); padding-top: var(--space-4); margin-top: var(--space-2); }
+.ac__oneline { flex: 1; min-width: 0; background: none; border: 0; padding: 0; font: inherit; color: var(--faint); text-align: start; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac__spacer { flex: 1; }
+.ac__chev { background: none; border: 0; padding: 0 var(--space-2); color: var(--muted); cursor: pointer; font: inherit; }
+.ac__run { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); }
+.ac__st { font-size: var(--text-xs); font-weight: 600; border-radius: var(--radius-xs); padding: 0 var(--space-3); white-space: nowrap; }
+.ac__st--needs { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.ac__st--fail { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.ac__body { border-top: 1px solid var(--divider); padding: var(--space-3) var(--space-4) var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+.ac__faint { font-size: var(--text-xs); color: var(--faint); }
+.ac__ask { display: inline-flex; align-items: center; gap: var(--space-3); color: var(--muted); }
+.ac__issues { margin: 0; padding: 0; list-style: none; color: var(--danger); font-size: var(--text-xs); }
+
+/* 검사 상태 · 경고 */
+.ac__st--ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.ac__warns { margin: 0; padding: 0; list-style: none; color: var(--warn); font-size: var(--text-xs); }
+
+/* [미리 돌려보기] 칸(시안 J .preview) — 바닥 줄 아래, 단계마다 한 줄 */
+.ac__preview { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); border: 1px solid var(--divider); border-radius: var(--radius-sm); background: var(--surface-raised); font-size: var(--text-sm); }
+.ac__preview-row { display: flex; justify-content: space-between; gap: var(--space-3); }
+.ac__preview-foot { display: flex; gap: var(--space-3); margin-top: var(--space-2); }
+
+/* 카드 틀(PLAN-2026-11-17-card-frame K3, 시안 2026-11-17-card-frame) — 주어 · 조건 · 행동 · 알림 네 줄, 칸은 모두 같은 단추 하나. */
+.fc { display: flex; flex-direction: column; gap: var(--space-4); }
+.fc__reading { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--divider); border-radius: var(--radius-sm); background: var(--surface-raised); font-size: var(--text-lg); line-height: var(--lh-read); }
+.fc__gap { color: var(--danger); }
+/* 설명 칸 [AI로 만들기] — 글 끝에 붙는 작은 단추, 누르면 글이 입력칸이 된다. */
+.fc__ai { display: inline-flex; align-items: center; gap: var(--space-1); margin-inline-start: var(--space-3); vertical-align: middle; font: inherit; font-size: var(--text-xs); font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 0; border-radius: var(--radius-pill); padding: var(--space-2xs) var(--space-3); cursor: pointer; }
+.fc__ai:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.fc__compose { display: flex; flex-direction: column; gap: var(--space-2); }
+.fc__compose textarea { width: 100%; font-size: var(--text-md); line-height: var(--lh-read); }
+.fc__compose-act { display: flex; gap: var(--space-2); }
+.fc__badge { margin-inline-start: var(--space-2); font-size: var(--text-xs); color: var(--danger); }
+/* 한 줄 배치(2026-11-18 오너): [라벨 | 칸 줄 | 단추] — 라벨 열 고정이라 칸이 한 세로선에서 시작한다. 칸·글자는 크게. */
+.fc__row, .fc__step { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; column-gap: var(--space-4); row-gap: var(--space-1); align-items: center; }
+.fc__row > .fc__err, .fc__step > .fc__err { grid-column: 2 / -1; }
+.fc__role { font-size: var(--text-sm); font-weight: 600; color: var(--muted); white-space: nowrap; }
+.fc__line { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.fc__tx { color: var(--muted); font-size: var(--text-md); }
+.fc__slotwrap { position: relative; display: inline-flex; }
+.fc__seg { display: inline-flex; gap: var(--space-2); align-items: center; }
+.fc__slot { font: inherit; font-size: var(--text-md); border: 1px solid transparent; border-radius: var(--radius-sm); padding: var(--space-1) var(--space-3); cursor: pointer; line-height: var(--lh-ui); background: var(--hover); color: var(--text); }
+.fc__slot { display: inline-flex; align-items: center; gap: var(--space-1); }
+.fc__slot-ic { flex: none; opacity: .85; }
+.fc__slot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fc__slot[aria-disabled] { cursor: default; }
+.fc__slot--subj { color: var(--folder); background: color-mix(in srgb, var(--folder) 12%, transparent); }
+.fc__slot--what { color: var(--note); background: color-mix(in srgb, var(--note) 12%, transparent); }
+.fc__slot--cond { color: var(--cond); background: color-mix(in srgb, var(--cond) 12%, transparent); }
+.fc__slot--act { color: var(--info); background: color-mix(in srgb, var(--info) 12%, transparent); }
+.fc__slot--out { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.fc__slot--field { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.fc__slot--empty { background: transparent; color: var(--faint); border: 1px dashed var(--divider); }
+.fc__slot--need { color: var(--danger); border-color: var(--danger); }
+.fc__slot--armed, .fc__slot--bad { box-shadow: 0 0 0 2px var(--danger); }
+.fc__steps { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.fc__guide { display: inline-flex; align-items: center; border: 1px solid var(--divider); border-radius: var(--radius-pill); overflow: hidden; }
+.fc__guide-open { display: inline-flex; align-items: center; gap: var(--space-1); font: inherit; font-size: var(--text-sm); color: var(--text); background: none; border: 0; padding: var(--space-2xs) var(--space-2) var(--space-2xs) var(--space-3); cursor: pointer; }
+.fc__guide-open svg { color: var(--accent); }
+.fc__guide-open:hover { background: var(--hover); }
+.fc__guide-x { font: inherit; font-size: var(--text-xs); color: var(--faint); background: none; border: 0; padding: 0 var(--space-2); cursor: pointer; align-self: stretch; }
+.fc__guide-x:hover { color: var(--danger); background: var(--hover); }
+.fc__guiderow { position: relative; display: flex; align-items: center; gap: var(--space-2); }
+.fc__guiderow .fc__menu .field { width: 100%; margin-bottom: var(--space-1); }
+.fc__target { font-size: var(--text-xs); color: var(--faint); }
+.fc__tools { display: inline-flex; gap: var(--space-1); }
+.fc__ibtn { display: inline-flex; align-items: center; font: inherit; font-size: var(--text-sm); border: 0; background: none; color: var(--faint); cursor: pointer; padding: var(--space-2xs) var(--space-1); border-radius: var(--radius-xs); }
+.fc__ibtn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.fc__ibtn:disabled { opacity: .4; cursor: default; }
+.fc__ibtn--del:hover:not(:disabled) { color: var(--danger); }
+.fc__add { align-self: flex-start; margin-inline-start: calc(76px + var(--space-4)); font: inherit; font-size: var(--text-sm); border: 0; background: none; color: var(--accent); cursor: pointer; padding: var(--space-1) 0; } /* type-scale-exempt: 라벨 열(.fc__row 의 76px)과 같은 세로선에 맞춘다 */
+.fc__err { flex-basis: 100%; font-size: var(--text-xs); color: var(--danger); }
+.fc__note { font-size: var(--text-xs); color: var(--muted); }
+/* 면·테두리는 공용 팝업 면 `.overlay`(슬래시 메뉴·습관 팝업과 같은 불투명 면) — 2026-11-18 오너: 반투명이라 뒤가 비쳤다. */
+.fc__menu.overlay { overflow-y: auto; }
+.fc__menu { position: absolute; top: calc(100% + var(--space-1)); inset-inline-start: 0; z-index: var(--z-overlay); min-width: 240px; max-width: min(360px, calc(100vw - 32px)); max-height: 360px; box-shadow: var(--shadow-lg); padding: var(--space-2); font-size: var(--text-sm); }
+.fc__mq { font-size: var(--text-xs); color: var(--faint); padding: var(--space-1) var(--space-2) var(--space-2); }
+.fc__mhint { font-size: var(--text-xs); color: var(--danger); padding: 0 var(--space-2) var(--space-2); }
+.fc__mg { font-size: var(--text-xs); color: var(--faint); padding: var(--space-2) var(--space-2) var(--space-2xs); }
+.fc__mi { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; font: inherit; text-align: start; border: 0; background: none; color: var(--text); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-2); cursor: pointer; }
+.fc__mi:hover, .fc__mi:focus { background: var(--hover); outline: 0; }
+.fc__ck { flex: none; width: var(--space-4); height: var(--space-4); border: 1px solid var(--faint); border-radius: var(--radius-xs); display: grid; place-items: center; font-size: var(--text-xs); }
+.fc__ck:hover { border-color: var(--accent); }
+.fc__mi--on .fc__ck { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.fc__dot { flex: none; width: var(--space-4); text-align: center; color: var(--accent); }
+.fc__sub { display: block; font-size: var(--text-xs); color: var(--faint); }
+.fc__hidden { font-size: var(--text-xs); color: var(--faint); padding: var(--space-2); border-top: 1px solid var(--divider); margin-top: var(--space-1); }
+.fc__step--bad > .fc__role { color: var(--danger); }
+.fc__step--bad { box-shadow: inset 2px 0 0 var(--danger); padding-inline-start: var(--space-2); }

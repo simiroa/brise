@@ -25,6 +25,7 @@ pub fn settings_get_all(state: State<AppState>) -> Result<SettingsAll, AppError>
 pub fn settings_set(
     state: State<AppState>,
     entries: BTreeMap<String, Value>,
+    expected_workspace_id: Option<String>,
 ) -> Result<super::Okay, AppError> {
     let mut conn = state.db.lock();
     // 질문 답변 역할(W5)이 참조하는 프리셋의 프롬프트는 사람 없이 도는 AI 지침이다 — 원격은 그 프롬프트를 고치거나 그 프리셋을 지울 수 없다(0-B7).
@@ -38,7 +39,7 @@ pub fn settings_set(
             }
         }
     }
-    let ok = settings::set(&mut conn, &entries)?;
+    let ok = settings::set_checked(&mut conn, &entries, expected_workspace_id.as_deref())?;
     // PLAN-2026-09-05 §3 C-3: ai_debug_verbose 핫리로드. 이전엔 repo::ai::call_log 의 verbose
     // AtomicBool 이 lib.rs 부팅 시 스냅샷 한 번뿐이라, 설정에서 꺼도 재시작 전까지 노트 내용이
     // 로그 파일에 계속 기록됐다(프라이버시 결함). 저장이 성공한 뒤(위 `?`를 이미 통과)에만
@@ -448,11 +449,12 @@ mod settings_set_ai_debug_verbose_tests {
     #[test]
     fn turning_ai_debug_verbose_off_stops_capture_head_immediately() {
         let (_dir, app) = mock_app_with_state();
+        let _verbose = crate::repo::ai::call_log::VERBOSE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         call_log::set_verbose(true); // 알려진 시작 상태(전역 AtomicBool — 테스트 간 격리 불가)
 
         let mut entries = BTreeMap::new();
         entries.insert("ai_debug_verbose".to_string(), Value::Bool(false));
-        settings_set(app.state::<AppState>(), entries).unwrap();
+        settings_set(app.state::<AppState>(), entries, None).unwrap();
 
         assert!(
             call_log::capture_head("hello").is_none(),
@@ -463,11 +465,12 @@ mod settings_set_ai_debug_verbose_tests {
     #[test]
     fn turning_ai_debug_verbose_on_starts_capturing_immediately() {
         let (_dir, app) = mock_app_with_state();
+        let _verbose = crate::repo::ai::call_log::VERBOSE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         call_log::set_verbose(false);
 
         let mut entries = BTreeMap::new();
         entries.insert("ai_debug_verbose".to_string(), Value::Bool(true));
-        settings_set(app.state::<AppState>(), entries).unwrap();
+        settings_set(app.state::<AppState>(), entries, None).unwrap();
 
         assert!(call_log::capture_head("hello").is_some());
         call_log::set_verbose(false); // 다음 테스트를 위한 복구(전역 상태)
@@ -476,11 +479,12 @@ mod settings_set_ai_debug_verbose_tests {
     #[test]
     fn unrelated_keys_do_not_touch_the_verbose_flag() {
         let (_dir, app) = mock_app_with_state();
+        let _verbose = crate::repo::ai::call_log::VERBOSE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         call_log::set_verbose(true);
 
         let mut entries = BTreeMap::new();
         entries.insert("theme".to_string(), Value::String("dark".to_string()));
-        settings_set(app.state::<AppState>(), entries).unwrap();
+        settings_set(app.state::<AppState>(), entries, None).unwrap();
 
         assert!(call_log::capture_head("hello").is_some(), "unrelated settings_set calls must not reset verbose");
         call_log::set_verbose(false); // 복구
@@ -493,11 +497,12 @@ mod settings_set_ai_debug_verbose_tests {
     #[test]
     fn validation_failure_leaves_verbose_flag_untouched() {
         let (_dir, app) = mock_app_with_state();
+        let _verbose = crate::repo::ai::call_log::VERBOSE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         call_log::set_verbose(false);
 
         let mut entries = BTreeMap::new();
         entries.insert("ai_debug_verbose".to_string(), Value::String("not-a-bool".to_string()));
-        let result = settings_set(app.state::<AppState>(), entries);
+        let result = settings_set(app.state::<AppState>(), entries, None);
 
         assert!(result.is_err(), "validate_setting must reject a non-boolean ai_debug_verbose");
         assert!(call_log::capture_head("hello").is_none(), "a rejected save must not flip verbose");

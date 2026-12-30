@@ -5,7 +5,7 @@ import { useSettingsStore } from "../../../stores/settings";
 import { BUILT_IN_STATUSES, builtInStatusLabel, statusColorVar, useStatusStyle } from "../../../lib/status";
 import { t } from "../../../i18n/t";
 import { IconClose, IconPlus } from "../../icons";
-import { FilterHeaderRow, RemovableChip, chipStyle, addChipStyle, draftInputStyle } from "./shared";
+import { FilterHeaderRow, RemovableChip, draftInputStyle } from "./shared";
 
 /* ── Year filter: Statut ──
    Wave 15: 진행 상태(작성중/내보냄/완료 + 사용자 추가분)로 필터링. 태그와 동일하게 다중
@@ -15,9 +15,10 @@ import { FilterHeaderRow, RemovableChip, chipStyle, addChipStyle, draftInputStyl
    추가할수있게 하자"는 요구사항에 따라 이 모드 안에 추가 입력이 있다(era/region add와 동일
    패턴). 색상 점은 note.status 배지(TitleBar)와 동일한 statusColorVar를 사용해 두 곳의
    색이 항상 일치한다. */
-export function StatusFilter() {
-  const statusFilter = useSearchStore((s) => s.statusFilter);
-  const toggleStatusFilter = useSearchStore((s) => s.toggleStatusFilter);
+export function StatusFilter({ exclude = false }: { exclude?: boolean } = {}) {
+  // exclude = 필터 모달의 "제외" 모드(filter-axes W3) — 같은 칩이 제외 목록을 켜고 끈다.
+  const statusFilter = useSearchStore((s) => (exclude ? s.excludedStatuses : s.statusFilter));
+  const toggleStatusFilter = useSearchStore((s) => (exclude ? s.toggleExcludedStatus : s.toggleStatusFilter));
   const clearStatusFilter = useSearchStore((s) => s.clearStatusFilter);
   const customStatuses = useTaxonomyStore((s) => s.statuses);
   const addStatus = useTaxonomyStore((s) => s.addStatus);
@@ -62,7 +63,7 @@ export function StatusFilter() {
       {statusFilter.length > 0 && (
         <FilterHeaderRow>
           <span style={{ fontSize: "var(--text-label)", color: "var(--accent)", fontWeight: 600 }}>
-            {statusFilter.length} · OR
+            {statusFilter.length} · {exclude ? t("search.filter_mode_exclude") : "OR"}
           </span>
           <button
             type="button"
@@ -91,7 +92,7 @@ export function StatusFilter() {
         {BUILT_IN_STATUSES.map((def) => {
           const active = statusFilter.includes(def.key);
           return (
-            <button type="button" key={def.key} onClick={() => toggleStatusFilter(def.key)} style={chipStyle(active)}>
+            <button type="button" key={def.key} onClick={() => toggleStatusFilter(def.key)} className="chip-btn chip-btn--filter" data-active={active}>
               <span
                 aria-hidden
                 style={{
@@ -174,7 +175,7 @@ export function StatusFilter() {
               onClick={() => setAdding(true)}
               title={t("search.status_add")}
               aria-label={t("search.status_add")}
-              style={addChipStyle}
+              className="chip-btn chip-btn--add"
             >
               <IconPlus size={11} strokeWidth={2.2} />
             </button>

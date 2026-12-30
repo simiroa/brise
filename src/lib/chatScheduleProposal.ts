@@ -7,7 +7,7 @@
 import { parseNlDate, type NlDateLocale } from "./nlDate";
 import { canBeBand, type RunDraft, type ScheduleDraft } from "./chatSchedule";
 import { t } from "../i18n/t";
-import { isoLocal } from "./dateUtils";
+import { isoLocal, pad2 } from "./dateUtils";
 
 export { uiLangToNlDateLocale } from "./nlDate";
 
@@ -59,7 +59,7 @@ export function guessKoBareHour(text: string): { time: string; token: string } |
   const min = m[3] ? 30 : Number(m[2] ?? 0);
   if (min > 59) return null;
   const hour = h >= 7 && h <= 11 ? h : h === 12 ? 12 : h + 12;
-  return { time: `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`, token: m[0] };
+  return { time: `${pad2(hour)}:${pad2(min)}`, token: m[0] };
 }
 
 /** 파서(`ko.ts`)가 일부러 안 뽑는 반복 — 챗 일정 칩·예약 제안이 같이 쓴다(에디터 넛지 동작은 그대로). 파서의 "매주 X요일" 은 파서가 뽑는다. */

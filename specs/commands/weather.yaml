@@ -11,4 +11,4 @@ commands:
       (geocode.yaml 과 동일 관례).
 
 shared_types:
-  WeatherEntry: "{ time: string, temp_c: number, symbol_1h: string|null, symbol_6h: string|null, temp_max_6h: number|null, temp_min_6h: number|null, humidity_pct?: number|null, wind_ms?: number|null, pressure_hpa?: number|null, uv_index?: number|null, precip_mm?: number|null, precip_prob_pct?: number|null }"
+  WeatherEntry: "{ time: string, temp_c: number, symbol_1h: string|null, symbol_6h: string|null, temp_max_6h: number|null, temp_min_6h: number|null, humidity_pct?: number|null, wind_ms?: number|null, pressure_hpa?: number|null, uv_index?: number|null, cloud_pct?: number|null, precip_mm?: number|null, precip_prob_pct?: number|null }"

@@ -1,5 +1,4 @@
 {
-  "group": "Input",
   "photo_label": "Apply photo metadata",
   "voice_label": "Voice transcription",
   "cleanup_label": "Clean up transcribed text",

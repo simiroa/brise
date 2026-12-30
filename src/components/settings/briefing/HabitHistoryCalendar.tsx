@@ -4,13 +4,14 @@ import { t } from "../../../i18n/t";
 import { habitColorCss } from "../../../lib/ui";
 import { useSettingsStore } from "../../../stores/settings";
 import { MonthCalendar, type CellDecor, type MonthCell } from "../../calendar/MonthCalendar";
-import { monthLongLabel, toIsoDateLocal } from "../../home/dateFmt";
+import { monthLongLabel } from "../../home/dateFmt";
 import { dayFormatter, habitCellState, habitStartDay, mdText } from "../../../briefing/cards/habitCells";
 import { countAchieved, countCellState, countProgressText, isCountHabit } from "../../../briefing/cards/habitCount";
 import { dayAfter, monthBounds, useHabitPeriods, useHabitRange } from "../../../briefing/hooks/useBriefingData";
 import { invalidate } from "../../../briefing/requestCache";
 import type { Habit, HabitPeriod } from "../../../lib/commands.gen";
 import "../../../briefing/cards/habitRow.css";
+import { isoLocal } from "../../../lib/dateUtils";
 
 /**
  * 습관 편집 모달의 "기록" — 월 달력에서 지난 날(오늘 포함)을 눌러 그 날 체크를 넣고 뺀다. "전체 리셋"은 폼 푸터에 있고 refreshKey 로 이 달력을 다시 읽힌다.
@@ -24,7 +25,7 @@ import "../../../briefing/cards/habitRow.css";
 export function HabitHistoryCalendar({ habit, onChanged, refreshKey = 0 }: { habit: Habit; onChanged: () => Promise<void> | void; refreshKey?: number }) {
   const uiLang = useSettingsStore((s) => s.uiLang) || "en";
   const weekStart = useSettingsStore((s) => s.weekStart);
-  const today = toIsoDateLocal(new Date());
+  const today = isoLocal(new Date());
   const fmt = useMemo(() => dayFormatter(uiLang), [uiLang]);
   const created = habitStartDay(habit) || "0000-00-00"; // 유효 시작일(starts_on ?? 만든 날, 로컬) — 읽을 수 없으면 가드 없음
   const endsOn = habit.ends_on;

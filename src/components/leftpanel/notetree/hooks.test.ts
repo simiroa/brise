@@ -60,11 +60,7 @@ describe("NoteTree extracted hooks — render loop guards (assertHookSettles)", 
         searchActive: false,
         openFolderKey: "f1,f2",
         filterAxesKey: '{"tags":[],"tagMode":"or","region":null,"statuses":[]}',
-        selectedTags: [],
-        tagMode: "or",
-        regionFilter: null,
-        statusFilter: [],
-        dateRange: null,
+        axes: { selectedTags: [], tagMode: "or", excludedTags: [], regionFilter: null, statusFilter: [], excludedStatuses: [], dateRange: null },
       });
     }, 12);
     expect(renders).toBeLessThanOrEqual(12);
@@ -79,11 +75,7 @@ describe("NoteTree extracted hooks — render loop guards (assertHookSettles)", 
       useFavoritesWindow({
         searchActive: false,
         filterAxesKey: '{"tags":[],"tagMode":"or","region":null,"statuses":[]}',
-        selectedTags: [],
-        tagMode: "or",
-        regionFilter: null,
-        statusFilter: [],
-        dateRange: null,
+        axes: { selectedTags: [], tagMode: "or", excludedTags: [], regionFilter: null, statusFilter: [], excludedStatuses: [], dateRange: null },
       });
     }, 12);
     expect(renders).toBeLessThanOrEqual(12);
@@ -97,11 +89,7 @@ describe("NoteTree extracted hooks — render loop guards (assertHookSettles)", 
     const { renders } = await assertHookSettles(() => {
       useTreeLoadMore({
         searchActive: false,
-        selectedTags: [],
-        tagMode: "or",
-        regionFilter: null,
-        statusFilter: [],
-        dateRange: null,
+        axes: { selectedTags: [], tagMode: "or", excludedTags: [], regionFilter: null, statusFilter: [], excludedStatuses: [], dateRange: null },
         favoritesOpen: true,
         favoriteNotes: [],
         favoritesTotal: 10,

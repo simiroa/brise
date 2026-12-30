@@ -1,4 +1,5 @@
 import { t } from "../i18n/t";
+import type { ChatRef } from "./chatInbox";
 
 /**
  * 챗 턴에 붙었던 컨텍스트 칩(PLAN-2026-10-30 칩 유지) — 라벨만 남긴다(본문 없음). 보낼 때 `pet_chat.context` 로 가서
@@ -6,9 +7,11 @@ import { t } from "../i18n/t";
  * `state:"dropped"` = 이 턴에는 모델이 읽지 못해 **빼고 보낸** 칩(이미지: 모델이 못 읽음, 노트: 파일 읽기 권한 꺼짐).
  */
 export interface ContextChip {
-  kind: "preset" | "note" | "file" | "image";
+  /** data = 앱의 것을 가리키는 칩(W8) — `ref` 를 보낼 때 서버가 지금 값으로 푼다. */
+  kind: "preset" | "note" | "file" | "image" | "data";
   label: string;
   state?: "dropped";
+  ref?: ChatRef;
 }
 
 export function parseContextChips(raw: unknown): ContextChip[] | undefined {
@@ -17,8 +20,8 @@ export function parseContextChips(raw: unknown): ContextChip[] | undefined {
   for (const it of raw) {
     if (!it || typeof it !== "object") continue;
     const r = it as Record<string, unknown>;
-    if (typeof r.label !== "string" || !["preset", "note", "file", "image"].includes(r.kind as string)) continue;
-    out.push({ kind: r.kind as ContextChip["kind"], label: r.label, ...(r.state === "dropped" ? { state: "dropped" as const } : {}) });
+    if (typeof r.label !== "string" || !["preset", "note", "file", "image", "data"].includes(r.kind as string)) continue;
+    out.push({ kind: r.kind as ContextChip["kind"], label: r.label, ...(r.state === "dropped" ? { state: "dropped" as const } : {}), ...(r.kind === "data" && r.ref && typeof r.ref === "object" ? { ref: r.ref as ChatRef } : {}) });
   }
   return out.length ? out : undefined;
 }
@@ -27,7 +30,7 @@ export function parseContextChips(raw: unknown): ContextChip[] | undefined {
 export function droppedNotice(chips: ContextChip[] | undefined): string {
   if (!chips) return "";
   const images = chips.filter((c) => c.state === "dropped" && c.kind === "image").length;
-  const notes = chips.filter((c) => c.state === "dropped" && c.kind === "note").length;
+  const notes = chips.filter((c) => c.state === "dropped" && (c.kind === "note" || c.kind === "data")).length;
   return [
     images ? t("search.chat_ctx_dropped_image", { n: images }) : "",
     notes ? t("search.chat_ctx_dropped_note", { n: notes }) : "",

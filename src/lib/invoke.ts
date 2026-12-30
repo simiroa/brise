@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { AppError } from "./commands.gen";
 import { isBrowser } from "./env";
 import { httpInvoke } from "./httpBridge";
+import { discardFailedFields, failedFieldNoteCount, retryFailedSaves } from "./sectionSaveFailures";
 // AUDIT-2026-09-26-fallback-observability.md §7.2 G2: every call()/callSilent() failure also
 // reports to the diag sink, not just the console. One-way import only — diag.ts must never import
 // back from here (its own header comment explains why: a report failure recursively reporting
@@ -75,6 +76,29 @@ export function closeActionForLabel(label: string): CloseAction {
   return label.startsWith("section-") ? "destroy" : "hide";
 }
 
+let askingAboutFields = false;
+async function canCloseWithFieldEdits(): Promise<boolean> {
+  if (askingAboutFields) return false;
+  const count = failedFieldNoteCount();
+  if (!count) return true;
+  askingAboutFields = true;
+  try {
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const { t } = await import("../i18n/t");
+    const buttons = { yes: t("common.retry"), no: t("note.discard_fields"), cancel: t("common.cancel") };
+    const answer = await message(t("note.unsaved_fields_close", { count }), { kind: "warning", buttons });
+    if (answer === buttons.yes || answer === "Yes") await retryFailedSaves(true);
+    else if (answer === buttons.no || answer === "No") discardFailedFields();
+    else return false;
+    return failedFieldNoteCount() === 0;
+  } catch (error) {
+    reportDiag("error", "flush", "field_close_failed", String(error));
+    return false;
+  } finally {
+    askingAboutFields = false;
+  }
+}
+
 // R1: flush pending saves before window close.
 // ⚠️ 이 핸들러가 창 닫기의 **유일한 결정자**다. 같은 창에 onCloseRequested 리스너를 하나 더 달면 그 리스너도 반드시
 // `e.preventDefault()` 를 불러야 한다 — Tauri JS 는 리스너마다 따로 "막혔나"를 보고, 하나라도 안 막으면 그 즉시
@@ -125,6 +149,7 @@ void getCurrentWindow()
       return;
     }
 
+    if (!(await canCloseWithFieldEdits())) return;
     try {
       const pos = await win.outerPosition();
       const size = await win.outerSize();

@@ -7,6 +7,7 @@ import { useNotesStore } from "./notes";
 import { useSearchStore } from "./search";
 import { useSettingsStore } from "./settings";
 import { HOME_TAB_ID, useTabsStore } from "./tabs";
+import { useChatInbox } from "../lib/chatInbox";
 import { useTaxonomyStore } from "./taxonomy";
 import { useTrashStore } from "./trash";
 import { useArchiveStore } from "./archive";
@@ -29,6 +30,8 @@ interface WorkspacesState {
   duplicate: (id: string, name: string) => Promise<Workspace>;
   remove: (id: string) => Promise<void>;
   switchTo: (id: string) => Promise<void>;
+  /** 노트북 순서 바꾸기(스위처 길게 눌러 옮기기) — 낙관적 갱신, 실패 시 되돌림. */
+  reorder: (ids: string[]) => Promise<void>;
   setBgImage: (id: string, filePath: string) => Promise<void>;
   clearBgImage: (id: string) => Promise<void>;
 }
@@ -64,6 +67,8 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
     useNotesStore.getState().discardDraft();
     // 폴더 필터는 노트북 소속이다 — 다른 노트북의 폴더 id 가 새 노트북의 대시보드를 비우지 않게(W11).
     useSearchStore.setState({ folderFilter: null });
+    // 챗에 얹어 둔 칸반 열·날짜도 노트북 소속이다 — 옛 이름으로 새 노트북의 값을 읽지 않게(W8).
+    useChatInbox.setState({ refs: [], noteIds: [] });
     // 노트북별 설정(PLAN-2026-09-19-notebook-settings §4): 모양·언어·달력이 노트북을 따라 통째로
     // 바뀐다. settings-changed 메아리의 load() 는 OS 창 효과(아크릴)를 다시 걸지 않으므로, 전환한
     // 이 창이 한 번 다시 읽고 효과를 한 번 건다(Rust 가 보이는 모든 창으로 퍼뜨린다). 언어가 바뀌면
@@ -176,6 +181,21 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
         },
         label: t("workspace.deleted"),
       });
+    },
+
+    // ponytail: 지우기 되돌리기 창(~5초) 안에 순서를 바꾸면 지워지는 중인 노트북은 ids 에 없어 Rust 가 맨 뒤로 보낸다 —
+    // 되돌리면 화면은 옛 자리, 다음 load() 에선 맨 뒤(데이터 손실 없음, 다시 옮기면 끝). 지우기·되돌리기 흐름을
+    // 건드리는 비용이 이 드문 경우보다 커서 둔다(2026-11-30 오너 판단). 고친다면 remove() 의 대기 항목을 ids 에 끼워 넣기.
+    reorder: async (ids) => {
+      const prev = get().workspaces;
+      const byId = new Map(prev.map((w) => [w.id, w]));
+      const next = ids.map((id) => byId.get(id)).filter((w): w is Workspace => !!w);
+      set({ workspaces: [...next, ...prev.filter((w) => !ids.includes(w.id))] });
+      try {
+        await call("workspace_reorder", { ids });
+      } catch {
+        set({ workspaces: prev }); // 롤백 — call() 이 이미 토스트를 띄웠다
+      }
     },
 
     switchTo: async (id) => {

@@ -6,14 +6,14 @@ import { HOME_TAB_ID, isHomeTab, isNoteTabId, useTabsStore } from "./stores/tabs
 import { useNotesStore, displayTitle } from "./stores/notes";
 import { useSearchStore } from "./stores/search";
 import { useUiStore } from "./stores/ui";
-import { callSilent, emitNotice, flushAll } from "./lib/invoke";
+import { callSilent, flushAll } from "./lib/invoke";
 import { checkStorageAlertOnce } from "./lib/storageAlert";
-import { noteHasSaveFailure, retryFailedSaves } from "./lib/sectionSaveFailures";
+import { failedFieldNoteCount, noteHasSaveFailure, retryFailedSaves, subscribeFieldFailures } from "./lib/sectionSaveFailures";
 import { applyThemeGeometryAndShow, trackWindowGeometry } from "./lib/bootWindow";
 import { bootMark } from "./lib/bootMark";
 import { reportFallback } from "./lib/diag";
 import { startIdlePreload } from "./lib/lazyPreload";
-import { checkForUpdates } from "./lib/updater";
+import { useUpdateStatus } from "./components/settings/updateStatus";
 
 /**
  * 설정 열기 — 2026-08-14 부터 모달이 아니라 **별도 OS 창**이다(이유: src-tauri/src/settings_window.rs
@@ -66,8 +66,10 @@ import { BriefingButton } from "./briefing/BriefingButton";
 import { WindowPinButton, WindowMinimizeButton, WindowMaximizeButton } from "./components/WindowControls";
 import { WindowCloseButton } from "./components/common/WindowCloseButton";
 import { listenMany } from "./lib/tauriListen";
+import { publishDiagNotice } from "./lib/diagNotices";
 import { onAttachmentMetaApplied, type AttachmentMetaApplied } from "./lib/attachmentMetaToast";
 import { t } from "./i18n/t";
+import { ImportOptionsHost } from "./components/ImportOptionsModal";
 import { isBrowser } from "./lib/env";
 import { useBriefingAutoShow } from "./briefing/useBriefingAutoShow";
 
@@ -75,7 +77,8 @@ import { clamp, useMediaQuery, NARROW_WINDOW_QUERY, ASSIST_COLLAPSE_QUERY } from
 import { useEscapeConsumer } from "./lib/overlayStack";
 import type { SavedState } from "./stores/notes";
 import type { DiagNotice } from "./lib/commands.gen";
-import { EditorPanel } from "./lazySurfaces";
+import { EditorPanel, LazyFeatureBriefModal } from "./lazySurfaces";
+import { useFeatureBriefStore } from "./stores/featureBrief";
 import { openSettings } from "./lib/openSettings";
 
 // Frame-top activity button doubles as the save-state indicator (moved off TitleBar — see
@@ -115,51 +118,6 @@ export function resolveAuxOpen(browser: boolean): "overlay" | "window" {
   return browser ? "overlay" : "window";
 }
 
-/**
- * AUDIT-2026-09-26-fallback-observability.md §7 item 6 — 부팅 시(+포커스·60초마다) diag_take_notices
- * 로 drain 한 Notice 한 건을 사용자에게 보일 문구로 바꾼다. PINNED code 둘(diag.rs 헤더 주석
- * 참고)만 전용 문구가 있고, 나머지(미지 code — 다른 웨이브가 새 notify_user() 호출을 추가해도
- * 이 창을 다시 안 고치도록)는 feature/code 를 보여주는 공용 문구로 떨어진다. 순수 함수로 뽑아
- * activityButtonInfo/resolveAuxOpen 과 같은 이유로 App 전체를 마운트하지 않고 테스트할 수 있게 한다.
- */
-export function diagWorkerDisplayName(worker: string): string {
-  if (worker === "schedule") return t("common.diag_worker_schedule");
-  if (worker === "collect") return t("common.diag_worker_collect");
-  return worker;
-}
-
-export function diagNoticeMessage(notice: DiagNotice): string {
-  switch (notice.code) {
-    case "db_restored_from_backup":
-      return t("common.diag_notice_db_restored_from_backup", {
-        backup: notice.params.backup ?? "",
-        quarantine: notice.params.quarantine ?? "",
-      });
-    case "worker_stopped":
-      return t("common.diag_notice_worker_stopped", {
-        worker: diagWorkerDisplayName(notice.params.worker ?? ""),
-      });
-    // 교체 스왑(복원·초기화)이 실패해 되돌리기마저 어긋난 경우(Rust backup.rs::swap_live_state) — 재시작 안내 + 스냅샷 파일 이름.
-    case "db_connection_lost":
-      return t("common.diag_notice_db_connection_lost", { snapshot: notice.params.snapshot ?? "" });
-    case "swap_recovery_failed":
-      return t("common.diag_notice_swap_recovery_failed", { snapshot: notice.params.snapshot ?? "" });
-    case "unsaved_edits_lost":
-      return t("common.diag_notice_unsaved_edits_lost");
-    case "tray_create_failed":
-      return t("common.diag_notice_tray_create_failed");
-    // 세컨드 브레인 정돈이 기기 하루 상한의 80% 에 닿음(L1 ⓘ, run.rs) — 하루 한 번.
-    case "brain_cap_near":
-      return t("common.diag_notice_brain_cap_near", {
-        used: notice.params.used ?? "",
-        cap: notice.params.cap ?? "",
-        backlog: notice.params.backlog ?? "",
-      });
-    default:
-      return t("common.diag_notice_generic", { feature: notice.feature, code: notice.code });
-  }
-}
-
 // Split (source/editor) drag-collapse — same hysteresis pattern as leftpanel/index.tsx
 // (COLLAPSE_ENTER/EXIT): dragging past ENTER previews a collapse (last good sourcePct kept
 // untouched), dragging back past EXIT cancels the preview.
@@ -196,6 +154,9 @@ function App() {
   const hasActiveNote = useNotesStore((s) => !!s.activeNote);
   const activeTitle = useNotesStore((s) => s.activeNote?.note.title);
   const savedState = useNotesStore((s) => s.savedState);
+  const activeNoteId = useNotesStore((s) => s.activeNote?.note.id);
+  const fieldFailures = React.useSyncExternalStore(subscribeFieldFailures, failedFieldNoteCount);
+  const otherFailures = failedFieldNoteCount(activeNoteId);
   // §2.6 HANDOFF-calendar-onboarding.md: reactive gate, not a one-time boot check — reading this
   // live (rather than snapshotting it once at boot) is what lets Settings' "redo onboarding"
   // button (DataManagementSection.tsx) show the wizard immediately just by flipping this flag back
@@ -220,6 +181,10 @@ function App() {
   useEffect(() => {
     if (!narrow) setNarrowSidebarOpen(false);
   }, [narrow]);
+  const sidebarRevealSeq = useUiStore((s) => s.sidebarRevealSeq);
+  useEffect(() => {
+    if (sidebarRevealSeq) setNarrowSidebarOpen(true);
+  }, [sidebarRevealSeq]);
   const sidebarHidden = narrow ? !narrowSidebarOpen : sidebarCollapsed;
 
   // 다음 단계: 사이드바를 접었는데도 창이 더 좁아지면 어시스트(SourcePanel)도 접어 에디터에
@@ -250,6 +215,7 @@ function App() {
   // 온보딩 모달 표시 게이트 — X(이번 실행만 닫기)는 세션 스토어가 기억한다(stores/onboardingSession.ts).
   const onboardingDismissed = useOnboardingSession((s) => s.dismissed);
   const onboardingShown = booted && !onboardingCompleted && !onboardingDismissed;
+  const guideOpen = useFeatureBriefStore((s) => s.activeId !== null);
   // 설정의 "온보딩 다시 시작하기"(GeneralSection) — 설정은 별도 OS 창이라 Tauri 이벤트로 오고,
   // 브라우저/태블릿 인앱 설정은 같은 창이라 window 이벤트로 온다. X 로 닫았어도 다시 연다.
   useEffect(() => {
@@ -429,13 +395,12 @@ function App() {
     applyRoot();
   }, [theme, accent, fontScale, bgDim, applyRoot, booted]);
 
-  // 자동 업데이트 확인(docs/RELEASING.md) — 부팅 후 15초 지연, 세션당 1회, 완전 무음(실패·미발견은
-  // 표시 없음). 업데이트를 찾으면 무음 여부와 무관하게 lib/updater.ts 가 자체 ask() 확인창을 띄운다.
-  // E4: update_check_auto 가 꺼져 있으면 자동 확인을 건너뛴다.
+  // 자동 업데이트 확인(docs/RELEASING.md) — 부팅 후 15초 지연, 완전 무음(실패·미발견은 표시 없음). 찾으면 대화상자 대신
+  // 앱 알림 행(lib/updateNotice.ts)으로 올라가 설치·다음에 알림을 고른다(2026-11-27). update_check_auto 가 꺼져 있으면 건너뛴다.
   useEffect(() => {
     if (browser || !booted || !updateCheckAuto) return;
     const timer = setTimeout(() => {
-      void checkForUpdates({ silent: true });
+      if (useUpdateStatus.getState().phase === "idle") void useUpdateStatus.getState().probe();
     }, 15000);
     return () => clearTimeout(timer);
   }, [browser, booted, updateCheckAuto]);
@@ -517,21 +482,6 @@ function App() {
     ]);
   }, []);
 
-  // 일정 알림의 메인 창 채널(docs/PLAN-schedule-system.md §5.3 3채널 중 셋째) — Rust 틱 스레드가
-  // events::emit_desktop_json("app-notice", ..) 로 쏘고, 여기서 기존 notice 채널(invoke.ts ↔
-  // Toast.tsx)에 그대로 흘린다. 클릭 가능한 표면은 펫 말풍선이 담당하므로 여기는 텍스트만.
-  useEffect(() => {
-    return listenMany([
-      [
-        "app-notice",
-        (e: { payload?: { text?: string } }) => {
-          const text = e.payload?.text;
-          if (text) emitNotice(text);
-        },
-      ],
-    ]);
-  }, []);
-
   // 앱 데이터 용량 한도(설정 › 데이터 관리) — 부팅이 끝난 뒤 세션당 한 번만 비교한다. 브라우저 모드는 db_stats 가 데스크톱 전용이라 건너뛴다.
   useEffect(() => {
     if (!booted || browser) return;
@@ -555,7 +505,7 @@ function App() {
     const drain = () => {
       void callSilent<{ items: DiagNotice[] }>("diag_take_notices")
         .then((res) => {
-          for (const notice of res.items) emitNotice(diagNoticeMessage(notice));
+          res.items.forEach(publishDiagNotice);
         })
         .catch(() => {});
     };
@@ -700,7 +650,13 @@ function App() {
   useEscapeConsumer(focusMode, toggleFocus);
 
   const chrome = !focusMode;
-  const activityBtn = activityButtonInfo(hasActiveNote, savedState);
+  const activityBtn = activityButtonInfo(hasActiveNote, fieldFailures > otherFailures ? "failed" : savedState);
+  if (otherFailures) {
+    const hint = t("note.other_unsaved_fields", { count: otherFailures });
+    activityBtn.title += " · " + hint;
+    activityBtn.ariaLabel = hint + " — " + t("common.retry");
+    activityBtn.color = "var(--danger)";
+  }
 
 
 
@@ -914,7 +870,7 @@ function App() {
                 ariaLabel={activityBtn.ariaLabel ?? activityBtn.title}
                 color={activityBtn.color}
                 onRetry={
-                  savedState === "failed"
+                  savedState === "failed" || fieldFailures > 0
                     ? async () => {
                         await retryFailedSaves();
                         await flushAll();
@@ -983,6 +939,14 @@ function App() {
             </div>
           </div>
         )}
+        {/* 작동 안내(챗 ? · 넛지 칩 ⋯ · 빈 상태 링크) — 열릴 때만 받는다. */}
+        {guideOpen && (
+          <ErrorBoundary>
+            <Suspense fallback={null}>
+              <LazyFeatureBriefModal />
+            </Suspense>
+          </ErrorBoundary>
+        )}
         {/* 온보딩 모달 — ModalShell 이 포털로 띄우므로 자리는 상관없다. */}
         {onboardingShown && (
           <ErrorBoundary>
@@ -996,7 +960,11 @@ function App() {
           style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}
         >
           {/* Tab row: separate row below the window strip */}
-          {chrome && <TabBar />}
+          {chrome && (
+            <ErrorBoundary>
+              <TabBar />
+            </ErrorBoundary>
+          )}
 
           {/* Wave 2: home dashboard replaces note title + source/editor split entirely. */}
           {showHome ? (
@@ -1013,7 +981,7 @@ function App() {
                   `false` 도 자식 자리를 차지해 아래 본문 split 의 위치가 안 밀린다 — 밀리면 EditorPanel 이
                   리마운트돼 TipTap 이 파괴된다(CLAUDE.md 함정 #2). */}
               {!focusMode && (
-              <div style={{ flex: "none", margin: 0, height: "var(--row-header)", borderBottom: "1px solid var(--divider)" }}>
+              <div style={{ flex: "none", margin: 0, borderBottom: "1px solid var(--divider)" }}>
                 {/* W13: boundary wraps TitleBar from the outside — its own internals stay untouched
                     (hook-order pitfall, CLAUDE.md 함정 #1). A crash here used to bubble to the root
                     boundary and blank the whole window. */}
@@ -1086,7 +1054,7 @@ function App() {
                           display: "grid",
                           placeItems: "center",
                           cursor: "col-resize",
-                          zIndex: "var(--z-dropdown)",
+                          zIndex: "var(--z-sidebar)",
                         }}
                       >
                         {/* W24: 바를 선에 겹치지 않게 어시스트 쪽으로 4px 이동 — 바 오른끝과
@@ -1132,6 +1100,7 @@ function App() {
         browserSettingsOpen={browserSettingsOpen}
         onCloseBrowserSettings={() => setBrowserSettingsOpen(false)}
       />
+      <ImportOptionsHost />
       {!browser && <PetChatPlanReviewBridge />}
       {!browser && petEnabled && <PetSuggestionReviewBridge />}
     </div>

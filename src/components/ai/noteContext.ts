@@ -6,6 +6,7 @@
  * 모달(lazy)에만 실린다. 표 편집 모달은 에디터와 함께 정적으로 실리므로, 이 한 줄짜리 읽기 때문에
  * 그 그래프를 에디터 청크로 끌어오지 않는다.
  */
+import { joinSectionsText } from "../../lib/sectionPlainText";
 import { callSilent } from "../../lib/invoke";
 import type { NoteDetail } from "../../lib/commands.gen";
 import { isAiExcluded } from "../../lib/folderScope";
@@ -26,5 +27,5 @@ export async function readNoteForContext(
   const folder = useNotesStore.getState().folders.find((f) => f.id === detail.note.folder_id);
   if (folder && isAiExcluded(folder)) return null;
   const sections = opts.skipSectionId ? detail.sections.filter((s) => s.id !== opts.skipSectionId) : detail.sections;
-  return { title: detail.note.title, body: sections.map((s) => s.body_md).join("\n\n") };
+  return { title: detail.note.title, body: joinSectionsText(sections) };
 }

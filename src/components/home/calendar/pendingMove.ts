@@ -11,6 +11,7 @@ export type MovePreview = {
   endMin: number;
   row?: string;
   from?: { startMin: number; endMin: number };
+  blocked?: boolean;
 };
 
 /** 미리보기 목록이 실제로 달라졌나 — 같은 값이면 예전 배열을 그대로 돌려줘 재렌더를 막는다
@@ -18,7 +19,13 @@ export type MovePreview = {
 export function samePreview(a: readonly MovePreview[], b: readonly MovePreview[]): boolean {
   return (
     a.length === b.length &&
-    a.every((p, i) => p.key === b[i].key && p.startMin === b[i].startMin && p.endMin === b[i].endMin)
+    a.every(
+      (p, i) =>
+        p.key === b[i].key &&
+        p.startMin === b[i].startMin &&
+        p.endMin === b[i].endMin &&
+        Boolean(p.blocked) === Boolean(b[i].blocked),
+    )
   );
 }
 

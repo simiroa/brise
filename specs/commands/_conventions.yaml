@@ -113,14 +113,14 @@ shared_shapes:
   # 편입했다. NoteSummary.updated_at 과 같은 의미(ISO8601 UTC, NOT NULL). Rust 는 항상 채워
   # 보내지만 TS 만 optional 로 둔다 — 이 필드를 모르는 기존 Section 테스트 픽스처가 깨지지 않게
   # (region_names/snippet/end_year 와 동일 관례).
-  Section:    { id: uuid, name: string, body_md: string, position: integer, kind: "'text'|'diagram'|'sheet'",
+  Section:    { id: uuid, name: string, body_md: string, position: integer, kind: "'text'|'diagram'|'sheet'|'slide'|'page'",
                 ai_origin?: "string|null", updated_at?: "string|null" }
   # truncated: 본문이 추출 상한(1MB)에 걸려 뒷부분이 잘렸는지(DB sources.truncated, v81).
   # 잘린 사실은 데이터라 행에 남기고, 문구는 프런트가 로케일대로 고른다. Rust 는 항상 채워
   # 보내지만 TS 만 optional — 이 필드를 모르는 기존 Source 픽스처 보호(ext_path 와 같은 관례).
   Source:     { id: uuid, name: string, ext: string, body: string, position: integer,
                 truncated?: boolean }
-  Attachment: { id: uuid, name: string, kind: "image|doc|link|audio|note|internal|chart",
+  Attachment: { id: uuid, name: string, kind: "image|doc|link|audio|note|internal|chart|bookmark",
                 rel_path: "string|null", url: "string|null",
                 # 참조 첨부(복사하지 않고 앱 폴더 밖 원본을 가리키는 파일 첨부)의 절대경로.
                 # rel_path 와 배타 — 파일 첨부는 둘 중 정확히 하나를 갖는다(db V80_SQL).

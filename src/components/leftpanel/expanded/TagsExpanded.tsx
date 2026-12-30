@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { List } from "react-window";
 import { useNotesStore } from "../../../stores/notes";
-import { useSearchStore } from "../../../stores/search";
+import { useFilterAxes, useSearchStore } from "../../../stores/search";
 import type { NoteSummary } from "../../../lib/commands.gen";
 import { IconClose } from "../../icons";
 import { t } from "../../../i18n/t";
@@ -34,11 +34,7 @@ export function useTagsExpandedData() {
 
   const yearFrom = useSearchStore((s) => s.yearFrom);
   const yearTo = useSearchStore((s) => s.yearTo);
-  const selectedTags = useSearchStore((s) => s.selectedTags);
-  const tagMode = useSearchStore((s) => s.tagMode);
-  const regionFilter = useSearchStore((s) => s.regionFilter);
-  const statusFilter = useSearchStore((s) => s.statusFilter);
-  const dateRange = useSearchStore((s) => s.dateRange);
+  const axes = useFilterAxes();
   const noteQueryVersion = useNoteQueryVersion();
 
   const [filteredNotes, setFilteredNotes] = useState<NoteSummary[]>([]);
@@ -54,11 +50,7 @@ export function useTagsExpandedData() {
           {
             yearFrom,
             yearTo,
-            selectedTags,
-            tagMode,
-            regionFilter,
-            statusFilter,
-            dateRange,
+            ...axes,
             sort: "title_asc",
           },
           { maxNotes: EXPANDED_BOARD_MAX_NOTES },
@@ -80,7 +72,7 @@ export function useTagsExpandedData() {
     return () => {
       cancelled = true;
     };
-  }, [yearFrom, yearTo, selectedTags, tagMode, regionFilter, statusFilter, dateRange, noteQueryVersion]);
+  }, [yearFrom, yearTo, axes, noteQueryVersion]);
 
   const tagCounts = useMemo(
     () => resolveTagCounts(serverTagCounts, notesByFolder),
@@ -98,8 +90,8 @@ export function useTagsExpandedData() {
     loading,
     tagCounts,
     cloudTags,
-    selectedTags,
-    tagMode,
+    selectedTags: axes.selectedTags,
+    tagMode: axes.tagMode,
   };
 }
 

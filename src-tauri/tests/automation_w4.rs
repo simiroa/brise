@@ -99,6 +99,14 @@ fn add_note(w: &World, folder: &str, title: &str, body: &str) -> String {
     note.note.id
 }
 
+/// 사람이 날짜를 안 준 노트 — 정돈이 본문에서 읽은 날짜를 채울 수 있다(사람이 준 날짜는 덮지 않고 제안한다, 0-B2).
+fn add_undated_note(w: &World, folder: &str, title: &str, body: &str) -> String {
+    let mut conn = w.state.db.lock();
+    let note = notes::create(&mut conn, folder, Some(title.into()), None).unwrap();
+    sections::update(&mut conn, &note.sections[0].id, None, Some(body.into()), None).unwrap();
+    note.note.id
+}
+
 fn creds(provider: Provider, endpoint: &str, ai_enabled: bool) -> Creds {
     Creds { provider, endpoint: endpoint.into(), api_key: None, model: Some("fake-model".into()), ai_enabled }
 }
@@ -120,7 +128,7 @@ fn run_with(w: &World, fake: &Fake, c: &Creds, req: RunRequest) -> brise_lib::au
 }
 
 fn go(w: &World, fake: &Fake) -> brise_lib::automation::run::RunOutcome {
-    run_with(w, fake, &local_creds(), RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None })
+    run_with(w, fake, &local_creds(), RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None })
 }
 
 fn count(w: &World, sql: &str, p: impl rusqlite::Params) -> i64 {
@@ -155,7 +163,8 @@ fn classifier(table: Vec<(&'static str, &'static str, Value)>) -> Fake {
 #[test]
 fn w4_tidy_moves_adds_meta_and_ledgers_and_a_second_run_is_idempotent() {
     let w = world();
-    let a = add_note(&w, &w.source, "부산 여행", "부산에 다녀왔다. 10월 3일에 해운대에서 점심.");
+    common::seed_tags(&mut w.state.db.lock(), &w.ws, &["여행", "부산", "회의"]);
+    let a = add_undated_note(&w, &w.source, "부산 여행", "부산에 다녀왔다. 10월 3일에 해운대에서 점심.");
     let b = add_note(&w, &w.source, "회의록", "주간 회의 정리");
     let c = add_note(&w, &w.source, "조각 메모", "뭔지 모르겠음");
     let fake = classifier(vec![
@@ -180,7 +189,7 @@ fn w4_tidy_moves_adds_meta_and_ledgers_and_a_second_run_is_idempotent() {
     assert_eq!(tags, 2);
     drop(conn);
     // 원장: 처리한 셋 모두(제자리인 것도 — 다시 호출하지 않는다). 실행 기록·호출 수.
-    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger", []), 3);
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger WHERE automation_id IN (SELECT id FROM automations WHERE kind='tidy')", []), 3);
     let st = runs::state_of(&w.state.db.lock(), &w.ws, "tidy").unwrap().unwrap();
     assert!(st.running_since.is_none() && st.status == "ok");
     assert_eq!(count(&w, "SELECT COALESCE(SUM(calls),0) FROM ai_usage WHERE action_type='automation'", []), 3, "자동화 호출은 ai_usage 로 센다");
@@ -203,7 +212,7 @@ fn w4_notes_being_written_are_skipped_until_they_settle() {
     let c = local_creds();
     let env = Env { db: &w.state.db, transport: &fake, geo: &Geo, creds: &c, clock: &clock, beat: &beat };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let out = rt.block_on(run_tidy(&env, &w.ws, &RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None })).unwrap();
+    let out = rt.block_on(run_tidy(&env, &w.ws, &RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None })).unwrap();
     assert_eq!((out.counters.notes_scanned, fake.calls()), (0, 0));
     assert_eq!(folder_of(&w, &n), w.source);
     assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger", []), 0, "건너뛴 노트는 원장에 안 남는다");
@@ -328,8 +337,9 @@ fn w4_a_second_run_appends_to_the_log_without_rewriting_old_lines_and_the_index_
     drop(conn);
 
     // 목차 결정성 — 변한 게 없으면 다시 쓰지 않는다.
+    let wiki_step = runs::state_of(&w.state.db.lock(), &w.ws, "wiki").unwrap().unwrap().id;
     let mut conn = w.state.db.lock();
-    let wrote = brise_lib::automation::wiki::refresh_index(&mut conn, &w.ws, "a", "run", &w.wiki, &w.index, &brise_lib::util::now_iso).unwrap();
+    let wrote = brise_lib::automation::wiki::refresh_index(&mut conn, &w.ws, &wiki_step, "run", &w.wiki, &w.index, &brise_lib::util::now_iso).unwrap();
     assert!(!wrote);
 }
 
@@ -367,7 +377,7 @@ fn w4_secrets_are_redacted_before_a_cloud_send_and_counted_but_local_models_see_
     add_note(&w, &w.source, "키 메모", &format!("내 키는 {key} 이고 메일은 me@example.com"));
     let fake = classifier(vec![("키 메모", "자료", json!({}))]);
     let cloud = creds(Provider::OpenAI, "https://api.openai.com", true);
-    let out = run_with(&w, &fake, &cloud, RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None });
+    let out = run_with(&w, &fake, &cloud, RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None });
     let sent = fake.users().join("\n");
     assert!(!sent.contains(&key) && !sent.contains("me@example.com") && sent.contains("[가림]"), "{sent}");
     assert_eq!(out.counters.redactions, 2);
@@ -386,7 +396,7 @@ fn w4_cloud_without_ai_enabled_is_refused_before_any_model_call() {
     let w = world();
     add_note(&w, &w.source, "노트", "본문");
     let fake = classifier(vec![("노트", "자료", json!({}))]);
-    let out = run_with(&w, &fake, &creds(Provider::OpenAI, "https://api.openai.com", false), RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None });
+    let out = run_with(&w, &fake, &creds(Provider::OpenAI, "https://api.openai.com", false), RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None });
     assert_eq!((out.status.as_str(), out.error_code.as_deref(), fake.calls()), ("failed", Some("ai_disabled"), 0));
 }
 
@@ -395,7 +405,7 @@ fn w4_dry_run_calls_the_model_but_writes_only_a_plan_on_the_run_record() {
     let w = world();
     let n = add_note(&w, &w.source, "부산 여행", "부산에 다녀왔다");
     let fake = classifier(vec![("부산 여행", "자료", json!({ "tags": ["여행"], "region": "부산", "topic_hint": "여행" }))]);
-    let out = run_with(&w, &fake, &local_creds(), RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None });
+    let out = run_with(&w, &fake, &local_creds(), RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None, resort: None });
     assert_eq!((out.status.as_str(), out.counters.ai_calls), ("ok", 1));
     assert_eq!(folder_of(&w, &n), w.source, "dry_run 은 노트를 안 옮긴다");
     assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger", []), 0, "원장도 그대로");
@@ -403,11 +413,13 @@ fn w4_dry_run_calls_the_model_but_writes_only_a_plan_on_the_run_record() {
     let run = runs::get_run(&w.state.db.lock(), &out.run_id).unwrap();
     assert!(run.dry_run);
     let plan = run.plan.unwrap();
-    assert_eq!(plan[0]["note_id"], n.as_str());
-    assert_eq!(plan[0]["folder_id"], w.material.as_str());
+    // 계획은 묶인 객체(PLAN-2026-12-14 W2 — 범위·통과 버전·유효 시간) — 항목은 `items`.
+    assert_eq!(plan["items"][0]["note_id"], n.as_str());
+    assert_eq!(plan["items"][0]["folder_id"], w.material.as_str());
     // 이어서 진짜로 돌리면 같은 노트가 처리된다(원장이 비어 있었으므로).
     let out2 = go(&w, &fake);
-    assert_eq!(out2.counters.notes_scanned, 1);
+    assert_eq!(out2.counters.notes_scanned, 2, "분류 1 + 위키 단계 1");
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger WHERE automation_id IN (SELECT id FROM automations WHERE kind='tidy')", []), 1);
     assert_eq!(folder_of(&w, &n), w.material);
 }
 
@@ -442,7 +454,7 @@ fn w4_transport_failures_leave_no_ledger_pause_after_five_and_a_manual_success_r
         assert_eq!(st.status, if i == 5 { "paused" } else { "failing" });
     }
     assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger", []), 0, "실패한 실행은 원장에 안 남는다");
-    assert_eq!(count(&w, "SELECT COALESCE(SUM(calls),0) FROM ai_usage WHERE action_type='automation'", []), 0, "실패한 호출은 하루 상한을 쓰지 않는다(R8)");
+    assert_eq!(count(&w, "SELECT COALESCE(SUM(calls),0) FROM ai_usage WHERE action_type='automation'", []), 5, "전송기에 닿은 호출은 실패해도 센다(Q5 — 옛 R8 을 뒤집음)");
     assert_eq!(folder_of(&w, &n), w.source);
     let ok = classifier(vec![("노트", "자료", json!({}))]);
     let out = go(&w, &ok); // trigger=manual
@@ -463,19 +475,18 @@ fn w4_a_second_run_while_one_is_in_flight_is_refused() {
     assert_eq!((out.status.as_str(), out.error_code.as_deref(), fake.calls()), ("failed", Some("already_running"), 0));
 }
 
-/// 비활성 노트북 관문 — 끄면 실행이 거부되고, 다른 노트북의 설정이 영향을 주지 않는다.
+/// 꺼진 단계 관문 — 줄을 끄면 실행이 거부되고(노트북 스위치 `brain_off` 는 엔진 입구가 본다 — automation/pipeline_tests.rs), 다른 노트북의 설정이 영향을 주지 않는다.
 #[test]
 fn w4_a_disabled_notebook_never_runs() {
     let w = world();
     add_note(&w, &w.source, "노트", "본문");
-    brain::disable(&w.state.db.lock(), &w.ws).unwrap();
+    def::set_brain_enabled(&w.state.db.lock(), &w.ws, false).unwrap();
     let fake = Fake::new(|_, _| panic!("돌면 안 된다"));
     let out = go(&w, &fake);
     assert_eq!((out.status.as_str(), out.error_code.as_deref(), fake.calls()), ("failed", Some("disabled"), 0));
     // 정의가 없는 노트북은 오류.
     let none = runs::state_of(&w.state.db.lock(), "no-such-notebook", "tidy").unwrap();
     assert!(none.is_none());
-    let _ = def::TRIAL_RUNS;
 }
 
 /// 역할 폴더가 아닌 곳(받은편지함이 아닌 사용자 폴더·자료)의 노트는 대상이 아니다.
@@ -524,7 +535,7 @@ fn w4_a_lone_topic_hint_becomes_a_seed_not_a_topic_note() {
     assert_eq!((out.status.as_str(), fake.calls()), ("ok", 1));
     // 노트는 평소대로 옮겨지고 원장에 남는다. 주제 노트는 없다.
     assert_eq!(folder_of(&w, &n1), w.material);
-    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger", []), 1);
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger WHERE automation_id IN (SELECT id FROM automations WHERE kind='tidy')", []), 1);
     assert_eq!(count(&w, "SELECT COUNT(*) FROM notes WHERE folder_id=?1 AND id<>?2", [&w.wiki, &w.index]), 0);
     assert_eq!(seeds(&w), vec![("수면과집중".to_string(), "수면과 집중".to_string(), n1.clone())]);
     // 목차의 "씨앗" 칸이 링크로 보여 준다. 개선 로그에는 hint 문구가 없다.

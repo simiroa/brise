@@ -31,8 +31,8 @@ describe("parsePhrasePack", () => {
 });
 
 describe("bundled packs", () => {
-  it("loads 2 packs with 30+ items each", () => {
-    const packs = bundledPhrasePacks();
+  it("loads 2 packs with 30+ items each", async () => {
+    const packs = await bundledPhrasePacks();
     expect(packs.length).toBeGreaterThanOrEqual(2);
     for (const p of packs) {
       expect(p.items.length).toBeGreaterThanOrEqual(30);
@@ -40,10 +40,10 @@ describe("bundled packs", () => {
     }
   });
 
-  it("defaultPhrasePackId points at a bundled pack", () => {
+  it("defaultPhrasePackId points at a bundled pack", async () => {
     const id = defaultPhrasePackId();
     expect(id).not.toBe(PHRASE_PACK_OFF);
-    expect(findPack(bundledPhrasePacks(), id)).not.toBeNull();
+    expect(findPack(await bundledPhrasePacks(), id)).not.toBeNull();
   });
 });
 
@@ -81,8 +81,8 @@ describe("parseAiPhraseItems", () => {
 });
 
 describe("pickPhrase", () => {
-  it("returns an item from the pack", () => {
-    const pack = bundledPhrasePacks()[0];
+  it("returns an item from the pack", async () => {
+    const pack = (await bundledPhrasePacks())[0];
     const item = pickPhrase(pack);
     expect(pack.items.some((i) => i.text === item.text)).toBe(true);
   });

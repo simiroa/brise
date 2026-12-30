@@ -1,9 +1,9 @@
 /**
- * 예보 16일 창 게이트 특성화 — 미니 달력(CalendarExpanded)과 달력 탭(CalendarTab)이 글자 그대로
+ * 예보 창(FORECAST_WINDOW_DAYS) 게이트 특성화 — 미니 달력(CalendarExpanded)과 달력 탭(CalendarTab)이 글자 그대로
  * 같은 effect 를 두 벌 들고 있던 것을 useMonthForecast 로 합치기 **전에** 못 박은 동작이다
  * (PLAN-2026-09-13-separation-of-concerns 트랙 D1 ②).
  *
- * 게이트 규칙: 위치가 있어야 하고, 보는 달이 [오늘, 오늘+16일] 창과 겹쳐야만 fetch 한다.
+ * 게이트 규칙: 위치가 있어야 하고, 보는 달이 [오늘, 오늘+예보 창] 과 겹쳐야만 fetch 한다.
  * 겹치지 않으면 **아무것도 하지 않는다** — setForecast(null) 도 하지 않아 이전 달의 예보가
  * 그대로 남는다(호출자는 그 달 칸을 그리지 않으므로 화면에는 안 보인다).
  */
@@ -31,6 +31,7 @@ vi.mock("../../../lib/noteQuery", () => ({
   noteRecordHistogram: vi.fn().mockResolvedValue({}),
   useNoteQueryVersion: () => 0,
   bumpNoteQueryVersion: vi.fn(),
+  subscribeNoteQueryVersion: () => () => {},
 }));
 
 // 위치는 해결된 상태로 고정 — 이 파일이 검증하는 건 위치 해석이 아니라 **창 게이트**다.
@@ -45,7 +46,7 @@ vi.mock("../../../lib/weather", async (importOriginal) => {
   return { ...actual, fetchDailyForecast: (...args: unknown[]) => fetchDailyForecastMock(...args) };
 });
 
-const FIXED_NOW = new Date(2026, 7, 15, 20, 0, 0); // 2026-08-15 → 창 끝 = 2026-08-31
+const FIXED_NOW = new Date(2026, 7, 15, 20, 0, 0); // 2026-08-15 → 창 끝 = 2026-08-25
 
 const FORECAST = {
   time: ["2026-08-15", "2026-08-16"],

@@ -4,7 +4,9 @@ import { t } from "../../i18n/t";
 import { type TranslateLang, useAiStore } from "../../stores/ai";
 import { useNotesStore, displayTitle } from "../../stores/notes";
 import { getActiveSection, getDiagramTarget, getSheetTarget } from "../../lib/aiSectionBridge";
+import { toAiSectionContextKind } from "../../lib/sectionKind";
 import type { AskAiTarget } from "../AskAiModal";
+import { buildSectionAskAiTarget } from "../assist/rows";
 import { AskAiModal } from "../../lazySurfaces";
 
 export interface AiActionsMenuProps {
@@ -18,6 +20,13 @@ export interface AiActionsMenuProps {
   onAskPrompt?: (promptText: string) => void;
 }
 
+/** 라이브 캔버스/그리드가 아는 섹션 id 가 우선 — 이름은 열린 섹션에서, 없으면 빌더의 폴백. */
+function liveSec(liveId: string | undefined | null, activeSec: { id: string; name: string } | undefined, kind: "diagram" | "sheet") {
+  const id = liveId ?? activeSec?.id;
+  if (!id) return null;
+  return { id, name: activeSec?.name ?? (kind === "diagram" ? "Diagram" : "Sheet"), body_md: "" };
+}
+
 export function resolveAiTarget(): AskAiTarget {
   const activeNote = useNotesStore.getState().activeNote;
   const secSnapshot = getActiveSection();
@@ -27,39 +36,14 @@ export function resolveAiTarget(): AskAiTarget {
 
   const dTarget = getDiagramTarget();
   if (dTarget) {
-    return {
-      kind: "section",
-      sectionId: dTarget.sectionId ?? activeSec?.id ?? "diagram",
-      sectionName: activeSec?.name ?? "Diagram",
-      sectionBody: dTarget.source,
-      isDiagram: true,
-      diagramMounted: true,
-    };
+    return buildSectionAskAiTarget({ sec: liveSec(dTarget.sectionId, activeSec, "diagram"), snap: { body_md: dTarget.source } }, "diagram");
   }
   const sTarget = getSheetTarget();
   if (sTarget) {
-    return {
-      kind: "section",
-      sectionId: sTarget.sectionId ?? activeSec?.id ?? "sheet",
-      sectionName: activeSec?.name ?? "Sheet",
-      sectionBody: sTarget.source,
-      isDiagram: false,
-      diagramMounted: false,
-      isSheet: true,
-      sheetMounted: true,
-    };
+    return buildSectionAskAiTarget({ sec: liveSec(sTarget.sectionId, activeSec, "sheet"), snap: { body_md: sTarget.source } }, "sheet");
   }
   if (activeSec) {
-    return {
-      kind: "section",
-      sectionId: activeSec.id,
-      sectionName: activeSec.name,
-      sectionBody: secSnapshot?.body_md ?? activeSec.body_md,
-      isDiagram: activeSec.kind === "diagram",
-      diagramMounted: activeSec.kind === "diagram",
-      isSheet: activeSec.kind === "sheet",
-      sheetMounted: activeSec.kind === "sheet",
-    };
+    return buildSectionAskAiTarget({ sec: activeSec, snap: secSnapshot }, toAiSectionContextKind(activeSec.kind));
   }
   if (activeNote) {
     return {

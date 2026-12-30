@@ -12,6 +12,7 @@ import { CreatePopover } from "../CreatePopover";
 import { CreateRangePopover, type CreateRangePopoverProps } from "./CreateRangePopover";
 import { orderIsoRange, parseIsoDay } from "../calendarLayout";
 import { addDaysIso } from "../dateFmt";
+import { pad2 } from "../../../lib/dateUtils";
 
 /** AI schedule proposal for a right-clicked calendar day (Wave 3 L2). */
 export type CalendarScheduleProposal = {
@@ -30,7 +31,7 @@ function isoFromYmd(year: unknown, month: unknown, day: unknown): string | null 
   const m = Math.trunc(month);
   const d = Math.trunc(day);
   if (m < 1 || m > 12 || d < 1 || d > 31) return null;
-  const s = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const s = `${y}-${pad2(m)}-${pad2(d)}`;
   return parseIsoDay(s) ? s : null;
 }
 

@@ -295,6 +295,7 @@ const YAML_FILE_TO_MODULE = {
   'collect.yaml': 'collect',
   'space.yaml': 'spaces',
   'routine.yaml': 'routine',
+  'live_view.yaml': 'live_view',
   'timeline_routines.yaml': 'timeline_routine',
   'calendar_marks.yaml': 'calendar_marks',
   'diag.yaml': 'diag',
@@ -353,8 +354,12 @@ const ASYNC_COMMANDS = new Set([
   'search_notes',
   // 배치 note_get(commands/notes.rs) — 노트 수백 개의 본문을 읽으므로 동기(메인 스레드)로 두지 않는다.
   'note_get_many',
+  // 폰 대기열 올리기(commands/notes.rs) — 셸이 백그라운드에서 연달아 부르는 쓰기라 메인 스레드를 안 잡는 async.
+  'note_create_queued',
   // 브리핑 인용(commands/briefing.rs) — state.with_read 로 읽기 전용 연결을 쓰는 async. 폰 습관 탭(W8) 때문에 http:true.
   'briefing_note_quote',
+  // 살아 있는 보기(commands/live_view.rs) — 같은 이유의 읽기 연결 async.
+  'live_view_read',
 ]);
 
 // A handful of fields where the spec DSL's type string doesn't determine the exact Rust

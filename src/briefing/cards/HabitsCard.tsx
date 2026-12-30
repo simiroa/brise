@@ -15,8 +15,9 @@ import { t } from "../../i18n/t";
 import { habitColorCss } from "../../lib/ui";
 import { useSettingsStore } from "../../stores/settings";
 import type { Habit, HabitHistoryDay, HabitWeek } from "../../lib/commands.gen";
-import { useBriefReadOnly } from "../openNote";
+import { setHabitSkip } from "../habitActions";
 import { beginLongPress, cancelLongPress, consumeLongPress } from "../../lib/longPress";
+import { PRESS_HOLD_MS, pressFxEnd, pressFxStart } from "../../lib/pressFx";
 import { HabitForm } from "../../lazySurfaces";
 import { preloadIntentProps } from "../../lib/lazyPreload";
 import {
@@ -29,13 +30,15 @@ import {
   useHabitRange,
   type LoadStatus,
 } from "../hooks/useBriefingData";
-import { IconCaret, IconCheck, IconFlame, IconPlus } from "../../components/icons";
+import { CheckDraw } from "../../components/common/CheckDraw";
+import { IconCaret, IconFlame, IconPlus } from "../../components/icons";
 import { CardShell, CardStatus } from "./CardShell";
-import { dayFormatter, ddayStripCells, goalStripCells, habitCellState, habitStartDay, periodMaxStripCells, type DayFmt, type HabitCellState } from "./habitCells";
+import { goalDueOf, goalOf, lifetimePct, sortByToday, todayStateOf, type HabitRow } from "./habitModel";
+import { dayFormatter, ddayStripCells, goalStripCells, habitCellState, habitStartDay, periodMaxStripCells, type DayFmt } from "./habitCells";
 import { HabitGlyph, HabitStripView } from "./HabitRowPreview";
 import { countAchieved, countCellState, countGoalText, countProgressText, countTip, isCountHabit, isMaxHabit, isPeriodMax } from "./habitCount";
 
-type Row = HabitWeek["rows"][number];
+type Row = HabitRow;
 /** 체크형 = (습관, 날, 체크 여부). 횟수형 = 네 번째 count(그날 횟수 절대값)를 더 주고, done 은 그 횟수의 달성 여부(낙관적 갱신용 — 판정은 서버). */
 export type HabitToggle = (habitId: string, day: string, done: boolean, count?: number) => Promise<void>;
 /**
@@ -74,31 +77,9 @@ function TodayCheck({ row, today, toggle }: { row: Row; today: string; toggle: H
         d && (isCountHabit(row.habit) ? void toggle(row.habit.id, d.day, countAchieved(row.habit, d.count + 1), d.count + 1) : void toggle(row.habit.id, d.day, !d.done))
       }
     >
-      {d?.done && <IconCheck size={12} strokeWidth={2} aria-hidden />}
+      <CheckDraw on={!!d?.done} size={14} strokeWidth={3} />
     </button>
   );
-}
-
-/** 주 N회·월 N회 목표 습관인가 — 서버 계약상 둘은 배타라 한쪽만 값이 있다. */
-const goalOf = (r: Row): { n: number; unit: "week" | "month" } | null =>
-  r.habit.target_per_week != null ? { n: r.habit.target_per_week, unit: "week" } : r.habit.target_per_month != null ? { n: r.habit.target_per_month, unit: "month" } : null;
-
-/** 목표 습관이면 "오늘 갚아야 하는가"(due_today), 아니면 null — habitCellState 의 goalDue. */
-const goalDueOf = (r: Row): boolean | null => (goalOf(r) ? r.due_today : null);
-
-/** 오늘 칸의 상태 — 오른쪽 체크 버튼의 모양(완료/쉬는 날/열림)을 정한다. */
-function todayStateOf(row: Row, today: string): HabitCellState {
-  const d = row.days.find((x) => x.day === today);
-  return d ? habitCellState(d.scheduled, d.done, d.day, today, goalDueOf(row)) : "off";
-}
-
-/** 오늘 기준 정렬 순위 — 0 할 것(열림·놓침) · 1 해도 되는 날(덤·여유·예정) · 2 쉬는 날 · 3 오늘 끝냄. */
-const TODAY_RANK: Record<HabitCellState, number> = { open: 0, missed: 0, free: 1, spare: 1, upcoming: 1, off: 2, done: 3 };
-function sortByToday(rows: Row[], today: string): Row[] {
-  return rows
-    .map((row, i) => ({ row, i, rank: TODAY_RANK[todayStateOf(row, today)] }))
-    .sort((a, b) => a.rank - b.rank || a.i - b.i)
-    .map((x) => x.row);
 }
 
 /** 카드 캡션(H4·F5) — 주/월 N회 목표 진행("이번 주 2/3"·"이번 달 1/2", 채우면 met)과 기한("D-12", 마지막 날 D-0). 둘 다 없으면 null. */
@@ -128,7 +109,7 @@ function habitCaption(row: Row, today: string): { goal: string | null; met: bool
 type Caption = NonNullable<ReturnType<typeof habitCaption>>;
 
 /** 평생 달성률 — 해야 하는 날이 아직 없으면 null(— 로 그린다). 툴팁은 분자/분모. */
-const ratePct = (r: Row) => (r.lifetime_rate == null ? "—" : `${Math.round(r.lifetime_rate * 100)}%`);
+const ratePct = (r: Row) => (lifetimePct(r) == null ? "—" : `${lifetimePct(r)}%`);
 const rateTitle = (r: Row) =>
   r.lifetime_rate == null ? t("briefing.habit_rate_empty") : t("briefing.habit_rate_title", { done: r.lifetime_done, due: r.lifetime_due });
 
@@ -221,7 +202,7 @@ function TodayButton({ row, today, toggle, doneLabel }: { row: Row; today: strin
       disabled={rest}
       onClick={() => d && void toggle(row.habit.id, d.day, !d.done)}
     >
-      <span className="brf-habit-check-mark" aria-hidden>{done && <IconCheck size={10} strokeWidth={2.6} />}</span>
+      <span className="brf-habit-check-mark" aria-hidden><CheckDraw on={done} size={10} strokeWidth={3} /></span>
       {rest ? t("briefing.habit_btn_rest") : done ? (doneLabel ?? t("briefing.habit_btn_done")) : t("briefing.habit_btn_check")}
     </button>
   );
@@ -292,27 +273,22 @@ function useRangeToggle(habitId: string, from: string, to: string, today: string
   return { status, history, reload, toggleBoth, byDay };
 }
 
-/** 길게 누르기 시간 — 오너 결정 250ms(2026-11-05, 500→250). 움직임 허용은 6px(그 이상 움직이면 스크롤·드래그로 보고 취소). */
-const LONG_PRESS_MS = 250;
+/** 길게 누르기 시간 — 오너 결정 250ms(2026-11-05, 500→250), 지금은 폴더·칸반과 같은 공용 값. 움직임 허용은 6px(그 이상 움직이면 스크롤·드래그로 보고 취소). */
+const LONG_PRESS_MS = PRESS_HOLD_MS;
 const LONG_PRESS_SLOP_PX = 6;
 
 /**
  * 행 제스처 한 벌(습관 줄·D-day 줄 공용) — 행 배경 길게 누르기(250ms)·우클릭·행에서 Enter = onEdit. 칩/배지(버튼)에서 시작한 누름은 세지 않는다.
- * 누르는 동안 data-pressing(진행감), 발동하면 data-fired(펄스, 200ms 뒤 내림) — 규칙은 habitRow.css. 타이머·발동 플래그는 lib/longPress.ts 한 벌.
+ * 누르는 동안 data-pressing(진행감), 발동하면 data-fired(안쪽이 한 번 빛남)는 lib/pressFx.ts(방사 공용, styles/pressFx.css). 타이머·발동 플래그는 lib/longPress.ts 한 벌.
  */
 function useRowGesture(onEdit: () => void, title: string) {
-  const readOnly = useBriefReadOnly(); // 폰(W8·W11): 편집 폼이 없으므로 제스처·힌트·포커스 표적도 없다
   const start = useRef<{ x: number; y: number } | null>(null);
-  const [pressing, setPressing] = useState(false);
-  const [fired, setFired] = useState(false);
   const release = () => {
     cancelLongPress();
-    setPressing(false);
+    pressFxEnd();
   };
-  const hint = readOnly ? "" : t("briefing.habit_longpress_hint");
-  const props = readOnly ? {} : {
-    "data-pressing": pressing ? "1" : undefined,
-    "data-fired": fired ? "1" : undefined,
+  const hint = t("briefing.habit_longpress_hint");
+  const props = {
     role: "group",
     tabIndex: 0,
     "aria-label": `${title} — ${hint}`,
@@ -320,12 +296,10 @@ function useRowGesture(onEdit: () => void, title: string) {
     onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
       if (e.button !== 0 || (e.target as Element).closest("button, [data-no-press]")) return;
       start.current = { x: e.clientX, y: e.clientY };
-      setPressing(true);
+      pressFxStart(e, LONG_PRESS_MS);
       beginLongPress(
         () => {
-          setPressing(false);
-          setFired(true);
-          window.setTimeout(() => setFired(false), 200); // 펄스(--dur-med 160ms)가 끝나면 내린다
+          pressFxEnd(true);
           onEdit();
         },
         LONG_PRESS_MS,
@@ -369,8 +343,8 @@ function DdayCard({ row, today, fmt, onEdit }: { row: Row; today: string; fmt: D
   const cells = habit.ends_on ? ddayStripCells(habitStartDay(habit), today, habit.ends_on) : null;
   return (
     <li
-      className="brf-habit-card is-dday"
-      style={{ "--habit-color": habitColorCss(habit), "--press-ms": `${LONG_PRESS_MS}ms` } as CSSProperties}
+      className="brf-habit-card press-fx is-dday"
+      style={{ "--habit-color": habitColorCss(habit), "--press-color": habitColorCss(habit) } as CSSProperties}
       data-testid="brf-dday-card"
       {...gesture.props}
     >
@@ -413,7 +387,35 @@ function DdayCard({ row, today, fmt, onEdit }: { row: Row; today: string; fmt: D
  * 칩(버튼)에서 시작한 누름은 세지 않는다. 잔디 칸 호버는 pointerdown 이 없어 영향받지 않는다.
  * 타이머·발동 플래그는 lib/longPress.ts 한 벌을 쓴다.
  */
-function HabitCard({ row, today, toggle, fmt, onEdit }: { row: Row; today: string; toggle: HabitToggle; fmt: DayFmt; onEdit: () => void }) {
+/** 오늘 건너뛴 습관(B3) — 체크 칸 자리에 점선 "건너뜀 · 풀기", 누르면 바로 풀린다(폰도 같은 길 — habit_skip 은 http:true). */
+function SkippedButton({ row, today, reload }: { row: Row; today: string; reload: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const unskip = async () => {
+    setBusy(true);
+    try {
+      await setHabitSkip(row.habit.id, today, false);
+      reload();
+    } catch {
+      // silent-ok: call() 이 토스트를 띄웠다 — 상태는 그대로
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="brf-habit-check is-skipped"
+      data-testid="brf-habit-unskip"
+      aria-label={t("briefing.habit_skipped_aria", { title: row.habit.title })}
+      disabled={busy}
+      onClick={() => void unskip()}
+    >
+      {t("briefing.habit_btn_skipped")}
+    </button>
+  );
+}
+
+function HabitCard({ row, today, toggle, fmt, onEdit, reload }: { row: Row; today: string; toggle: HabitToggle; fmt: DayFmt; onEdit: () => void; reload: () => void }) {
   const { habit } = row;
   const created = habitStartDay(habit) || null; // 유효 시작일(starts_on ?? 만든 날) — 이 날 이전 칸은 없다
   const { from, to } = useMemo(() => habitStripRange(today, habit.ends_on, created), [today, habit.ends_on, created]);
@@ -448,8 +450,8 @@ function HabitCard({ row, today, toggle, fmt, onEdit }: { row: Row; today: strin
   const showDone = !counting && state === "done" ? doneLabelOf(row, caption) : null;
   return (
     <li
-      className={`brf-habit-card${state === "done" && !isPeriodMax(habit) ? " is-done" : ""}${state === "off" ? " is-rest" : ""}`}
-      style={{ "--habit-color": habitColorCss(habit), "--press-ms": `${LONG_PRESS_MS}ms` } as CSSProperties}
+      className={`brf-habit-card press-fx${state === "done" && !isPeriodMax(habit) ? " is-done" : ""}${state === "off" ? " is-rest" : ""}`}
+      style={{ "--habit-color": habitColorCss(habit), "--press-color": habitColorCss(habit) } as CSSProperties}
       data-testid="brf-habit-card"
       {...gesture.props}
     >
@@ -461,7 +463,7 @@ function HabitCard({ row, today, toggle, fmt, onEdit }: { row: Row; today: strin
             <HabitSub caption={caption} extra={statParts(row, showDone?.omit === "streak")} omitGoal={showDone?.omit === "goal"} />
           </span>
         </div>
-        {counting ? <CountStepper row={row} today={today} toggle={toggleBoth} /> : <TodayButton row={row} today={today} toggle={toggleBoth} doneLabel={showDone?.label ?? null} />}
+        {row.skipped_today ? <SkippedButton row={row} today={today} reload={reload} /> : counting ? <CountStepper row={row} today={today} toggle={toggleBoth} /> : <TodayButton row={row} today={today} toggle={toggleBoth} doneLabel={showDone?.label ?? null} />}
       </div>
       <HabitStripView cells={cells} today={today} fmt={fmt} />
     </li>
@@ -489,7 +491,6 @@ export function HabitsCard({
   onHabitSaved?: () => void | Promise<void>;
 }) {
   const uiLang = useSettingsStore((s) => s.uiLang);
-  const readOnly = useBriefReadOnly(); // 폰(W8): 체크·보기만 — 추가/수정 폼·설정 톱니 없음
   const fmt = useMemo(() => dayFormatter(uiLang), [uiLang]);
   const [open, setOpen] = useState(false);
   // 습관 폼(지연 로드 모달) — habit null = 추가, 값 = 그 습관 수정(행 길게 누르기·우클릭·Enter).
@@ -524,7 +525,7 @@ export function HabitsCard({
       status={status}
       title={t("briefing.habits_title")}
       aside={summary}
-      gear={readOnly ? undefined : { target: "habits_list", labelKey: "briefing.gear_habits" }}
+      gear={{ target: "habits_list", labelKey: "briefing.gear_habits" }}
       head={head}
     >
       {expanded &&
@@ -533,7 +534,7 @@ export function HabitsCard({
         ) : week.rows.length === 0 ? (
           <div className="brf-state" data-testid="brf-habits-empty">
             <span>{t("briefing.habits_empty")}</span>
-            {!readOnly && <AddHabitButton onClick={() => setFormFor({ habit: null })} />}
+            <AddHabitButton onClick={() => setFormFor({ habit: null })} />
           </div>
         ) : (
           <>
@@ -544,7 +545,7 @@ export function HabitsCard({
                   <h3 className="brf-habit-section-title">{t("briefing.goals_section")}</h3>
                   <ul className="brf-habit-grid" data-testid="brf-goal-grid">
                     {goalRows.map((row) => (
-                      <DdayCard key={row.habit.id} row={row} today={week.today} fmt={fmt} onEdit={() => !readOnly && setFormFor({ habit: row.habit })} />
+                      <DdayCard key={row.habit.id} row={row} today={week.today} fmt={fmt} onEdit={() => setFormFor({ habit: row.habit })} />
                     ))}
                   </ul>
                 </section>
@@ -553,13 +554,11 @@ export function HabitsCard({
                 {goalRows.length > 0 && <h3 className="brf-habit-section-title">{t("briefing.habits_section")}</h3>}
                 <ul className="brf-habit-grid" data-testid="brf-habit-grid">
                   {habitRows.map((row) => (
-                    <HabitCard key={row.habit.id} row={row} today={week.today} toggle={toggle} fmt={fmt} onEdit={() => !readOnly && setFormFor({ habit: row.habit })} />
+                    <HabitCard key={row.habit.id} row={row} today={week.today} toggle={toggle} fmt={fmt} onEdit={() => setFormFor({ habit: row.habit })} reload={reload} />
                   ))}
-                  {!readOnly && (
-                    <li className="brf-habit-add-tile">
-                      <AddHabitButton onClick={() => setFormFor({ habit: null })} />
-                    </li>
-                  )}
+                  <li className="brf-habit-add-tile">
+                    <AddHabitButton onClick={() => setFormFor({ habit: null })} />
+                  </li>
                 </ul>
               </section>
             </div>

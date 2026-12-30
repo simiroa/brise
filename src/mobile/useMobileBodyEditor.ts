@@ -9,18 +9,18 @@
  * 저장 쪽(flushRef 의 실제 구현·실패 처리)은 useMobileNoteSave 가 이 훅이 돌려준 ref 들로 붙는다 —
  * onUpdate 타이머는 `flushRef.current()` 만 부른다.
  */
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useEditor } from "@tiptap/react";
 import Placeholder from "@tiptap/extension-placeholder";
 import type { NoteDetail, Section } from "../lib/commands.gen";
 import { useNotesStore } from "../stores/notes";
+import { pickInitialSection } from "../lib/lastSection";
 import { hasSaveFailed } from "../lib/sectionSaveFailures";
 import { t } from "../i18n/t";
 import { TaskListDashInputRule } from "../components/editor/taskListDashInputRule";
 import { MdAutoformatGate } from "../components/editor/mdAutoformatGate";
 import { createMobileSchemaExtensions } from "./mobileEditorExtensions";
 import { useMobileSectionView } from "./useMobileSectionView";
-import { cancelCaptureFocus, hasCaptureFocusRequest } from "./mobileCaptureFocus";
 
 export function useMobileBodyEditor({ activeNote }: { activeNote: NoteDetail | null }) {
   const view = useMobileSectionView();
@@ -30,7 +30,7 @@ export function useMobileBodyEditor({ activeNote }: { activeNote: NoteDetail | n
     extensions: [
       // 스키마 확장(StarterKit/Markdown/Link/BriseImage/Footnote/Date …)은 mobileEditorExtensions.ts —
       // 데스크톱 대조표와 date 마크 사유는 거기 주석. 아래는 직렬화와 무관한 입력 보조뿐.
-      ...createMobileSchemaExtensions(),
+      ...createMobileSchemaExtensions(() => useNotesStore.getState().activeNote?.note.id),
       // 데스크탑과 같은 `- [ ] ` 습관을 받아준다 — 없으면 폰에서만 글머리 안에 literal "[ ]" 가 남아
       // 플랫폼 간 동작이 갈린다.
       TaskListDashInputRule,
@@ -88,7 +88,9 @@ export function useMobileBodyEditor({ activeNote }: { activeNote: NoteDetail | n
       if (sectionRef.current && cur.loaded) sectionRef.current.loaded = cur.loaded;
       return;
     }
-    const next = sameSection ? sections.find((s) => s.id === cur!.id)! : sections[sections.length - 1];
+    const next = sameSection
+      ? sections.find((s) => s.id === cur!.id)!
+      : (pickInitialSection(activeNote.note.id, sections) ?? sections[sections.length - 1]);
     if (sameSection && cur!.id === next.id && cur!.body === next.body_md) return;
     // 같은 섹션인데 서버 버전이 그대로면 다시 칠하지 않는다(2026-10-07 S22 실기 QA, 결함 A). 스토어는 캐럿 보호로
     // activeNote.sections 본문을 일부러 낡게 두므로(notesActive.ts updateSectionBody), 첨부·날짜·지역 같은 본문 외
@@ -98,9 +100,8 @@ export function useMobileBodyEditor({ activeNote }: { activeNote: NoteDetail | n
     if (
       sameSection &&
       cur!.id === next.id &&
-      next.updated_at &&
       paintedVersionRef.current?.id === next.id &&
-      paintedVersionRef.current.updatedAt === next.updated_at
+      (paintedVersionRef.current.updatedAt ?? null) === (next.updated_at ?? null)
     ) {
       return;
     }
@@ -127,18 +128,6 @@ export function useMobileBodyEditor({ activeNote }: { activeNote: NoteDetail | n
     if (curId && hasSaveFailed(curId)) return;
     view.showSection(editor, s);
   };
-
-  // O-1: ＋ 로 연 빈 초안만 — 칠하는 효과(위) 다음에 선언해 같은 커밋에서 칠한 뒤 돈다. 마운트당 한 번(이후 저장으로 노트가 되어도 다시 안 올린다).
-  // 타이머로 포커스를 늦추지 않는다(07-29 의 50ms 보험을 되살리지 않음) — WebView 가 프로그램 포커스로 키보드를 안 올리면 실기에서 보고한다.
-  const focusedOnOpenRef = useRef(false);
-  useEffect(() => {
-    if (focusedOnOpenRef.current || !editor || editor.isDestroyed || !activeNote || !hasCaptureFocusRequest()) return;
-    const st = useNotesStore.getState();
-    if (!st.activeDraft || !st.activeBodyEmpty) return;
-    focusedOnOpenRef.current = true;
-    cancelCaptureFocus();
-    editor.commands.focus("end");
-  }, [editor, activeNote]);
 
   // 에디터를 묶어 돌려준다 — 호출자는 editor 를 따로 넘기지 않는다.
   const { paintedVersionRef: _painted, showSection, showPresetBody, ...rest } = view;

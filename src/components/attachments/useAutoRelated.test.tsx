@@ -115,4 +115,26 @@ describe("useAutoRelated", () => {
       useNotesStore.setState({ loadingNoteId: null });
     });
   });
+
+  it("drops a late result for a note that is no longer the active one", async () => {
+    let resolveA: (v: unknown) => void = () => {};
+    callMock.mockImplementation((cmd: string, args: { id: string }) => {
+      if (cmd !== "note_related") return Promise.resolve({});
+      if (args.id === "late-a") return new Promise((r) => (resolveA = r));
+      return Promise.resolve({ notes: [makeSummary("from-b")] });
+    });
+    let latest: ReturnType<typeof useAutoRelated> = [];
+    function Probe({ id }: { id: string }) {
+      latest = useAutoRelated(id, 0);
+      return null;
+    }
+    const { rerender } = render(createElement(Probe, { id: "late-a" }));
+    await flush();
+    rerender(createElement(Probe, { id: "late-b" }));
+    await flush();
+    expect(latest.map((n) => n.id)).toEqual(["from-b"]);
+    resolveA({ notes: [makeSummary("from-a")] });
+    await flush();
+    expect(latest.map((n) => n.id)).toEqual(["from-b"]);
+  });
 });

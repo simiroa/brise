@@ -8,6 +8,8 @@ import { SettingsRow } from "./SettingsRow";
 import { SubGroup } from "./SubGroup";
 import { SETTINGS_CTRL_WIDTH } from "./shared";
 import type { WebSearchTestOutput } from "../../lib/commands.gen";
+import { useSettingsStore } from "../../stores/settings";
+import { useFeatureBriefTrigger } from "../../lib/useFeatureBrief";
 
 /**
  * 설정 > AI '웹 검색' (PLAN-2026-11-02 W7). 제공자 + 키 API 의 키 + 연결 테스트.
@@ -31,6 +33,8 @@ function cleanCreds(c: Creds): Creds {
 
 export function WebSearchGroup() {
   const [provider, setProvider] = useState<Provider>("auto");
+  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
+  const notifyFeatureBrief = useFeatureBriefTrigger();
   const [creds, setCreds] = useState<Creds>({});
   const [saved, setSaved] = useState<Creds>({});
   const [result, setResult] = useState<WebSearchTestOutput | { ok: false; error: string } | null>(null);
@@ -65,6 +69,8 @@ export function WebSearchGroup() {
     setResult(null);
     try {
       await call("settings_set", { entries: { web_search_provider: next } });
+      // AI 가 켜져 있을 때 꺼짐 → 켜짐이면 웹 화살표가 새로 생긴다(dataMap.outwardArrows 와 같은 판정).
+      notifyFeatureBrief("web", aiEnabled && prev === "off", aiEnabled && next !== "off");
     } catch {
       setProvider(prev); // call() 이 토스트를 띄웠다 — 화면은 저장값으로.
     }

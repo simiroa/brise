@@ -9,6 +9,7 @@ import { IconBell, IconStar, IconCaret, IconTrash, IconClose } from "../icons";
 import { Select, type SelectOption } from "../Select";
 import { formatDateBadgeLabel, guardTimeTyping, parseTimeInput } from "../titlebar/eventDate";
 import { bumpNoteQueryVersion } from "../../lib/noteQuery";
+import { CLEARED_PRIMARY_FIELDS, planDateRemoval } from "../../lib/primaryDate";
 import { ByDayButtons } from "../titlebar/ByDayButtons";
 import {
   REPEAT_OPTIONS,
@@ -370,36 +371,21 @@ export function NoteDatesList({
     }
   };
 
-  /** §P1 D1 — 모든 행의 단일 [삭제] 액션. 핸들러는 행 종류/상태로 갈린다:
-   *   - 관련 행: 기존 `removeDate` 그대로.
-   *   - 대표 행 + 관련 행 있음: `date_make_primary(다음 관련 행)` → `date_remove(옛 대표)` 순서
-   *     호출(서버가 position 0 삭제를 거부하므로 이 순서가 필수 — dates.rs:336). 실패하면(두
-   *     번째 호출만 실패해도) 어중간한 로컬 상태를 남기지 않고 `afterMutation()`으로 실제 서버
-   *     상태를 다시 읽는다.
-   *   - 대표 행 + 관련 행 없음: 기존 지우개(정밀도+시각+반복 리셋, c1b9503c 에서 고정된 payload
-   *     모양 그대로) — 그 행 자체는 지울 수 없다(서버가 마지막 position 0 삭제를 거부).
-   */
+  /** §P1 D1 — 모든 행의 단일 [삭제] 액션. 갈래는 `planDateRemoval`(lib/primaryDate.ts)이 정한다 —
+   *  달력 칩 Delete 와 같은 판정. promote 는 두 호출 중 하나만 성공해도 어중간한 로컬 상태를 남기지
+   *  않고 `afterMutation()`으로 실제 서버 상태를 다시 읽는다. */
   const deleteRow = async (r: UnifiedRow) => {
-    if (!r.isPrimary) {
+    const plan = planDateRemoval({ id: r.id, position: r.isPrimary ? 0 : 1 }, dates);
+    if (plan.kind === "remove") {
       await removeDate(r.id);
       return;
     }
-    const others = dates.filter((d) => d.position !== 0).sort((a, b) => a.position - b.position);
-    if (others.length === 0) {
+    if (plan.kind === "clear") {
       onClearPrimary?.();
-      await commitRelated(r.id, {
-        month: null,
-        day: null,
-        end_year: null,
-        end_month: null,
-        end_day: null,
-        start_time: null,
-        end_time: null,
-        rrule: null,
-      });
+      await commitRelated(r.id, { ...CLEARED_PRIMARY_FIELDS });
       return;
     }
-    const next = others[0];
+    const next = dates.find((d) => d.id === plan.nextId)!;
     const wasSelected = onSelect ? selectedId === r.id : false;
     setBusy(true);
     try {

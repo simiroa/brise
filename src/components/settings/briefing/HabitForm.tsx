@@ -10,162 +10,65 @@ import { ModalShell } from "../../ModalShell";
 import { DateCalendarButton } from "../../common/DateField";
 import { Stepper } from "../../common/Stepper";
 import { ReminderField } from "../../common/ReminderField";
+import { useNotifOffText } from "../../common/NotifOffHint";
 import { FolderColorPresets } from "../../leftpanel/FolderColorPresets";
 import { PromptDialog } from "../../PromptDialog";
-import { addDaysIso, toIsoDateLocal, weekdayShortLabels } from "../../home/dateFmt";
+import { addDaysIso, weekdayShortLabels } from "../../home/dateFmt";
+import { todayIso } from "../../../lib/dateUtils";
 import { useSettingsStore } from "../../../stores/settings";
 import "../../../styles/emoji.css";
 import { EmojiGrid } from "../../../lazySurfaces";
 import { preloadIntentProps } from "../../../lib/lazyPreload";
 import { HabitHistoryCalendar } from "./HabitHistoryCalendar";
+import { HabitStatsLine } from "./HabitStatsLine";
+import { showUndoToast } from "../../../lib/undo";
+import { setHabitArchived, setHabitSkip } from "../../../briefing/habitActions";
 import { HabitRowPreview } from "../../../briefing/cards/HabitRowPreview";
 import { dayFormatter, habitStartDay } from "../../../briefing/cards/habitCells";
 import { countGoalText } from "../../../briefing/cards/habitCount";
 import { dayAfter, daysUntil, ddayBadgeText, monthBounds, weekBounds } from "../../../briefing/hooks/useBriefingData";
 import { habitColorCss, habitHue, popoverRoot, useDismiss, useMenuPos } from "../../../lib/ui";
 import type { Habit } from "../../../lib/commands.gen";
+import {
+  ALL_DAYS,
+  DEFAULT_ICON,
+  DEFAULT_REMIND,
+  NEW_FORM,
+  TIMES_OF_DAY,
+  TOD_LABEL,
+  addMonthsIso,
+  asTimeOfDay,
+  buildHabitSaveFields,
+  clampN,
+  formFromHabit,
+  iconKind,
+  isCounted,
+  isDday,
+  isPeriodMaxF,
+  isPeriodMin,
+  isPlain,
+  maxN,
+  parseDeadline,
+  parseStartDay,
+  popcount,
+  showUnit,
+  toPayload,
+  type Cycle,
+  type Dir,
+  type FormState,
+  type KindSel,
+  type PeriodSel,
+  type TimeOfDay,
+} from "./habitFormModel";
+
+// 기존 외부 import 호환 유지(HabitsEditor · BriefingSettings.test)
+export { ALL_DAYS, TOD_LABEL, asTimeOfDay, formFromHabit, parseDeadline, parseStartDay, toPayload, type TimeOfDay };
 
 /**
  * 습관 추가·수정 폼(3줄, GRILL-2026-11-03 F3·Pass 4) — HabitsEditor 의 목록·순서·삭제와 책임을 갈랐다: 여기는 폼 상태·검증·저장만 갖는다.
  * 아이콘 팝오버(이모지 + 색 견본) · 제목 · 🔔 알림 / 목표 한 문장 + 요일 칩 / 기한 칩 · 저장. 만들 때는 맨 위에 카드 한 줄 미리보기, 수정할 때는 아래에 기록 달력.
- * 저장이 끝나면 부모의 onSaved(목록 다시 읽기) 후 닫는다.
+ * 저장이 끝나면 부모의 onSaved(목록 다시 읽기) 후 닫는다. 순수 판정·검증·페이로드는 `./habitFormModel.ts` 에 둔다.
  */
-
-/** weekday_mask: 비트0=월..비트6=일 고정(사용자 weekStart 와 무관). 기본 = 매일. */
-export const ALL_DAYS = 0b1111111;
-
-/** 체크 주기 — daily 일간 · week 주간 · month 월간. */
-type Cycle = "daily" | "week" | "month";
-/** 완료 조건 방향 — min 이상 · max 이하(상한). */
-type Dir = "min" | "max";
-/** 목표 유형 — 체크 | D-day 두 개뿐. */
-type KindSel = "check" | "dday";
-type PeriodSel = "none" | "set";
-
-interface FormState {
-  id?: string;
-  title: string;
-  /** 요일 반복 마스크 — 일반 일간 체크만 편집한다(그 밖은 저장된 값을 그대로 지니거나 전체). */
-  weekdayMask: number;
-  icon: string | null;
-  hue: number | null;
-  timeOfDay: TimeOfDay;
-  kind: KindSel;
-  /** 체크의 주기·방향·N·단위 — 저장 모델로의 대응은 toPayload(아래) 한 곳. */
-  cycle: Cycle;
-  dir: Dir;
-  n: number;
-  unit: string;
-  /** 저장된 습관이 횟수형(count_target)이었나 — 일간·이상·N=1 이어도 횟수형이면 체크 칩으로 바꾸지 않는다(기존 값 그대로 열리고 저장된다). */
-  wasCount: boolean;
-  /** 기한 "YYYY-MM-DD"(그날 포함) — "" = 없음. D-day 에서는 목표일. */
-  endsOn: string;
-  /** "기간 설정"을 골라 시작·종료 입력이 펼쳐졌나. */
-  endsOpen: boolean;
-  /** 시작일 "YYYY-MM-DD" 확정값(""=기본: 새 습관은 오늘, 기존 습관은 지금의 시작=만든 날) · 입력 중 글자 · 확정 실패 이유. */
-  startsOn: string;
-  startsDraft: string;
-  startsError: "invalid" | "range" | null;
-  /** 기한 입력 칸의 글자(확정 전) — 블러/Enter 에서 endsOn 으로 확정한다. */
-  endsDraft: string;
-  /** 확정 실패 이유 — 날짜가 아님 / 오늘보다 앞. 입력은 그대로 두고 고치게 한다. */
-  endsError: "invalid" | "past" | null;
-  /** 알림 시각 로컬 "HH:MM" — "" = 알림 없음. */
-  remindAt: string;
-  /** D-day 알림을 목표일 며칠 전에 보낼지(0 = 당일, 1 = 전날, 2 = 2일 전) — 복수 선택. */
-  remindDays: number[];
-}
-
-const DEFAULT_REMIND = "21:00";
-
-// 폼 상태에서 갈라지는 다섯 모양 — 저장 모델과의 대응(toPayload)·미리보기·컨트롤 노출이 모두 이 판정 하나를 쓴다.
-const isDday = (f: FormState) => f.kind === "dday";
-/** 일반 일간 체크 = 매일(또는 요일 반복) 체크 칩 — N=1 이상. */
-const isPlain = (f: FormState) => f.kind === "check" && f.cycle === "daily" && f.dir === "min" && f.n === 1 && !f.wasCount;
-/** 일간 횟수형(하루 N회 이상/이하). */
-const isDailyCount = (f: FormState) => f.kind === "check" && f.cycle === "daily" && !isPlain(f);
-/** 주/월 N회 이상 — 기존 target_per_week/month(체크한 날 수). */
-const isPeriodMin = (f: FormState) => f.kind === "check" && f.cycle !== "daily" && f.dir === "min";
-/** 주/월 N회 이하(상한) — count_target + count_period(발생마다 기록, 기간 합계 <= N 이면 지킴). */
-const isPeriodMaxF = (f: FormState) => f.kind === "check" && f.cycle !== "daily" && f.dir === "max";
-const isCounted = (f: FormState) => isDailyCount(f) || isPeriodMaxF(f);
-/** 단위 입력 — N>1 인 횟수성(일간, 주/월 이하)에서만. */
-const showUnit = (f: FormState) => isCounted(f) && f.n > 1;
-/** 아이콘을 고르지 않았을 때 쓰는 종류별 기본 글리프 — 버튼에 보이고, 저장하면 그대로 보낸다(새 항목이 아이콘 없이 저장되지 않게). */
-const DEFAULT_ICON = { check: "✅", count: "🔢", dday: "📅" } as const;
-const iconKind = (f: FormState): keyof typeof DEFAULT_ICON => (isDday(f) ? "dday" : isCounted(f) ? "count" : "check");
-
-const TIMES_OF_DAY = ["any", "morning", "evening"] as const;
-export type TimeOfDay = (typeof TIMES_OF_DAY)[number];
-export const asTimeOfDay = (v: string): TimeOfDay => (TIMES_OF_DAY as readonly string[]).includes(v) ? (v as TimeOfDay) : "any";
-
-const NEW_FORM: FormState = { title: "", weekdayMask: ALL_DAYS, icon: null, hue: null, timeOfDay: "any", kind: "check", cycle: "daily", dir: "min", n: 1, unit: "", wasCount: false, endsOn: "", endsOpen: false, startsOn: "", startsDraft: "", startsError: null, endsDraft: "", endsError: null, remindAt: "", remindDays: [0] };
-
-/**
- * 기한 글자 → "YYYY-MM-DD". 네이티브 date 입력은 OS 달력을 따로 띄워서 금지(오너 2026-09-07/08, NoteDatesList·DateBadge 주석) —
- * 글자로 받고 YYYY-MM-DD · YYYY.MM.DD · YYYYMMDD 를 다 받는다. 실제 달력에 있는 날인지(2월 30일 등 거부)와 오늘 이후인지를 본다.
- * `keep` = 이미 저장된 기한과 같은 값이면 과거여도 통과(종료된 습관을 안 건드리고 저장할 수 있게).
- */
-export function parseDeadline(text: string, todayIso: string, keep: string): { iso: string } | { error: "invalid" | "past" } {
-  const m = text.trim().match(/^(\d{4})[-.](\d{1,2})[-.](\d{1,2})$/) ?? text.trim().match(/^(\d{4})(\d{2})(\d{2})$/);
-  if (!m) return { error: "invalid" };
-  const iso = `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
-  if (addDaysIso(iso, 0) !== iso) return { error: "invalid" }; // Date.UTC 가 넘치는 날(2월 30일)은 되돌아오지 않는다
-  if (iso < todayIso && iso !== keep) return { error: "past" };
-  return { iso };
-}
-
-/** 시작일 글자 → "YYYY-MM-DD"(과거도 허용 — 지난 날부터 시작해 기록을 채울 수 있다). 같은 글자 형식(YYYY-MM-DD · YYYY.MM.DD · YYYYMMDD). */
-export function parseStartDay(text: string): { iso: string } | { error: "invalid" } {
-  const m = text.trim().match(/^(\d{4})[-.](\d{1,2})[-.](\d{1,2})$/) ?? text.trim().match(/^(\d{4})(\d{2})(\d{2})$/);
-  if (!m) return { error: "invalid" };
-  const iso = `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
-  return addDaysIso(iso, 0) === iso ? { iso } : { error: "invalid" };
-}
-
-/** n 개월 뒤(말일로 자른다 — 1월 31일 + 1개월 = 2월 말일). */
-function addMonthsIso(iso: string, n: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const total = y * 12 + (m - 1) + n;
-  const ny = Math.floor(total / 12);
-  const nm = (total % 12) + 1;
-  const last = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
-  return `${ny}-${String(nm).padStart(2, "0")}-${String(Math.min(d, last)).padStart(2, "0")}`;
-}
-
-const popcount = (mask: number) => [0, 1, 2, 3, 4, 5, 6].filter((b) => (mask & (1 << b)) !== 0).length;
-/** N 의 상한 — 주 N회 이상은 고른 요일 수, 월 N회 이상은 min(31, 요일 수 × 4)(한 달엔 각 요일이 최소 4번 있다. 서버도 같은 규칙으로 거부한다). 횟수성(일간·이하)은 99. */
-const maxN = (f: FormState): number => (isPeriodMin(f) ? (f.cycle === "week" ? popcount(f.weekdayMask) : Math.min(31, popcount(f.weekdayMask) * 4)) : 99);
-/** 주기·방향이 바뀌어 N 이 상한을 넘으면 낮춘다. */
-const clampN = (f: FormState): number => (Number.isFinite(f.n) ? Math.max(1, Math.min(f.n, maxN(f))) : f.n);
-
-/** 폼 → 저장 모델 한 곳 — 일간 N=1 이상 = 체크 칩, 일간 N>1(또는 이하) = 횟수형, 주간/월간 이상 = target_per_week/month, 주간/월간 이하 = count_target + count_period. */
-export function toPayload(f: FormState): {
-  weekday_mask: number;
-  target_per_week?: number;
-  target_per_month?: number;
-  count_target?: number;
-  count_dir?: string;
-  count_unit?: string;
-  count_period?: string;
-  remind_days_before?: string;
-} {
-  if (isDday(f)) {
-    const days = [...new Set(f.remindDays.length ? f.remindDays : [0])].sort((a, b) => b - a);
-    return { weekday_mask: ALL_DAYS, remind_days_before: f.remindAt ? days.join(",") : undefined };
-  }
-  const counted = isCounted(f);
-  return {
-    // 횟수형·주기 상한형은 요일 마스크가 전체(서버 규약), 일반 일간·주/월 이상은 고른(또는 저장돼 있던) 요일.
-    weekday_mask: counted ? ALL_DAYS : f.weekdayMask,
-    target_per_week: isPeriodMin(f) && f.cycle === "week" ? f.n : undefined,
-    target_per_month: isPeriodMin(f) && f.cycle === "month" ? f.n : undefined,
-    count_target: counted ? f.n : undefined,
-    count_dir: counted ? f.dir : undefined,
-    count_unit: counted ? f.unit.trim() || undefined : undefined,
-    count_period: isPeriodMaxF(f) ? f.cycle : undefined,
-  };
-}
 
 /**
  * 1줄의 아이콘 버튼 + 팝오버 — 버튼은 이모지(없으면 웃는 얼굴 자리표시)를 습관 색 테두리로 보여 주고, 누르면 이모지 입력 + 색 견본 9개(자동 + 8)가 뜬다.
@@ -269,39 +172,6 @@ function HabitIdentity({ form, fallbackIcon, onChange }: { form: FormState; fall
         )}
     </>
   );
-}
-
-/** 저장된 습관 → 폼 값 — toPayload 의 거울(왕복해도 같은 값으로 열린다). */
-export function formFromHabit(h: Habit): FormState {
-  const counted = h.count_target != null;
-  const cycle: Cycle = h.count_period === "week" || h.count_period === "month" ? h.count_period : counted ? "daily" : h.target_per_week != null ? "week" : h.target_per_month != null ? "month" : "daily";
-  const remindDays = (h.remind_days_before ?? "")
-    .split(",")
-    .map((v) => Number(v.trim()))
-    .filter((v) => Number.isInteger(v) && v >= 0 && v <= 30);
-  return {
-    id: h.id,
-    title: h.title,
-    weekdayMask: h.weekday_mask,
-    icon: h.icon,
-    hue: h.hue,
-    timeOfDay: asTimeOfDay(h.time_of_day),
-    kind: h.kind === "dday" ? "dday" : "check",
-    cycle,
-    dir: counted ? (h.count_dir === "max" ? "max" : "min") : "min",
-    n: h.count_target ?? h.target_per_week ?? h.target_per_month ?? 1,
-    unit: h.count_unit ?? "",
-    wasCount: counted && h.count_period == null,
-    endsOn: h.ends_on ?? "",
-    endsOpen: !!h.ends_on || !!h.starts_on,
-    startsOn: h.starts_on ?? "",
-    startsDraft: h.starts_on ?? "",
-    startsError: null,
-    endsDraft: h.ends_on ?? "",
-    endsError: null,
-    remindAt: h.remind_at ?? "",
-    remindDays: remindDays.length ? remindDays : [0],
-  };
 }
 
 /** 미리보기 캡션 — 목표(일간 횟수 · 주/월 N회 이상/이하, 없으면 매일/요일들) + 기한(~M/D · D-n). */
@@ -423,7 +293,7 @@ function QuickEndsMenu({ onPick }: { onPick: (n: "week" | number) => void }) {
 
 export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; onClose: () => void; onSaved: () => Promise<void> }) {
   const uiLang = useSettingsStore((s) => s.uiLang) || "en";
-  const notificationsEnabled = useSettingsStore((s) => s.notificationsEnabled);
+  const notifOffText = useNotifOffText();
   const weekStart = useSettingsStore((s) => s.weekStart);
   const weekdayLabels = weekdayShortLabels(uiLang, "monday");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -439,7 +309,7 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
     };
   }, []);
   // 저장된 습관의 방식·N·요일을 바꾸면 지난 달성률도 새 기준으로 다시 계산된다 — 한 줄로 미리 알린다.
-  const today = toIsoDateLocal(new Date());
+  const today = todayIso();
   const fmt = useMemo(() => dayFormatter(uiLang), [uiLang]);
   // 미리보기의 기한 — 입력 중인 글자가 올바른 날이면 그것(확정 전에도 따라간다), 아니면 확정된 값.
   const parsedEnds = form.endsDraft.trim() === "" ? null : parseDeadline(form.endsDraft, today, initial.endsOn);
@@ -469,7 +339,7 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
     if (form.endsDraft.trim() !== form.endsOn) {
       if (form.endsDraft.trim() === "") endsOn = "";
       else {
-        const r = parseDeadline(form.endsDraft, toIsoDateLocal(new Date()), initial.endsOn);
+        const r = parseDeadline(form.endsDraft, todayIso(), initial.endsOn);
         if ("error" in r) return setForm({ ...form, endsOpen: true, endsError: r.error });
         endsOn = r.iso;
       }
@@ -499,19 +369,12 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
     if (dday && !endsOn) return setForm({ ...form, endsOpen: true, endsError: "invalid" });
     setSaving(true);
     setFormError(null);
-    // 고르지 않았으면 종류별 기본 글리프를 보낸다 — 새 항목은 늘 아이콘이 있다(옛 null 항목은 카드가 색 점으로 그린다).
-    const icon = form.icon?.trim() || DEFAULT_ICON[iconKind(form)];
-    const hue = form.hue ?? undefined;
-    const ends_on = endsOn || undefined;
-    const remind_at = form.remindAt || undefined;
-    // 종류는 D-day 일 때, 또는 D-day 였던 항목을 체크로 바꿀 때만 보낸다(습관 호출은 옛 모양 그대로). 목표·횟수 필드는 통째 교체라 해당 없으면 안 보낸다(서버가 비운다).
-    const kind = dday ? "dday" : isDday(initial) ? "habit" : undefined;
-    const { weekday_mask, target_per_week, target_per_month, count_target, count_dir, count_unit, count_period, remind_days_before } = payload;
+    const fields = buildHabitSaveFields(form, initial, { title, endsOn, startsOn: starts_on });
     try {
       if (form.id) {
-        await call("habit_update", { id: form.id, title, weekday_mask, icon, hue, time_of_day: form.timeOfDay, target_per_week, target_per_month, ends_on, remind_at, kind, count_target, count_dir, count_unit, count_period, remind_days_before, starts_on });
+        await call("habit_update", { id: form.id, ...fields });
       } else {
-        await call("habit_create", { title, weekday_mask, icon, hue, time_of_day: form.timeOfDay, target_per_week, target_per_month, ends_on, remind_at, kind, count_target, count_dir, count_unit, count_period, remind_days_before, starts_on });
+        await call("habit_create", { ...fields });
       }
       if (!alive.current) return;
       onClose();
@@ -540,6 +403,56 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
     }
   };
 
+  /** 보관(B2) — 기록은 두고 목록에서만 뺀다. 확인창 대신 되돌리기 토스트(되살리기와 같은 길). */
+  const archive = async () => {
+    if (!form.id) return;
+    const id = form.id;
+    setSaving(true);
+    try {
+      await setHabitArchived(id, true);
+      if (!alive.current) return;
+      onClose();
+      await onSaved();
+      showUndoToast(t("settings.briefing_habit_archived_toast", { name: form.title }), async () => {
+        try {
+          await setHabitArchived(id, false);
+          await onSaved();
+        } catch {
+          // silent-ok: call() 이 토스트를 띄웠다
+        }
+      });
+    } catch {
+      // silent-ok: call() 이 토스트를 띄웠다 — 폼은 그대로
+    } finally {
+      if (alive.current) setSaving(false);
+    }
+  };
+
+  /** 오늘 건너뛰기(B3) — 아픈 날·여행. 오늘이 쉬는 날처럼 빠지고 연속은 안 끊긴다. 서버가 날마다 하는 습관·오늘·미체크만 받는다(아니면 call() 토스트). */
+  const skipToday = async () => {
+    if (!form.id) return;
+    const id = form.id;
+    setSaving(true);
+    try {
+      await setHabitSkip(id, today, true);
+      if (!alive.current) return;
+      onClose();
+      await onSaved();
+      showUndoToast(t("settings.briefing_habit_skipped_toast", { name: form.title }), async () => {
+        try {
+          await setHabitSkip(id, today, false);
+          await onSaved();
+        } catch {
+          // silent-ok: call() 이 토스트를 띄웠다
+        }
+      });
+    } catch {
+      // silent-ok: call() 이 토스트를 띄웠다 — 폼은 그대로
+    } finally {
+      if (alive.current) setSaving(false);
+    }
+  };
+
   /** 전체 리셋 — 확인 뒤 habit_checks_clear(그 습관의 체크 전부, 습관은 유지). 달력은 resetTick 으로 다시 읽는다. */
   const resetAll = async () => {
     if (!form.id) return;
@@ -562,7 +475,7 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
   const commitEnds = () => {
     const text = form.endsDraft.trim();
     if (text === "") return setForm((f) => ({ ...f, endsOn: "", endsError: null }));
-    const r = parseDeadline(text, toIsoDateLocal(new Date()), initial.endsOn);
+    const r = parseDeadline(text, todayIso(), initial.endsOn);
     setForm((f) => ("error" in r ? { ...f, endsError: r.error } : { ...f, endsOn: r.iso, endsDraft: r.iso, endsError: null }));
   };
   /** 시작일 입력 확정(블러/Enter) — 비면 기본값, 형식 오류·종료보다 늦으면 이유를 띄우고 입력은 그대로 둔다. */
@@ -624,7 +537,7 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
   // 🔔 + 시각 — 기간 줄의 오른쪽 끝. 시각 칸은 꺼져 있어도 폭을 차지한다(visibility:hidden) — 켜고 끌 때 줄이 움직이거나 넘치지 않게.
   // 앱 알림이 꺼져 있는데 알림을 켜면 안내는 줄이 아니라 벨의 툴팁(title + aria-description)이다.
   const remindLabel = t(form.remindAt ? "settings.briefing_habit_remind_remove" : "settings.briefing_habit_remind_add");
-  const remindHint = form.remindAt && !notificationsEnabled ? t("settings.briefing_habit_remind_off_hint") : undefined;
+  const remindHint = form.remindAt ? notifOffText : undefined;
   // 알림 = 공용 ReminderField(종 + 시각) — 켜면 기본 21:00, 끄면 "알림 없음". 앱 알림이 꺼져 있으면 안내는 종의 툴팁이다.
   const remindField = (
     <ReminderField
@@ -739,6 +652,17 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
               data-testid="habit-row-actions"
               start={
                 <>
+                  {/* 건너뛰기·보관 = 되돌릴 수 있는 쪽이라 위험 단추(삭제·리셋) 앞에 따로. 건너뛰기는 날마다 하는 습관만(주·월 N회·기간 상한·D-day 는 아무 날이나 하면 된다) */}
+                  {habit && habit.kind !== "dday" && habit.target_per_week == null && habit.target_per_month == null && habit.count_period == null && (
+                    <button type="button" className="btn" data-testid="habit-skip-btn" disabled={saving} onClick={() => void skipToday()}>
+                      {t("settings.briefing_habit_skip_today")}
+                    </button>
+                  )}
+                  {form.id && (
+                    <button type="button" className="btn" data-testid="habit-archive-btn" disabled={saving} onClick={() => void archive()}>
+                      {t("settings.briefing_habit_archive")}
+                    </button>
+                  )}
                   {form.id && (
                     <button type="button" className="brf-ghost-danger" data-testid="habit-form-delete-btn" disabled={saving} onClick={() => setConfirmDelete(true)}>
                       {t("common.delete")}
@@ -797,6 +721,11 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
                 autoFocus
               />
             </FormRow>
+            {habit && habit.kind !== "dday" && (
+              <FormSpan>
+                <HabitStatsLine habit={habit} today={today} />
+              </FormSpan>
+            )}
             {formError && (
               <FormSpan>
                 <FormError data-testid="habit-form-error">{formError}</FormError>
@@ -883,6 +812,17 @@ export function HabitForm({ habit, onClose, onSaved }: { habit: Habit | null; on
                   {t("settings.briefing_habit_retro_note")}
                 </div>
               </FormSpan>
+            )}
+            {!dday && (
+              <FormRow label={t("settings.briefing_habit_time_label")} data-testid="habit-row-time">
+                <SegmentedControl<TimeOfDay>
+                  compact
+                  ariaLabel={t("settings.briefing_habit_time_label")}
+                  options={TIMES_OF_DAY.map((v) => ({ value: v, label: t(TOD_LABEL[v]), testId: `habit-time-${v}` }))}
+                  value={form.timeOfDay}
+                  onChange={(timeOfDay) => setForm({ ...form, timeOfDay })}
+                />
+              </FormRow>
             )}
             <FormRow label={t("briefing.draft_remind")} data-testid="habit-row-remind">
               {remindField}

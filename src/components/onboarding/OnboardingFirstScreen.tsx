@@ -3,6 +3,7 @@ import { useSettingsStore } from "../../stores/settings";
 import { Select } from "../Select";
 import { WelcomeArt } from "./OnboardingArt";
 import { t } from "../../i18n/t";
+import { ConceptFigure } from "../guide/ConceptFigure";
 import { IconFile, IconFolder, IconSettings, IconArrowRight, IconRefresh } from "../icons";
 
 // 언어 선택 라벨 — Select 옵션과 요약 화면 표시가 같은 세 값을 쓰므로 한 곳에 둔다.
@@ -103,6 +104,7 @@ export function OnboardingFirstScreen({
               </button>
             )}
           </div>
+          <ConceptFigure figure="notebook" snap={null} />
         </div>
       </div>
 

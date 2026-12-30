@@ -34,6 +34,7 @@
   "preview_footnotes": "Notes de bas de page",
   "preview_footnote_anchor": "Extrait lié",
   "preview_footnotes_empty": "Aucune note de bas de page sur cette note.",
+  "preview_points": "Points",
   "preview_note_unavailable": "Cette note n'est plus disponible.",
   "preview_note_empty": "Cette note n'a pas encore de contenu.",
   "preview_reader_loading": "Récupération d'une vue lisible…",
@@ -42,6 +43,7 @@
   "preview_import_to_section": "Importer en section",
   "preview_import_to_section_failed": "Échec de l'import en section — réessayez.",
   "go_to_section": "Aller à cette section",
+  "preview_section_default_title": "{{kind}} · Section {{n}}",
   "keep_original_title": "Conserver le fichier original ?",
   "keep_original_body": "Le texte de ce document sera extrait et rendu cherchable. Conserver aussi le fichier original en pièce jointe ?",
   "keep_original_reference_note": "Les originaux de plus de 32 Mo ne sont pas copiés — la pièce jointe pointe vers le fichier à sa place. Le déplacer ou le supprimer coupe l'aperçu, et il n'est pas inclus dans les sauvegardes.",
@@ -69,5 +71,9 @@
   "chart_missing_title": "Source introuvable",
   "chart_missing_hint": "La section de feuille ou le graphique visé par cette pièce jointe a été supprimé. Retirez la pièce jointe si vous n’en avez plus besoin.",
   "chart_live_label": "Tracé en direct depuis la feuille",
-  "code_lines": "{{n}} lignes"
+  "code_lines": "{{n}} lignes",
+  "preview_page_n": "Page {{n}}",
+  "preview_pages_loading": "Rendu des pages…",
+  "preview_pages_more": "Afficher {{n}} pages de plus",
+  "preview_pages_truncated": "Trop de pages : seules les premières sont affichées."
 }

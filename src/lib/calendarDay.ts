@@ -12,26 +12,14 @@
  * grid; DateRangeCalendar keeps its own number-triple grid for BCE years — see its header) and
  * anything about what a day *contains*, which is each surface's own data source.
  */
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useSettingsStore } from "../stores/settings";
-import { useUiStore } from "../stores/ui";
 import { listenDayMarksChanged, useDayMarksStore } from "../stores/dayMarks";
-import { todayLocal } from "../components/home/dateFmt";
 import { expandDayMarks, type DayMarkMaps } from "./dayMarks";
 
-/**
- * Today's ISO day, live. HomeTab already runs one minute tick that writes uiStore.todayIso, so
- * this rides it instead of adding a timer per calendar. The mount-time baseline means a store value
- * that is never updated (this calendar rendered without HomeHeader ever mounting, as in unit tests)
- * can't override the fresh mount-time day (dashboard audit P2 #4, generalised out of CalendarTab).
- */
-export function useTodayIso(): string {
-  const mountToday = useMemo(todayLocal, []);
-  const storeTodayIso = useUiStore((s) => s.todayIso);
-  const baselineRef = useRef(storeTodayIso);
-  return storeTodayIso !== baselineRef.current ? storeTodayIso : mountToday.day;
-}
+/** Today's ISO day, live — the app's one clock (briefing/hooks/useNow). */
+export { useTodayIso } from "../briefing/hooks/useNow";
 
 /**
  * 빨간 날과 기념일 이름표, 주어진 해들 전부(docs/PLAN-2026-09-19-calendar-schedule.md §3).

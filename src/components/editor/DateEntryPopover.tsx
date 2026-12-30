@@ -108,6 +108,7 @@ export function DateEntryPopover({ noteId }: { noteId: string }) {
       <div
         ref={ref}
         className="overlay"
+        data-float-layer=""
         role="dialog"
         aria-label={t("editor.year_date_popover_label")}
         data-editor-pop=""

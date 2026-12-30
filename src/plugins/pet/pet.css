@@ -373,15 +373,6 @@
   align-items: center;
   gap: var(--space-1);
 }
-/* 입력 상자 위 컨텍스트 줄 — 편집(섹션 제안) 토글. 아이콘 + 짧은 라벨 + 스위치. */
-.pet-chat__write-line {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--text-sm);
-  color: var(--muted);
-  white-space: nowrap;
-}
 /* 세션 기록 행 — 본문 버튼 + 호버/포커스에만 보이는 휴지통. */
 .pet-chat__session-row {
   position: relative;
@@ -473,18 +464,6 @@
 }
 .pet-chat__stop-wait {
   flex: 0 0 auto;
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-.pet-chat__stop-wait:hover {
-  color: var(--text);
-  border-color: var(--text);
 }
 .pet-bubble {
   cursor: pointer;
@@ -506,26 +485,11 @@
   cursor: pointer;
 }
 
-.pet-chip {
-  display: block;
+/* 말풍선 안 동작 — 버튼 얼굴은 공용 .btn(알약 칩은 없앴다, chat-answer-ui W6). 여기는 자리만. */
+.pet-bubble__act {
+  display: flex;
+  width: fit-content;
   margin-top: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-.pet-chip--plan {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-/* U3(AUDIT-2026-09-26): "sent, not confirmed" status — muted and non-interactive, unlike the
-   clickable .pet-chip--plan action chip it replaces once the request has already been auto-sent. */
-.pet-chip--sent {
-  cursor: default;
-  color: var(--faint);
 }
 .pet-chat__thumbs {
   display: flex;

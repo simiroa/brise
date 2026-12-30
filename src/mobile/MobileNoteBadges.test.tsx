@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import { MobileNoteBadges, type MobileNoteBadgesProps } from "./MobileNoteBadges";
+import { useSettingsStore } from "../stores/settings";
 
 interface GeocodeSearchResponse {
   results: { label: string; lat: number; lng: number }[];
@@ -30,8 +31,6 @@ function baseProps(overrides: Partial<MobileNoteBadgesProps> = {}): MobileNoteBa
     endTime: null,
     remindOffsetMin: null,
     rrule: null,
-    notificationsEnabled: true,
-    onEnableNotifications: vi.fn(),
     setRemind: vi.fn(),
     setSchedule: vi.fn(),
     ...overrides,
@@ -132,18 +131,21 @@ describe("MobileNoteBadges", () => {
     });
 
     it("opens the reminder sheet on tap and shows the app-off banner when notifications are disabled", () => {
-      render(<MobileNoteBadges {...baseProps({ notificationsEnabled: false })} />);
+      useSettingsStore.setState({ notificationsEnabled: false });
+      render(<MobileNoteBadges {...baseProps()} />);
       fireEvent.click(screen.getByTestId("mobile-reminder-badge"));
       expect(screen.getByRole("dialog", { name: "Reminder" })).toBeTruthy();
-      const banner = screen.getByTestId("mobile-reminder-app-off-banner");
-      fireEvent.click(within(banner).getByTestId("mobile-reminder-enable-app"));
+      const banner = screen.getByTestId("notif-off-hint");
+      fireEvent.click(within(banner).getByTestId("notif-off-enable"));
+      expect(useSettingsStore.getState().notificationsEnabled).toBe(true);
       // No sheet-close side effect expected — same as desktop's inline "turn on app notifications".
     });
 
     it("does not show the app-off banner when notifications are already enabled", () => {
-      render(<MobileNoteBadges {...baseProps({ notificationsEnabled: true })} />);
+      useSettingsStore.setState({ notificationsEnabled: true });
+      render(<MobileNoteBadges {...baseProps()} />);
       fireEvent.click(screen.getByTestId("mobile-reminder-badge"));
-      expect(screen.queryByTestId("mobile-reminder-app-off-banner")).toBeNull();
+      expect(screen.queryByTestId("notif-off-hint")).toBeNull();
     });
 
     it("has no end-time or repeat-until controls (§7.7 scope: mobile excludes both)", () => {
@@ -231,6 +233,20 @@ describe("MobileNoteBadges", () => {
       fireEvent.click(screen.getByTestId("mobile-reminder-badge"));
       expect(screen.getByTestId("mobile-reminder-needs-date")).toBeTruthy();
       expect(screen.queryByTestId("mobile-reminder-start-time")).toBeNull();
+    });
+  });
+
+  describe("compact vs expanded row", () => {
+    it("starts compact in 1 row, expands on toggle or badge tap, and collapses via collapseTrigger", () => {
+      const { rerender } = render(<MobileNoteBadges {...baseProps({ collapseTrigger: 0 })} />);
+      const root = screen.getByTestId("mobile-note-badges");
+      expect(root.getAttribute("data-compact")).toBe("true");
+
+      fireEvent.click(screen.getByTestId("mobile-badges-toggle"));
+      expect(root.getAttribute("data-compact")).toBe("false");
+
+      rerender(<MobileNoteBadges {...baseProps({ collapseTrigger: 1 })} />);
+      expect(root.getAttribute("data-compact")).toBe("true");
     });
   });
 });

@@ -22,6 +22,18 @@ import org.json.JSONObject
  *  - `getLocation`     → `{ok:true,lat,lng,accuracy,ts}` | `{ok:false,error:"no_permission|no_provider|timeout|security"}` ([ShellLocation])
  *  - `getPendingImport` → `{ok:true,import:{importId,text?,subject?,textError,omitted,items:[...]}|null}` ([ShellImport.pending] — 읽기만, ack 전 가져오기 중 가장 최근 것)
  *  - `ackImport`       → `{ok:true}` (`importId` 의 임시 파일을 지운다 — 다른 가져오기는 그대로, 모르는 id 면 아무것도 안 한다)
+ *  보낼 것 대기열(W2 — [QueueStore]·[SyncEngine], 항목 스키마는 QueueStore 머리말):
+ *  - `queueStatus`     → `{ok,pending,stuck,hasConn,reachable(true|false|null),running,lastOkAt,lastTryAt,lastError}`
+ *  - `queuePut`        → `{item}` 메타를 받는다(seal 전엔 올리지 않는다) | `{ok:false,error}`
+ *  - `queueAttach`     → `{itemId,attId,offset,data(base64)}` 첨부 청크 — offset 은 지금까지 받은 길이(아니면 `bad_offset:<받은 길이>`)
+ *  - `queueSeal`       → `{itemId}` 첨부가 다 왔으면 올리기 대상으로 + 바로 올리기 시작 | `incomplete:<attId>`
+ *  - `queueList`       → `{items:[요약]}`   · `queueRemove` `{itemId}`   · `queueRetry` `{itemId}`(막힘 해제)
+ *  - `queueAddAtt`     → `{itemId,att}` 초안에 첨부 메타를 더한다(바이트는 `queueAttach`) · `queueDropAtt` `{itemId,attId}`
+ *  - `queueEditNote`   → `{itemId,note}` 초안의 노트 필드만 바꾼다(seal 후엔 `sealed`)
+ *  - `queueDrafts`     → `{items:[항목 전체]}` seal 전(쓰는 중이던) 초안 — 화면이 열릴 때 이어 쓸 것을 복구
+ *  - `queueReopen`     → `{itemId}` 올라가기 전 항목을 초안으로 되돌려 `{item}` 을 준다 | `already_uploading`
+ *  - `queueFlush`      → "지금 올려" — 즉시 `{ok:true}`, 진행은 `brise-queue-changed` 이벤트로
+ *  읽기용 사본([ReadCache]): `cachePut` `{key,value}` · `cacheGet` `{key}` → `{value,savedAt}|null` · `cacheKeys` `{prefix}` → `{keys:[{key,savedAt}]}`
  *  - 그 밖             → `{ok:false,error:"unknown_type"}`
  *
  * 페이지가 셸보다 새 버전일 수 있다(PC 가 서빙하는 `/app` 과 폰의 APK 는 따로 갱신된다) — 페이지는 `unknown_type` 을
@@ -34,9 +46,14 @@ class ShellBridge(
     private val web: WebView,
     private val location: ShellLocation,
     private val imports: ShellImport,
+    private val engine: SyncEngine,
+    private val queue: QueueStore,
+    private val cache: ReadCache,
     private val proxyPort: () -> Int,
 ) {
     private val ui = Handler(Looper.getMainLooper())
+    /** 디스크·큰 base64 를 만지는 요청은 UI 스레드를 비켜 한 줄로 처리한다(청크 순서 보장). */
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "bridge-io").apply { isDaemon = true } }
     private var bridgePort = -1
 
     /** 프록시 포트가 정해질 때마다(페이지 로드 전에) 호출. 같은 포트면 아무것도 안 한다. */
@@ -75,9 +92,59 @@ class ShellBridge(
                 done(JSONObject().put("ok", true).put("import", b ?: JSONObject.NULL))
             }
             "ackImport" -> imports.ack(req.optString("importId")) { done(JSONObject().put("ok", true)) }
+            "queueStatus" -> io.execute { done(engine.status()) }
+            "queuePut" -> io.execute {
+                val meta = req.optJSONObject("item")
+                val err = if (meta == null) "bad_item" else queue.put(meta)
+                done(result(err))
+            }
+            "queueAttach" -> io.execute {
+                done(result(queue.attach(req.optString("itemId"), req.optString("attId"), req.optLong("offset", -1), req.optString("data"))))
+            }
+            "queueSeal" -> io.execute {
+                val err = queue.seal(req.optString("itemId"))
+                if (err == null) engine.requestFlush()
+                done(result(err))
+            }
+            "queueList" -> io.execute { done(JSONObject().put("ok", true).put("items", engine.summaries())) }
+            "queueRemove" -> io.execute {
+                queue.remove(req.optString("itemId"))
+                engine.onChanged?.invoke()
+                done(JSONObject().put("ok", true))
+            }
+            "queueAddAtt" -> io.execute {
+                val att = req.optJSONObject("att")
+                done(result(if (att == null) "bad_att" else queue.addAtt(req.optString("itemId"), att)))
+            }
+            "queueDropAtt" -> io.execute { done(result(queue.dropAtt(req.optString("itemId"), req.optString("attId")))) }
+            "queueEditNote" -> io.execute {
+                val note = req.optJSONObject("note")
+                done(result(if (note == null) "bad_note" else queue.editNote(req.optString("itemId"), note)))
+            }
+            "queueDrafts" -> io.execute { done(JSONObject().put("ok", true).put("items", org.json.JSONArray(queue.drafts()))) }
+            "queueReopen" -> io.execute {
+                val (item, err) = queue.reopen(req.optString("itemId"))
+                if (err != null) done(result(err)) else { engine.onChanged?.invoke(); done(JSONObject().put("ok", true).put("item", item)) }
+            }
+            "queueRetry" -> io.execute { done(result(if (engine.retry(req.optString("itemId"))) null else "no_item")) }
+            "queueFlush" -> { engine.requestFlush(); done(JSONObject().put("ok", true)) }
+            "cachePut" -> io.execute { done(result(cache.put(req.optString("key"), req.optString("value")))) }
+            "cacheGet" -> io.execute {
+                val e = cache.get(req.optString("key"))
+                done(JSONObject().put("ok", true).put("value", e?.optString("value") ?: JSONObject.NULL).put("savedAt", e?.optLong("savedAt") ?: JSONObject.NULL))
+            }
+            "cacheReadableNotes" -> io.execute {
+                val ids = req.optJSONArray("ids") ?: org.json.JSONArray()
+                val readable = cache.readableNotes((0 until minOf(50, ids.length())).map { ids.optString(it) })
+                done(JSONObject().put("ok", true).put("ids", org.json.JSONArray(readable)))
+            }
+            "cacheKeys" -> io.execute { done(JSONObject().put("ok", true).put("keys", org.json.JSONArray(cache.keys(req.optString("prefix")).map { it }))) }
             else -> done(JSONObject().put("ok", false).put("error", "unknown_type"))
         }
     }
+
+    private fun result(err: String?): JSONObject =
+        if (err == null) JSONObject().put("ok", true) else JSONObject().put("ok", false).put("error", err)
 
     /** 구형 폴백: origin 제한이 없다 — 대신 type 으로 가른다(예전엔 어떤 메시지든 위치를 돌려줬다). */
     inner class LegacyBridge {

@@ -17,7 +17,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * 다른 앱에서 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`(MIME text/plain 과 image 계열)로 넘어온 내용 받기 — 사용자에게는 "가져오기".
+ * 다른 앱에서 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`(MIME text/plain · image 계열 · 문서·음성 같은 일반 파일)로 넘어온 내용 받기. 텍스트가 아닌 파일은 종류를 가리지 않고 초안 첨부로 간다 — 사용자에게는 "가져오기".
  * 받은 것을 노트로 만들지는 않는다(오너 결정 Q-S3 (b)): 페이지가 입력 화면 **초안**을 채우고 사용자가 저장해야 노트가 된다.
  *
  * 흐름
@@ -34,7 +34,7 @@ import java.util.concurrent.Executors
  *     [MAX_BATCHES] 개까지 쥐고, 넘으면 가장 오래된 것부터 지운다. [pending] 은 그중 가장 최근 것을 준다(이전 것은 페이지가 이미 채워
  *     쥐고 있거나, 최근 것이 ack 된 뒤에 다시 준다 — 페이지가 이미 채운 id 는 ack 만 다시 한다).
  *
- * 상한은 조용히 버리지 않고 항목의 `error` 로 알린다: 25MB 초과(`too_large`) · 이미지가 아님(`unsupported`) · 읽기 실패
+ * 상한은 조용히 버리지 않고 항목의 `error` 로 알린다: 25MB 초과(`too_large`) · `content://` 가 아님(`unsupported`) · 읽기 실패
  * (`read_failed`) · 개수/총량 초과. 상한 값은 페이지 mobileImport.ts 와 같다(서버 첨부 상한 25MB 를 따른다).
  *
  * 보안: `content://` 스트림만 받는다. 이 액티비티는 exported 라 아무 앱이나 인텐트를 보낼 수 있고, `file://` 을 읽어 주면
@@ -77,6 +77,8 @@ class ShellImport private constructor(private val ctx: Context) {
         val items: List<Item>,
         val omitted: Int,
         val dir: File,
+        /** 본문이 .md 파일에서 왔다 — 페이지가 평문 문단화 없이 마크다운 그대로 칠한다. */
+        val markdown: Boolean = false,
     )
 
     private val root = File(ctx.cacheDir, "import")
@@ -94,7 +96,9 @@ class ShellImport private constructor(private val ctx: Context) {
      */
     fun accept(intent: Intent, onStaged: () -> Unit): Boolean {
         val action = intent.action
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return false
+        // .md 파일 열기(ACTION_VIEW)도 같은 길 — 파일 내용이 본문, 파일 이름이 제목이 된다(W5c).
+        val isView = action == Intent.ACTION_VIEW
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE && !isView) return false
         // 최근 앱 목록에서 다시 열면 시스템이 원래 인텐트를 다시 준다 — 이미 처리한 가져오기를 또 받지 않는다.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
         val text: String?
@@ -104,6 +108,8 @@ class ShellImport private constructor(private val ctx: Context) {
         try {
             text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: clipText(intent.clipData)
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()
+                ?: if (isView) intent.data?.let { queryMeta(it).first?.substringBeforeLast('.') } else null
+            if (isView) intent.data?.let { uris.add(it) }
             IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
             IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.addAll(it) }
             intent.clipData?.let { clip ->
@@ -135,6 +141,7 @@ class ShellImport private constructor(private val ctx: Context) {
         val dir = File(root, id).apply { mkdirs() }
         var body = text?.takeIf { it.isNotBlank() }
         var textError = false
+        var markdown = false
         if (body != null && body.length > MAX_TEXT_CHARS) { body = null; textError = true }
         val hadExtraText = body != null || textError
         val items = ArrayList<Item>()
@@ -151,18 +158,17 @@ class ShellImport private constructor(private val ctx: Context) {
             if (uri.scheme != "content") {
                 items.add(Item(i, name, mime, declaredSize, null, "unsupported")); ShellDiag.warn("import", "non_content_uri"); continue
             }
-            if (mime.equals("text/plain", true)) {
+            if (mime.equals("text/plain", true) || mime.equals("text/markdown", true) || mime.equals("text/x-markdown", true)) {
                 // 텍스트 파일로 온 공유 — EXTRA_TEXT 가 따로 있으면 그쪽이 같은 내용이다(중복이라 버린다).
                 if (!hadExtraText && body == null && !textError) {
                     when (val r = readText(uri)) {
-                        is TextRead.Ok -> body = r.text.takeIf { it.isNotBlank() }
+                        is TextRead.Ok -> { body = r.text.takeIf { it.isNotBlank() }; markdown = !mime.equals("text/plain", true) }
                         TextRead.TooLarge -> textError = true
                         TextRead.Failed -> items.add(Item(i, name, mime, declaredSize, null, "read_failed"))
                     }
                 }
                 continue
             }
-            if (!mime.startsWith("image/", true)) { items.add(Item(i, name, mime, declaredSize, null, "unsupported")); continue }
             if (declaredSize > MAX_FILE_BYTES || (declaredSize >= 0 && total + declaredSize > MAX_TOTAL_BYTES)) {
                 items.add(Item(i, name, mime, declaredSize, null, "too_large")); continue
             }
@@ -185,7 +191,7 @@ class ShellImport private constructor(private val ctx: Context) {
             ShellDiag.warn("import", "empty_intent")
             return
         }
-        val batch = Batch(id, body, subjectClean, textError, items, omitted, dir)
+        val batch = Batch(id, body, subjectClean, textError, items, omitted, dir, markdown)
         val evicted = ArrayList<Batch>()
         synchronized(lock) {
             batches[id] = batch
@@ -324,6 +330,7 @@ class ShellImport private constructor(private val ctx: Context) {
             .also { o ->
                 if (b.text != null) o.put("text", b.text)
                 if (b.subject != null) o.put("subject", b.subject)
+                if (b.markdown) o.put("markdown", true)
             }
     }
 }

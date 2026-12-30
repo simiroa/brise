@@ -1,142 +1,281 @@
 /**
- * 브레인 화면의 역할 목록(PLAN-2026-11-10-brain-roles W4) — 사용자 역할(옮기기·메타·질문 답변)을 순위순으로. 끌어서 순위, 켜기, [지금 실행], 고치기, 지우기.
- * 같은 범위 폴더의 역할은 이 순서대로 정돈 분류 후보에 실린다(GRILL Q7 — 좁은 규칙 위, 넓은 규칙 아래). 폼은 `RoleForm`.
+ * 세컨드 브레인 액션 목록(PLAN-2026-11-11 4차 V1b, 시안 F) — 저장 그룹마다 한 장(`ActionCard`), 탭 없음. 접힌 줄 = 손잡이·켜짐·이름·요약·[▶ 지금 실행], 펼치면 줄 에디터.
+ * 데이터는 `automation_list.groups` 한 벌(`useRoles`). 그룹은 손잡이로 끌어 순서를 바꾸고(`automation_group_reorder`), 단계 줄은 손잡이로 그룹 안팎에 끌어 놓는다(`automation_step_move`).
+ * [+ 액션 추가] 는 W4 제안 모달 그대로. 줄의 ⚙ 는 사용자 단계의 역할 폼(AI 프로필·알림·등급). 내장 줄의 낱말(폴더 용도·일정)은 그 자리 드롭다운이고, 알림은 줄의 결과 낱말이고, [수정하기] 모달은 이름·AI·기록만 다룬다(모든 그룹).
+ * ponytail: 승인 대기 점은 그룹별 승인 데이터가 없어 그리지 않는다(BrainProposals 에 automation id 없음) — 위 띠의 [승인 대기 N건] 이 대신한다.
  */
-import { useState, type DragEvent } from "react";
+import { Suspense, useMemo, useState, type DragEvent } from "react";
+import { scheduleUndoableDelete } from "../../lib/undo";
 import { t } from "../../i18n/t";
-import { call, emitNotice } from "../../lib/invoke";
-import type { Folder } from "../../lib/commands.gen";
-import { Pill } from "../common/Pill";
+import { emitNotice } from "../../lib/invoke";
+import type { AutomationGroup, AutomationStep, BrainRun, Folder, GroupCheckReport, ProposedRole, UndoReport } from "../../lib/commands.gen";
+import { preloadIntentProps } from "../../lib/lazyPreload";
+import { RoleProposalModal } from "../../lazySurfaces";
 import { SettingsCard } from "../settings/SettingsCard";
-import { Toggle } from "../settings/Toggle";
-import { IconFolder } from "../icons";
+import { BRAIN_DEFAULTS, type BrainSettings } from "../settings/useBrain";
+import { IconSparkles } from "../icons";
 import { useAiPresetsStore } from "../../stores/aiPresets";
+import { ActionCard, GROUP_DRAG, type Status } from "./ActionCard";
+import { statusLabel } from "../../lib/status";
+import { useTaxonomyStore } from "../../stores/taxonomy";
+import type { LineCtx } from "./actionModel";
+import { rulesOf } from "./DetailRulesSection";
+import { ActionDetailModal, type DetailSection } from "./ActionDetailModal";
 import { RoleForm } from "./RoleForm";
 import { useRoles } from "./useRoles";
+import "./actionList.css";
 
-export function RolesCard({ workspaceId, folders, reloadFolders, aiEnabled }: { workspaceId: string; folders: Folder[]; reloadFolders: () => Promise<void>; aiEnabled: boolean }) {
-  const { roles, paused, reload, setEnabled, reorder, remove, runNow } = useRoles(workspaceId);
-  // 폼: null = 닫힘, "new" = 새 역할, 그 밖 = 고칠 역할 id.
-  const [editing, setEditing] = useState<string | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
+/** 표가 내장 줄(정돈·보고서)을 그리기 위해 받는 것 — 생략하면 기본 설정으로 그린다. */
+export interface BuiltinRows {
+  settings: BrainSettings;
+  save: (patch: Partial<BrainSettings>) => Promise<boolean>;
+}
+
+const proposalIntent = preloadIntentProps(RoleProposalModal);
+
+type Modal = { t: "propose" } | { t: "detail"; id: string; sec?: DetailSection } | { t: "role"; id: string };
+
+export function RolesCard({
+  workspaceId,
+  folders,
+  reloadFolders,
+  aiEnabled,
+  builtin,
+  onNavigate,
+  history,
+}: {
+  workspaceId: string;
+  folders: Folder[];
+  reloadFolders: () => Promise<void>;
+  aiEnabled: boolean;
+  builtin?: BuiltinRows;
+  onNavigate?: (page: string) => void;
+  /** 실행 기록(useBrain) — 카드마다 그 단계들의 것만 [실행 이력]으로. */
+  history?: { runs: BrainRun[]; onUndo: (runId: string, noteIds?: string[]) => Promise<UndoReport | null> };
+}) {
+  const { roles, groups, reload, setGroupEnabled, groupSave, groupReorder, stepMove, groupDelete, stepSave, remove, runAll, runGroup } = useRoles(workspaceId);
   const presets = useAiPresetsStore((s) => s.list);
+  const statuses = useTaxonomyStore((s) => s.statuses);
+  const [modal, setModal] = useState<Modal | null>(null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [status, setStatus] = useState<Record<string, Status>>({});
+  const [reports, setReports] = useState<Record<string, GroupCheckReport>>({});
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
+  /** 지우기를 미룬 카드(5초 되돌리기) — 화면에서만 숨긴다. */
+  const [gone, setGone] = useState<Set<string>>(new Set());
 
-  const onDrop = (e: DragEvent, targetId: string) => {
-    e.preventDefault();
-    if (!dragId || dragId === targetId) return setDragId(null);
-    const ids = roles.map((r) => r.id).filter((id) => id !== dragId);
-    ids.splice(ids.indexOf(targetId), 0, dragId);
-    setDragId(null);
-    void reorder(ids);
-  };
-  const scopeName = (scope: unknown) => {
-    const ids = ((scope as { folders?: string[] })?.folders ?? []) as string[];
-    return ids.map((id) => folders.find((f) => f.id === id)?.name ?? "?").join(", ");
-  };
-  // 질문 답변 역할의 줄 설명 — 참조한 프리셋 이름(지워졌으면 그렇게 말한다).
-  const presetName = (config: unknown) => {
-    const id = (config as { preset_id?: string })?.preset_id;
-    return presets.find((p) => p.id === id)?.name ?? t("roles.answer_preset_missing");
-  };
-  const [enabling, setEnabling] = useState(false);
-  /** [기본 세트 넣기] — 브레인 켜기와 같은 관문(`brain_enable`). 성공한 뒤 폴더·상태·역할을 다시 읽는다(낙관적 갱신 없음). */
-  const addDefaultSet = async () => {
-    setEnabling(true);
-    try {
-      await call("brain_enable", { workspace_id: workspaceId });
-      await reloadFolders();
-      await reload();
-    } catch {
-      // silent-ok: call() 이 토스트와 진단 로그를 남겼다 — 멈춤 안내는 그대로.
-    } finally {
-      setEnabling(false);
+  const settings = builtin?.settings ?? BRAIN_DEFAULTS;
+  const ctx: LineCtx = useMemo(() => ({ folders, groups, settings, statuses, statusName: (k) => statusLabel(k, statuses), presetName: (id) => presets.find((p) => p.id === id)?.name }), [folders, groups, settings, statuses, presets]);
+  const stepOf = (id: string): { step: AutomationStep; group: AutomationGroup } | undefined => {
+    for (const g of groups) {
+      const s = g.step_rows.find((x) => x.id === id);
+      if (s) return { step: s, group: g };
     }
+    return undefined;
   };
+  const mark = (id: string, s: Status) => setStatus((m) => ({ ...m, [id]: s }));
+
+  const closeModal = () => setModal(null);
   const done = () => {
-    setEditing(null);
+    closeModal();
     emitNotice(t("roles.saved"));
     void reload();
   };
+  // [추가] = 시작과 같은 제안 모달(Q4) — 첫 목록 = 사용자 역할 전부(기본 줄은 이제 보통 단계라 `roles` 에 든 것만).
+  const currentDefs = (): ProposedRole[] => [
+    ...roles.map((r) => ({ id: r.id, kind: r.kind, name: r.name, instruction: r.instruction, condition: r.condition, trigger_kind: r.trigger_kind, trigger: r.trigger, scope: r.scope, result: r.result, config: r.config, grade_overrides: r.grade_overrides })),
+  ];
+
+  const onRunAll = async () => {
+    const r = await runAll();
+    if (!r) return;
+    emitNotice(t("roles.run_all_started"));
+    if (r.skipped_answer > 0) emitNotice(t("roles.run_all_skipped"));
+    if (r.skipped_unchecked > 0) emitNotice(t("roles.run_all_unchecked"));
+  };
+  // 그룹 [지금 실행] = `brain_run_group`(X1) — 머리부터 끝 단계까지 한 번, 통과 버전과 같을 때만. 거절은 훅이 문구로 알린다.
+  const onRun = async (g: AutomationGroup) => {
+    const r = await runGroup(g.id);
+    if (r === true) emitNotice(t("roles.run_now_started"));
+    else if (r === "group_not_checked") {
+      mark(g.id, "needs");
+      setOpen((s) => new Set(s).add(g.id)); // 카드를 펼쳐 검사 단추 자리를 보인다
+    }
+  };
+
+  const onDropGroup = (e: DragEvent, targetId: string) => {
+    e.preventDefault();
+    setOverId(null);
+    const from = dragId;
+    setDragId(null);
+    if (!from || from === targetId) return;
+    const ids = groups.map((g) => g.id).filter((id) => id !== from);
+    ids.splice(ids.indexOf(targetId), 0, from);
+    void groupReorder(ids);
+  };
+
+  // 끌어 놓기 사전 거름 — 질문 답변 단계만 자기 그룹 머리 고정. 나머지는 어느 그룹·자리든 가고, 분류 없는 그룹에 실린 원천 범위 단계는 검사(`riding_without_classify`)가 말한다.
+  const canDrop = (_to: AutomationGroup, stepId: string): boolean => {
+    const f = stepOf(stepId);
+    return !!f && f.step.kind !== "answer";
+  };
+  const onStepDrop = async (to: AutomationGroup, stepId: string, stepNo: number) => {
+    const f = stepOf(stepId);
+    if (!f) return;
+    if (await stepMove(stepId, to.id, stepNo)) {
+      mark(f.group.id, "needs");
+      mark(to.id, "needs");
+    }
+  };
+
+  const detailGroup = modal?.t === "detail" ? groups.find((g) => g.id === modal.id) : undefined;
+  const editingRole = modal?.t === "role" ? roles.find((r) => r.id === modal.id) : undefined;
 
   return (
     <SettingsCard
-      title={t("roles.title")}
+      title={t("brain.roles_table_title")}
       hint={t("roles.hint")}
-      icon={<IconFolder size={14} strokeWidth={2} />}
+      icon={<IconSparkles size={14} strokeWidth={2} />}
       testId="brain-roles-card"
       actions={
-        editing === null ? (
-          <button type="button" className="btn btn--sm" data-testid="role-add" onClick={() => setEditing("new")}>
+        <>
+          <button type="button" className="btn btn--sm" data-testid="roles-run-all" onClick={() => void onRunAll()}>
+            {t("roles.run_all")}
+          </button>
+          <button type="button" className="btn btn--sm" data-testid="role-add" onClick={() => setModal({ t: "propose" })} {...proposalIntent}>
             {t("roles.add")}
           </button>
-        ) : undefined
+        </>
       }
     >
-      {paused && (
-        // 정돈이 없거나 꺼져 역할이 멈춤 — 빈 채로 시작한 노트북은 위 카드에 스위치가 없으므로 여기서 기본 세트(정돈·보고서 + 폴더)를 넣는다.
-        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", margin: "0 0 var(--space-3)" }}>
-          <p data-testid="roles-paused" style={{ margin: 0, flex: 1, fontSize: "var(--text-sm)", color: "var(--muted)" }}>
-            {t("roles.paused")}
-          </p>
-          <button type="button" className="btn btn--sm" data-testid="roles-add-default-set" disabled={enabling} onClick={() => void addDefaultSet()}>
-            {t("brain.add_default_set")}
-          </button>
-        </div>
-      )}
-      {roles.length === 0 && editing === null && <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("roles.empty")}</p>}
-      {roles.length > 0 && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
-          {roles.map((r) => (
-            <li
-              key={r.id}
-              data-testid="role-row"
-              data-role-id={r.id}
-              draggable
-              title={t("roles.drag")}
-              onDragStart={() => setDragId(r.id)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => onDrop(e, r.id)}
-              onDragEnd={() => setDragId(null)}
-              style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", cursor: "grab", opacity: dragId === r.id ? 0.5 : 1 }}
-            >
-              <span aria-hidden style={{ color: "var(--muted)" }}>⋮⋮</span>
-              <span style={{ fontSize: "var(--text-md)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
-              <Pill tone="muted">{t(r.kind === "move" ? "roles.kind_move" : r.kind === "answer" ? "roles.kind_answer" : "roles.kind_meta")}</Pill>
-              <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {r.kind === "answer" ? presetName(r.config) : scopeName(r.scope)}
-                {r.rides_tidy ? ` · ${t("roles.rides_tidy")}` : ""}
-                {r.trial_left > 0 ? ` · ${t("roles.trial_left", { n: r.trial_left })}` : ""}
-              </span>
-              <span style={{ flex: 1 }} />
-              <button
-                type="button"
-                className="btn btn--sm"
-                data-testid="role-run-now"
-                disabled={!aiEnabled || !r.enabled || (paused && r.kind !== "answer")}
-                onClick={() => void runNow(r.id).then((ok) => ok && emitNotice(t("roles.run_now_started")))}
-              >
-                {t("roles.run_now")}
-              </button>
-              <button type="button" className="btn btn--sm" data-testid="role-edit" onClick={() => setEditing(r.id)}>
-                {t("roles.edit")}
-              </button>
-              <button type="button" className="btn btn--sm" data-testid="role-delete" onClick={() => void remove(r.id)}>
-                {t("roles.delete")}
-              </button>
-              <Toggle checked={r.enabled} onChange={(v) => void setEnabled(r.id, v)} aria-label={t("roles.enabled")} data-testid="role-enabled" />
-            </li>
-          ))}
+      {groups.length === 0 && <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("roles.empty")}</p>}
+      {groups.length > 0 && (
+        <ul className="ac-list" data-testid="brain-roles-table">
+          {groups.filter((g) => !gone.has(g.id)).map((g) => {
+            const noAi = g.step_rows.length > 0 && g.step_rows.every((x) => x.kind === "report"); // 보고서만 있는 그룹은 AI 없이 돈다
+            return (
+              <ActionCard
+                key={g.id}
+                history={history && { runs: history.runs.filter((r) => g.step_rows.some((st) => st.id === r.automation_id)), onUndo: history.onUndo }}
+                group={g}
+                groups={groups}
+                roles={roles}
+                ctx={ctx}
+                folders={folders}
+                workspaceId={workspaceId}
+                open={open.has(g.id)}
+                status={status[g.id] ?? "ok"}
+                checkReport={reports[g.id]}
+                runDisabled={!g.enabled || (!noAi && !aiEnabled)}
+                runOffReason={!g.enabled ? t("roles.run_off_group") : !noAi && !aiEnabled ? t("roles.run_off_ai") : undefined}
+                dragging={dragId === g.id}
+                over={overId === g.id}
+                onToggleOpen={() =>
+                  setOpen((s) => {
+                    const n = new Set(s);
+                    if (!n.delete(g.id)) n.add(g.id);
+                    return n;
+                  })
+                }
+                onStatus={(s) => mark(g.id, s)}
+                onEnabled={(v) => void setGroupEnabled(g.id, v)}
+                onRename={(name) => void groupSave(g, { name })}
+                onGuides={(ids) => groupSave(g, { rules: { ...rulesOf(g), guide_notes: ids } })}
+                onRun={() => void onRun(g)}
+                onDeleteGroup={() => {
+                  // 줄 지우기와 같은 길 — 5초 되돌리기, 지나면 서버에서 지운다(R5).
+                  setGone((cur) => new Set(cur).add(g.id));
+                  const back = () => setGone((cur) => {
+                    const n = new Set(cur);
+                    n.delete(g.id);
+                    return n;
+                  });
+                  scheduleUndoableDelete({ label: t("roles.undo_removed", { name: g.name }), onRestore: back, commit: async () => void (await groupDelete(g.id)) });
+                }}
+                onDetail={(sec) => setModal({ t: "detail", id: g.id, sec })}
+                reload={reload}
+                onGear={(id) => setModal({ t: "role", id })}
+                stepSave={stepSave}
+                removeStep={remove}
+                canDrop={(id) => canDrop(g, id)}
+                onStepDrop={(id, no) => void onStepDrop(g, id, no)}
+                gripProps={{
+                  onDragStart: (e) => {
+                    e.dataTransfer.setData(GROUP_DRAG, g.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    setDragId(g.id);
+                  },
+                  onDragEnd: () => {
+                    setDragId(null);
+                    setOverId(null);
+                  },
+                }}
+                dropProps={{
+                  onDragOver: (e) => {
+                    if (!dragId || dragId === g.id) return;
+                    e.preventDefault();
+                    setOverId(g.id);
+                  },
+                  onDragLeave: () => setOverId((o) => (o === g.id ? null : o)),
+                  onDrop: (e) => onDropGroup(e, g.id),
+                }}
+              />
+            );
+          })}
         </ul>
       )}
-      {editing !== null && (
+
+      {modal?.t === "propose" && (
+        <Suspense fallback={null}>
+          <RoleProposalModal
+            workspaceId={workspaceId}
+            mode="add"
+            initial={currentDefs()}
+            folders={folders}
+            onNavigate={onNavigate}
+            onClose={closeModal}
+            onApplied={() => {
+              done();
+              void reloadFolders();
+            }}
+          />
+        </Suspense>
+      )}
+      {detailGroup && (
+        <ActionDetailModal
+          key={detailGroup.id}
+          group={detailGroup}
+          groups={groups}
+          roles={roles}
+          folders={folders}
+          workspaceId={workspaceId}
+          aiEnabled={aiEnabled}
+          section={modal?.t === "detail" ? modal.sec : undefined}
+          needsCheck={(status[detailGroup.id] ?? "ok") !== "ok" || detailGroup.passed === false}
+          api={{ stepSave, removeStep: remove, stepMove, groupSave, reload }}
+          onChecked={(rep) => {
+            mark(detailGroup.id, rep.ok ? "ok" : "fail");
+            setReports((m) => ({ ...m, [detailGroup.id]: rep }));
+            void reload(); // passed·passed_at 갱신
+          }}
+          onChanged={() => {
+            mark(detailGroup.id, "needs");
+            void reload();
+          }}
+          onClose={closeModal}
+        />
+      )}
+      {editingRole && (
         <RoleForm
-          key={editing}
+          key={editingRole.id}
           workspaceId={workspaceId}
           folders={folders}
           roles={roles}
-          initial={roles.find((r) => r.id === editing)}
+          initial={editingRole}
           onSaved={done}
-          onCancel={() => setEditing(null)}
+          onCancel={closeModal}
+          onDelete={() => void remove(editingRole.id).then((ok) => ok && closeModal())}
           reloadFolders={reloadFolders}
         />
       )}

@@ -1,7 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { resolveActiveSection, buildDiagramSectionArgs, buildAiInsertSectionArgs } from "./EditorPanel";
 import { diagramBody, STARTER_IDS, starterBody } from "./diagram/starters";
 import { parseMap } from "./diagram/model";
+import { reloadLastSectionFromStorage, setLastSection } from "../lib/lastSection";
+import { clearPendingSectionTarget, navigateToSection } from "../lib/presetBridge";
 import type { Section } from "../lib/commands.gen";
 
 // Scope: the two pure pieces that decide (a) which section is "active" for render purposes
@@ -14,6 +16,12 @@ const text = (id: string): Section => ({ id, name: "Text", body_md: "hello", pos
 const diagram = (id: string): Section => ({ id, name: "Relations", body_md: diagramBody(), position: 1, kind: "diagram" });
 
 describe("resolveActiveSection — which section EditorPanel renders", () => {
+  afterEach(() => {
+    localStorage.clear();
+    reloadLastSectionFromStorage();
+    clearPendingSectionTarget();
+  });
+
   it("prefers the section matching activeId", () => {
     const sections = [text("s1"), diagram("s2")];
     expect(resolveActiveSection(sections, "s2")).toBe(sections[1]);
@@ -24,6 +32,17 @@ describe("resolveActiveSection — which section EditorPanel renders", () => {
     const sections = [text("s1"), diagram("s2")];
     expect(resolveActiveSection(sections, undefined)).toBe(sections[1]);
     expect(resolveActiveSection(sections, "not-in-this-note")).toBe(sections[1]);
+  });
+
+  it("restores lastSection for the note, skips detached/missing, and loses to pending navigateToSection", async () => {
+    const sections = [text("s1"), text("s2"), diagram("s3")];
+    setLastSection("note-1", "s1");
+
+    expect(resolveActiveSection(sections, undefined, "note-1")).toBe(sections[0]);
+    expect(resolveActiveSection(sections, undefined, "note-1", (id) => id === "s1")).toBe(sections[2]);
+
+    await navigateToSection("s2");
+    expect(resolveActiveSection(sections, undefined, "note-1")).toBe(sections[1]);
   });
 
   it("a text-only note never resolves to a diagram", () => {

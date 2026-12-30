@@ -86,20 +86,19 @@ describe("useSuggestionsStore", () => {
 
     await useSuggestionsStore.getState().acceptSuggestion("s1", "n1", "n2", "Note 2");
 
-    // addInternalAttachment() (attachmentService.ts) goes through call(), not callSilent().
-    expect(callMock).toHaveBeenCalledWith("attachment_add_internal", {
-      note_id: "n1",
-      target_note_id: "n2",
-      name: "Note 2",
-    });
-    // acceptSuggestion() (petSuggestionsBridge.ts) sets status via callSilent().
-    expect(callSilentMock).toHaveBeenCalledWith("suggestion_set_status", {
-      id: "s1",
-      status: "accepted",
-    });
+    expect(callMock).toHaveBeenCalledWith("graph_suggestion_accept", { id: "s1", source_note_id: "n1" });
+    expect(callSilentMock).not.toHaveBeenCalledWith("suggestion_set_status", expect.anything());
     expect(useSuggestionsStore.getState().suggestions).toEqual([]);
     expect(selectNoteMock).toHaveBeenCalledWith("n1");
     expect(bumpAttachmentRevisionMock).toHaveBeenCalled();
+  });
+
+  it("retries a lost acceptance from the reverse side without a standalone link write", async () => {
+    const accept = () => useSuggestionsStore.getState().acceptSuggestion("s1", "n2", "n1", "Note 1");
+    callMock.mockRejectedValueOnce(Error("lost")).mockResolvedValue({ ok: true });
+    await expect(accept()).rejects.toThrow("lost");
+    await accept();
+    expect(callMock.mock.calls).toEqual(Array(2).fill(["graph_suggestion_accept", { id: "s1", source_note_id: "n2" }]));
   });
 
   it("dismissSuggestion sets status to dismissed and removes it from list", async () => {

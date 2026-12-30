@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import { ConceptFigure } from "../guide/ConceptFigure";
+import { markArrowSeen } from "../../lib/useFeatureBrief";
 import { useSettingsStore } from "../../stores/settings";
 import { useAiStore } from "../../stores/ai";
 import { call, callSilent } from "../../lib/invoke";
@@ -193,6 +195,8 @@ export function OnboardingAiStep(props: {
     }
     // setAiEnabled 는 setSimplePref 라 실패를 삼키고 롤백한다 — 던지지 않으므로 저장 뒤 값을 다시 읽어 성패를 본다.
     if (!useSettingsStore.getState().aiEnabled) return false;
+    // 이 단계가 데이터 지도를 인라인으로 이미 보여줬다 — 온보딩 직후 같은 작동 안내가 또 뜨지 않게(PLAN W1).
+    if (choice === "cloud") markArrowSeen("ai");
     await useAiStore.getState().ensureAiReachable();
     setAdopted(true);
     // 채택이 확정 시점이다 — 스냅샷을 비워, 이후 다시 테스트하면 이 시점의 설정이 새 원본이 되게 한다.
@@ -299,6 +303,16 @@ export function OnboardingAiStep(props: {
           </button>
         </div>
       )}
+
+      {/* 데이터 지도(C1) 인라인 — 고른 방식에 따라 AI 화살표가 PC 밖으로 나가는지 그대로 보여준다(DESIGN §안내 "온보딩"). */}
+      <ConceptFigure
+        figure="data_map"
+        highlight={choice === "cloud" ? "ai" : "local_ai"}
+        snap={{
+          settings: { ai_enabled: true, ai_provider: choice === "local" ? "ollama" : provider, web_search_provider: "off", region_enabled: "0" },
+          collectSources: 0,
+        }}
+      />
 
       <div className="ob-status" data-tone={statusTone}>
         <span className="ob-status-text">

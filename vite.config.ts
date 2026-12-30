@@ -34,6 +34,9 @@ export default defineConfig(async () => ({
   // so a trailing-slash-less "/app" would resolve "./assets/x.js" to "/x.js" and 404.
   base: "./",
 
+  // 워커 번들 형식 — 예전 pptx 변환 워커(2026-12-06 폐기)가 동적 import 를 써서 ES 로 뒀다. maplibre 워커(?worker&url)도 이 설정으로 빌드되므로 바꾸려면 빌드·지도를 확인한다. ES 모듈 워커는 WebView2 가 지원한다.
+  worker: { format: "es" },
+
   // maplibre-gl은 자체 워커 청크(maplibre-gl-worker.mjs)를 쓰는데 vite 사전번들러가 이를
   // 깨뜨린다("The file does not exist at .../.vite/deps/maplibre-gl-worker.mjs" → 워커 실패
   // → 지도가 흰 캔버스). 사전번들에서 제외가 공식 우회.

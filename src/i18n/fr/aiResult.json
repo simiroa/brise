@@ -61,5 +61,8 @@
   "discard_reason_other": "Autre",
   "target_replace_section": "Remplacera cette section",
   "target_new_note": "Créera une nouvelle note",
-  "back_to_edit": "Modifier la demande"
+  "back_to_edit": "Modifier la demande",
+  "error_title_profile_cap": "Limite quotidienne atteinte",
+  "error_hint_profile_cap": "La limite du jour de ce profil IA est atteinte. Essayer un autre profil ?",
+  "profile_cap_retry": "Réessayer avec un autre profil"
 }

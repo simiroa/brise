@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { call, callSilent, emitNotice } from "../../lib/invoke";
 import { useSettingsStore } from "../../stores/settings";
 import { t } from "../../i18n/t";
 import { SectionHeader } from "./SectionHeader";
 import { SettingsCard } from "./SettingsCard";
+import { AiServiceProfileRow } from "./AiServiceProfileRow";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
 import { Badge } from "./Badge";
@@ -21,6 +22,7 @@ import type {
 } from "../../lib/commands.gen";
 import { ensureYtdlp } from "./collect/ensureYtdlp";
 import { useLocalImport } from "./collect/useLocalImport";
+import { useCollectEnabled } from "./collect/useCollectEnabled";
 import { LocalImportPanel } from "./collect/LocalImportPanel";
 import { useCollectSourceForm } from "./collect/useCollectSourceForm";
 import { CollectSourceFormModal } from "./collect/CollectSourceFormModal";
@@ -35,20 +37,8 @@ export function CollectSection() {
   // 언어가 바뀌면 이 페이지의 t() 문구를 다시 그리도록 구독만 해 둔다(t() 는 스토어를 반응형으로 읽지 않는다).
   const uiLang = useSettingsStore((s) => s.uiLang);
 
-  const collectPausedUntil = useSettingsStore((s) => s.collectPausedUntil);
-  const setCollectPausedUntil = useSettingsStore((s) => s.setCollectPausedUntil);
-  const setCollectDetectSeen = useSettingsStore((s) => s.setCollectDetectSeen);
-  const setCollectDetectPending = useSettingsStore((s) => s.setCollectDetectPending);
-  const paused = collectPausedUntil.trim().length > 0;
-  const setCollectEnabled = (enabled: boolean) => {
-    if (enabled) {
-      void setCollectPausedUntil("");
-    } else {
-      // far-future timestamp = paused indefinitely (backend collect_paused_until contract, see
-      // find_due — anything > now is treated as paused, there is no separate boolean flag).
-      void setCollectPausedUntil("2099-12-31T23:59:59+00:00");
-    }
-  };
+  // 수집 스위치는 AI 와 무관하다 — "자동으로 쌓기" 첫 장의 모으기 줄과 같은 훅(PLAN-2026-12-19 G2).
+  const { paused, setEnabled: setCollectEnabled } = useCollectEnabled();
 
   // null = 아직 읽는 중. 읽기 실패(loadFailed)와 진짜 빈 목록을 "소스 없음" 하나로 뭉개지 않는다.
   const [sources, setSources] = useState<CollectSource[] | null>(null);
@@ -171,23 +161,6 @@ export function CollectSection() {
   // 드라이런 확인 모달은 표의 "테스트 실행"과 공용이라 여기서 쥔다.
   const local = useLocalImport(runDryRun);
 
-  // 감지 뱃지(§3b) — 부팅 자동 감지는 2026-10-28 에 제거됐다(새 설치에서는 뱃지가 켜지지 않고, 이전에 켜진 뱃지만 남는다).
-  // 이 페이지를 열면 "이미 봤음"으로 확정한다. 뱃지(pending>0)가 떠 있으면 **감지를 먼저 돌려 후보를 보여 준 뒤**
-  // 뱃지를 지운다 — 열자마자 지우면 뱃지가 가리키던 것이 화면 어디에도 없다. 감지가 실패하면 뱃지를
-  // 남긴다(헤더의 감지 단추로 다시 시도할 수 있다). 이미 seen=true·pending=0이면 settings_set 을 쏘지 않는다.
-  const autoDetectStarted = useRef(false);
-  useEffect(() => {
-    if (autoDetectStarted.current) return; // StrictMode 이중 effect 에 감지가 두 번 돌지 않게
-    autoDetectStarted.current = true;
-    const { collectDetectSeen: seen, collectDetectPending: pending } = useSettingsStore.getState();
-    if (!seen) void setCollectDetectSeen(true);
-    if (pending === 0) return;
-    void local.detectLocal().then((ok) => {
-      if (ok) void setCollectDetectPending(0);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setCollectDetectSeen, setCollectDetectPending]);
-
   const confirmImport = async () => {
     if (!dryRunResult?.confirmSource || confirmBusy) return;
     const { confirmSource: source, confirmKey } = dryRunResult;
@@ -270,6 +243,13 @@ export function CollectSection() {
               <span data-testid="collect-stat-active">{sources ? `${activeSources} / ${sources.length}` : "—"}</span>
             </span>
           }
+        />
+        <AiServiceProfileRow settingKey="collect_ai_profile" label={t("settings.ai_profile_label_collect")} />
+        <AiServiceProfileRow
+          settingKey="link_ai_profile"
+          anchor="link_ai_profile"
+          label={t("settings.ai_profile_label_link")}
+          hint={t("settings.ai_profile_link_hint")}
         />
       </SettingsCard>
 
@@ -366,7 +346,7 @@ export function CollectSection() {
       </div>
 
       {/* 수집 이력 — 소스가 가져온 최근 노트. 행을 누르면 본 창에서 연다(2026-10-28). */}
-      <CollectHistorySection />
+      <CollectHistorySection reloadKey={runsKey} />
 
       {/* 수집 실행 기록 — 들여오기 역할의 실행·되돌리기(W6). 브레인과 같은 기록 조각, 이 화면의 실행만. */}
       <CollectRunsSection reloadKey={runsKey} />

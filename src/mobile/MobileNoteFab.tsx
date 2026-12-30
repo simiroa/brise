@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { MobileSpeedDial, type SpeedDialHandlers } from "./MobileSpeedDial";
+import { MobileSpeedDial, type SpeedDialHandlers, type SpeedDialItem } from "./MobileSpeedDial";
 import { useKeyboardOpen } from "./useKeyboardOpen";
 
 /**
- * FAB 가 본문 아래쪽을 가리는 높이(px) = ＋ 56 + 아래 여백 12 + 숨 쉴 틈 12.
- * (오너 2026-10-07: 마이크+＋ 두 버튼 스택 140 → ＋ 하나 80. 다이얼이 열려 위로 펼쳐진 동안은 본문 위에 잠깐 겹쳐 뜨는 것이라 여기 안 센다.)
+ * FAB 가 본문 아래쪽을 가리는 높이(px) = ＋ 56 + 아래 여백 16(--m-gutter) + 숨 쉴 틈 12.
+ * (오너 2026-10-07: 마이크+＋ 두 버튼 스택 140 → ＋ 하나, 노트 탭 .mobile-fab 과 같은 하단 16px 여백으로 통일해 84.)
  * 두 곳이 이 값을 쓴다 — ⓐ CSS `.mobile-note-stage { --m-fab-clear }`(맨 아래 줄·첨부가 FAB 위로 스크롤돼 오도록
  * 본문 아래 패딩) ⓑ useFabScrollMargin(캐럿이 FAB 밑으로 들어가지 않도록 ProseMirror scrollMargin).
- * CSS 쪽 숫자는 note-capture.css 에 리터럴로 있고, MobileNoteFab.test.tsx 가 둘이 같은지 본다.
  */
-export const FAB_CLEARANCE_PX = 80;
+export const FAB_CLEARANCE_PX = 84;
 
-export interface MobileNoteFabProps extends SpeedDialHandlers {
+export type MobileNoteFabProps = {
   scrollEl?: HTMLElement | null;
-}
+  label?: string;
+} & ((SpeedDialHandlers & { items?: undefined }) | { items: readonly SpeedDialItem[] });
 
 /**
  * 본문 오른쪽 아래에 겹쳐 뜨는 입력 버튼 — ＋ 하나(56)를 누르면 녹음 · 사진 · 파일 첨부가 위로 펼쳐지는 스피드 다이얼

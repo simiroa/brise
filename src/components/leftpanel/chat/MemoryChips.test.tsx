@@ -29,7 +29,7 @@ beforeEach(() => {
 describe("MemoryChips", () => {
   it("렌더만으로는 아무것도 저장하지 않는다", () => {
     render(<MemoryChips texts={["디자이너다"]} />);
-    expect(screen.getByTestId("chat-memory-add").textContent).toContain("디자이너다");
+    expect(screen.getByTestId("chat-memory").textContent).toContain("디자이너다");
     expect(callMock).not.toHaveBeenCalled();
   });
 

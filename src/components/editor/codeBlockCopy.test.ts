@@ -33,7 +33,7 @@ describe("CodeBlockWithCopy", () => {
     const button = element.querySelector<HTMLButtonElement>(".brise-code-block-copy")!;
 
     button.click();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(writeText).toHaveBeenCalledWith("const answer = 42;");
     expect(button.textContent).toBe("Copied");

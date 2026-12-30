@@ -12,6 +12,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { CodeBody } from "./CodeBody";
 import { PendingIndicator } from "../common/PendingIndicator";
 import { openSettings } from "../../lib/openSettings";
+import { HwpPreview } from "./HwpPreview";
 
 /** 슬라이드는 변환기가 있을 때만 pdf 로 보인다 — 없으면 조용히 텍스트로 폴백한다. */
 type SlideState = { pdfPath: string | null; reason: string | null } | "pending" | null;
@@ -135,6 +136,10 @@ export function DocPreview({
         </div>
       </div>
     );
+  }
+  // hwp·hwpx 는 쪽 SVG 를 그때그때 그려 보여 준다(저장 없음) — 실패하면 HwpPreview 가 일반 파일 카드로 물러난다.
+  if ((ext === "hwp" || ext === "hwpx") && baseDir && att.rel_path) {
+    return <HwpPreview path={`${baseDir}/${att.rel_path}`} onOpenExternal={openExternal} />;
   }
   if (slide === "pending") {
     return (

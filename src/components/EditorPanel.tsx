@@ -7,13 +7,14 @@ import { WikiLink } from "./editor/wikiLink";
 import { HashTag } from "./editor/hashTag";
 import { DateNudge } from "./editor/dateNudge";
 import { SectionTabBar } from "./editor/SectionTabBar";
-import { BodyCollapseToggle } from "./BodyCollapseToggle";
-import { createStableRectAnchor } from "./editor/stableAnchor";
 import { TaskListDashInputRule } from "./editor/taskListDashInputRule";
 import { MdAutoformatGate } from "./editor/mdAutoformatGate";
+import { LinkCard } from "./editor/linkCard";
+import { shouldOpenLinkOnPlainClick } from "./editor/linkClickPolicy";
 import { useNotesStore, markSnapshotDirty } from "../stores/notes";
 import { useUiStore } from "../stores/ui";
 import { call, emitNotice } from "../lib/invoke";
+import { useMarkOpened } from "./editor/useMarkOpened";
 import { openExternalUrl } from "../lib/urls";
 import { LinkNudge, type LinkNudgeCtx } from "./common/LinkNudge";
 import { fetchNoteSummary } from "../lib/noteSummaries";
@@ -27,13 +28,29 @@ import { requestOpenNoteInMain } from "../lib/openNoteInMain";
 import { useAiGlow, AI_GLOW_KEYS } from "../stores/ai";
 import type { AskAiTarget } from "./AskAiModal";
 import { usePresetsStore } from "../stores/presets";
-import { registerApplyPreset, registerSectionNavigator } from "../lib/presetBridge";
+import {
+  clearPendingSectionTarget,
+  consumePendingSectionTarget,
+  peekPendingSectionTarget,
+  registerApplyPreset,
+  registerSectionNavigator,
+} from "../lib/presetBridge";
+import { pickInitialSection, setLastSection } from "../lib/lastSection";
+import { onAnchorGoto } from "./html/htmlSectionEvents";
+import { useCtrlWheelZoom, useViewZoom } from "../lib/viewZoom";
+import { ZoomHint } from "./common/ZoomHint";
+import { gotoMdAnchor } from "./editor/pointMark";
 import { t } from "../i18n/t";
+import { findBookmark } from "../lib/bookmarks";
 import type { Section } from "../lib/commands.gen";
 import { diagramBody } from "./diagram/starters";
 import { isSummonKey, summonDiagram, type SummonDeps } from "./diagram/summon";
 import { emptySheet, serializeSheet } from "../lib/sheet/types";
 import { isSheetBodyEmpty } from "../lib/sheet/isSheetBodyEmpty";
+import { onHtmlAskAi } from "./html/htmlSectionEvents";
+import { isHtmlFamilyKind, isSectionKind, toAiSectionContextKind, type HtmlFamilyKind, type SectionKind } from "../lib/sectionKind";
+import { starterHtmlForKind } from "./html/starter";
+import { UnknownSectionFallback } from "./common/UnknownSectionFallback";
 import { useEditorPaste } from "./editor/useEditorPaste";
 
 
@@ -50,22 +67,17 @@ import { EditorGhostOverlay } from "./editor/EditorGhostOverlay";
 import { EditorDropOverlay } from "./editor/EditorDropOverlay";
 // 실험적 — 오너가 보고 뺄 수 있다(2026-09-20). editorWordCount 프리퍼런스 실효 게이트.
 import { WordCountBar } from "./editor/WordCountBar";
+import { EditorCornerTools } from "./editor/EditorCornerTools";
 // 2026-08-12: was a local component in this file; the 관계도 hint bar is the second caller.
-import { CheatsheetPopover, type CheatsheetItem, Key, Sep } from "./common/CheatsheetPopover";
+import { type CheatsheetItem, Key, Sep } from "./common/CheatsheetPopover";
 // Toolbar/bubble UI — owner QA 6, item 8 code split: moved out of the former monolithic
-// Toolbar.tsx into editor/toolbar/* (FixedToolbar, TextBubbleMenu, TableMenu, ImageBubble,
+// Toolbar.tsx into editor/toolbar/* (dock/ 로 흡수됨, TableMenu,
 // popover primitives + the shared button components they're all built from).
-import { FixedToolbar } from "./editor/toolbar/FixedToolbar";
-import { TextBubbleMenu } from "./editor/toolbar/TextBubbleMenu";
-import { ImageBubbleMenu } from "./editor/toolbar/ImageBubble";
-import { TableBubbleMenu, TableContextMenu, type TableContextMenuOpen } from "./editor/toolbar/TableMenu";
+import { MdDock } from "./editor/dock/MdDock";
+import { useDockScrollHide } from "./editor/dock/useDockScrollHide";
+import { TableContextMenu, type TableContextMenuOpen } from "./editor/toolbar/TableMenu";
 import { TranslatePanel } from "./editor/TranslateControls";
-// Wave 6A: selection clipboard + right-click selCtx menu extracted from this file.
-import {
-  copyEditorSelection,
-  cutEditorSelection,
-  pasteEditorSelection,
-} from "./editor/selectionClipboard";
+// Wave 6A: right-click selCtx menu extracted from this file.
 import {
   SelectionContextMenu,
   type SelectionContextMenuOpen,
@@ -81,9 +93,6 @@ import { useSectionWindowsStore, isSectionDetached, registerSectionReturnedHook 
 import { registerBodyCacheDiscardHook } from "../lib/sectionTokens";
 import { DetachedSectionPlaceholder } from "./editor/DetachedSectionPlaceholder";
 
-// ponytail: 오너 QA7: 본문 가림. 되살리려면 이 상수만 true로 변경.
-const TEXT_BUBBLE_ENABLED = false;
-
 // Re-export extracted overlays and helpers for test compatibility and clean interface.
 export {
   renderPresetGhostHtml,
@@ -92,12 +101,21 @@ export {
 } from "./editor/EditorGhostOverlay";
 export { EditorDropOverlay } from "./editor/EditorDropOverlay";
 
-/** Exported for testing. Which section is "active" for render purposes — prefers the section
- *  matching the tracked id, falls back to the last section (mirrors the note-load effect's own
- *  "no match yet" fallback below) so this never throws on a note's first paint. Determines
- *  whether EditorPanel renders the diagram component or the Tiptap editor for the current tab. */
-export function resolveActiveSection(sections: Section[], activeId: string | undefined): Section {
-  return sections.find((s) => s.id === activeId) ?? sections[sections.length - 1];
+/** Exported for testing. Which section is "active" for render purposes — prefers pending target,
+ *  tracked id, then the note's last active section (when still present & not detached), falling back
+ *  to the last section so this never throws on a note's first paint. */
+export function resolveActiveSection(
+  sections: Section[],
+  activeId: string | undefined,
+  noteId?: string,
+  isDetached?: (sectionId: string) => boolean,
+): Section {
+  return (
+    peekPendingSectionTarget(sections) ??
+    sections.find((s) => s.id === activeId) ??
+    pickInitialSection(noteId, sections, isDetached) ??
+    sections[sections.length - 1]
+  );
 }
 
 /** Exported for testing. Owner QA 6, item 4 ("toolbar image insert doesn't land at the caret"):
@@ -126,31 +144,7 @@ export function shouldSkipReloadRepaint(
   );
 }
 
-/** Exported for testing. 실험적 — 오너가 보고 뺄 수 있다(2026-09-20). linkOpenOnClick 프리퍼런스가
- *  켜졌을 때, "조합키 없는 맨 클릭"으로 http(s) 링크를 열지 결정한다. Ctrl/Cmd+클릭(오너
- *  2026-09-10 규칙)은 이 함수와 무관하게 항상 연다 — 호출부가 그 분기를 별도로 갖는다. */
-export function shouldOpenLinkOnPlainClick(opts: {
-  /** settings.linkOpenOnClick — 꺼져 있으면(기본값) 무조건 false, 오늘까지의 동작 그대로. */
-  pref: boolean;
-  /** MouseEvent.button — 0(주 버튼)이 아니면 절대 열지 않는다. */
-  button: number;
-  /** editor.isEditable — 잠긴(content_locked) 노트는 오늘까지의 동작(맨 클릭으로 안 열림)을
-   *  그대로 유지한다. */
-  editable: boolean;
-  /** 이 클릭이 텍스트 드래그 선택을 막 끝낸 mouseup 인가(window.getSelection() 이 비어있지
-   *  않음) — 문단 선택 제스처가 이 분기로 새지 않도록. */
-  endsTextSelection: boolean;
-  /** 클릭 대상이 링크 편집 팝오버(FixedToolbar 의 LinkButton 등, data-editor-pop) 내부인가. */
-  onLinkEditUi: boolean;
-}): boolean {
-  return (
-    opts.pref &&
-    opts.button === 0 &&
-    opts.editable &&
-    !opts.endsTextSelection &&
-    !opts.onLinkEditUi
-  );
-}
+export { shouldOpenLinkOnPlainClick };
 
 /** Exported for testing. 실험적 — 오너가 보고 뺄 수 있다(2026-09-20). editorWidth 프리퍼런스의
  *  CSS 클래스 매핑(공백 접두 — 호출부가 그대로 문자열에 이어붙인다). editorFullWidth 가 켜져
@@ -182,6 +176,14 @@ export function buildSheetSectionArgs(
   return { note_id: noteId, body_md: bodyMd ?? serializeSheet(emptySheet()), kind: "sheet" };
 }
 
+export function buildHtmlFamilySectionArgs(
+  noteId: string,
+  kind: HtmlFamilyKind,
+  bodyMd?: string
+): { note_id: string; body_md: string; kind: HtmlFamilyKind } {
+  return { note_id: noteId, body_md: bodyMd ?? starterHtmlForKind(kind), kind };
+}
+
 /** Exported for testing. The section_create_with_body payload the AI-insert bridge
  * (lib/aiSectionBridge.ts's registerSectionInserter, called by aiPresets.ts's runAiAction) sends
  * — forwards an optional kind (aiPresets.ts's 관계도 만들기/diagram preset passes "diagram") the
@@ -196,9 +198,9 @@ export function buildAiInsertSectionArgs(
   noteId: string,
   name: string,
   bodyMd: string,
-  kind?: "text" | "diagram" | "sheet",
+  kind?: SectionKind,
   aiOrigin?: string
-): { note_id: string; name: string; body_md: string; kind?: "text" | "diagram" | "sheet"; ai_origin?: string } {
+): { note_id: string; name: string; body_md: string; kind?: SectionKind; ai_origin?: string } {
   return {
     note_id: noteId,
     name,
@@ -218,7 +220,8 @@ export {
   soleFilePathFromPasteText,
   isPasteStillOnTarget,
 } from "./editor/useEditorPaste";
-import { DiagramSection, SheetSection, AskAiModal } from "../lazySurfaces";
+import { DiagramSection, SheetSection, PageSection, AskAiModal } from "../lazySurfaces";
+import { buildSectionAskAiTarget } from "./assist/rows";
 
 /** Wave 2-2: Right-bottom statistics area '?' popover for verified markdown input rules.
  *  Rules only list prefixes that inputRules.test.ts proves fire with our schema
@@ -288,6 +291,8 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
   // stay bound to the stale null → `window` fallback forever). A callback-ref-driven state update
   // guarantees the one extra render that delivers the real element to every consumer below.
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
+  // 하단 에디터 도크(editor/dock) — 본문을 스크롤하는 동안 비키고 멈추면 돌아온다. 훅 순서: 조기 반환 위(함정 1).
+  const dockRef = useDockScrollHide(scrollEl);
   // 파일 드롭존 히트테스트 rect — 섹션 종류(텍스트/시트/관계도)와 무관하게 항상 마운트되는
   // 최상위 컨테이너(아래 return의 루트 div)를 가리킨다. scrollEl과 같은 이유로 callback-ref
   // 기반 state: 마운트 시점의 첫 렌더에서 EditorDropOverlay가 이미 이 값을 prop으로 필요로
@@ -330,7 +335,11 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
       // 넣으면 columnResizing/tableEditing 플러그인이 두 벌 붙는다). 헤드리스 고스트
       // (EditorGhostOverlay)·SectionPreview 는 이 배열 밖이라 그대로 PREVIEW_EXTENSIONS의
       // resizable:false 를 쓴다(tokens.css 의 .column-resize-handle/.resize-cursor 참고).
-      ...PREVIEW_EXTENSIONS.map((ext) => (ext.name === "table" ? ext.configure({ resizable: true }) : ext)),
+      // codeBlock 의 live — 본문의 ```brise-view 를 카드로 그린다(codeBlockView.ts). 다른 PREVIEW_EXTENSIONS 소비자는 코드 블록 그대로다.
+      ...PREVIEW_EXTENSIONS.map((ext) => {
+        if (ext.name === "table") return ext.configure({ resizable: true });
+        return ext.name === "codeBlock" ? ext.configure({ live: () => useNotesStore.getState().activeNote?.note.id }) : ext;
+      }),
       // Everything below is interactive-only — no schema/mark of its own, so none of it changes
       // what mdSerializeEditor/mdSerializeHtml has to handle (kept out of PREVIEW_EXTENSIONS for
       // exactly that reason; see editorExtensions.ts/mdSerialize.ts's own comments).
@@ -357,6 +366,8 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
       // 에디터 본문에서만 — 읽기 전용 프리뷰(PREVIEW_EXTENSIONS)에는 넣지 않는다(mdAutoformatGate.ts
       // 헤더 참고).
       MdAutoformatGate,
+      // Q6 W4 — 유튜브·깃허브 단독 링크 장식 카드. 라이브 데스크톱 에디터 전용(PREVIEW_EXTENSIONS 밖).
+      LinkCard,
     ],
     content: "",
     editorProps: {
@@ -400,22 +411,21 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
   });
   editorRef.current = editor;
 
-  // N1-2: selection BubbleMenu 앵커 — (from,to) 가 그대로인 문서 변경(굵게/제목 토글)에는 rect 를
-  // 다시 묻지 않는다(stableAnchor.ts 참고). 에디터 인스턴스당 하나, 렌더마다 재생성하지 않는다.
-  const textAnchorRef = useRef(createStableRectAnchor());
   // 활성 섹션 추적 + flush 배선 — editor/useSectionEditor.ts (MobileNote.tsx와 공유; 그 파일이
   // ref+state 미러와 registerFlush 배선의 byte-for-byte 동일 부분만 뽑아낸 이유를 설명한다).
   // kind: 다이어그램 섹션 동안 onUpdate/flushRef가 Tiptap 경로를 타지 않도록 하는 유일한 판별
-  // 소스(id만으로는 구분 불가). onSet 콜백: 데스크탑만의 사정 — 메모이즈된 BubbleMenu 앵커
-  // (textAnchorRef)는 ProseMirror 위치(from,to)로 캐시되어 있어, setContent()가 다른 섹션/노트의
-  // 내용으로 갈아끼우면 같은 (from,to) 가 무관한 텍스트를 가리킬 수 있다 — 에디터 내용을 교체하는
-  // 모든 경로(이 콜백을 타는 note-load effect·switchSection; registerApplyPreset의 제자리 적용과
-  // 빈 상태 clearContent 는 이 경로를 타지 않으므로 각자 직접 리셋한다)가 다음 BubbleMenu 표시가
-  // 처음부터 다시 계산하도록 먼저 메모를 지운다.
+  // 소스(id만으로는 구분 불가).
   const { sectionRef, activeSectionId, setActiveSection, setActiveSectionId, timeoutRef, flushRef } =
-    useSectionEditor<string>(() => {
-      textAnchorRef.current = createStableRectAnchor();
+    useSectionEditor<string>((id) => {
+      // 분리 창·분리된 섹션은 마지막 섹션 기록을 덮어쓰지 않는다(Q3).
+      if (inDetachedWindow || isSectionDetached(id)) return;
+      const noteId = useNotesStore.getState().activeNote?.note.id;
+      if (noteId) setLastSection(noteId, id);
     });
+  // 글 섹션 보기 배율 — Ctrl+휠. 글자 배율(--fs)에 곱해 글자·여백이 함께 커진다. 섹션마다 따로 기억한다(lib/viewZoom). 훅 순서: 조기 반환 위.
+  const fontScale = useSettingsStore((s) => s.fontScale);
+  const [mdZoom, setMdZoom] = useViewZoom(activeSectionId);
+  useCtrlWheelZoom(scrollEl, () => mdZoom, setMdZoom);
   // 섹션별 최신 본문 캐시 — store 는 타이핑 중 activeNote 를 갱신하지 않으므로(커서 튐 방지),
   // 섹션 전환 시 이 캐시로 편집분을 복원한다. 노트가 바뀌면 초기화.
   const bodyCacheRef = useRef<Record<string, string>>({});
@@ -439,7 +449,6 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
   // SelectionContextMenu (editor/SelectionContextMenu.tsx) owns selCtx/aiAskCtx; reports busy
   // so BubbleMenu can hide. openRef is bound by the menu to the editor surface onContextMenu.
   const [selMenuBusy, setSelMenuBusy] = useState(false);
-  const [tableMenuBusy, setTableMenuBusy] = useState(false);
   const openTableMenuRef = useRef<TableContextMenuOpen | null>(null);
   const openSelMenuRef = useRef<SelectionContextMenuOpen | null>(null);
   // 링크 넛지(editor/LinkNudge.tsx) — 붙여넣기 직후와 링크 우클릭이 **같은 상태 하나**를 연다.
@@ -534,7 +543,6 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
       // 남아 보인다. sectionRef.current가 이미 null이면(최초 마운트) 빈 트랜잭션을 피한다.
       if (sectionRef.current !== null) {
         editor.commands.clearContent(true);
-        textAnchorRef.current = createStableRectAnchor(); // N1-2: see setActiveSection above
         sectionRef.current = null;
         setActiveSectionId(null);
       }
@@ -549,9 +557,16 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
     }
     const cur = sectionRef.current;
     const sameNote = cur && sections.some((s) => s.id === cur.id);
-    const next = sameNote
-      ? sections.find((s) => s.id === cur!.id)!
-      : sections[sections.length - 1];
+    const pendingTarget = consumePendingSectionTarget(sections);
+    const next =
+      pendingTarget ??
+      (sameNote
+        ? sections.find((s) => s.id === cur!.id)!
+        : (pickInitialSection(
+            activeNote.note.id,
+            sections,
+            inDetachedWindow ? undefined : isSectionDetached,
+          ) ?? sections[sections.length - 1]));
     if (skipNextContentLoadRef.current) {
       skipNextContentLoadRef.current = false;
       // bridgeAutoCreateDraft가 방금 빈 상태 에디터에서 사용자가 직접 타이핑한 내용으로 이
@@ -616,7 +631,6 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
         // Presets are prose templates — the section they land in-place on is always kind='text'.
         sectionRef.current = { id: secId, body: bodyMd, kind: "text" };
         bodyCacheRef.current[secId] = bodyMd;
-        textAnchorRef.current = createStableRectAnchor(); // N1-2: see setActiveSection above
         paintSectionBody(editor, sectionRef.current, bodyMd);
       }
       editor.commands.focus();
@@ -643,6 +657,9 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
       } else if (sec?.kind === "sheet") {
         const isEmpty = isSheetBodyEmpty(sec.body);
         usePresetsStore.getState().setActiveEditorState("sheet", isEmpty);
+      } else if (isHtmlFamilyKind(sec?.kind)) {
+        const isEmpty = !sec.body || !sec.body.trim();
+        usePresetsStore.getState().setActiveEditorState(sec.kind, isEmpty);
       } else {
         const isEmpty = editor.isEmpty;
         usePresetsStore.getState().setActiveEditorState("text", isEmpty);
@@ -655,12 +672,34 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
     };
   }, [editor, activeSectionId, activeNote]);
 
+  // 포인트 이동(글 섹션) — "pt-<id>" 앵커(data-point 마크). 섹션 전환 직후엔 본문이 아직 안 올라왔을 수 있어 몇 번 다시 시도한다.
+  useEffect(() => {
+    if (!editor || !activeSectionId) return;
+    const kind = useNotesStore.getState().activeNote?.sections.find((s) => s.id === activeSectionId)?.kind;
+    if (kind && kind !== "text") return;
+    let timer = 0;
+    const off = onAnchorGoto(activeSectionId, (a) => {
+      let tries = 0;
+      const go = () => {
+        if (gotoMdAnchor(editor, a)) return;
+        if (++tries < 8) timer = window.setTimeout(go, 150);
+        else if (a.startsWith("pt-")) emitNotice(t("points.broken", { value: findBookmark(useNotesStore.getState().activeNote?.attachments, activeSectionId, a)?.name ?? "" })); // 끝내 못 찾았다 = 끊어짐(본문에서 마크가 지워졌다)
+      };
+      go();
+    });
+    return () => {
+      off();
+      window.clearTimeout(timer);
+    };
+  }, [editor, activeSectionId]);
+
   useEffect(() => {
     return registerSectionNavigator(async (sectionId) => {
       const n = useNotesStore.getState().activeNote;
       if (!n) return;
       const target = n.sections.find((s) => s.id === sectionId);
       if (target) {
+        clearPendingSectionTarget(sectionId);
         await switchSection(target);
       }
     });
@@ -716,27 +755,14 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
           return;
         }
 
-        const sec = resolveActiveSection(activeNote.sections, activeSectionId ?? undefined);
-        if (sec?.kind === "diagram") {
-          setAskAiTarget({
-            kind: "section",
-            sectionId: sec.id,
-            sectionName: sec.name,
-            sectionBody: sec.body_md,
-            isDiagram: true,
-            diagramMounted: true,
-          });
-        } else if (sec?.kind === "sheet") {
-          setAskAiTarget({
-            kind: "section",
-            sectionId: sec.id,
-            sectionName: sec.name,
-            sectionBody: sec.body_md,
-            isDiagram: false,
-            diagramMounted: false,
-            isSheet: true,
-            sheetMounted: true,
-          });
+        const sec = resolveActiveSection(
+          activeNote.sections,
+          activeSectionId ?? undefined,
+          activeNote.note.id,
+          inDetachedWindow ? undefined : isSectionDetached,
+        );
+        if (sec && sec.kind !== "text") {
+          setAskAiTarget(buildSectionAskAiTarget({ sec }, toAiSectionContextKind(sec.kind)));
         } else if (editor && !editor.state.selection.empty) {
           const { from, to } = editor.state.selection;
           const selectedText = editor.state.doc.textBetween(from, to, " ");
@@ -748,24 +774,10 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
               to,
             });
           } else {
-            setAskAiTarget({
-              kind: "section",
-              sectionId: sec?.id ?? "s1",
-              sectionName: sec?.name ?? "Section",
-              sectionBody: sec?.body_md ?? "",
-              isDiagram: false,
-              diagramMounted: false,
-            });
+            setAskAiTarget(buildSectionAskAiTarget({ sec }, "text"));
           }
         } else if (sec) {
-          setAskAiTarget({
-            kind: "section",
-            sectionId: sec.id,
-            sectionName: sec.name,
-            sectionBody: sec.body_md,
-            isDiagram: false,
-            diagramMounted: false,
-          });
+          setAskAiTarget(buildSectionAskAiTarget({ sec }, "text"));
         } else {
           setAskAiTarget({
             kind: "note",
@@ -783,6 +795,16 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
     };
   }, [activeNote, activeSectionId, editor]);
 
+  // HTML 섹션 상단 도구 "AI로 만들기" — 모달은 여기가 소유한다(Ctrl+K 와 같은 대상 규칙).
+  useEffect(
+    () =>
+      onHtmlAskAi((id) => {
+        const sec = activeNote?.sections.find((s) => s.id === id);
+        if (sec) setAskAiTarget(buildSectionAskAiTarget({ sec }, toAiSectionContextKind(sec.kind)));
+      }),
+    [activeNote],
+  );
+
   // 더보기 메뉴 "내용잠금" — useEditor 는 deps 배열이 없어 노트 전환에도 인스턴스가 유지되므로
   // (CLAUDE.md 함정 2: TipTap 인스턴스 수명), useEditor 초기 옵션의 editable 만으로는 노트를
   // 전환해도 안 바뀐다. content_locked 가 바뀔 때마다 setEditable 을 직접 불러 반영한다 — 섹션
@@ -791,6 +813,8 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
     if (!editor || editor.isDestroyed) return;
     editor.setEditable(!activeNote?.note.content_locked);
   }, [editor, activeNote?.note.content_locked]);
+
+  useMarkOpened(activeNote?.note.id); // E1 열람 기록 — 훅이라 조기 반환 위
 
   // switchSection lives here (not in useSectionActions below) because it also drives the note-load
   // effect's kin above and needs bodyCacheRef/setActiveSection/flushRef, all EditorPanel-local. It's
@@ -830,6 +854,9 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
     } else if (s.kind === "sheet") {
       const isEmpty = isSheetBodyEmpty(body);
       usePresetsStore.getState().setTargetState(isEmpty ? "ready" : "has_content");
+    } else if (isHtmlFamilyKind(s.kind)) {
+      const isEmpty = !body || !body.trim();
+      usePresetsStore.getState().setTargetState(isEmpty ? "ready" : s.kind);
     } else {
       const isEmpty = !body || !body.trim();
       usePresetsStore.getState().setTargetState(isEmpty ? "ready" : "has_content");
@@ -910,17 +937,36 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
   // handleDeleteSection/handleReorderSection/handleMoveSection — editor/useSectionActions.ts
   // (destructured above, alongside handleAddSection/appendSectionLocally).
 
-  // Selection clipboard — editor/selectionClipboard.ts (BubbleMenu). Right-click selCtx menu
-  // (excerpt / ask AI) lives in editor/SelectionContextMenu.tsx.
-  const copySelection = () => copyEditorSelection(editor);
-  const cutSelection = () => cutEditorSelection(editor);
-  const pasteSelection = () => pasteEditorSelection(editor);
+  // Right-click selCtx menu (excerpt / ask AI) lives in editor/SelectionContextMenu.tsx.
 
+  // 노트 링크(note://) 열기 — 본문 클릭과 도크 노트 링크 맥락의 "노트 열기"가 같이 지나는 한 길. 요약이 없으면 알리고, 있으면 선택.
+  // 분리 창은 본 창에서 연다(이 창의 스토어로 열면 안 된다, lib/openNoteInMain.ts).
+  const openNoteLink = (noteId: string) => {
+    if (inDetachedWindow) {
+      requestOpenNoteInMain(noteId).catch((e) => reportFallback("section_window", "open_in_main_failed", String(e)));
+      return;
+    }
+    void (async () => {
+      const summary = await fetchNoteSummary(noteId);
+      if (!summary) {
+        emitNotice(t("attachments.preview_note_unavailable"));
+        return;
+      }
+      await useNotesStore.getState().selectNote(noteId);
+    })().catch((e) => reportFallback("note_link", "open_failed", String(e)));
+  };
 
-  const activeSection = resolveActiveSection(activeNote.sections, activeSectionId ?? undefined);
+  const activeSection = resolveActiveSection(
+    activeNote.sections,
+    activeSectionId ?? undefined,
+    activeNote.note.id,
+    inDetachedWindow ? undefined : isSectionDetached,
+  );
   const isDetachedActive = !!activeSection && detachedIds.includes(activeSection.id);
   const isDiagramActive = activeSection?.kind === "diagram";
   const isSheetActive = activeSection?.kind === "sheet";
+  const isPageActive = isHtmlFamilyKind(activeSection?.kind); // 옛 slide 행도 page 와 똑같이
+  const isUnsupportedActive = !!activeSection && !isSectionKind(activeSection.kind);
 
   return (
     <div
@@ -965,38 +1011,21 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
         <Suspense fallback={<div style={{ flex: 1 }} />}>
           <SheetSection key={`${activeSection.id}:${sheetRemount}`} section={activeSection} />
         </Suspense>
+      ) : isPageActive ? (
+        <Suspense fallback={<div style={{ flex: 1 }} />}>
+          <PageSection key={activeSection.id} section={activeSection} />
+        </Suspense>
+      ) : isUnsupportedActive ? (
+        <UnknownSectionFallback kind={activeSection.kind} />
       ) : (
         <>
 
-      {/* Toolbar (editor/toolbar/FixedToolbar.tsx) */}
-      <FixedToolbar editor={editor} noteId={activeNote.note.id} sectionRef={sectionRef} editorFullWidth={editorFullWidth} />
       <TranslatePanel />
-      {/* Selection mini-toolbar (editor/toolbar/TextBubbleMenu.tsx) — appendTo/strategy "fixed"
-          instead of the tiptap default (positioned relative to the editor's parent, "absolute")
-          because that parent sits inside a backdrop-filter ancestor in acrylic mode, which
-          creates a containing block for fixed descendants and would otherwise clip/mis-position
-          this against the scroll container instead of the viewport (same reasoning as
-          sectionCtx/ContextMenu below). */}
-      {TEXT_BUBBLE_ENABLED && (
-        <TextBubbleMenu
-          editor={editor}
-          scrollEl={scrollEl}
-          textAnchorRef={textAnchorRef}
-          // 렌더링/모달/다른 컨텍스트 메뉴가 열려 있는 동안은 숨긴다. selMenuBusy: 우클릭 메뉴 또는
-          // "AI에게 요청하기" PromptDialog (editor/SelectionContextMenu.tsx) — 다이얼로그 뒤의
-          // BubbleMenu 재출현 방지(이전 `!!(selCtx || aiAskCtx)` 와 동일).
-          hideForOtherUi={!!(tabUiBusy || selMenuBusy || tableMenuBusy)}
-          copySelection={copySelection}
-          cutSelection={cutSelection}
-          pasteSelection={pasteSelection}
-        />
-      )}
 
-      {/* 2-6: Image selection bubble menu (editor/toolbar/ImageBubble.tsx) */}
-      <ImageBubbleMenu editor={editor} scrollEl={scrollEl} />
-      {/* Table menu — appears when the caret/selection is inside a table (editor/toolbar/TableMenu.tsx). */}
-      <TableBubbleMenu editor={editor} scrollEl={scrollEl} />
-
+      {/* 본문 칸 — 스크롤러와, 그 위에 떠 있는 하단 도크(MdDock)·우하단 도구(EditorCornerTools)의 자리.
+          .editor-dock-host: 도크 높이만큼 스크롤러 하단 여백·좁은 폭에서 우하단 도구 올리기(styles/editorDock.css). */}
+      <div className="editor-dock-host" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <ZoomHint zoom={mdZoom} />
       <div
         ref={setScrollEl}
         // editor-desktop scopes the width-toggle CSS (tokens.css) to this desktop surface only —
@@ -1007,7 +1036,7 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
         className={`scroll editor-desktop${editorFullWidth ? " editor-fullwidth" : ""}${editorWidthClassName(editorFullWidth, editorWidth)}`}
         // position:relative — anchors the preset hover-preview ghost and drop overlay below
         // to this scroll container instead of the viewport.
-        style={{ flex: 1, minHeight: 0, overflow: "auto", cursor: "text", position: "relative" }}
+        style={{ flex: 1, minHeight: 0, overflow: "auto", cursor: "text", position: "relative", ...(mdZoom !== 1 ? ({ "--fs": String(fontScale * mdZoom) } as React.CSSProperties) : {}) }}
         onClick={(e) => {
           // 외부 링크는 **Ctrl/Cmd+클릭 하나로만** 열린다(오너 2026-09-10). 맨클릭·더블·세번클릭은
           // 전부 편집 동작으로 남는다 — 세번클릭(문단 전체 선택)은 본문 편집에서 자주 쓰는
@@ -1049,15 +1078,7 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
           const anchor = (e.target as HTMLElement).closest?.('a[href^="note://"]');
           if (anchor) {
             e.preventDefault();
-            const noteId = anchor.getAttribute("href")!.slice("note://".length);
-            void (async () => {
-              const summary = await fetchNoteSummary(noteId);
-              if (!summary) {
-                emitNotice(t("attachments.preview_note_unavailable"));
-                return;
-              }
-              await useNotesStore.getState().selectNote(noteId);
-            })();
+            openNoteLink(anchor.getAttribute("href")!.slice("note://".length));
             return;
           }
           editor.commands.focus();
@@ -1070,24 +1091,26 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
         <EditorContent editor={editor} className="mdbody" style={{ height: "100%" }} />
         <EditorGhostOverlay scrollEl={scrollEl} />
       </div>
-
-      {/* 2-2: Bottom stats bar with verified markdown rules '?' popover */}
-      <div className="section-statusbar">
-        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-7)" }}>
-          {/* W24: 어시스트+첨부 일괄 접기/펼치기(ㄴ/ㄱ) — 시트/다이어그램 상태줄과 공유. */}
-          <BodyCollapseToggle />
-          {/* 글자 수·단어 수 — 상태줄의 **한 자리, 한 값**. 예전엔 여기서 매 렌더마다
-              `doc.textContent` 로 셌는데 (1) 문단 사이에 구분자가 없어 앞 문단 끝 단어와 뒤 문단 첫
-              단어가 한 단어로 붙었고 (2) `.length` 는 UTF-16 단위라 이모지·조합형 글자가 2~여러 자로
-              세어졌고 (3) 큰 문서에서 렌더마다 전체 텍스트를 다시 훑었다. WordCountBar 가 디바운스해서
-              그레이프임/언어별 단어 경계로 세고, 선택 영역이 있으면 그 수를 보여준다.
-              실험적 — 오너가 보고 뺄 수 있다(2026-09-20): `editorWordCount`(기본 켜짐 = 오늘까지처럼
-              보인다)를 끄면 이 자리가 비고 리스너도 안 달린다. 설정을 없앨 때는 조건만 지우고
-              WordCountBar 는 남긴다 — 위 세 결함을 고친 쪽이 이쪽이다. */}
-          {editorWordCount && <WordCountBar editor={editor} />}
-          <span>{t("editor.markdown")}</span>
-        </div>
-        <CheatsheetPopover title={t("editor.cheatsheet_title")} items={verifiedRules()} />
+        <MdDock
+          editor={editor}
+          noteId={activeNote.note.id}
+          sectionRef={sectionRef}
+          dockRef={dockRef}
+          onOpenNote={openNoteLink}
+          onAskAi={setAskAiTarget}
+        />
+        {/* 우하단에 떠 있는 도구 — 글자 수·단어 수·종류는 ? 안에. WordCountBar 는 ? 가 열린 동안만 마운트돼 디바운스로 센다
+            (그레이프임·언어별 단어 경계, 선택이 있으면 선택 수). editorWordCount 를 끄면 종류만 남는다. */}
+        <EditorCornerTools
+          title={t("editor.cheatsheet_title")}
+          items={verifiedRules()}
+          info={
+            <>
+              {editorWordCount && <WordCountBar editor={editor} />}
+              <span>{t("editor.markdown")}</span>
+            </>
+          }
+        />
       </div>
         </>
       )}
@@ -1110,7 +1133,6 @@ export function EditorPanel({ inDetachedWindow = false }: { inDetachedWindow?: b
         editor={editor}
         disabled={tabUiBusy || selMenuBusy}
         openRef={openTableMenuRef}
-        onBusyChange={setTableMenuBusy}
       />
 
       {askAiTarget && (

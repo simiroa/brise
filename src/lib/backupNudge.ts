@@ -20,8 +20,10 @@ let backupInFlight = false;
 function publish(running: boolean): void {
   pushNotice({
     key: BACKUP_NOTICE_KEY,
+    kind: "backup",
+    title: t("tree.backup_nudge_title"),
     text: t("tree.backup_nudge_message"),
-    actionLabel: t("settings.backup_now"),
+    actionLabel: t("home.notice_backup_action"),
     dismissLabel: t("common.close"),
     busy: running,
     onAction: () => void backupNow(),

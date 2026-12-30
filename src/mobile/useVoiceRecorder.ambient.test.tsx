@@ -52,6 +52,7 @@ const renderSheet = (open = true) =>
 /** Opening the sheet starts recording (PLAN-2026-10-10 W-B); wait until it is live — the pause control only exists then. */
 async function startRecording() {
   await screen.findByText(t("mobileVoice.pause"));
+  await waitFor(() => expect(rec()).toBe("on")); // 신호는 버튼이 그려진 뒤 effect 에서 켜진다 — 느린 CI 에서 버튼이 먼저 보였다
 }
 
 beforeEach(() => {

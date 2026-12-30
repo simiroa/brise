@@ -34,12 +34,13 @@ export function useNoteKnowledge(noteId: string | null) {
   };
 
   /** 수명 바꾸기 — "past" 일 때만 대체한 노트를 함께 줄 수 있다. */
-  const setLifecycle = async (lifecycle: "draft" | "current" | "past", supersededBy?: string) => {
-    if (!noteId) return;
+  const setLifecycle = async (lifecycle: "draft" | "current" | "past", supersededBy?: string): Promise<boolean> => {
+    if (!noteId) return false;
     try {
       setK(await call<NoteKnowledge>("note_lifecycle_set", { note_id: noteId, lifecycle, superseded_by: supersededBy }));
+      return true;
     } catch {
-      // call() 이 토스트를 띄웠다.
+      return false; // call() 이 토스트를 띄웠다 — 호출자는 성공했을 때만 다음 단계(대체 노트 고르기)로 간다.
     }
   };
 

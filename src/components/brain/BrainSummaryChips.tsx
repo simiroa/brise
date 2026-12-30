@@ -51,7 +51,7 @@ export function BrainSummaryChips({
         const n = summary[d.key] ?? 0;
         const tip = `${d.label} ${n} — ${d.tip}`;
         return (
-          <span key={d.key} className="bsc__chip" data-key={d.key} title={tip} aria-label={tip}>
+          <span key={d.key} className="bsc__chip chip chip--muted" data-key={d.key} title={tip} aria-label={tip}>
             <d.icon size={12} strokeWidth={1.8} aria-hidden />
             <b>{n}</b>
             {compact ? null : <span>{d.label}</span>}

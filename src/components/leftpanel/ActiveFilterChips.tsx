@@ -6,6 +6,7 @@ import { RemovableChip } from "./yearfilter/shared";
 import { buildActiveFilterChips } from "./buildActiveFilterChips";
 import { t } from "../../i18n/t";
 import { useStatusStyle } from "../../lib/status";
+import { folderDisplayName } from "../../lib/folderScope";
 
 /**
  * Sidebar summary of the active FilterModal state — status → tags → region → date range → year.
@@ -18,6 +19,10 @@ export function useActiveFilterChips() {
   const toggleStatusFilter = useSearchStore((s) => s.toggleStatusFilter);
   const selectedTags = useSearchStore((s) => s.selectedTags);
   const selectTag = useSearchStore((s) => s.selectTag);
+  const excludedTags = useSearchStore((s) => s.excludedTags);
+  const toggleExcludedTag = useSearchStore((s) => s.toggleExcludedTag);
+  const excludedStatuses = useSearchStore((s) => s.excludedStatuses);
+  const toggleExcludedStatus = useSearchStore((s) => s.toggleExcludedStatus);
   const regionFilter = useSearchStore((s) => s.regionFilter);
   const setRegionFilter = useSearchStore((s) => s.setRegionFilter);
   const dateRange = useSearchStore((s) => s.dateRange);
@@ -30,14 +35,16 @@ export function useActiveFilterChips() {
   useStatusStyle(); // 이름을 바꾸면 칩도 다시 그린다
   const folderFilter = useSearchStore((s) => s.folderFilter);
   const toggleFolderFilter = useSearchStore((s) => s.toggleFolderFilter);
+  const folderExclude = useSearchStore((s) => s.folderFilterExclude);
   const folder = useNotesStore((s) => (folderFilter ? s.folders.find((f) => f.id === folderFilter) : undefined));
   const chips = buildActiveFilterChips({
-    statusFilter, toggleStatusFilter, selectedTags, selectTag, regionFilter, setRegionFilter,
+    statusFilter, toggleStatusFilter, excludedStatuses, toggleExcludedStatus,
+    selectedTags, selectTag, excludedTags, toggleExcludedTag, regionFilter, setRegionFilter,
     dateRange, setDateRangeFilter, yearFrom, yearTo, yearBounds, setYearRange, customStatuses,
   });
   // 폴더 필터 칩(W9) — 대시보드 탭들이 읽는 필터라 폰 칩 줄(buildActiveFilterChips 공유)에는 없고 데스크톱 훅에서만 앞에 붙는다.
   return folder
-    ? [{ key: `folder:${folder.id}`, label: folder.name, onRemove: () => toggleFolderFilter(folder.id) }, ...chips]
+    ? [{ key: `folder:${folder.id}`, label: folderExclude ? t("search.filter_chip_excluded", { label: folderDisplayName(folder) }) : folderDisplayName(folder), onRemove: () => toggleFolderFilter(folder.id) }, ...chips]
     : chips;
 }
 

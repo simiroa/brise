@@ -50,7 +50,7 @@ export function buildProposal(live: DiagramV2, incoming: DiagramV2): Proposal {
   }
 
   const pos = live.pos ? Object.fromEntries(Object.entries(live.pos).filter(([k]) => ids.has(k))) : undefined;
-  const next: DiagramV2 = { v: 2, ...(live.dir ? { dir: live.dir } : {}), nodes, edges, ...(pos && Object.keys(pos).length ? { pos } : {}) };
+  const next: DiagramV2 = { v: 2, ...(live.dir ? { dir: live.dir } : {}), nodes, edges, ...(pos && Object.keys(pos).length ? { pos } : {}), ...(live.points?.length ? { points: live.points } : {}) };
 
   const added = new Set(nodes.filter((n) => !liveBy.has(n.id)).map((n) => n.id));
   const changed = new Set(

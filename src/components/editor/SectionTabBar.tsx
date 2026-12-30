@@ -7,13 +7,18 @@ import { emitNotice, flushAll } from "../../lib/invoke";
 import { isBrowser } from "../../lib/env";
 import { ContextMenuShell } from "../common/ContextMenuShell";
 import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
+import { ScrollEdgeNav } from "../common/ScrollEdgeNav";
 import { t } from "../../i18n/t";
 import { formatRelativeTime } from "../../lib/dateUtils";
 import type { AskAiTarget } from "../AskAiModal";
-import { AskAiModal } from "../../lazySurfaces";
+import { buildSectionAskAiTarget } from "../assist/rows";
+import { AskAiModal, PageSection } from "../../lazySurfaces";
 import { preloadIntentProps } from "../../lib/lazyPreload";
 import { PromptDialog } from "../PromptDialog";
-import { IconClose, IconGraph, IconSheet, IconPlus, IconAi, IconEye, IconShare, IconExternalLink } from "../icons";
+import { IconClose, IconLayoutDashboard, IconPlus, IconAi, IconEye, IconShare, IconExternalLink } from "../icons";
+import { SectionKindIcon, sectionTabStyle } from "./sectionTabVisual";
+import { htmlKindLabelKey, isHtmlFamilyKind, toAiSectionContextKind, type HtmlFamilyKind } from "../../lib/sectionKind";
+import { starterHtmlForKind } from "../html/starter";
 import { ensureAiAskGate, useAiGlow, useAiStore, AI_GLOW_KEYS } from "../../stores/ai";
 import { getActiveSection, insertAiSection, getPendingAiInsertId, setPendingAiInsertId } from "../../lib/aiSectionBridge";
 import { PresetList } from "../PresetList";
@@ -23,7 +28,9 @@ import { InternalNotePicker } from "../attachments/InternalNotePicker";
 import { exportSheetAsCsv } from "../../lib/sheet/exportCsv";
 import { parseSheet } from "../../lib/sheet/types";
 import { useSectionWindowsStore, startSectionWindowsSync, openSectionWindow } from "../../stores/sectionWindows";
+import { pickInitialSection } from "../../lib/lastSection";
 import { beginLongPress, cancelLongPress, consumeLongPress } from "../../lib/longPress";
+import { SectionMenuRow } from "./SectionMenuRow";
 
 export interface SectionTabBarProps {
   activeNote: NoteDetail;
@@ -77,6 +84,8 @@ export function SectionTabBar({
   onUiBusyChange,
 }: SectionTabBarProps) {
   const setPreviewItem = useUiStore((s) => s.setPreviewItem);
+  const previewCollapsed = useUiStore((s) => s.previewCollapsed);
+  const focusMode = useUiStore((s) => s.focusMode);
   // 섹션 분리 창 — 분리는 이 탭 메뉴로만 시작되므로 여기서 동기화를 켠다(멱등, stores/sectionWindows.ts).
   useEffect(() => startSectionWindowsSync(), []);
   const detachedIds = useSectionWindowsStore((s) => s.ids);
@@ -89,6 +98,7 @@ export function SectionTabBar({
     const prev = prevDetachedRef.current;
     prevDetachedRef.current = detachedIds;
     const active = activeNote.sections.find((s) => s.id === activeSectionId) ??
+      pickInitialSection(activeNote.note.id, activeNote.sections, (id) => detachedIds.includes(id)) ??
       activeNote.sections[activeNote.sections.length - 1];
     if (!active || !detachedIds.includes(active.id) || prev.includes(active.id)) return;
     const idx = activeNote.sections.findIndex((s) => s.id === active.id);
@@ -172,9 +182,10 @@ export function SectionTabBar({
     }
   };
 
-  // Match EditorPanel's resolveActiveSection fallback (last section when id is stale/null).
+  // Match EditorPanel's resolveActiveSection fallback (last seen section, then last section).
   const activeSection =
     activeNote.sections.find((sec) => sec.id === activeSectionId) ??
+    pickInitialSection(activeNote.note.id, activeNote.sections, (id) => detachedIds.includes(id)) ??
     activeNote.sections[activeNote.sections.length - 1];
 
   // sectionCtx "AI에게 묻기" — same gate-before-open discipline as ContextMenu/TabBar.
@@ -182,28 +193,17 @@ export function SectionTabBar({
   const openSectionAskAi = () => {
     if (!sectionCtx) return;
     const s = sectionCtx.section;
-    const isDiagram = s.kind === "diagram";
-    const isSheet = s.kind === "sheet";
     const isMountedSection = s.id === activeSection?.id;
     setSectionCtx(null);
     void (async () => {
       if (!(await ensureAiAskGate())) return;
       // activeNote.sections body can be stale for the mounted text section — flush + live read.
       let body = s.body_md;
-      if (isMountedSection && !isDiagram && !isSheet) {
+      if (isMountedSection && s.kind === "text") {
         await flushAll();
         body = getActiveSection()?.body_md ?? body;
       }
-      onAskAi({
-        kind: "section",
-        sectionId: s.id,
-        sectionName: s.name,
-        sectionBody: body,
-        isDiagram,
-        diagramMounted: isDiagram && isMountedSection,
-        isSheet,
-        sheetMounted: isSheet && isMountedSection,
-      });
+      onAskAi(buildSectionAskAiTarget({ sec: s, snap: { body_md: body } }, toAiSectionContextKind(s.kind), undefined, { mounted: isMountedSection }));
     })();
   };
 
@@ -254,47 +254,36 @@ export function SectionTabBar({
     });
   };
 
-  const tabStyle = (on: boolean): React.CSSProperties => ({
-    // W24: 상하 패딩 제거 + flex 세로 중앙 — 예전 상하 --space-4(10px) 패딩이 행 콘텐츠를
-    // --row-tabs(36px)보다 크게 만들어 행이 minHeight를 넘겨 자랐고, 어시스트 헤더(고정 36px)의
-    // 하단선과 어긋났다. 행 높이의 단일 소스는 컨테이너의 height: var(--row-tabs)다.
-    display: "flex",
-    alignItems: "center",
-    padding: "0 var(--space-6)",
-    fontSize: "var(--text-md)",
-    fontWeight: 600,
-    whiteSpace: "nowrap",
-    cursor: "pointer",
-    borderRight: "1px solid var(--divider)",
-    color: on ? "var(--accent)" : "var(--muted)",
-    // Selected section tab: accent tint + bottom bar only.
-    background: on ? "var(--sel)" : "transparent",
-    boxShadow: on ? "inset 0 -2px 0 var(--accent)" : undefined,
-  });
-
   return (
     <>
-      <div
-        ref={tabsRef}
-        className="scroll noscroll fh-host"
-        data-testid="section-tabs"
-        role="tablist"
-        style={{
-          display: "flex",
-          // stretch (not center): every tab/button fills the row's height exactly, so the active
-          // tab's `inset 0 -2px` accent underline always sits on this row's own bottom border —
-          // regardless of section count or --fs (was: shorter 1-section tab left a hairline gap).
-          alignItems: "stretch",
-          overflowX: "auto",
-          borderBottom: "1px solid var(--divider)",
-          flex: "none",
-          // W24: minHeight → height 고정 — 탭 상하 패딩(구 --space-4)이 이 행을 36px 너머로
-          // 키워 어시스트 헤더 하단선과 어긋나던 것의 구조적 수정. 행 높이는 이 토큰이 유일한
-          // 소스이고, 탭·버튼은 stretch로 정확히 이 높이를 채운다(세로 정렬은 각 탭의 flex).
-          height: "var(--row-tabs)",
-        }}
-        {...hover.handlers}
+      <ScrollEdgeNav
+        axis="x"
+        scrollRef={tabsRef}
+        deps={[activeNote.sections.length, activeSection?.id]}
+        style={{ flex: "none", height: "var(--row-tabs)", width: "100%" }}
       >
+        <div
+          ref={tabsRef}
+          className="scroll noscroll fh-host"
+          data-testid="section-tabs"
+          role="tablist"
+          style={{
+            display: "flex",
+            // stretch (not center): every tab/button fills the row's height exactly, so the active
+            // tab's `inset 0 -2px` accent underline always sits on this row's own bottom border —
+            // regardless of section count or --fs (was: shorter 1-section tab left a hairline gap).
+            alignItems: "stretch",
+            overflowX: "auto",
+            borderBottom: "1px solid var(--divider)",
+            flex: 1,
+            minWidth: 0,
+            // W24: minHeight → height 고정 — 탭 상하 패딩(구 --space-4)이 이 행을 36px 너머로
+            // 키워 어시스트 헤더 하단선과 어긋나던 것의 구조적 수정. 행 높이는 이 토큰이 유일한
+            // 소스이고, 탭·버튼은 stretch로 정확히 이 높이를 채운다(세로 정렬은 각 탭의 flex).
+            height: "var(--row-tabs)",
+          }}
+          {...hover.handlers}
+        >
         <FluidHoverHighlight hover={hover} />
         {activeNote.sections.map((s, idx) => {
           const isActive = s.id === activeSection?.id;
@@ -328,7 +317,7 @@ export function SectionTabBar({
                   }
                 }}
                 style={{
-                  ...tabStyle(isActive),
+                  ...sectionTabStyle(isActive),
                   border: "none",
                   outline: "1px solid var(--accent)",
                   outlineOffset: -1,
@@ -401,7 +390,7 @@ export function SectionTabBar({
               onMouseLeave={() => setHoverTabId((cur) => (cur === s.id ? null : cur))}
               data-detached={isDetached || undefined}
               style={{
-                ...tabStyle(isActive),
+                ...sectionTabStyle(isActive),
                 // 분리된 탭 — 선택 틴트(--sel)보다 한 단 옅은 --hover 틴트. 선택돼 있으면 선택이 이긴다.
                 ...(isDetached && !isActive ? { background: "var(--hover)" } : null),
                 display: "flex",
@@ -409,13 +398,10 @@ export function SectionTabBar({
                 gap: "var(--space-3)",
               }}
             >
-              {s.kind === "diagram" && (
-                <IconGraph size={12} strokeWidth={2} style={{ flex: "none", opacity: 0.75 }} />
-              )}
-              {s.kind === "sheet" && (
-                <IconSheet size={12} strokeWidth={2} style={{ flex: "none", opacity: 0.75 }} />
-              )}
-              {s.name}
+              <SectionKindIcon kind={s.kind} />
+              <span title={s.name} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                {s.name}
+              </span>
               {isDetached && (
                 <span
                   data-testid="section-detached-icon"
@@ -525,38 +511,45 @@ export function SectionTabBar({
         >
           <IconPlus size={14} strokeWidth={2.2} />
         </button>
-      </div>
+        </div>
+      </ScrollEdgeNav>
 
       <ContextMenuShell
         anchor={addSectionMenu}
         onClose={() => setAddSectionMenu(null)}
-        minWidth={140}
+        minWidth={220}
         autoFocusFirst
       >
-        {/* 종류 4행이 동등하게 선다(오너 2026-08-19): 빈 노트 · 관계도 · 가계부 · AI로 생성.
-            앞 셋은 variant="menu" 프리셋 목록(종류만 그린다), AI 행은 같은 menu-row 로 그 뒤에.
-            구분선·안내 줄 없음 — 위계를 나눌 이유가 없다. */}
+        {/* 종류 행들이 동등하게 선다: 글·관계도·시트(PresetList) + 페이지(HTML 계열) + AI로 생성. */}
         <PresetList variant="menu" onApplied={() => setAddSectionMenu(null)} />
-        {aiEnabled && (
-          // 위 세 행(PresetList 목록의 gap)과 같은 행 간격 — 패딩이라 버튼의 1px 마진과 겹치지 않는다.
-          <div style={{ paddingTop: "var(--space-1)" }}>
-          <button
-            type="button"
-            data-testid="add-section-ai"
-            className="menu-row menu-item"
-            onClick={openAiNewSection}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "var(--space-3)",
-              color: "inherit",
-            }}
-          >
-            <IconAi size={15} strokeWidth={1.8} style={{ color: "var(--accent)", flex: "none" }} />
-            <span>{t("editor.new_section_ai_row")}</span>
-          </button>
-          </div>
-        )}
+        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)", paddingTop: "var(--space-1)" }}>
+          {(
+            [
+              { kind: "page" as HtmlFamilyKind, descKey: "editor.new_section_page_desc", Icon: IconLayoutDashboard, surface: PageSection },
+            ] as const
+          ).map((item) => (
+            <SectionMenuRow
+              key={item.kind}
+              testId={`add-section-${item.kind}`}
+              icon={<item.Icon size={15} strokeWidth={1.8} style={{ color: "var(--accent)", flex: "none" }} />}
+              label={t(htmlKindLabelKey(item.kind))}
+              hint={t(item.descKey)}
+              {...preloadIntentProps(item.surface)}
+              onClick={() => {
+                setAddSectionMenu(null);
+                void insertAiSection(t(htmlKindLabelKey(item.kind)), starterHtmlForKind(item.kind), activeNote.note.id, item.kind, { postProcess: false, renameOnInsert: true });
+              }}
+            />
+          ))}
+          {aiEnabled && (
+            <SectionMenuRow
+              testId="add-section-ai"
+              icon={<IconAi size={15} strokeWidth={1.8} style={{ color: "var(--accent)", flex: "none" }} />}
+              label={t("editor.new_section_ai_row")}
+              onClick={openAiNewSection}
+            />
+          )}
+        </div>
       </ContextMenuShell>
 
       {pendingDelete && (
@@ -624,7 +617,8 @@ export function SectionTabBar({
         >
           <span>{t("ctx.rename")}</span>
         </button>
-        {sectionCtx?.section.kind !== "diagram" && (
+        {/* 관계도·HTML 계열은 섹션 단위 내보내기가 없다(노트 전체로 바뀌어 버린다) — 항목을 숨긴다. */}
+        {sectionCtx?.section.kind !== "diagram" && !isHtmlFamilyKind(sectionCtx?.section.kind ?? "") && (
           <button
             type="button"
             className="menu-row menu-item"
@@ -674,6 +668,8 @@ export function SectionTabBar({
         {(() => {
           const isPreviewing =
             sectionCtx &&
+            !previewCollapsed &&
+            !focusMode &&
             previewItem?.kind === "section" &&
             previewItem.sectionId === sectionCtx.section.id;
           return (

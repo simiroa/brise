@@ -229,7 +229,7 @@ fn action_payload_hash(action: &AiPlanAction) -> AppResult<String> {
         .map_err(|error| AppError::Validation(format!("could not serialize plan action: {error}")))?;
     let mut hasher = Sha256::new();
     hasher.update(canonical);
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn folder_row(tx: &Transaction<'_>, folder_id: &str) -> AppResult<(String, bool)> {
@@ -522,7 +522,7 @@ fn apply_plan_action(
                 }
                 let current_title: String = tx.query_row("SELECT title FROM notes WHERE id=?1", [note_id], |row| row.get(0)).map_err(dberr)?;
                 let current_section: (String, String) = tx.query_row(
-                    "SELECT id, body_md FROM sections WHERE note_id=?1 ORDER BY position LIMIT 1", [note_id],
+                    "SELECT id, body_md FROM sections WHERE note_id=?1 AND kind='text' ORDER BY position LIMIT 1", [note_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 ).optional().map_err(dberr)?.ok_or_else(|| AppError::Validation("update_note requires an existing section".to_string()))?;
                 let title_changed = p.title.as_deref().is_some_and(|title| title != current_title);
@@ -609,8 +609,8 @@ fn apply_plan_action(
             if actor.is_automation() && origin.is_none() && !is_log_section(&tx, section_id)? {
                 return Err(AppError::Validation("append_to_section: section is human-authored".to_string()));
             }
-            if actor.is_automation() {
-                guard_wiki_section(&tx, section_id, "append_to_section", None, &body)?;
+            if let Actor::Automation(writer) = actor {
+                guard_wiki_section(&tx, section_id, "append_to_section", None, &body, writer)?;
             }
             let sep = if body.is_empty() || body.ends_with('\n') { "" } else { "\n" };
             sections::write_body_tx(&tx, note_id, section_id, &format!("{body}{sep}{text}"), now)?;
@@ -632,8 +632,8 @@ fn apply_plan_action(
             if actor.is_automation() && origin.is_none() {
                 return Err(AppError::Validation("update_section: section is human-authored".to_string()));
             }
-            if actor.is_automation() {
-                guard_wiki_section(&tx, section_id, "update_section", Some(body), &old_body)?;
+            if let Actor::Automation(writer) = actor {
+                guard_wiki_section(&tx, section_id, "update_section", Some(body), &old_body, writer)?;
             }
             sections::write_body_checked_tx(&tx, &note_id, section_id, body, expected, &origin_tag(actor, action), now)?;
             fts::fts_upsert(&tx, &note_id)?;
@@ -657,7 +657,7 @@ fn apply_plan_action(
                 // 새로 만들지 않고 꺼낸 노트로 이어 주는 길이다(M1 W6).
                 let to_released: bool = tx
                     .query_row(
-                        "SELECT 1 FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.user_released=1 LIMIT 1",
+                        &format!("SELECT 1 FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.user_released=1 AND r.role IN ({}) LIMIT 1", crate::automation::slot::WIKI_ROLES_SQL),
                         [to],
                         |_| Ok(true),
                     )
@@ -759,21 +759,19 @@ fn apply_plan_action(
     Ok(note_id)
 }
 
-/// 위키 섹션 보호(R9) — 사람이 꺼내 간 섹션(`user_released`)은 다시 쓰지 않고, `log` 역할 섹션은 **덧붙이기만** 한다:
-/// 다시 쓰는 본문은 현재 본문으로 시작해야 한다(접두 검사). `new_body` 가 None 이면 덧붙이기라 접두는 구조상 보장된다.
-fn guard_wiki_section(tx: &Transaction<'_>, section_id: &str, label: &str, new_body: Option<&str>, old_body: &str) -> AppResult<()> {
-    let role: Option<(String, i64)> = tx
-        .query_row("SELECT role, user_released FROM automation_section_roles WHERE section_id=?1", [section_id], |r| Ok((r.get(0)?, r.get(1)?)))
+/// 위키 섹션 보호(R9) — 슬롯 섹션이면 `slot::guard_write` 한 관문이 방식대로 판정한다(풀림·요약/목차 출처·기록 덧붙이기 접두·지침 읽기 전용, B2).
+/// 슬롯이 아닌 섹션(사람 섹션)은 여기서 판정하지 않는다 — 그쪽은 호출부의 출처 검사가 맡는다. `new_body` 가 None 이면 덧붙이기라 접두는 구조상 보장된다.
+/// 쓰는 자동화 id 는 호출부가 `Actor::Automation` 일 때만 이 함수를 부르므로 늘 있다.
+fn guard_wiki_section(tx: &Transaction<'_>, section_id: &str, label: &str, new_body: Option<&str>, old_body: &str, writer: &str) -> AppResult<()> {
+    let is_slot = tx
+        .query_row("SELECT 1 FROM automation_section_roles WHERE section_id=?1", [section_id], |_| Ok(()))
         .optional()
-        .map_err(dberr)?;
-    let Some((role, released)) = role else { return Ok(()) };
-    if released != 0 {
-        return Err(AppError::Validation(format!("{label}: the section was released by the user")));
+        .map_err(dberr)?
+        .is_some();
+    if !is_slot {
+        return Ok(());
     }
-    if role == "log" && new_body.is_some_and(|n| !n.starts_with(old_body)) {
-        return Err(AppError::Validation(format!("{label}: a log section is append-only (new text must start with the current text)")));
-    }
-    Ok(())
+    crate::automation::slot::guard_write(tx, section_id, old_body, new_body.unwrap_or(old_body), writer).map_err(|e| AppError::Validation(format!("{label}: {e}")))
 }
 
 fn is_log_section(tx: &Transaction<'_>, section_id: &str) -> AppResult<bool> {
@@ -825,7 +823,14 @@ fn apply_set_meta(
         return Err(AppError::Validation("set_meta requires at least one field".to_string()));
     }
     let folder = scoped_note_current_folder(tx, workspace_id, scope, note_id)?;
-    gate_folder(tx, actor, &folder, ActionKind::SetMeta, "set_meta")?;
+    if actor.is_automation() && !gate::folder_allows(tx, &folder, ActionKind::SetMeta)? {
+        // 지침 있는 사용자 폴더 — 빈 날짜·지역만 채운다. 호출자(`meta_guard::fit_to_folder`)가 이미 걸렀어도 관문에서 다시 본다.
+        gate_folder(tx, actor, &folder, ActionKind::FillEmptyMeta, "set_meta")?;
+        let (date_empty, region_empty) = crate::automation::meta_guard::empty_fields(tx, note_id)?;
+        if p.title.is_some() || p.tags.is_some() || p.status.is_some() || (wants_date && !date_empty) || (wants_geo && !region_empty) {
+            return Err(AppError::Validation("set_meta may only fill an empty date or region in this folder".to_string()));
+        }
+    }
     if p.status.is_some() {
         gate_folder(tx, actor, &folder, ActionKind::SetStatus, "set_meta status")?;
     }
@@ -855,7 +860,29 @@ fn apply_set_meta(
         }
         tx.execute("UPDATE notes SET title=?1 WHERE id=?2", params![title, note_id]).map_err(dberr)?;
     }
-    if let Some(tags) = p.tags.clone() {
+    if let Some(mut tags) = p.tags.clone() {
+        // 태그 값 검증(PLAN-2026-11-18-brain-methods M4, 오너 ⑤) — 자동화는 새 태그를 만들지 않는다: 그 단계 설정 `tag_values`(메타 단계가 고른 값)가
+        // 있으면 그 값만, 없으면 노트북에 이미 있는 태그만. 버린 값은 진단에 수만(태그 글은 싣지 않는다, 함정 11). 모든 자동화 태그 쓰기가 여기를 지난다.
+        if let Actor::Automation(step) = actor {
+            // 통과본에서 읽는다(실행은 검사 통과한 정의를 쓴다 — 통과본 불변식). 통과본이 없는 단계(사람 저장 직후 등)는 지금 행.
+            let config: Option<serde_json::Value> = match crate::repo::automation::passed::step_source(tx, workspace_id, step)? {
+                crate::repo::automation::passed::StepSource::Passed(def) => def.get("config").cloned(),
+                _ => tx
+                    .query_row("SELECT config_json FROM automations WHERE id=?1", [step], |r| r.get::<_, String>(0))
+                    .optional()
+                    .map_err(dberr)?
+                    .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok()),
+            };
+            let configured: Vec<String> = config
+                .and_then(|c| c.get("tag_values").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
+                .unwrap_or_default();
+            let allowed: Vec<String> = if configured.is_empty() { note_tags::tag_counts(tx, workspace_id)?.into_iter().map(|(t, _)| t).collect() } else { configured };
+            let before = tags.len();
+            tags.retain(|t| allowed.iter().any(|a| a.eq_ignore_ascii_case(t.trim())));
+            if tags.len() < before {
+                crate::diag::warn("automation", "tag_dropped", format!("automation {step}: {} tag(s) not in the allowed values", before - tags.len()));
+            }
+        }
         let names = if replace {
             note_tags::normalize_tag_names(tags)
         } else {
@@ -956,4 +983,42 @@ pub(crate) fn apply_actions_gated(
         }
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::migrations;
+    use crate::util::now_iso;
+
+    /// B1(AUDIT-2026-12-05): update_note 가 첫 섹션이 HTML 계열이어도 그 원문을 덮던 구멍 — 첫 **text** 섹션만 대상이다.
+    #[test]
+    fn update_note_skips_html_family_sections() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::run(&mut conn).unwrap();
+        let (folder, ws): (String, String) =
+            conn.query_row("SELECT id, workspace_id FROM folders LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let t = now_iso();
+        conn.execute(
+            "INSERT INTO notes(id, folder_id, title, year, created_at, updated_at) VALUES ('n1', ?1, 't', 2026, ?2, ?2)",
+            params![folder, t],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO sections(id, note_id, name, body_md, position, kind) VALUES ('s-page', 'n1', '', '<p>원문</p>', 0, 'page');
+             INSERT INTO sections(id, note_id, name, body_md, position, kind) VALUES ('s-text', 'n1', '', '옛 글', 1, 'text');",
+        )
+        .unwrap();
+        let scope = AiPlanScope::hydrate(&conn, &["n1".to_string()], vec![]).unwrap();
+        let action = AiPlanAction {
+            action_id: "u1".into(),
+            kind: AiPlanActionKind::UpdateNote,
+            payload: AiPlanActionPayload { note_id: Some("n1".into()), body_md: Some("새 글".into()), ..Default::default() },
+        };
+        let res = apply_actions(&mut conn, &ws, &scope, "exec-1", vec![action], &Actor::User, &now_iso).unwrap();
+        assert!(matches!(res[0].status, AiPlanActionStatus::Applied), "{:?}", res[0].error);
+        let body = |id: &str| -> String { conn.query_row("SELECT body_md FROM sections WHERE id=?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!(body("s-page"), "<p>원문</p>");
+        assert_eq!(body("s-text"), "새 글");
+    }
 }

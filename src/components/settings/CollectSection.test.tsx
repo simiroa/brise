@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSettingsStore } from "../../stores/settings";
+import { t } from "../../i18n/t";
 import { CollectSection } from "./CollectSection";
 
 // ponytail: full-suite runs contend for the CPU, so the default 10s test timeout is too tight
@@ -83,6 +84,12 @@ describe("CollectSection", () => {
     mockList([]);
   });
 
+  it("수집 요약과 링크 제안이 각자 \"사용할 AI\" 줄을 가진다(링크 제안 모델 칸은 AI 페이지에서 옮겨 왔다)", async () => {
+    render(<CollectSection />);
+    expect(await screen.findByTestId("ai-service-profile-collect_ai_profile")).toBeTruthy();
+    expect(screen.getByTestId("ai-service-profile-link_ai_profile").textContent).toContain(t("settings.ai_profile_label_link"));
+  });
+
   it("loads and renders sources on mount, showing ok/error/never status", async () => {
     mockList([okSource, errorSource, neverSource]);
     render(<CollectSection />);
@@ -98,7 +105,7 @@ describe("CollectSection", () => {
     // 빈 config·폴더 없음·후처리 꺼짐인 맨 소스도 마찬가지.
     const okAxes = screen.getByTestId("collect-name-s1").getAttribute("title") ?? "";
     expect(okAxes).toContain("1 hour (Default)"); // interval_minutes unset -> defaults to 60
-    expect(okAxes).toContain("Inbox (Default)"); // target_folder_id unset -> inbox fallback
+    expect(okAxes).toContain("Unsorted (Default)"); // target_folder_id unset -> inbox fallback
     expect(okAxes).toContain("No AI"); // post_process unset -> off badge
     expect(screen.getByTestId("collect-address-s1").textContent).toContain("—"); // config "{}" has no url/project
 
@@ -677,70 +684,7 @@ describe("CollectSection", () => {
     });
   });
 
-  describe("first-run auto-detect badge (§3b, PLAN-2026-09-04-local-import)", () => {
-    const claudeCandidate = {
-      key: "claude_prompts",
-      kind: "claude_prompts",
-      label: "Claude prompts",
-      detail: "29 sessions",
-      recent_count: 29,
-      last_seen_at: null,
-      source_id: null,
-      config: "{}",
-    };
-
-    it("with a pending badge, mounting runs detection first, shows the candidates, then clears the badge", async () => {
-      useSettingsStore.setState({ collectDetectSeen: false, collectDetectPending: 4 } as any);
-      callMock.mockReset().mockImplementation((cmd: string) => {
-        if (cmd === "collect_source_list") return Promise.resolve({ sources: [] });
-        if (cmd === "collect_detect_local") return Promise.resolve({ candidates: [claudeCandidate] });
-        return Promise.resolve({ ok: true });
-      });
-      render(<CollectSection />);
-
-      await waitFor(() =>
-        expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { collect_detect_seen: true } }),
-      );
-      // 뱃지가 가리키던 후보가 화면에 먼저 보이고, 그 다음에 뱃지가 지워진다.
-      expect(await screen.findByTestId("collect-ghost-claude_prompts")).toBeTruthy();
-      await waitFor(() =>
-        expect(callMock).toHaveBeenCalledWith("settings_set", { entries: { collect_detect_pending: 0 } }),
-      );
-      const names = callMock.mock.calls.map((c) => c[0]);
-      const clearIdx = callMock.mock.calls.findIndex(
-        (c) => c[0] === "settings_set" && (c[1] as any).entries.collect_detect_pending === 0,
-      );
-      expect(names.indexOf("collect_detect_local")).toBeLessThan(clearIdx);
-      expect(useSettingsStore.getState().collectDetectSeen).toBe(true);
-      expect(useSettingsStore.getState().collectDetectPending).toBe(0);
-    });
-
-    it("keeps the badge when the auto-detection fails (the detect button can retry)", async () => {
-      useSettingsStore.setState({ collectDetectSeen: true, collectDetectPending: 2 } as any);
-      callMock.mockReset().mockImplementation((cmd: string) => {
-        if (cmd === "collect_source_list") return Promise.resolve({ sources: [] });
-        if (cmd === "collect_detect_local") return Promise.reject(new Error("boom"));
-        return Promise.resolve({ ok: true });
-      });
-      render(<CollectSection />);
-
-      await waitFor(() => expect(callMock).toHaveBeenCalledWith("collect_detect_local", {}));
-      await new Promise((r) => setTimeout(r, 0));
-      expect(callMock).not.toHaveBeenCalledWith("settings_set", { entries: { collect_detect_pending: 0 } });
-      expect(useSettingsStore.getState().collectDetectPending).toBe(2);
-      expect(screen.getByTestId("collect-detect-btn")).toBeTruthy();
-    });
-
-    it("does not re-write settings_set when already seen and pending is already 0", async () => {
-      useSettingsStore.setState({ collectDetectSeen: true, collectDetectPending: 0 } as any);
-      mockList([]);
-      render(<CollectSection />);
-      await waitFor(() => expect(callMock).toHaveBeenCalledWith("collect_source_list", {}));
-
-      expect(callMock).not.toHaveBeenCalledWith("settings_set", { entries: { collect_detect_seen: true } });
-      expect(callMock).not.toHaveBeenCalledWith("settings_set", { entries: { collect_detect_pending: 0 } });
-    });
-
+  describe("local detect hint", () => {
     it("shows the trust hint above the ghost rows once detection has run", async () => {
       mockList([]);
       render(<CollectSection />);

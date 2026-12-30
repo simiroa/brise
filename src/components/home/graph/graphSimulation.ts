@@ -453,6 +453,45 @@ export function stabilizePositions(
   });
 }
 
+// ── 라벨 글자 크기 — 화면 기준 ─────────────────────────────────────────────
+// 라벨은 .react-flow__viewport 의 scale(zoom) 안에 있어 가만두면 화면 글자 = 11px × zoom(0.25 에서 2.8px)이다.
+// 그래서 라벨에 역배율 k 를 걸어(transform: scale(k), 원점 왼쪽-가운데) 화면 글자를
+// clamp(10, 11·zoom, 14)px(× 글꼴 배율 --fs)로 맞춘다. CSS(--graph-label-k)와 겹침 판정이 같은 함수를 쓴다.
+export const LABEL_BASE_PX = 11; // CSS var(--text-xs) 의 기준 크기
+const LABEL_MIN_PX = 10;
+const LABEL_MAX_PX = 14;
+/** 라벨 시작: 노드 중심에서 오른쪽으로 15 flow px — CSS `.graph-note-node__title { left: calc(50% + 15px) }`. */
+const LABEL_OFFSET_X = 15;
+const NODE_CENTRE = 12; // 노드 박스 24px 의 절반 (position 은 좌상단)
+
+const safeZoom = (zoom: number) => (typeof zoom === "number" && zoom > 0 ? zoom : 1);
+
+/** 화면 글자 크기 / 11px (= k·zoom). 라벨 박스의 화면 폭·높이 배율이다(--fs 는 따로 곱한다). */
+export function labelScreenRatio(zoom: number): number {
+  const z = safeZoom(zoom);
+  return Math.min(LABEL_MAX_PX, Math.max(LABEL_MIN_PX, LABEL_BASE_PX * z)) / LABEL_BASE_PX;
+}
+
+/** CSS `transform: scale(k)` 에 들어가는 역배율. */
+export function labelScale(zoom: number): number {
+  return labelScreenRatio(zoom) / safeZoom(zoom);
+}
+
+// ── zoom 계단 — 겹침 판정은 계단이 바뀔 때만 다시 돈다 ──────────────────────
+const STEPS_PER_OCTAVE = 4; // 간격 2^(1/4)
+export function zoomStep(zoom: number): number {
+  return Math.floor(Math.log2(safeZoom(zoom)) * STEPS_PER_OCTAVE + 1e-9);
+}
+/** 계단의 아래쪽 끝 zoom — 계단 안에서 가장 많이 겹치는(보수적인) 쪽이다. */
+export function stepZoom(step: number): number {
+  return 2 ** (step / STEPS_PER_OCTAVE);
+}
+/** zoom < 0.5 (계단 -4 미만): 노드 이름은 허브(연결 상위)만, 나머지는 폴더 이름이 대신한다. */
+export const HUB_ONLY_BELOW_STEP = -4;
+const FAR_HUB_MAX = 12;
+/** zoom < ~0.71 (계단 -2 미만): 폴더 이름이 나타나고, 가까이 오면 서서히 사라진다. */
+export const FOLDER_LABEL_BELOW_STEP = -2;
+
 export interface LabelBoundingBox {
   l: number;
   t: number;
@@ -468,33 +507,139 @@ export function estimateLabelWidth(title: string): number {
   return Math.min(150, Math.max(16, charWidth + 4));
 }
 
-export function getLabelBoundingBox(node: GraphFlowNode, zoom: number = 1): LabelBoundingBox {
-  const z = typeof zoom === "number" && zoom > 0 ? zoom : 1;
-  const title = displayTitle(node.data.item.title);
-  const w = estimateLabelWidth(title);
-  const l = (node.position.x + 27) * z;
-  const t = (node.position.y + 12) * z - 7;
-  const r = l + w;
-  const b = t + 14;
-  return { l, t, r, b };
+/** 화면 좌표의 라벨 박스 — 실제로 그려지는 크기(글자 배율·--fs 포함, CSS 와 같은 labelScreenRatio). */
+export function getLabelBoundingBox(node: GraphFlowNode, zoom: number = 1, fs: number = 1): LabelBoundingBox {
+  const z = safeZoom(zoom);
+  const s = labelScreenRatio(z) * fs;
+  const w = estimateLabelWidth(displayTitle(node.data.item.title));
+  const l = (node.position.x + NODE_CENTRE + LABEL_OFFSET_X) * z;
+  const cy = (node.position.y + NODE_CENTRE) * z;
+  return { l, t: cy - 7 * s, r: l + w * s, b: cy + 7 * s };
 }
 
 export function boxesIntersect(a: LabelBoundingBox, b: LabelBoundingBox): boolean {
   return a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
 }
 
-export function declutterLabels(nodes: GraphFlowNode[], zoom: number = 1): GraphFlowNode[] {
-  const z = typeof zoom === "number" && zoom > 0 ? zoom : 1;
-  const kept: LabelBoundingBox[] = [];
-  const hide = new Set<string>();
+// ── 폴더 이름 ───────────────────────────────────────────────────────────────
+export interface FolderLabel {
+  id: string;
+  name: string;
+  color: string;
+  /** flow 좌표 — 그 폴더의 연결 노드 무리의 가로 중심 · 위쪽 끝(허브가 있는 중심을 가리지 않게). */
+  x: number;
+  y: number;
+  count: number;
+}
+/** 폴더 이름 아랫변과 무리 위쪽 끝 사이(화면 px) — CSS `.graph-folder-label` 의 translateY 와 같다. */
+export const FOLDER_LABEL_GAP = 10;
+const FOLDER_FONT_RATIO = 12 / LABEL_BASE_PX; // var(--text-sm) = 12px
+
+/** 연결된(degree>0) 노드가 2개 이상인 폴더만 — 이름은 호출자가 준다. */
+export function folderLabelAnchors(
+  nodes: GraphFlowNode[],
+  folderInfo: Map<string, { name: string; color: string }>,
+): FolderLabel[] {
+  const acc = new Map<string, { x: number; top: number; count: number }>();
+  for (const n of nodes) {
+    if (n.data.item.degree <= 0) continue;
+    const a = acc.get(n.data.item.folder_id) ?? { x: 0, top: Infinity, count: 0 };
+    a.x += n.position.x + NODE_CENTRE;
+    a.top = Math.min(a.top, n.position.y + NODE_CENTRE);
+    a.count += 1;
+    acc.set(n.data.item.folder_id, a);
+  }
+  const out: FolderLabel[] = [];
+  for (const [id, a] of acc) {
+    const info = folderInfo.get(id);
+    if (a.count < 2 || !info || !info.name) continue;
+    out.push({ id, name: info.name, color: info.color, x: a.x / a.count, y: a.top, count: a.count });
+  }
+  return out.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
+}
+
+export function folderLabelBox(f: FolderLabel, zoom: number, fs: number = 1): LabelBoundingBox {
+  const z = safeZoom(zoom);
+  const w = Math.min(164, estimateLabelWidth(f.name) * FOLDER_FONT_RATIO) * fs;
+  const b = f.y * z - FOLDER_LABEL_GAP;
+  return { l: f.x * z - w / 2, r: f.x * z + w / 2, t: b - 16 * fs, b };
+}
+
+/** 폴더 이름끼리 겹치면 노트가 많은 폴더가 이긴다. 계단 zoom 기준. */
+export function placeFolderLabels(
+  labels: FolderLabel[],
+  step: number,
+  fs: number = 1,
+): { labels: FolderLabel[]; boxes: LabelBoundingBox[] } {
+  const z = stepZoom(step);
+  const kept: FolderLabel[] = [];
+  const boxes: LabelBoundingBox[] = [];
+  for (const f of labels) {
+    const box = folderLabelBox(f, z, fs);
+    if (boxes.some((k) => boxesIntersect(box, k))) continue;
+    kept.push(f);
+    boxes.push(box);
+  }
+  return { labels: kept, boxes };
+}
+
+// ── 겹침 판정 ───────────────────────────────────────────────────────────────
+export interface DeclutterOptions {
+  /** 선택·검색 적중 — 겹쳐도 늘 보이고 가장 먼저 자리를 잡는다. */
+  pinned?: ReadonlySet<string> | null;
+  /** 선택의 이웃(강조되는 노드들) — pinned 다음 우선순위. */
+  priority?: ReadonlySet<string> | null;
+  /** 이미 자리를 차지한 박스(폴더 이름) — 노드 라벨보다 먼저 들어간다. */
+  obstacles?: LabelBoundingBox[];
+  fs?: number;
+}
+
+const GRID = 128; // 격자 칸(화면 px) — 라벨 박스는 최대 ~190px 라 칸 1~3개를 덮는다.
+
+/** zoom 은 계단으로 묶어(2^(1/4)) 그 계단의 아래쪽 끝 기준으로 판정한다 — 계단 안에서 살짝 겹쳐 보이는 것보다
+ *  덜 보이는 쪽이 낫다. 호출자는 계단이 바뀔 때만 다시 부르면 된다. */
+export function declutterLabels(nodes: GraphFlowNode[], zoom: number = 1, opts: DeclutterOptions = {}): GraphFlowNode[] {
+  const step = zoomStep(zoom);
+  const z = stepZoom(step);
+  const fs = opts.fs ?? 1;
+  const { pinned, priority } = opts;
+  const rank = (n: GraphFlowNode) => (pinned?.has(n.id) ? 0 : priority?.has(n.id) ? 1 : 2);
   const byPriority = [...nodes].sort(
-    (a, b) => b.data.item.degree - a.data.item.degree || a.id.localeCompare(b.id),
+    (a, b) => rank(a) - rank(b) || b.data.item.degree - a.data.item.degree || a.id.localeCompare(b.id),
   );
+  const far = step < HUB_ONLY_BELOW_STEP;
+  let hubsLeft = FAR_HUB_MAX; // 멀리서 세울 허브 이름 수 — 겹쳐 못 서는 허브는 세지 않고 다음 순위로 넘어간다
+
+  const grid = new Map<number, LabelBoundingBox[]>();
+  const cellsOf = (b: LabelBoundingBox) => {
+    const keys: number[] = [];
+    for (let cx = Math.floor(b.l / GRID); cx <= Math.floor(b.r / GRID); cx++)
+      for (let cy = Math.floor(b.t / GRID); cy <= Math.floor(b.b / GRID); cy++) keys.push(cx * 65536 + cy);
+    return keys;
+  };
+  const put = (b: LabelBoundingBox) => {
+    for (const k of cellsOf(b)) {
+      const cell = grid.get(k);
+      if (cell) cell.push(b);
+      else grid.set(k, [b]);
+    }
+  };
+  const hits = (b: LabelBoundingBox) => cellsOf(b).some((k) => grid.get(k)?.some((o) => boxesIntersect(b, o)));
+  for (const o of opts.obstacles ?? []) put(o);
+
+  const hide = new Set<string>();
   for (const n of byPriority) {
     if (!n.data.labelled) continue;
-    const box = getLabelBoundingBox(n, z);
-    if (kept.some((k) => boxesIntersect(box, k))) hide.add(n.id);
-    else kept.push(box);
+    const r = rank(n);
+    const box = getLabelBoundingBox(n, z, fs);
+    if (r === 0) {
+      put(box); // 선택·검색 적중은 겹쳐도 보인다 — 대신 뒤따르는 라벨이 비킨다.
+    } else if ((far && r === 2 && (hubsLeft <= 0 || n.data.item.degree <= 0)) || hits(box)) {
+      hide.add(n.id);
+    } else {
+      if (far && r === 2) hubsLeft -= 1;
+      put(box);
+    }
   }
   if (hide.size === 0) return nodes;
   return nodes.map((n) => (hide.has(n.id) ? { ...n, data: { ...n.data, labelled: false } } : n));

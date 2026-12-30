@@ -16,13 +16,13 @@ import type {
   BoardNote,
   BoardResult,
   BoardTodoItem,
-  TodoToggleResult,
 } from "../../lib/commands.gen";
 import { setNoteStatus, setNotesStatus } from "../../lib/noteActions";
 import { applyClick, EMPTY_SELECTION, pruneSelection, selectSingle, type ClickMods, type Selection } from "../../stores/selection";
 import { useNoteQueryVersion } from "../../lib/noteQuery";
 import { useSettingsStore } from "../../stores/settings";
 import { useNotesStore } from "../../stores/notes";
+import { toggleTodo } from "../../lib/todoToggle";
 import { useUiStore } from "../../stores/ui";
 import { useFolderFilter } from "../../lib/useFolderFilter";
 import { t } from "../../i18n/t";
@@ -125,7 +125,7 @@ export function BoardPane({ active = true }: { active?: boolean }) {
         el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
       }
     });
-  }, []));
+  }, []), columns !== null);
 
   // Stale-response guard (dashboard audit P1 #1): a rapid notebook switch can let an in-flight
   // dashboard_board for the OLD notebook resolve after the new notebook's request and overwrite
@@ -382,12 +382,7 @@ export function BoardPane({ active = true }: { active?: boolean }) {
   const onToggleTodo = useCallback(
     async (note: BoardNote, item: BoardTodoItem) => {
       try {
-        const result = await call<TodoToggleResult>("todo_toggle", {
-          note_id: note.id,
-          section_id: item.section_id,
-          line_index: item.line_index,
-          expected_checked: item.checked,
-        });
+        const result = await toggleTodo(note.id, item.section_id, item.line_index, item.checked);
         // Local patch only — no full board refresh on success.
         setColumns((prev) => {
           if (!prev) return prev;
@@ -409,10 +404,6 @@ export function BoardPane({ active = true }: { active?: boolean }) {
             }),
           }));
         });
-        // Desktop remoteNoteWrite drops this window's own echo; reselect so open editor reloads body.
-        if (useNotesStore.getState().activeNote?.note.id === note.id) {
-          void useNotesStore.getState().selectNote(note.id);
-        }
       } catch (e) {
         const code = (e as { code?: string } | null)?.code;
         // CONFLICT / NOT_FOUND / VALIDATION: refresh board (call() already toasted AppError).

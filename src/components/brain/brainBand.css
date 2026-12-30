@@ -1,0 +1,12 @@
+/* 세컨드 브레인 상태 띠(시안 F) — 켜짐 줄 아래: 오늘 호출 상한 + 승인 대기·최근 실행 아코디언. 토큰만. */
+.bsb { display: flex; flex-direction: column; gap: var(--space-2); }
+.bsb__top { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; font-size: var(--text-sm); color: var(--muted); }
+.bsb__cap { margin-inline-start: auto; display: inline-flex; align-items: center; gap: var(--space-3); }
+.bsb__acc { border-top: 1px solid var(--divider); }
+.bsb__acc-h { width: 100%; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; background: none; border: 0; color: inherit; font: inherit; text-align: start; cursor: pointer; min-width: 0; }
+.bsb__acc-h:hover { background: var(--surface-raised); }
+.bsb__chev { color: var(--faint); width: var(--space-6); flex: none; }
+.bsb__lbl { font-weight: 600; flex: none; }
+.bsb__sum { color: var(--faint); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bsb__dot { width: var(--space-3); height: var(--space-3); border-radius: var(--radius-pill); background: var(--warn); flex: none; }
+.bsb__acc-b { padding: 0 0 var(--space-4) var(--space-8); display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-sm); }

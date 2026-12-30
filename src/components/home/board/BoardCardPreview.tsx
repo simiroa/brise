@@ -35,6 +35,29 @@ export function previewText(sections: readonly Pick<Section, "kind" | "body_md">
   return out.join(" ");
 }
 
+interface PreviewData {
+  text: string;
+  thumbRel: string | null;
+}
+
+function loadPreview(noteId: string): Promise<PreviewData> {
+  return Promise.all([
+    callSilent<NoteDetail>("note_get", { id: noteId }).then((d) => previewText(d?.sections ?? []), () => ""), // silent-ok: 미리보기는 선택 — 실패는 callSilent 가 진단에 남겼다
+    callSilent<CoverImageResult>("note_cover_image", { note_id: noteId }).then((r) => r?.rel_path ?? null, () => null), // silent-ok: 위와 같다
+  ]).then(([text, thumbRel]) => ({ text, thumbRel }));
+}
+
+// 누르는 순간 미리 읽기 — 펼침 애니메이션 뒤에 도착해 높이가 튀지 않게. 한 번 쓰이면(마운트가 가져가면) 지우고, 안 쓰여도 몇 초 뒤엔 낡은 것으로 본다
+// (노트가 바뀐 뒤의 펼침이 옛 결과를 보이지 않게). 마운트된 동안의 결과는 컴포넌트 state 가 닫을 때까지 들고 있다.
+const PREFETCH_TTL_MS = 3000;
+const prefetched = new Map<string, { at: number; p: Promise<PreviewData> }>();
+
+export function prefetchBoardPreview(noteId: string): void {
+  const hit = prefetched.get(noteId);
+  if (hit && Date.now() - hit.at < PREFETCH_TTL_MS) return;
+  prefetched.set(noteId, { at: Date.now(), p: loadPreview(noteId) });
+}
+
 export function BoardCardPreview({ noteId }: { noteId: string }) {
   const { baseDir, convert } = useAttachmentsBase();
   const [text, setText] = useState("");
@@ -42,12 +65,14 @@ export function BoardCardPreview({ noteId }: { noteId: string }) {
 
   useEffect(() => {
     let alive = true;
-    callSilent<NoteDetail>("note_get", { id: noteId })
-      .then((d) => alive && setText(previewText(d.sections)))
-      .catch(() => {}); // silent-ok: 미리보기는 선택 — 실패는 callSilent 가 진단에 남겼다
-    callSilent<CoverImageResult>("note_cover_image", { note_id: noteId })
-      .then((r) => alive && setThumbRel(r.rel_path))
-      .catch(() => {}); // silent-ok: 위와 같다
+    const hit = prefetched.get(noteId);
+    prefetched.delete(noteId);
+    const p = hit && Date.now() - hit.at < PREFETCH_TTL_MS ? hit.p : loadPreview(noteId);
+    void p.then((d) => {
+      if (!alive) return;
+      setText(d.text);
+      setThumbRel(d.thumbRel);
+    });
     return () => {
       alive = false;
     };

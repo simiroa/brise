@@ -80,4 +80,58 @@ describe("useAxisAutoScroll — 스크롤 상한은 최신 높이를 따른다",
     expect(el.scrollTop).toBe(900);
     result.current.stopAutoScroll();
   });
+
+  /** 2026-11-21 오너 제보 "종일 항목을 끌어 놓기가 가끔 안 된다". 종일 카드는 축 **위** 스트립에서 끌려와 반드시 위쪽
+   *  가장자리 띠를 지나 들어온다. 띠에 손이 머무르면(목표 시각이 보이는 창 맨 위 근처이거나, 들어오며 잠깐 멈추면)
+   *  축이 00:00 쪽으로 흘러 고스트가 손에서 도망가고, 놓으면 엉뚱한 이른 시각이 저장되거나 그대로 00:00 에 박혔다. */
+  it("밖에서 가장자리 띠로 들어온 손은 축 안쪽을 한 번 지나기 전까지 밀지 않는다(종일 카드 드롭)", () => {
+    const { ref, el } = fakeAxis();
+    const { result } = renderHook(() => useAxisAutoScroll(ref, 2000));
+    el.scrollTop = 500;
+    result.current.trackAutoScroll(-20, () => {}); // 스트립 위 — 축 밖
+    result.current.trackAutoScroll(5, () => {}); // 위쪽 띠(12px) 안으로 막 들어왔다
+    step(0);
+    step(300);
+    for (let i = 0; i < 10; i++) step(50);
+    expect(el.scrollTop).toBe(500);
+
+    // 안쪽을 한 번 지난 뒤 다시 위 띠로 가면 = 일부러 위로 가려는 손. 그때는 민다.
+    result.current.trackAutoScroll(50, () => {});
+    result.current.trackAutoScroll(5, () => {});
+    step(0);
+    step(300);
+    for (let i = 0; i < 10; i++) step(50);
+    expect(el.scrollTop).toBeLessThan(500);
+    result.current.stopAutoScroll();
+  });
+
+  it("축 안에서 시작한 드래그(칩·빈 곳)는 예전처럼 곧바로 띠에서 민다 — 앞선 드롭의 기억이 새지 않는다", () => {
+    const { ref, el } = fakeAxis();
+    const { result } = renderHook(() => useAxisAutoScroll(ref, 2000));
+    // 앞선 종일 드롭이 축 밖에서 끝났다(툴바 위에 놓음).
+    result.current.trackAutoScroll(-20, () => {});
+    result.current.stopAutoScroll();
+
+    el.scrollTop = 500;
+    result.current.trackAutoScroll(5, () => {});
+    step(0);
+    step(300);
+    for (let i = 0; i < 10; i++) step(50);
+    expect(el.scrollTop).toBeLessThan(500);
+    result.current.stopAutoScroll();
+  });
+
+  it("안쪽을 한 번 지난 드래그는 위로 밀다 축 밖(툴바)으로 살짝 넘어갔다 돌아와도 다시 민다", () => {
+    const { ref, el } = fakeAxis();
+    const { result } = renderHook(() => useAxisAutoScroll(ref, 2000));
+    el.scrollTop = 500;
+    result.current.trackAutoScroll(50, () => {}); // 안쪽에서 시작(칩)
+    result.current.trackAutoScroll(-3, () => {}); // 위로 올리다 툴바로 넘어감
+    result.current.trackAutoScroll(5, () => {}); // 다시 위 띠
+    step(0);
+    step(300);
+    for (let i = 0; i < 10; i++) step(50);
+    expect(el.scrollTop).toBeLessThan(500);
+    result.current.stopAutoScroll();
+  });
 });

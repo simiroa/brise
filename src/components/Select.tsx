@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { popoverRoot, useDismiss, useMenuPos } from "../lib/ui";
 import { FluidHoverHighlight, useFluidHover } from "./common/FluidHover";
@@ -10,6 +10,8 @@ export interface SelectOption {
   disabled?: boolean;
   /** Optional hover hint — e.g. why a row is disabled (AskAiActionBar's 위치 dropdown). */
   title?: string;
+  /** Optional leading glyph — shown in the trigger and the row (e.g. folder icon in the brief quick note). */
+  icon?: ReactNode;
   /** Optional per-option style (e.g. font-family preview in the appearance picker). */
   style?: CSSProperties;
   /** Optional secondary remove action (e.g. for user-created eras/tags) */
@@ -143,7 +145,14 @@ export function Select({ value, onChange, options, ariaLabel, disabled, testid, 
           ...style,
         }}
       >
-        {current?.label ?? value}
+        {current?.icon ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0, maxWidth: "100%" }}>
+            {current.icon}
+            <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{current.label}</span>
+          </span>
+        ) : (
+          (current?.label ?? value)
+        )}
       </button>
       {open &&
         createPortal(
@@ -218,6 +227,7 @@ export function Select({ value, onChange, options, ariaLabel, disabled, testid, 
                       whiteSpace: "nowrap",
                     }}
                   >
+                    {o.icon && <span style={{ display: "inline-flex", verticalAlign: "-2px", marginRight: "var(--space-2)" }}>{o.icon}</span>}
                     {o.label}
                   </span>
                   {o.onRemove && (

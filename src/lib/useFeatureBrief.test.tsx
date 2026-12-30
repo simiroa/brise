@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { render, waitFor } from "@testing-library/react";
 import { useSettingsStore } from "../stores/settings";
 import { useFeatureBriefStore } from "../stores/featureBrief";
-import { useFeatureBriefTrigger, useSeedFeatureBriefsOnce } from "./useFeatureBrief";
-import { FEATURE_BRIEF_SEED_SENTINEL } from "./featureBriefs";
+import { markArrowSeen, useFeatureBriefTrigger, useSeedFeatureBriefsOnce } from "./useFeatureBrief";
+import { FEATURE_BRIEF_SEED_SENTINEL_V2 } from "./featureBriefs";
+import type { DataArrow } from "./dataMap";
 
 const callMock = vi.fn();
 vi.mock("./invoke", () => ({
@@ -12,125 +12,90 @@ vi.mock("./invoke", () => ({
   callSilent: (...args: unknown[]) => callMock(...args),
 }));
 
-function TriggerHarness({ briefId }: { briefId: string }) {
-  const notify = useFeatureBriefTrigger();
-  return (
-    <button data-testid="fire" onClick={() => notify(briefId, false, true)}>
-      fire
-    </button>
-  );
+let notify: (a: DataArrow, was: boolean, now: boolean) => void = () => {};
+function TriggerHarness() {
+  notify = useFeatureBriefTrigger();
+  return null;
 }
-
 function SeedHarness() {
   useSeedFeatureBriefsOnce();
   return null;
 }
 
-// PLAN-2026-08-30 §4 W7 — 트리거 훅은 "모든 호출자가 지나가는 한 곳"이다. 여기서 그 판단 로직
-// (OFF→ON만, 이미 본 건 다시 안 뜸, 모르는 id는 무시)을 실제 트리거 지점(AiPermissionsSection 등)
-// UI 없이 직접 검증한다.
+const seen = () => useSettingsStore.getState().seenFeatureBriefs;
+
+// GRILL-2026-11-20 Q5 — 자동 표시는 "바깥 화살표가 새로 생길 때만", 본 것은 화살표 단위.
 describe("useFeatureBriefTrigger", () => {
   beforeEach(() => {
     callMock.mockReset();
-    useSettingsStore.setState({ seenFeatureBriefs: [], loaded: true } as any);
-    useFeatureBriefStore.setState({ activeId: null, mode: "read" });
+    useFeatureBriefStore.setState({ activeId: null });
+    useSettingsStore.setState({
+      loaded: true,
+      seenFeatureBriefs: [],
+      setSeenFeatureBriefs: async (v: string[]) => useSettingsStore.setState({ seenFeatureBriefs: v }),
+    } as never);
+    render(<TriggerHarness />);
   });
 
-  it("OFF→ON 전환에서 처음 보는 브리핑을 온보딩 모드로 연다", async () => {
-    render(<TriggerHarness briefId="ai_master" />);
-    await userEvent.click(screen.getByTestId("fire"));
-
-    expect(useFeatureBriefStore.getState().activeId).toBe("ai_master");
-    expect(useFeatureBriefStore.getState().mode).toBe("onboarding");
-    expect(useSettingsStore.getState().seenFeatureBriefs).toContain("ai_master");
+  it("없던 화살표가 생기면 그 안내를 열고 본 것으로 남긴다", () => {
+    notify("ai", false, true);
+    expect(useFeatureBriefStore.getState().activeId).toBe("ai");
+    expect(seen()).toContain("arrow:ai");
   });
 
-  it("이미 본 브리핑은 다시 열지 않는다", async () => {
-    useSettingsStore.setState({ seenFeatureBriefs: ["ai_master"] } as any);
-    render(<TriggerHarness briefId="ai_master" />);
-    await userEvent.click(screen.getByTestId("fire"));
-
+  it("이미 있던 화살표(was=true)나 사라지는 화살표는 무시한다", () => {
+    notify("ai", true, true);
+    notify("devices", true, false);
     expect(useFeatureBriefStore.getState().activeId).toBeNull();
   });
 
-  it("이 웨이브가 모르는 id는 조용히 무시한다", async () => {
-    render(<TriggerHarness briefId="not_a_real_brief" />);
-    await userEvent.click(screen.getByTestId("fire"));
-
+  it("한 번 본 화살표는 다시 안 뜬다", () => {
+    useSettingsStore.setState({ seenFeatureBriefs: ["arrow:devices"] } as never);
+    notify("devices", false, true);
     expect(useFeatureBriefStore.getState().activeId).toBeNull();
-    expect(useSettingsStore.getState().seenFeatureBriefs).not.toContain("not_a_real_brief");
   });
 
-  it("OFF→ON이 아니면(끄거나, 이미 켜져 있던 경우) 무시한다", async () => {
-    function OffHarness() {
-      const notify = useFeatureBriefTrigger();
-      return (
-        <>
-          <button data-testid="turn-off" onClick={() => notify("ai_master", true, false)}>
-            off
-          </button>
-          <button data-testid="already-on" onClick={() => notify("ai_master", true, true)}>
-            already-on
-          </button>
-        </>
-      );
-    }
-    render(<OffHarness />);
-    await userEvent.click(screen.getByTestId("turn-off"));
-    await userEvent.click(screen.getByTestId("already-on"));
+  it("화살표마다 자기 안내를 연다", () => {
+    notify("devices", false, true);
+    expect(useFeatureBriefStore.getState().activeId).toBe("sync");
+    notify("web", false, true);
+    expect(useFeatureBriefStore.getState().activeId).toBe("web_search");
+  });
 
+  it("markArrowSeen 은 안내 없이 본 것만 남긴다(온보딩 인라인)", () => {
+    markArrowSeen("ai");
+    expect(seen()).toContain("arrow:ai");
     expect(useFeatureBriefStore.getState().activeId).toBeNull();
   });
 });
 
-// 소급 금지 시딩 — 정확히 한 번만(sentinel), 이미 ON인 기능은 seen으로 채워 넣어 이후 진짜
-// OFF→ON 전환에서만 브리핑이 뜨게 한다.
 describe("useSeedFeatureBriefsOnce", () => {
   beforeEach(() => {
     callMock.mockReset();
-    useFeatureBriefStore.setState({ activeId: null, mode: "read" });
-  });
-
-  it("loaded 전환 시 현재 ON인 기능들을 seen에 소급 시딩하고 sentinel을 심는다", async () => {
-    callMock.mockResolvedValue({
-      settings: {
-        sync_enabled: true,
-        capture_clip_enabled: "0",
-        capture_visits_enabled: "0",
-        capture_ledger_enabled: "1",
-      },
-    });
     useSettingsStore.setState({
       loaded: true,
       seenFeatureBriefs: [],
-      aiEnabled: true,
-      aiPostProcess: false,
-      linkSuggestions: false,
-      aiChatMemory: true,
-    } as any);
-
-    render(<SeedHarness />);
-
-    await waitFor(() => {
-      expect(useSettingsStore.getState().seenFeatureBriefs).toContain(FEATURE_BRIEF_SEED_SENTINEL);
-    });
-
-    const seen = useSettingsStore.getState().seenFeatureBriefs;
-    // ON이었던 것들(aiEnabled/aiChatMemory/sync_enabled/ledger 채널)만 소급 시딩된다.
-    expect(seen).toEqual(expect.arrayContaining(["ai_master", "ai_chat_memory", "sync_server", "capture_channel"]));
-    // OFF였던 것들은 시딩되지 않는다 — 다음에 진짜로 켜면 브리핑이 뜬다.
-    expect(seen).not.toContain("ai_post_process");
-    expect(seen).not.toContain("link_suggestions");
+      setSeenFeatureBriefs: async (v: string[]) => useSettingsStore.setState({ seenFeatureBriefs: v }),
+    } as never);
   });
 
-  it("sentinel이 이미 있으면 IPC를 다시 부르지 않는다(매 설정 창 오픈마다 반복되지 않음)", () => {
-    useSettingsStore.setState({
-      loaded: true,
-      seenFeatureBriefs: [FEATURE_BRIEF_SEED_SENTINEL],
-    } as any);
-
+  it("지금 있는 화살표를 본 것으로 채우고 sentinel 을 심는다", async () => {
+    callMock.mockImplementation((cmd: string) =>
+      Promise.resolve(
+        cmd === "settings_get_all"
+          ? { settings: { ai_enabled: true, ai_provider: "gemini", sync_enabled: true, region_enabled: "0" } }
+          : { sources: [] },
+      ),
+    );
     render(<SeedHarness />);
+    await waitFor(() => expect(seen()).toContain(FEATURE_BRIEF_SEED_SENTINEL_V2));
+    expect(seen()).toEqual(expect.arrayContaining(["arrow:ai", "arrow:web", "arrow:devices"]));
+    expect(seen()).not.toContain("arrow:location");
+  });
 
+  it("sentinel 이 있으면 IPC 를 부르지 않는다", () => {
+    useSettingsStore.setState({ seenFeatureBriefs: [FEATURE_BRIEF_SEED_SENTINEL_V2] } as never);
+    render(<SeedHarness />);
     expect(callMock).not.toHaveBeenCalled();
   });
 });

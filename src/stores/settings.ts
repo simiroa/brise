@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { call, callSilent } from "../lib/invoke";
+import { t } from "../i18n/t";
+import { call, callSilent, emitNotice } from "../lib/invoke";
 import { useTabsStore } from "./tabs";
 import { addRecentEmoji } from "../lib/emoji/emojiCore";
 import { PHRASE_PACK_OFF, defaultPhrasePackId } from "../lib/phrasePacks";
@@ -11,6 +12,7 @@ import { ensureLocale, getDict, rememberLocaleHint } from "../i18n/locales";
 // W11(§6-A): type-only — aiCapabilities.ts 도 이 파일에서 SimplePrefKey 를 type-only import 한다.
 // 둘 다 `import type` 이라 런타임에는 소거되므로 순환은 컴파일 단계에서만 존재하고 문제가 없다.
 import type { AiPolicyLevel } from "../lib/aiCapabilities";
+import type { FilterPreset } from "./search";
 import { DEFAULT_ACCENT, isAccentHex } from "../lib/accentPalette";
 import {
   type Theme,
@@ -99,9 +101,11 @@ import {
   type SimplePrefKey,
   type BriefingWhen,
   type BriefingNotify,
+  type BriefingUpcomingHours,
   type WeekStart,
   type DashboardStartMode,
   type TimelineDefaultRange,
+  type AxisRange,
   type BoardDoneAutohide,
   type GalleryTileSize,
   type GallerySort,
@@ -118,9 +122,11 @@ export {
   type SimplePrefKey,
   type BriefingWhen,
   type BriefingNotify,
+  type BriefingUpcomingHours,
   type WeekStart,
   type DashboardStartMode,
   type TimelineDefaultRange,
+  type AxisRange,
   type BoardDoneAutohide,
   type GalleryTileSize,
   type GallerySort,
@@ -148,9 +154,7 @@ export interface SettingsState {
   applyRoot: () => void;
   load: () => Promise<Record<string, unknown>>;
   setTheme: (t: ThemePref) => Promise<void>;
-  // 슬라이더/드래그로 끄는 외형 값은 **void 반환**이다 — 드래그 한 번에 수백 틱이 나가므로
-  // 호출부가 결과를 기다리지 않고, 따라서 실패가 rejection 으로 샐 자리도 없어야 한다.
-  // 아래 setBgTone/setContentTint/setSheetAlpha 와 같은 부류이고, 구현 규칙은 그 그룹 주석에.
+  // 슬라이더는 즉시 미리 보고 저장 실패 처리는 스토어가 맡는다.
   /** `live` 는 **드래그 틱**이다(hue 슬라이더). 그때만 조용히 저장하고 롤백하지 않는다 —
    *  아래 구현부 그룹 주석 참고. 클릭 한 번으로 끝나는 경로는 옵션 없이 부른다. */
   setAccent: (a: Accent, opts?: { live?: boolean }) => Promise<void>;
@@ -203,6 +207,9 @@ export interface SettingsState {
   /** 챗봇 권한: 내 파일 및 노트 내용 참조 게이트. 기본 ON. */
   chatReadFiles: boolean;
   setChatReadFiles: (v: boolean) => Promise<void>;
+  /** 사이드바 챗 입력창의 문장 제안(chat-answer-ui W11). 기본 ON. */
+  chatGhostSuggest: boolean;
+  setChatGhostSuggest: (v: boolean) => Promise<void>;
   /** P2 3단계 링크 붙여넣기 후행 제안 옵트인 토글 (link_suggestions, 기본 OFF — 켜면 에디터에
    *  붙여넣은 단독 URL을 백엔드가 fetch·요약한다). 실효 게이트는 백엔드
    *  repo::suggestions::link_suggestions_active(ai_enabled && link_suggestions).
@@ -291,14 +298,14 @@ export interface SettingsState {
    *  실효 틴트 = 테마 기준값(다크 16 / 라이트 7) + 이 값이고, 음수로 내려가면 틴트가 흰색으로
    *  뒤집혀 본문이 사이드바보다 **밝아진다**(lib/appearance.ts::applyCssVars). */
   contentTint: number;
-  setContentTint: (v: number) => void;
+  setContentTint: (v: number) => Promise<void>;
   surfaceStyle: SurfaceStyle;
   setSurfaceStyle: (v: SurfaceStyle) => Promise<void>;
   // acrylic 표면 불투명도(--sheet-alpha, 0~1.0) — 뒤 데스크톱이 (1-alpha)만큼 비친다. acrylic 전용
   // 파라미터(설정 > 외관, surfaceStyle==='acrylic'). 하한 없음(사용자 요청, 2026-07-23) — 0에 가까울수록
   // 본문 가독성이 떨어지는 건 사용자 선택.
   sheetAlpha: number;
-  setSheetAlpha: (v: number) => void;
+  setSheetAlpha: (v: number) => Promise<void>;
   recentColorHues: number[];
   addRecentColorHue: (hue: number) => Promise<void>;
   emojiRecent: string[];
@@ -324,6 +331,9 @@ export interface SettingsState {
   setRegionEnabled: (v: boolean) => Promise<void>;
   filterRoster: FilterRosterEntry[];
   setFilterRoster: (entries: FilterRosterEntry[]) => Promise<void>;
+  /** 저장된 필터 조건(filter-axes W5, 노트북별). 저장 실패 시 setSimplePref 가 되돌린다(토스트는 call 이). */
+  filterPresets: FilterPreset[];
+  setFilterPresets: (presets: FilterPreset[]) => Promise<void>;
   // W7 §7.3: 대시보드 탭 순서
   dashboardTabs: DashboardTabEntry[];
   setDashboardTabs: (entries: DashboardTabEntry[]) => Promise<void>;
@@ -423,10 +433,15 @@ export interface SettingsState {
   releaseNotesPending: string;
   setReleaseNotesPending: (v: string) => Promise<void>;
   /** 오른쪽 열 카드 가감 — "다가오는 일정"·"검토할 수집분"(기본 켬). */
-  briefingShowUpcoming: boolean;
-  setBriefingShowUpcoming: (v: boolean) => Promise<void>;
-  briefingShowCollectReview: boolean;
-  setBriefingShowCollectReview: (v: boolean) => Promise<void>;
+  /** 다가오는 일정 범위(시간) — 24·72·168. */
+  briefingUpcomingHours: BriefingUpcomingHours;
+  setBriefingUpcomingHours: (v: BriefingUpcomingHours) => Promise<void>;
+  /** 숨긴 브리프 블록 id(briefing/blocks.ts). */
+  briefingHiddenBlocks: string[];
+  setBriefingHiddenBlocks: (v: string[]) => Promise<void>;
+  /** 앱 알림 미루기 — { 알림 key: 다시 보일 시각(ms) }. */
+  noticeSnoozes: Record<string, number>;
+  setNoticeSnoozes: (v: Record<string, number>) => Promise<void>;
   /** 노트 트리의 즐겨찾기 묶음 펼침(favorites_open). 사이드바 보기를 바꿀 때마다 트리가 다시
    *  마운트되며 settings_get_all 을 따로 불렀다 — 이미 읽은 값을 여기서 준다. */
   favoritesOpen: boolean;
@@ -451,6 +466,20 @@ export interface SettingsState {
    *  브리핑)가 같은 값을 TimeAxis `tailHours` 로 넘긴다. 백엔드 allowlist(settings_schema.rs)는 0..=12. */
   calendarAxisTailHours: number;
   setCalendarAxisTailHours: (v: number) => Promise<void>;
+  /** 근무 시간(시) — 시간축 [전체|근무] 토글의 "근무" 보기 창. 끝 ≤ 시작이면 소비처가 시작+1 로 다룬다. */
+  calendarWorkStartHour: number;
+  setCalendarWorkStartHour: (v: number) => Promise<void>;
+  calendarWorkEndHour: number;
+  setCalendarWorkEndHour: (v: number) => Promise<void>;
+  /** 축을 열 때의 기본 보기 범위. 토글은 그 축 인스턴스의 로컬 state 라 저장하지 않는다(D9). */
+  calendarAxisDefaultRange: AxisRange;
+  setCalendarAxisDefaultRange: (v: AxisRange) => Promise<void>;
+  /** 브리핑 빠른 노트 카드가 마지막에 고른 폴더 id("" = 인박스, 노트북 키). */
+  quickNoteFolderId: string;
+  setQuickNoteFolderId: (v: string) => Promise<void>;
+  /** 브리프 문구 소스 id 들(null = 아직 안 고름 → phrasePackId 를 읽는다). lib/phraseSources.ts. */
+  phraseSources: string[] | null;
+  setPhraseSources: (v: string[]) => Promise<void>;
   /** 앱 데이터(DB+첨부) 용량 알림 한도, GB. 0 = 끔. 넘으면 시작 시 한 번 알린다(설정 › 데이터 관리, 앱 전체 키). */
   storageAlertGb: number;
   setStorageAlertGb: (v: number) => Promise<void>;
@@ -495,11 +524,6 @@ export interface SettingsState {
    *  capture_visit_excluded_domains 의 상위 호환 — visits 채널은 새 키 우선 + 구 키 폴백. */
   collectExcludedDomains: string[];
   setCollectExcludedDomains: (v: string[]) => Promise<void>;
-  /** link_suggest 가 요약 생성에 쓸 모델 오버라이드. 빈 문자열·null 이면 전역 ai_model 폴백
-   *  (commands::suggestions::link_proposal). 프로바이더 검증은 link_suggestions_active 게이트가
-   *  담당하므로 별도 검증 없음. */
-  linkSuggestionsModel: string;
-  setLinkSuggestionsModel: (v: string) => Promise<void>;
   /** 수집 자동 러너 일시중지 마스터 스위치. ISO-8601 datetime 문자열(미래 시각이면 일시중지) 또는
    *  빈 문자열(정상). 백엔드(crate::collect::run_cycle) 가 매 tick 읽어 find_due 자체를
    *  건너뛴다 — 자동 수집만 차단하고 "지금 실행" 버튼·브라우저 클리핑·링크 붙여넣기는 영향받지
@@ -507,7 +531,7 @@ export interface SettingsState {
   collectPausedUntil: string;
   setCollectPausedUntil: (v: string) => Promise<void>;
   /** PLAN-2026-08-30 §4 W7 — 본 기능 온보딩 브리핑 id 누적(FeatureBriefModal). 같은 배열이
-   *  소급 시딩 sentinel(lib/featureBriefs.ts::FEATURE_BRIEF_SEED_SENTINEL)도 담는다 — 새 설정
+   *  소급 시딩 sentinel(lib/featureBriefs.ts::FEATURE_BRIEF_SEED_SENTINEL_V2, 화살표 단위 `arrow:*`)도 담는다 — 새 설정
    *  키를 추가하지 않기 위해서다(§4 W7 "새 설정 키를 또 만들지 마라"). */
   seenFeatureBriefs: string[];
   setSeenFeatureBriefs: (v: string[]) => Promise<void>;
@@ -546,15 +570,6 @@ export interface SettingsState {
   setGallerySort: (v: GallerySort) => Promise<void>;
   galleryShowNames: boolean;
   setGalleryShowNames: (v: boolean) => Promise<void>;
-  /** PLAN-2026-09-04-local-import §3b — (2026-10-28 부팅 자동 감지는 제거됨 — 수집은 사용자가 열기 전까지 아무것도 훑지 않는다. 키는 호환용으로만 남김)
-   *  과거 자동 감지가 찾은,
-   *  아직 소스로 등록되지 않은 로컬 후보 개수. 설정 > 수집 레일 항목의 뱃지 숫자
-   *  (SettingsPanel.tsx). 수집 페이지를 한 번 열면(CollectSection 마운트) 0으로 돌아간다. */
-  collectDetectPending: number;
-  setCollectDetectPending: (v: number) => Promise<void>;
-  /** PLAN-2026-09-04-local-import §3b — 첫 실행 자동 감지를 이미 돌렸는지. (부팅 자동 감지는 제거됨 — 호환용 키). */
-  collectDetectSeen: boolean;
-  setCollectDetectSeen: (v: boolean) => Promise<void>;
 }
 
 /** 지금 화면의 모양 값 10개를 설정 키 그대로 — 되돌리기 스냅샷(PLAN-2026-09-19 §5).
@@ -705,11 +720,64 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   const setSimplePref = <K extends SimplePrefKey>(camel: K, value: SettingsState[K]) =>
     setSimplePrefs({ [camel]: value } as Partial<Pick<SettingsState, SimplePrefKey>>);
 
+  const previewKeys = { contentTint: "content_tint", sheetAlpha: "sheet_alpha", emojiFavorites: "emoji_favorites" } as const;
+  type Key = keyof typeof previewKeys;
+  type Write = { saved: number | string[]; latest: number | string[]; done: Promise<void> };
+  const writes = new Map<string, Write>();
+  const revisions = { contentTint: 0, sheetAlpha: 0, emojiFavorites: 0 };
+  const scope = (key: Key, ws: string | null) => key === "emojiFavorites" ? key : key + ":" + ws;
+  const saveConfirmedSeed = () => {
+    const state = get();
+    const confirmed = (key: "contentTint" | "sheetAlpha") =>
+      (writes.get(scope(key, state.activeWorkspaceId))?.saved as number | undefined) ?? state[key];
+    saveAppearanceSeed({ ...state, contentTint: confirmed("contentTint"), sheetAlpha: confirmed("sheetAlpha") });
+  };
+
+  // 한 키마다 쓰기 하나와 최신 대기값 하나만 유지한다. 노트북별 모양과 전역 즐겨찾기를 구분한다.
+  const preview = <K extends Key>(key: K, value: SettingsState[K]): Promise<void> => {
+    const ws = get().activeWorkspaceId;
+    const id = scope(key, ws);
+    const pending = writes.get(id);
+    const job = pending ?? { saved: get()[key], latest: value, done: Promise.resolve() };
+    job.latest = value;
+    writes.set(id, job);
+    revisions[key]++;
+    set({ [key]: value } as Pick<SettingsState, K>);
+    if (key !== "emojiFavorites") applyCssVars(get());
+    if (pending) return job.done;
+
+    const current = () => id === scope(key, get().activeWorkspaceId);
+    const drain = async () => {
+      while (current()) {
+        const next = job.latest;
+        const ok = await callSilent<{ ok: boolean }>("settings_set", {
+          entries: { [previewKeys[key]]: next },
+          ...(ws && key !== "emojiFavorites" ? { expected_workspace_id: ws } : {}),
+        }).catch(() => null);
+        if (ok && ok.ok !== false) job.saved = next;
+        if (!current()) break;
+        if (key !== "emojiFavorites") saveConfirmedSeed();
+        if (job.latest !== next) continue;
+        if (!ok || ok.ok === false) {
+          set({ [key]: job.saved } as Pick<SettingsState, K>);
+          if (key !== "emojiFavorites") applyCssVars(get());
+          emitNotice(t("settings.preview_save_failed"));
+        }
+        break;
+      }
+      // 다른 노트북에서 이미 시작한 load()가 이전 미리보기를 유지하지 않게 한다.
+      if (current()) revisions[key]++;
+      writes.delete(id);
+    };
+    job.done = drain();
+    return job.done;
+  };
+
   // 외형 값을 set() 한 직후의 공통 꼬리 — 시드(다음 부팅의 첫 페인트) 저장 → CSS 변수 재칠, 이 순서.
   // setTheme·setSurfaceStyle 은 OS 효과(syncWindowEffect) 결과를 set() 한 뒤 이걸 다시 부른다.
   // setBgSat 확정·reloadAppearance·시스템 테마 리스너는 순서와 끼어드는 문장이 제각각이라 묶지 않았다.
   const repaint = () => {
-    saveAppearanceSeed(get());
+    saveConfirmedSeed();
     applyCssVars(get());
   };
   // 글꼴 세 키 공용 click setter — 낙관적 칠하기 + 저장, 실패하면 내가 최신 요청일 때만 되돌린다.
@@ -736,8 +804,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     // 이 창에서 load() 가 처음인가 — 아래 surfaceEffectApplied 처리의 분기 기준이다.
     // (loaded 는 이 함수 끝의 set 에서 true 가 되므로 그 전에 잡아둔다.)
     const firstLoad = !get().loaded;
+    const start = { ...revisions };
+    const initialWorkspace = get().activeWorkspaceId;
     const r = await call<{ settings: Record<string, unknown> }>("settings_get_all");
     const s = r.settings;
+    if (initialWorkspace !== get().activeWorkspaceId) return s;
     if (firstLoad && !isBrowser()) {
       // 선택 차단(PLAN-2026-09-19 §4-2)용 질의 — 실패하면 낙관값(true)을 그대로 둔다.
       // settings_get_all 뒤에 둔다: 테스트 목들이 첫 호출을 그 응답으로 잡는다.
@@ -785,9 +856,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     // 키 문자열로 그린다(i18n/locales.ts 헤더). 다른 창이 언어를 바꿔 이 창이 다시 읽는 경로도 여기다.
     // 이미 받아 둔 언어면(거의 항상) await 자체를 건너뛴다 — 상태 반영을 한 틱도 미루지 않게.
     if (!getDict(simplePrefs.uiLang)) await ensureLocale(simplePrefs.uiLang).catch((e: unknown) => reportFallback("i18n", "locale_load_failed", String(e)));
+    if (initialWorkspace !== get().activeWorkspaceId) return s;
+    const ws = (s.active_workspace_id as string) ?? null;
+    const keepPreview = (key: Key) => writes.has(scope(key, ws)) ||
+      (start[key] !== revisions[key] && (key === "emojiFavorites" || ws === initialWorkspace));
     rememberLocaleHint(simplePrefs.uiLang);
     set({
       ...simplePrefs,
+      contentTint: keepPreview("contentTint") ? get().contentTint : simplePrefs.contentTint,
       // 키 존재 여부 자체가 신호 — coerce 는 결측 시 FACTORY 값으로 채우므로 여기서 raw 값을
       // 따로 확인한다(위 simplePrefs.defaultMapLocation 은 좌표만, 커스텀 여부는 별도로 판정).
       defaultMapLocationCustomized: s.default_map_location !== undefined,
@@ -820,7 +896,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       })(),
       // sheet_alpha(신규 키)를 우선 읽고, 없으면 구 mica_alpha 로 폴백한다(2026-07-24 리네임 전
       // DB). ?? 는 null/undefined 만 폴백시키므로 0 처럼 falsy 하지만 유효한 값은 안 깨진다.
-      sheetAlpha: clamp(
+      sheetAlpha: keepPreview("sheetAlpha") ? get().sheetAlpha : clamp(
         ((s.sheet_alpha as number | undefined) ?? (s.mica_alpha as number | undefined)) ?? 0.85,
         SHEET_ALPHA_MIN,
         SHEET_ALPHA_MAX,
@@ -834,7 +910,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       emojiRecent: Array.isArray(s.emoji_recent)
         ? (s.emoji_recent as unknown[]).filter((x): x is string => typeof x === "string")
         : [],
-      emojiFavorites: Array.isArray(s.emoji_favorites)
+      emojiFavorites: keepPreview("emojiFavorites") ? get().emojiFavorites : Array.isArray(s.emoji_favorites)
         ? (s.emoji_favorites as unknown[]).filter((x): x is string => typeof x === "string")
         : [],
       phrasePackId: (() => {
@@ -848,18 +924,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       await call("settings_set", { entries: { chat_write_enabled: legacyChatWrite } });
     }
     // 외형 서브셋을 localStorage 에 시드로 저장 (WAVE K)
-    saveAppearanceSeed(get());
+    saveConfirmedSeed();
     attachSystemThemeListener(async (resolved) => {
       if (get().themePref === "system") {
         set({ theme: resolved });
-        saveAppearanceSeed(get());
+        saveConfirmedSeed();
         applyCssVars(get());
         const style = get().surfaceStyle;
         if (style !== "flat") {
           const applied = await syncWindowEffect(style, resolved, get().bgSat);
           set({ surfaceEffectApplied: applied });
           applyCssVars(get());
-          saveAppearanceSeed(get());
+          saveConfirmedSeed();
         }
       }
     });
@@ -900,7 +976,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     const applied = await syncWindowEffect(surfaceStyle, theme, bgSat);
     set({ surfaceEffectApplied: applied });
     applyCssVars(get());
-    saveAppearanceSeed(get());
+    saveConfirmedSeed();
   },
   applySurfaceEffectAfterShow: async () => {
     const style = get().surfaceStyle;
@@ -910,7 +986,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     // W15 Part 3: 이게 매 부팅 최초로 "진짜" OS 결과가 확정되는 지점이다 — 시드에 저장해 다음
     // 부팅의 applySavedAppearanceSeed 가 추측 대신 이 실측값을 쓰게 한다(App.tsx/AuxWindowChrome.tsx
     // 둘 다 이 함수를 거치므로 여기 한 번이면 모든 창을 커버한다).
-    saveAppearanceSeed(get());
+    saveConfirmedSeed();
     // 외형이 확정됐다 — index.html 이 부팅 동안 꺼 둔 transition 을 되살린다(같은 이유로 여기 한 곳).
     endBootTransitions();
   },
@@ -945,7 +1021,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   // 361회) — 실패하면 call() 은 토스트를 띄우므로 화면이 토스트로 덮인다. ⓑ 호출부는
   // fire-and-forget 이라 rejection 을 받을 사람이 없는데, call() 도 callSilent() 도 **다시
   // throw** 한다(함정 8) — .catch 로 여기서 끝내지 않으면 진짜 미처리 rejection 이 샌다.
-  // 아래 setBgTone·setContentTint·setSheetAlpha 도 같은 규칙이고, 예외는 없다.
+  // 본문 틴트와 시트 투명도는 preview에서 마지막 실패 한 번만 알리고 복원한다.
   // 반대로 **클릭 한 번으로 끝나는** 값(setTheme·setSurfaceStyle·setFontFamily)은 call() 이 맞다 — 사용자가
   // 방금 누른 행동의 실패는 보여야 하고, 화면도 되돌려야 한다(함정 9).
   //
@@ -1003,6 +1079,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   setChatWriteEnabled: (v) => setSimplePref("chatWriteEnabled", v),
   setChatReadHistory: (v) => setSimplePref("chatReadHistory", v),
   setChatReadFiles: (v) => setSimplePref("chatReadFiles", v),
+  setChatGhostSuggest: (v) => setSimplePref("chatGhostSuggest", v),
   setLinkSuggestions: (v) => setSimplePref("linkSuggestions", v),
   setDateNudgeAuto: (v) => setSimplePref("dateNudgeAuto", v),
   setRegionNudgeStrict: (v) => setSimplePref("regionNudgeStrict", v),
@@ -1034,8 +1111,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   setBriefingNotify: (v) => setSimplePref("briefingNotify", v),
   setBriefingLastSeen: (v) => setSimplePref("briefingLastSeen", v),
   setReleaseNotesPending: (v) => setSimplePref("releaseNotesPending", v),
-  setBriefingShowUpcoming: (v) => setSimplePref("briefingShowUpcoming", v),
-  setBriefingShowCollectReview: (v) => setSimplePref("briefingShowCollectReview", v),
+  setBriefingUpcomingHours: (v) => setSimplePref("briefingUpcomingHours", v),
+  setBriefingHiddenBlocks: (v) => setSimplePref("briefingHiddenBlocks", v),
+  setNoticeSnoozes: (v) => setSimplePref("noticeSnoozes", v),
   setFavoritesOpen: (v) => setSimplePref("favoritesOpen", v),
   setBackupNudgePending: (v) => setSimplePref("backupNudgePending", v),
   // 오너 결정(2026-09-20) — 3단 UI 콤보 setter. setRegionEnabled(아래, "0"/"1" 문자열 키)와 같은
@@ -1126,7 +1204,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       const applied = await syncWindowEffect(style, get().theme, n);
       set({ surfaceEffectApplied: applied });
       applyCssVars(get());
-      saveAppearanceSeed(get());
+      saveConfirmedSeed();
     }
     try {
       await call("settings_set", { entries: { bg_sat: n } });
@@ -1135,18 +1213,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       paint(prev);
     }
   },
-  // PLAN-2026-09-12 §5 — 본문 전용 틴트. 전역 bg_tone 과 **같은 부류의 설정**이라 같은 형태로
-  // 쓴다: 슬라이더 드래그 중 매 틱 호출되므로 fire-and-forget 이고(토스트가 틱마다 뜨면 안 되니
-  // callSilent), 실효값 계산은 applyCssVars 한 곳에만 있다.
+  // 본문 전용 틴트. 드래그 중 실효값 계산은 applyCssVars, 순차 저장과 실패 복원은 preview가 맡는다.
   // 백엔드는 as_i64() 로 검증하므로 **반드시 정수**여야 한다 — 소수를 보내면 통째로 거절된다
   // (setLeftWidth/setSourcePct 가 같은 이유로 반올림한다).
-  setContentTint: (v) => {
-    const n = clamp(Math.round(v), CONTENT_TINT_MIN, CONTENT_TINT_MAX);
-    set({ contentTint: n });
-    applyCssVars(get());
-    saveAppearanceSeed(get());
-    void callSilent("settings_set", { entries: { content_tint: n } }).catch(() => {});
-  },
+  setContentTint: (v) => preview("contentTint", clamp(Math.round(v), CONTENT_TINT_MIN, CONTENT_TINT_MAX)),
   // 실제 창 효과를 라이브로 바꾼다(재시작 불필요). OS 호출 결과를 기다린 뒤에야 data-surface 를
   // 확정한다 — 낙관적으로 먼저 켜면 미지원 OS 에서 아크릴 없이 .app 캔버스만 투명해지는 순간
   // (punch-through)이 생긴다. flat 으로 갈 때도 반드시 부른다(이전 아크릴을 실제로 지워야 한다).
@@ -1170,12 +1240,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     }
   },
   // acrylic 표면 불투명도 — float(step 0.01)라 백엔드는 as_f64() 로 검증한다(sheet_alpha).
-  setSheetAlpha: (v) => {
-    const n = clamp(v, SHEET_ALPHA_MIN, SHEET_ALPHA_MAX);
-    set({ sheetAlpha: n });
-    repaint();
-    void callSilent("settings_set", { entries: { sheet_alpha: n } }).catch(() => {});
-  },
+  setSheetAlpha: (v) => preview("sheetAlpha", clamp(v, SHEET_ALPHA_MIN, SHEET_ALPHA_MAX)),
   addRecentColorHue: async (hue) => {
     const h = Math.round(hue);
     if (h < 0 || h > 359) return;
@@ -1192,8 +1257,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   toggleEmojiFavorite: async (key) => {
     const current = get().emojiFavorites;
     const next = current.includes(key) ? current.filter((k) => k !== key) : [key, ...current];
-    set({ emojiFavorites: next });
-    await call("settings_set", { entries: { emoji_favorites: next } });
+    await preview("emojiFavorites", next);
   },
   setDefaultMapLocation: async (loc) => {
     const prev = { loc: get().defaultMapLocation, customized: get().defaultMapLocationCustomized };
@@ -1222,6 +1286,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     }
   },
   setFilterRoster: (entries) => setSimplePref("filterRoster", ensureOneEnabled(entries)),
+  setFilterPresets: (presets) => setSimplePref("filterPresets", presets),
   setDashboardTabs: (entries) => setSimplePref("dashboardTabs", ensureOneEnabled(entries)),
   setDashboardStartMode: (v) => setSimplePref("dashboardStartMode", v),
   setDashboardLastTab: (v) => setSimplePref("dashboardLastTab", v),
@@ -1234,6 +1299,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   setSpellcheckEnabled: (v) => setSimplePref("spellcheckEnabled", v),
   setWeekStart: (v) => setSimplePref("weekStart", v),
   setCalendarAxisTailHours: (v) => setSimplePref("calendarAxisTailHours", v),
+  setCalendarWorkStartHour: (v) => setSimplePref("calendarWorkStartHour", v),
+  setCalendarWorkEndHour: (v) => setSimplePref("calendarWorkEndHour", v),
+  setCalendarAxisDefaultRange: (v) => setSimplePref("calendarAxisDefaultRange", v),
+  setQuickNoteFolderId: (v) => setSimplePref("quickNoteFolderId", v),
+  setPhraseSources: (v) => setSimplePref("phraseSources", v),
   setStorageAlertGb: (v) => setSimplePref("storageAlertGb", v),
   setHolidayRegion: (v) => setSimplePref("holidayRegion", v),
   setCloseToTray: (v) => setSimplePref("closeToTray", v),
@@ -1259,7 +1329,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       entries: { capture_visit_excluded_domains: domains },
     }).catch(() => {});
   },
-  setLinkSuggestionsModel: (v) => setSimplePref("linkSuggestionsModel", v.trim()),
   setSeenFeatureBriefs: (v) => setSimplePref("seenFeatureBriefs", v),
   setCollectPausedUntil: (v) => setSimplePref("collectPausedUntil", v.trim()),
   setCollectChatRegister: (v) => setSimplePref("collectChatRegister", v),
@@ -1274,8 +1343,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   setGalleryTileSize: (v) => setSimplePref("galleryTileSize", v),
   setGallerySort: (v) => setSimplePref("gallerySort", v),
   setGalleryShowNames: (v) => setSimplePref("galleryShowNames", v),
-  setCollectDetectPending: (v) => setSimplePref("collectDetectPending", v),
-  setCollectDetectSeen: (v) => setSimplePref("collectDetectSeen", v),
   };
 });
 

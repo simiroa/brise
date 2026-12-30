@@ -18,10 +18,11 @@ import {
   moveNote,
   setFolderParent,
 } from "../lib/noteActions";
-import { dropAiExcluded, folderLabel, folderPathLabel, isBrainLocked, nestedFolderOrder, parentCandidates, pickableFolders as pickableOf } from "../lib/folderScope";
+import { dropAiExcluded, folderDisplayName, folderLabel, folderPathLabel, isBrainLocked, nestedFolderOrder, parentCandidates, pickableFolders as pickableOf } from "../lib/folderScope";
 import { ContextMenuShell } from "./common/ContextMenuShell";
 import type { NoteQueryOutput, NoteSummary } from "../lib/commands.gen";
 import {
+  IconChat,
   IconStar,
   IconShare,
   IconNote,
@@ -46,6 +47,7 @@ import type { AskAiTarget } from "./AskAiModal";
 import { AiAgentReviewModal, AiBatchOrganizeModal, AskAiModal } from "../lazySurfaces";
 import { preloadIntentProps } from "../lib/lazyPreload";
 import { NO_STATUS, statusChoices, useNoteBatchActions } from "./useNoteBatchActions";
+import { addNoteToChat, useCanAddToChat } from "../lib/addToChat";
 
 
 
@@ -71,6 +73,7 @@ const menuItem: CSSProperties = {
 
 export function ContextMenu() {
   const ctxOpen = useUiStore((s) => s.ctxOpen);
+  const canChat = useCanAddToChat();
   const closeCtx = useUiStore((s) => s.closeCtx);
   const folders = useNotesStore((s) => s.folders);
   const inboxId = useNotesStore((s) => s.inboxId);
@@ -170,7 +173,7 @@ export function ContextMenu() {
 
   const title = ctxOpen
     ? isFolder
-      ? folderLabel(pickableFolders, ctxOpen.noteId, t("ctx.folder_fallback_title"))
+      ? folderLabel(pickableFolders, ctxOpen.noteId, t("ctx.folder_fallback_title"), inboxId)
       : isInbox
         ? t("tree.inbox")
         : noteSummary ? displayTitle(noteSummary.title) : ""
@@ -611,6 +614,22 @@ export function ContextMenu() {
               </button>
             )}
 
+            {!isFolder && !isInbox && canChat && (
+              <button
+                type="button"
+                className="menu-row menu-item"
+                data-testid="ctx-add-chat"
+                onClick={() => {
+                  closeCtx();
+                  addNoteToChat(ctxOpen.noteId);
+                }}
+                style={menuItem}
+              >
+                <IconChat size={15} strokeWidth={1.8} />
+                <span>{t("search.chat_add_to")}</span>
+              </button>
+            )}
+
             {!isFolder && !isInbox && (
               <button
                 type="button"
@@ -746,7 +765,7 @@ export function ContextMenu() {
             .filter((f) => f.id !== dialog.currentFolderId)
             .map((f) => ({
               value: f.id,
-              label: folderPathLabel(pickableFolders, f.id),
+              label: folderPathLabel(pickableFolders, f.id, inboxId),
               icon: <IconFolder size={15} strokeWidth={1.8} />,
             }))}
           onCancel={() => setDialog(null)}
@@ -767,7 +786,7 @@ export function ContextMenu() {
             .filter((f) => f.id !== pickableFolders.find((x) => x.id === dialog.id)?.parent_id)
             .map((f) => ({
             value: f.id,
-            label: f.name,
+            label: folderDisplayName(f, inboxId),
             icon: <IconFolder size={15} strokeWidth={1.8} />,
           }))}
           onCancel={() => setDialog(null)}

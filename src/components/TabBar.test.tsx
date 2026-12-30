@@ -139,8 +139,8 @@ describe("TabBar — close button syncs activeNote (Bug fix)", () => {
   it("fireEvent.contextMenu on a note tab renders both menu items ('tabs.close_others' & 'tabs.close_all')", async () => {
     useTabsStore.setState({ openTabs: ["n1", "n2"], activeTabId: "n1" });
     const { container, getByText } = render(<TabBar />);
-    // First child is home; note tabs follow.
-    const tabs = container.querySelectorAll(".scroll > div");
+    // First tab is pinned home; note tabs follow in the scroll strip.
+    const tabs = container.querySelectorAll("[data-tab]");
     expect(tabs.length).toBe(3);
 
     const { fireEvent } = await import("@testing-library/react");
@@ -157,7 +157,7 @@ describe("TabBar — close button syncs activeNote (Bug fix)", () => {
     });
 
     const { container, getByText } = render(<TabBar />);
-    const tabs = container.querySelectorAll(".scroll > div");
+    const tabs = container.querySelectorAll("[data-tab]");
     const { fireEvent } = await import("@testing-library/react");
     fireEvent.contextMenu(tabs[1]); // n1
 
@@ -242,7 +242,7 @@ describe("TabBar — home tab invariants (Wave 2)", () => {
     useTabsStore.setState({ openTabs: ["n1"], activeTabId: "n1" });
     const { container } = render(<TabBar />);
 
-    const tabs = container.querySelectorAll(".scroll > div");
+    const tabs = container.querySelectorAll("[data-tab]");
     expect(tabs.length).toBe(2);
     expect(tabs[0].getAttribute("data-tab")).toBe("home");
     expect(tabs[1].getAttribute("data-tab")).toBe("n1");
@@ -344,6 +344,8 @@ describe("TabBar — self-heal missing tab titles via ensureNoteSummaries (Bug f
     act(() => {
       useNotesStore.setState({ noteIndex: new Map() });
     });
+    // 재조회가 도는 동안에도 "제목 없음"으로 깜빡이지 않는다 — 마지막으로 알던 제목을 유지(탭 폭 출렁임 방지).
+    expect(tab().textContent).toContain("Note dash1");
 
     await waitFor(() => {
       expect(tab().textContent).toContain("Note dash1");
@@ -434,5 +436,58 @@ describe("TabBar — Ask-AI tab row (AskAiModal.tsx)", () => {
 
     await waitFor(() => expect(emitNoticeMock).toHaveBeenCalled());
     expect(screen.queryByTestId("modal-shell")).toBeNull();
+  });
+});
+
+describe("TabBar — pinned home and ScrollEdgeNav", () => {
+  beforeEach(() => {
+    callMock.mockReset();
+    callMock.mockResolvedValue({});
+    useNotesStore.setState({
+      noteIndex: new Map([
+        ["n1", { id: "n1", title: "Note 1" } as any],
+        ["n2", { id: "n2", title: "Note 2" } as any],
+        ["n3", { id: "n3", title: "Note 3" } as any],
+      ]),
+      activeNote: null,
+      activeDraft: false,
+      loadingNoteId: null,
+    });
+  });
+
+  it("keeps the home tab pinned outside ScrollEdgeNav", () => {
+    useTabsStore.setState({ openTabs: ["n1", "n2", "n3"], activeTabId: "n2" });
+    const { container } = render(<TabBar />);
+    const home = container.querySelector('[data-tab="home"]') as HTMLElement;
+    const nav = container.querySelector(".scroll-edge-nav") as HTMLElement;
+    expect(home).not.toBeNull();
+    expect(nav).not.toBeNull();
+    expect(nav.contains(home)).toBe(false);
+    expect(nav.contains(container.querySelector('[data-tab="n2"]'))).toBe(true);
+  });
+
+  it("wires ScrollEdgeNav overflow fades and < / > scroll buttons to the note strip", () => {
+    useTabsStore.setState({ openTabs: ["n1", "n2", "n3"], activeTabId: "n2" });
+    const { container, getByTestId } = render(<TabBar />);
+    const strip = container.querySelector(".fh-host") as HTMLDivElement;
+    const nav = container.querySelector(".scroll-edge-nav") as HTMLDivElement;
+
+    Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 900 });
+    Object.defineProperty(strip, "clientWidth", { configurable: true, value: 300 });
+    Object.defineProperty(strip, "scrollLeft", { configurable: true, writable: true, value: 100 });
+    strip.scrollBy = vi.fn(({ left }: ScrollToOptions) => {
+      strip.scrollLeft += left ?? 0;
+    }) as any;
+
+    fireEvent.scroll(strip);
+    expect(nav.classList.contains("scroll-edge-nav--s")).toBe(true);
+    expect(nav.classList.contains("scroll-edge-nav--e")).toBe(true);
+    expect(strip.classList.contains("scroll-edge-mask--x-both")).toBe(true);
+
+    fireEvent.click(getByTestId("scroll-edge-end"));
+    expect(strip.scrollLeft).toBe(320);
+
+    fireEvent.click(getByTestId("scroll-edge-start"));
+    expect(strip.scrollLeft).toBe(100);
   });
 });

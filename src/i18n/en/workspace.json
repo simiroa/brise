@@ -1,5 +1,5 @@
 {
-  "new_workspace": "+ New notebook",
+  "new_workspace": "New notebook",
   "new_workspace_placeholder": "Notebook name",
   "rename": "Rename notebook",
   "icon": "Icon",
@@ -34,5 +34,8 @@
   "scope_switched": "Switched notebook: {{name}}",
   "duplicate": "Duplicate notebook",
   "copy_name": "{{name}} copy",
-  "duplicated": "Duplicated “{{name}}”"
+  "duplicated": "Duplicated “{{name}}”",
+  "list_label": "Notebooks · {{n}}",
+  "more": "Notebook menu",
+  "settings": "Notebook settings"
 }

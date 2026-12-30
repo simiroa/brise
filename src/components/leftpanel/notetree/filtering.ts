@@ -1,23 +1,17 @@
 import type { NoteSummary } from "../../../lib/commands.gen";
-import type { DateRangeKey, RegionFilter } from "../../../stores/search";
+import type { FilterAxes } from "../../../stores/search";
 // Leaf import (not lib/noteQuery.ts) — noteQuery.ts statically imports invoke.ts, and the
 // notetree hooks deliberately `await import("../../../lib/noteQuery")` to defer that edge.
 // filtering.ts is statically imported by notetree/index.tsx, so pulling resolveDateRange from
 // noteQuery.ts here would drag invoke.ts back into the eager bundle. dateRange.ts has zero
-// runtime imports (DateRangeKey below is type-only, erased at build time).
+// runtime imports (FilterAxes below is type-only, erased at build time).
 import { resolveDateRange } from "../../../lib/dateRange";
 
-export type MatchesTagRegionInput = {
-  selectedTags: string[];
-  tagMode?: "or" | "and";
-  regionFilter: RegionFilter;
-  statusFilter: string[];
-  /** §2.8: date-range chip, applied to search_notes results too (not just note_query) so it
-   * doesn't silently stop narrowing the instant a keyword query is also active. Compared against
-   * the UTC calendar-day part of updated_at — see resolveDateRange for the UTC-day boundary
-   * rule (same convention as note_query's server-side predicate). */
-  dateRange?: DateRangeKey | null;
-};
+/** = `FilterAxes`(tagMode 생략 시 "or", dateRange·제외 생략 시 비활성). dateRange 는 search_notes 결과에도 걸어야
+ * 키워드가 들어오는 순간 조용히 안 좁혀지는 일이 없다(§2.8) — updated_at 의 UTC 날짜 부분과 비교(resolveDateRange,
+ * note_query 서버 술어와 같은 규칙). */
+type OptionalAxes = "tagMode" | "dateRange" | "excludedTags" | "excludedStatuses";
+export type MatchesTagRegionInput = Omit<FilterAxes, OptionalAxes> & Partial<Pick<FilterAxes, OptionalAxes>>;
 
 // Wave 12: Tags/Région 필터 축 — 연도 필터(searchActive)와는 독립적으로 조합된다(AND).
 // 태그는 기본 OR(tagMode='and'일 때는 선택된 태그 모두를 포함해야 통과), 지역은 단일 선택. 어느 목록(트리 그룹핑
@@ -28,7 +22,15 @@ export type MatchesTagRegionInput = {
 export function createMatchesTagRegion(
   input: MatchesTagRegionInput
 ): (n: NoteSummary) => boolean {
-  const { selectedTags, tagMode = "or", regionFilter, statusFilter, dateRange } = input;
+  const {
+    selectedTags,
+    tagMode = "or",
+    excludedTags = [],
+    regionFilter,
+    statusFilter,
+    excludedStatuses = [],
+    dateRange,
+  } = input;
   const { from, to } = resolveDateRange(dateRange ?? null);
   return (n: NoteSummary) => {
     if (selectedTags.length > 0) {
@@ -42,6 +44,10 @@ export function createMatchesTagRegion(
         }
       }
     }
+    // 제외 = note_query 의 NOT IN 과 같은 규칙: 값이 없는 노트(태그·상태·지역 없음)는 제외에 걸리지 않는다.
+    if (excludedTags.length > 0 && excludedTags.some((tg) => n.tag_names.includes(tg))) {
+      return false;
+    }
     if (regionFilter) {
       // D4/N2-2: server note_query matches primary ∪ waypoints, treating them as equal (no
       // "waypoint" label in the chip — owner decision). The client post-filter (search_notes
@@ -50,13 +56,16 @@ export function createMatchesTagRegion(
       // because most NoteSummary producers/fixtures never set it, always [] when absent). We
       // still check n.region too as a fallback for any producer that hasn't hydrated it.
       const waypoints = n.region_names ?? [];
-      if (regionFilter.kind === "none") {
-        if (n.region || waypoints.length > 0) return false;
-      } else if (n.region !== regionFilter.name && !waypoints.includes(regionFilter.name)) {
-        return false;
-      }
+      const hit =
+        regionFilter.kind === "none"
+          ? !n.region && waypoints.length === 0
+          : n.region === regionFilter.name || waypoints.includes(regionFilter.name);
+      if (hit === !!regionFilter.exclude) return false;
     }
     if (statusFilter.length > 0 && !(n.status && statusFilter.includes(n.status))) {
+      return false;
+    }
+    if (n.status && excludedStatuses.includes(n.status)) {
       return false;
     }
     if (from || to) {

@@ -48,7 +48,18 @@ commands:
       데이터 폴더(BRISE_DATA_DIR)를 박은 MCP 등록 명령(mcp_command)을 함께 돌려준다. MCP 는 동기화 서버가
       켜져 있어야 동작한다(docs/CLI.md §7). 노트는 SQLite 안에 있어 "노트북 폴더"는 없다.
 
+  shell_install_info:
+    http: false   # 설치 URL 에 sync 토큰이 든다 + State<SyncState> — 데스크톱 설정 전용(sync_status 와 같은 이유).
+    input:  {}
+    output: ShellInstallInfo
+    notes: |
+      번들된 폰 앱(셸) APK 의 버전·sha256·크기와, 서버가 켜져 있고 loopback 이 아니면 APK 직접 주소(/api/v1/shell/brise.apk?token=…).
+      APK 가 번들에 없으면 available:false 만(개발 빌드). 서버가 꺼졌거나 loopback(Tailscale 꺼짐)이면 install_url 은 null.
+      폰 연결 QR 은 이 커맨드가 아니라 SyncStatus.qr_svg(/connect 안내 페이지) 하나뿐이다.
+      URL 은 토큰을 담으므로 로그·진단에 남기지 않는다.
+
 shared_types:
+  ShellInstallInfo: "{ available: boolean, version_code: integer|null, version_name: string|null, sha256: string|null, size_bytes: integer|null, install_url: string|null }"
   AgentSkillInstall: "{ skill_path: string, cli_path: string, mcp_command: string }"
   # qr_svg: url(토큰 포함)을 그대로 인코딩한 QR 코드 SVG 마크업 — running 일 때만 채워진다. 별도
   # 커맨드 없음(url 이 바뀌는 시점마다 결정적으로 같이 재계산, commands/sync.rs::build_qr_svg).

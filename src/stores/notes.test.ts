@@ -23,7 +23,7 @@ vi.mock("../lib/invoke", () => ({
   emitNotice: (...args: unknown[]) => emitNoticeMock(...args),
 }));
 
-// W2b(모바일 재편 통합): stores/notesTree.ts::loadTree() reads isBrowser()/isMobileViewport() from
+// W2b(모바일 재편 통합): stores/notesTree.ts::loadTree() reads isPhoneApp() from
 // lib/env.ts to decide whether to skip folder_list. Default both false so every existing loadTree()
 // test in this file (which all assume the real desktop path) is untouched — only the dedicated
 // "mobile browser path" describe block below flips these. Real window/sessionStorage manipulation
@@ -34,7 +34,7 @@ let mockIsBrowser = false;
 let mockIsMobileViewport = false;
 vi.mock("../lib/env", () => ({
   isBrowser: () => mockIsBrowser,
-  isMobileViewport: () => mockIsMobileViewport,
+  isPhoneApp: () => mockIsBrowser && mockIsMobileViewport,
 }));
 
 import { useNotesStore, isNoteBodyEmpty, displayTitle } from "./notes";
@@ -587,24 +587,37 @@ describe("notes store — selectNote() request-ordering guard (Bug fix)", () => 
       return Promise.resolve({});
     });
 
-    const pA = useNotesStore.getState().selectNote("A");
+    const pA = useNotesStore.getState().selectNoteWithResult("A");
     await Promise.resolve();
     await Promise.resolve();
-    const pB = useNotesStore.getState().selectNote("B");
+    const pB = useNotesStore.getState().selectNoteWithResult("B");
     await Promise.resolve();
     await Promise.resolve();
 
     // B's note_get resolves first (the more recent switch wins the race).
     resolveB(noteB);
-    await pB;
+    expect(await pB).toBe("opened");
     expect(useNotesStore.getState().activeNote?.note.id).toBe("B");
 
     // A's response — from the older, superseded selectNote("A") call — arrives after.
     resolveA(noteA);
-    await pA;
+    expect(await pA).toBe("superseded");
 
     // Must still be B: A's stale response is discarded, not applied.
     expect(useNotesStore.getState().activeNote?.note.id).toBe("B");
+  });
+
+  it("returns failed when note_get rejects and allows retry", async () => {
+    let online = false;
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd !== "note_get") return {};
+      if (!online) throw new Error("offline");
+      return { note: { id: "B", title: "B" }, sections: [] };
+    });
+    expect(await useNotesStore.getState().selectNoteWithResult("B")).toBe("failed");
+    expect(useNotesStore.getState().loadingNoteId).toBeNull();
+    online = true;
+    expect(await useNotesStore.getState().selectNoteWithResult("B")).toBe("opened");
   });
 
   it("same-id re-click while already loading is still deduped (unaffected by the ordering fix)", async () => {

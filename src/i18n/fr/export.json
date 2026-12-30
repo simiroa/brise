@@ -34,7 +34,7 @@
   "diff_remote_images": "{{n}} images web → impossibles à inclure",
   "diff_sheets": "{{n}} feuilles → tableaux de valeurs seules (sans formules ni format de cellule)",
   "diff_sheets_md": "{{n}} feuilles → tableaux tels que saisis (formules en texte, sans valeurs calculées · absents de l'aperçu)",
-  "diff_excluded": "{{n}} sections diagramme → exclues",
+  "diff_excluded": "{{n}} autres sections → exclues",
   "diff_rich_format": "{{n}} endroits avec couleur, alignement ou tableaux fusionnés → conservés en fragments HTML ; certains lecteurs Markdown ne les afficheront pas",
   "hint_hwpx": "Aperçu approximatif à l'ouverture dans Hangul",
   "hint_docx": "Aperçu approximatif à l'ouverture dans Word",
@@ -70,6 +70,15 @@
   "open_file": "Ouvrir avec l'application par défaut",
   "open_folder": "Afficher dans le dossier",
   "import_fallback_text": "La mise en forme n'a pas pu être reprise, seul le texte a été importé ({{n}})",
+  "import_legacy_format": "Le format {{ext}} ne peut pas être converti : le fichier a été joint tel quel. Enregistrez-le en docx, hwpx ou xlsx pour obtenir un document ou une feuille",
   "import_encrypted": "Les documents protégés par mot de passe ne peuvent pas être importés",
-  "import_busy": "Une importation est déjà en cours"
+  "import_busy": "Une importation est déjà en cours",
+  "import_opts_title": "Mode d'importation",
+  "import_opts_go": "Importer",
+  "import_opts_target": "Où importer ?",
+  "import_opts_target_sections": "En nouvelles sections",
+  "import_opts_target_sections_d": "Documents et tableaux deviennent des sections",
+  "import_opts_target_attach": "En pièces jointes seulement",
+  "import_opts_target_attach_d": "Ajoute les fichiers tels quels à la liste des pièces jointes",
+  "import_hwp_attach_only": "Les fichiers .hwp ne peuvent pas être convertis en texte : joints uniquement (aperçu seul)"
 }

@@ -8,6 +8,7 @@ import { Badge } from "./Badge";
 import { Banner } from "./Banner";
 import { Toggle } from "./Toggle";
 import { SettingsCard } from "./SettingsCard";
+import { AiServiceProfileRow } from "./AiServiceProfileRow";
 import { PetSprite } from "../../plugins/pet/PetSprite";
 import type { PetPackage, PetPackagesListOutput } from "../../lib/commands.gen";
 import { PetReactionSection } from "./pet/PetReactionSection";
@@ -158,6 +159,7 @@ export function PetSection({ onNavigate }: PetSectionProps = {}) {
             {t("settings.pet_package_change")}
           </button>
         </div>
+        <AiServiceProfileRow settingKey="pet_ai_profile" />
       </SettingsCard>
 
       {/* 캐릭터 갤러리 팝오버 그리드 */}

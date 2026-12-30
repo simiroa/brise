@@ -7,6 +7,7 @@ import {
   maxAxisScrollTop,
   axisContentPx,
 } from "../calendarLayout";
+import type { AxisRange } from "../../../stores/prefs";
 
 /** "하루 전체 보기"(오너 요청 2026-09-16)의 하한 — MIN_HOUR_ROW_H(휠 확대의 하한, 28)보다
  *  훨씬 낮다. 그 값은 탐색적 축소로 읽기 힘들어지는 지점이고, 이 버튼은 "좁은 창에 24시간을
@@ -14,11 +15,28 @@ import {
  *  방어) — 그 외엔 tickIntervalMinFor 가 알아서 시간 단위 눈금으로 굵어질 뿐 깨지지 않는다. */
 const FIT_DAY_MIN_HOUR_ROW_H = 8;
 
+/** 맞춤 보기 — "all"(하루 전체 + 익일 구간) · "work"(근무 시간) · null(손으로 잡은 배율, 맞춤 없음). */
+export type AxisFit = AxisRange | null;
+
+/** 테스트용 — 새로 뜨는 축의 시작 맞춤을 설정 기본값 대신 이것으로(undefined = 설정을 따른다). */
+let fitOverride: AxisFit | undefined;
+export function setAxisFitDefault(v: AxisFit | undefined): void {
+  fitOverride = v;
+}
+
+/** 근무 시간(시) → 축 분 범위. 끝 ≤ 시작이면 시작+1 시간으로 다룬다(설정 화면도 같은 규칙으로 막는다). */
+export function workRangeMin(startHour: number, endHour: number): { startMin: number; endMin: number } {
+  const s = Math.max(0, Math.min(23, Math.floor(startHour)));
+  const e = Math.max(s + 1, Math.min(24, Math.floor(endHour)));
+  return { startMin: s * 60, endMin: e * 60 };
+}
+
 /**
  * 시간축의 **배율**(hourRowH)과 그에 딸린 스크롤 규칙 — DayAxis 에서 떼어 냈다(순수 이동, 동작 변경 0):
  *  · 로컬 배율 state + Ctrl/Cmd+휠 확대/축소(커서가 가리키던 시각을 같은 화면 자리에 고정하는 보정),
  *  · 기본 스크롤(오늘=지금 시각 · 다른 날=첫 일정 · 둘 다 없으면 08:00),
- *  · "하루 전체 보기" 토글.
+ *  · 맞춤 보기 [전체|근무](PLAN-2026-11-26 D6) — 보이는 창 높이를 따라 하루 전체 또는 근무 시간을 꽉 차게 넣는다.
+ *    **보기 창일 뿐** 캔버스·좌표(0시 기준)는 그대로라, 스크롤하면 범위 밖도 보이고 만들 수 있다.
  * 셋 다 같은 변수(hourRowH)와 같은 스크롤러(axisRef)를 만지므로 한 훅이다.
  *
  * @param axisRef 축의 스크롤 컨테이너(보이는 창).
@@ -35,6 +53,8 @@ export function useAxisZoom({
   compact,
   firstMin,
   nowTick,
+  defaultRange,
+  workRange,
 }: {
   axisRef: RefObject<HTMLDivElement | null>;
   day: string | null;
@@ -43,6 +63,10 @@ export function useAxisZoom({
   compact: boolean;
   firstMin: number | null;
   nowTick: { minutes: number; todayIso: string };
+  /** 축이 뜰 때의 맞춤(설정 calendar_axis_default_range). 토글은 이 인스턴스의 로컬 state 라 저장하지 않는다(D9). */
+  defaultRange: AxisRange;
+  /** "근무" 맞춤의 분 범위(workRangeMin). */
+  workRange: { startMin: number; endMin: number };
 }) {
   // ── 축 확대 (PLAN-2026-09-13 달력 확대) ────────────────────────────────────────────────────
   // **로컬 state, 전역 싱글턴 아니다** — 이 축 인스턴스(대시보드 하나, 사이드바 하나)만의 배율.
@@ -50,6 +74,13 @@ export function useAxisZoom({
   // TimeAxis 를 다시 마운트하지 않는다) 유지되고, 언마운트/새로고침이면 기본값(HOUR_ROW_H)으로
   // 돌아간다 — 설정 키도 localStorage 도 만들지 않는다(요구사항 ③).
   const [hourRowH, setHourRowH] = useState(HOUR_ROW_H);
+  // ── 맞춤 보기 — 켜져 있는 동안 창 높이를 따라 배율이 다시 맞춰진다(아래 ResizeObserver).
+  const [fit, setFit] = useState<AxisFit>(() => (fitOverride !== undefined ? fitOverride : defaultRange));
+  const fitRef = useRef(fit);
+  fitRef.current = fit;
+  /** 맞춤 범위의 첫 분 — 맞춤 중의 스크롤 자리. */
+  const fitStartMin = fit === "work" ? workRange.startMin : 0;
+  const fitSpanMin = fit === "work" ? workRange.endMin - workRange.startMin : axisEndMin;
   /** wheel 핸들러는 아래에서 `useEffect(…, [])`로 한 번만 등록한다 — 그 클로저가 매 렌더 새로
    *  만들어지지 않으므로 최신 배율은 ref 로 읽는다(이 파일의 다른 "얼린 손잡이"와 같은 처방,
    *  useImperativeHandle 의 startMinAt 주석 참고). */
@@ -89,8 +120,10 @@ export function useAxisZoom({
       e.preventDefault();
       const cur = hourRowHRef.current;
       const factor = e.deltaY < 0 ? 1.15 : 0.85;
-      const next = Math.min(MAX_HOUR_ROW_H, Math.max(MIN_HOUR_ROW_H, cur * factor));
+      // 전체 보기 배율이 휠 하한보다 작을 수 있다 — 그때 축소는 제자리(거꾸로 커지지 않게), 확대는 지금 배율에서 이어진다.
+      const next = factor > 1 ? Math.min(MAX_HOUR_ROW_H, cur * factor) : Math.max(Math.min(cur, MIN_HOUR_ROW_H), cur * factor);
       if (next === cur) return; // 이미 하한/상한 — 아무것도 안 바뀐다.
+      setFit(null); // 손으로 배율을 잡았다 — 창 높이를 따라가지 않는다(토글 버튼으로 다시 맞춘다).
       const rect = el.getBoundingClientRect();
       const cursorY = e.clientY - rect.top;
       // 확대 중심 = 커서가 가리키는 "그 시각"(지금 스케일 기준으로 역산). 위 useLayoutEffect 가
@@ -126,6 +159,7 @@ export function useAxisZoom({
    *  배율 기준으로 다시 맞춰야 하는데, state 는 다음 렌더에야 반영되니 방금 정한 값을 직접
    *  넘긴다(effect 쪽은 그냥 지금 hourRowH 를 넘긴다). */
   const applyDefaultScroll = (el: HTMLDivElement, forHourRowH: number) => {
+    if (fitRef.current) return; // 맞춤 중 — 스크롤 자리는 아래 맞춤 효과가 정한다.
     const perMin = forHourRowH / 60;
     if (day === nowTick.todayIso) {
       const nowPx = nowTick.minutes * perMin;
@@ -159,35 +193,44 @@ export function useAxisZoom({
     // 마찬가지로 이 effect 가 아니라 그 버튼의 핸들러가 직접 applyDefaultScroll 을 부른다.
   }, [firstMin, day, nowTick.todayIso]);
 
-  // ── 하루 전체 보기 (오너 요청 2026-09-16) ──────────────────────────────────────────────────
-  // 사이드바 축은 보이는 창이 ~168px(≈6시간)뿐이라 하루를 보려면 계속 스크롤해야 한다는 피드백
-  // — 한 번에 24시간을 다 넣는 배율로 맞추는 토글. 휠 확대(Ctrl+wheel)와 **같은 변수**
-  // (hourRowH) 를 쓰므로 두 조작이 서로 다투지 않는다 — 이 버튼도 그 배율을 한 번 바꿀 뿐이고,
-  // 다시 눌러 원래 배율로 돌아가면 지금 시각(또는 첫 일정)으로 다시 맞춘다.
-  const [wholeDayView, setWholeDayView] = useState(false);
-  const toggleWholeDayView = () => {
+  // ── 하루 전체 보기 (오너 요청 2026-09-16, 2026-11-25 기본값 + 창 높이 반응) ─────────────────────
+  // 휠 확대(Ctrl+wheel)와 **같은 변수**(hourRowH)를 쓰므로 두 조작이 다투지 않는다. 켜져 있는 동안은 보이는 창의 높이가
+  // 바뀔 때마다 하루(익일 구간 포함)가 딱 들어가는 배율로 다시 맞춘다. 높이를 못 재면(숨은 탭·jsdom = 0) 지금 배율을 둔다.
+  useLayoutEffect(() => {
+    const el = axisRef.current;
+    if (!fit || !el) return;
+    const apply = () => {
+      const viewH = el.getBoundingClientRect().height;
+      if (viewH <= 0) return; // 높이를 못 재면(숨은 탭·jsdom) 지금 배율을 둔다
+      setHourRowH(Math.min(MAX_HOUR_ROW_H, Math.max(FIT_DAY_MIN_HOUR_ROW_H, viewH / (fitSpanMin / 60))));
+    };
+    apply(); // 첫 그림부터 맞춘다(페인트 전) — 기본 배율이 번쩍이지 않게
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit, fitSpanMin, axisRef]);
+  // 맞춤 중의 스크롤 자리 = 범위의 첫 분. 배율이 바뀐 **뒤의** 렌더에도 다시 돈다(캔버스 높이가 새 배율로 커진 다음이라 clamp 되지 않는다).
+  // 맞춤 중 배율은 맞춤 효과만 바꾸므로(휠은 맞춤을 푼다), 사용자가 손으로 스크롤한 자리를 빼앗는 건 창 높이가 바뀔 때뿐이다.
+  useLayoutEffect(() => {
+    const el = axisRef.current;
+    if (!fit || !el) return;
+    el.scrollTop = (fitStartMin * hourRowH) / 60;
+  }, [fit, fitStartMin, hourRowH, axisRef]);
+  /** 토글 — 다른 범위를 누르면 그 범위로 맞추고, 켜진 범위를 다시 누르면 맞춤을 풀어 기본 배율 + 기본 스크롤로 돌아간다. */
+  const pickFit = (next: AxisRange) => {
     const el = axisRef.current;
     if (!el) return;
-    if (wholeDayView) {
-      setWholeDayView(false);
-      setHourRowH(HOUR_ROW_H);
-      applyDefaultScroll(el, HOUR_ROW_H);
+    if (next !== fit) {
+      fitRef.current = next;
+      setFit(next); // 배율·스크롤은 위 효과들이 맞춘다.
       return;
     }
-    const viewH = el.getBoundingClientRect().height;
-    // MIN_HOUR_ROW_H(28, 24h=672px) 가 아니라 훨씬 낮은 바닥을 쓴다 — 그건 "탐색적 축소로는
-    // 이 밑으로 못 읽는다"는 휠 확대의 하한이고, 이 버튼은 "좁은 창에 24시간을 다 욱여넣어라"는
-    // 명시적 요청이라 다른 목적이다. 사이드바 실측 높이(~168px)로 그 바닥을 지키면 버튼이
-    // 사실상 아무 것도 안 하는 것과 같다(672px 이상 있어야 28 을 지킬 수 있다). 더 내려가도
-    // tickIntervalMinFor 가 알아서 시간 단위 눈금으로 굵어질 뿐 깨지지 않는다.
-    const fit = Math.min(
-      MAX_HOUR_ROW_H,
-      Math.max(FIT_DAY_MIN_HOUR_ROW_H, viewH / (axisEndMin / 60)),
-    );
-    setWholeDayView(true);
-    setHourRowH(fit);
-    el.scrollTop = 0;
+    fitRef.current = null;
+    setFit(null);
+    setHourRowH(HOUR_ROW_H);
+    applyDefaultScroll(el, HOUR_ROW_H);
   };
 
-  return { hourRowH, hourRowHRef, wholeDayView, toggleWholeDayView };
+  return { hourRowH, hourRowHRef, fit, pickFit };
 }

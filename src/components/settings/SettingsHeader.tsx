@@ -150,7 +150,8 @@ export function SettingsHeader({
             ref={boxRef}
             className="settings-search-box"
             data-filled={query ? "" : undefined}
-            style={{ position: "relative", minWidth: 0, zIndex: "var(--z-dropdown)" }}
+            // 결과 목록(absolute)의 쌓임 맥락 — 머리줄 크롬 층이면 본문 위로 충분하고, 떠 있는 표면보다는 아래다.
+            style={{ position: "relative", minWidth: 0, zIndex: "var(--z-sticky)" }}
           >
         <input
           ref={inputRef}

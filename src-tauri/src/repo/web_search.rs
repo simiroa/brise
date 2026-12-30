@@ -115,12 +115,17 @@ pub struct WebSearchCfg {
     pub endpoint: String,
     pub api_key: Option<String>,
     pub model: Option<String>,
+    /// G3: 자체 검색(`Backend::Native`)은 챗 프로바이더로 노트 밖 질의를 보낸다 — 그 턴의 관문 증표가 있어야 부른다.
+    /// 키 API 갈래(tavily·brave·naver)는 AI 호출이 아니라 None 이어도 된다.
+    pub pass: Option<crate::repo::ai::gateway::Admitted>,
 }
 
 pub async fn web_search(cfg: &WebSearchCfg, query: &str) -> AppResult<Vec<WebResult>> {
     match &cfg.backend {
         Backend::Native => {
+            let pass = cfg.pass.as_ref().ok_or_else(|| AppError::Validation("AI web search was not admitted by the gateway".to_string()))?;
             let raw = crate::repo::ai::native_web_search(
+                pass,
                 cfg.provider.clone(),
                 cfg.endpoint.clone(),
                 cfg.api_key.clone(),

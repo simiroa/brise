@@ -28,6 +28,7 @@
   "diag_notice_swap_recovery_failed": "The restore/reset failed and the previous state could not be copied back automatically. Restart the app, and if anything looks wrong restore from the snapshot of the previous state ({{snapshot}}, in the backups folder of your data folder).",
   "diag_worker_schedule": "Reminders/schedule",
   "diag_worker_collect": "Auto-collect",
+  "diag_notice_chat_plan_rollback_incomplete": "Applying the chat changes failed partway, and some earlier changes could not be undone. Please check the affected notes.",
   "diag_notice_generic": "Something went wrong ({{feature}}/{{code}}).",
   "more": "More",
   "gesture_drag": "Drag",
@@ -46,5 +47,18 @@
   "hide": "Hide",
   "search_count": "{{n}}/{{m}}",
   "search_prev": "Previous result",
-  "search_next": "Next result"
+  "search_next": "Next result",
+  "diag_notice_review_digest": "{{n}} item(s) are waiting for your approval — check them in Settings › Second brain.",
+  "diag_title_db_restored_from_backup": "DB restored from backup",
+  "diag_title_worker_stopped": "{{worker}} stopped",
+  "diag_title_db_connection_lost": "DB connection lost",
+  "diag_title_swap_recovery_failed": "Restore/reset failed",
+  "diag_title_unsaved_edits_lost": "Unsaved edits may be lost",
+  "diag_title_tray_create_failed": "Tray icon failed",
+  "diag_title_chat_plan_rollback_incomplete": "Chat rollback incomplete",
+  "diag_title_generic": "Error notice",
+  "scroll_left": "Scroll left",
+  "scroll_right": "Scroll right",
+  "scroll_top": "Back to top",
+  "scroll_bottom": "Scroll to bottom"
 }

@@ -40,10 +40,12 @@ impl Isolated {
 /// 노트북의 라벨 어휘 — 상위 태그 50개(많이 쓴 순, 이름순) + "기타"(D2 추천안).
 pub fn vocabulary(conn: &Connection, workspace_id: &str) -> AppResult<Vec<String>> {
     let mut stmt = conn
-        .prepare(
+        .prepare(concat!(
             "SELECT t.name FROM note_tags nt JOIN tags t ON t.id = nt.tag_id JOIN notes n ON n.id = nt.note_id JOIN folders f ON f.id = n.folder_id
-             WHERE f.workspace_id=?1 AND n.deleted_at IS NULL GROUP BY t.id ORDER BY COUNT(*) DESC, t.name COLLATE NOCASE LIMIT ?2",
-        )
+             WHERE f.workspace_id=?1 AND n.deleted_at IS NULL AND f.ai_excluded=0 AND ",
+            crate::repo::folders::not_excluded_by_parent!("f.", "ai_excluded"),
+            " GROUP BY t.id ORDER BY COUNT(*) DESC, t.name COLLATE NOCASE LIMIT ?2"
+        ))
         .map_err(dberr)?;
     let mut out = stmt.query_map(params![workspace_id, VOCAB_SIZE as i64], |r| r.get::<_, String>(0)).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
     out.push(OTHER_LABEL.to_string());
@@ -74,7 +76,7 @@ pub fn content_hash(title: &str, body: &str, state_key: &str, vocab: &[String], 
         h.update(n.as_bytes());
         h.update([3u8]);
     }
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// 모델 출력 → 검증된 격리 결과. 모양이 어긋나면 `Err(이유)`(호출자는 unsure 로 다룬다). `sent_body` 는 모델에 보낸 본문(인용 검증 기준).
@@ -123,6 +125,12 @@ pub fn parse(raw: &str, vocab: &[String], dest_keys: &[String], sent_body: &str)
 pub fn cached(conn: &Connection, note_id: &str, hash: &str) -> Option<Isolated> {
     let (h, json): (String, String) = conn.query_row("SELECT content_hash, output_json FROM automation_isolation WHERE note_id=?1", [note_id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten()?;
     (h == hash).then(|| serde_json::from_str(&json).ok()).flatten()
+}
+
+/// 이 노트의 마지막 격리 결과(해시 무관) — 위키 가꾸기 단계가 오염 노트의 라벨·검증된 인용을 다시 읽는다(분류 단계와 따로 돌아도, 7차 Z5).
+pub fn latest(conn: &Connection, note_id: &str) -> Option<Isolated> {
+    let json: String = conn.query_row("SELECT output_json FROM automation_isolation WHERE note_id=?1", [note_id], |r| r.get(0)).optional().ok().flatten()?;
+    serde_json::from_str(&json).ok()
 }
 
 pub fn put_cache(conn: &Connection, note_id: &str, hash: &str, out: &Isolated, now: &str) -> AppResult<()> {

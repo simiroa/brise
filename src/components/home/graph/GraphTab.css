@@ -86,35 +86,6 @@
   box-shadow: var(--shadow-sm);
 }
 
-.graph-suggestion-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 26px;
-  height: 26px;
-  border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--divider));
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  color: var(--accent);
-  padding: 0 var(--space-3);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--shadow-sm);
-  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
-}
-
-.graph-suggestion-chip:hover {
-  background: color-mix(in srgb, var(--accent) 22%, var(--surface));
-  border-color: var(--accent);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-md);
-}
-
-.graph-suggestion-chip:active {
-  transform: translateY(0);
-}
-
 /* Floating Zoom Controls: 사각형 캡슐 박스 대신 투명 배경으로 기능 아이콘 라인글로우 표시 */
 .graph-canvas .dashboard-zoom-controls,
 .dashboard-rail-left .dashboard-zoom-controls {
@@ -171,25 +142,6 @@
   gap: var(--space-3);
   padding: var(--space-4);
   border-bottom: 1px solid color-mix(in srgb, var(--divider) 60%, transparent);
-}
-
-.graph-filter-chip {
-  align-self: flex-start;
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted);
-  min-height: 26px;
-  height: 26px;
-  padding: 0 var(--space-3);
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.graph-filter-chip[aria-pressed="true"] {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--divider));
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent);
 }
 
 .graph-folder-filters {
@@ -290,9 +242,12 @@
   z-index: 2;
   left: calc(50% + 15px);
   top: 50%;
+  /* 화면 글자 = clamp(10, 11·zoom, 14)px — 역배율 k 는 GraphCanvas 가 컨테이너에 싣는다(labelScale).
+     max-width 도 같이 k 배라 화면 기준 150·(글자 배율)이고, 겹침 판정(getLabelBoundingBox)이 같은 값을 쓴다. */
   max-width: 150px;
   overflow: hidden;
-  transform: translateY(-50%);
+  transform: translateY(-50%) scale(var(--graph-label-k, 1));
+  transform-origin: left center;
   color: color-mix(in srgb, var(--text) 82%, transparent);
   font-family: var(--font-body);
   font-size: var(--text-xs);
@@ -315,6 +270,36 @@
 .graph-note-node:hover .graph-note-node__title,
 .graph-note-node[data-selected] .graph-note-node__title {
   color: var(--text);
+}
+
+.graph-canvas .react-flow__node:hover {
+  /* 호버한 노드의 이름은 늘 다른 라벨 위 */
+  z-index: var(--z-overlay) !important;
+}
+
+/* 멀리 있을 때의 폴더 이름 — 화면 고정 크기(뷰포트 배율의 역수), 가까이 오면 서서히 사라진다. */
+.graph-folder-label {
+  position: absolute;
+  max-width: 164px;
+  overflow: hidden;
+  /* 무리 위쪽 끝에서 10px 위(FOLDER_LABEL_GAP) — 크기·간격 모두 화면 고정 */
+  transform: translate(-50%, -100%) scale(var(--graph-zoom-inv, 1)) translateY(-10px);
+  transform-origin: center bottom;
+  color: var(--graph-folder);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.2;
+  opacity: 0;
+  pointer-events: none;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 4px var(--bg), 0 0 8px var(--bg);
+  transition: opacity var(--graph-focus-duration) ease;
+  white-space: nowrap;
+}
+
+.graph-canvas-container[data-folder-labels] .graph-folder-label {
+  opacity: 1;
 }
 
 .graph-note-node .react-flow__handle {
@@ -914,6 +899,7 @@
 @media (prefers-reduced-motion: reduce) {
   .graph-note-node::before,
   .graph-note-node__title,
+  .graph-folder-label,
   .graph-canvas .react-flow__node,
   .graph-canvas .react-flow__edgelabel-renderer > div,
   .graph-edge .react-flow__edge-path {
@@ -931,8 +917,7 @@
   .graph-canvas .react-flow__node.graph-node--just-connected .graph-note-node::before,
   .graph-note-node[data-selected]::before,
   .graph-edge-cut-btn,
-  .graph-multi-action-bar,
-  .graph-suggestion-chip {
+  .graph-multi-action-bar {
     animation: none !important;
   }
 }

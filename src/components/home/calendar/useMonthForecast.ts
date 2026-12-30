@@ -32,8 +32,14 @@ export function forecastDayMap(forecast: DailyForecast | null): Map<string, Fore
 }
 
 /**
+ * 예보 창(오늘 포함 앞으로의 일수) — met.no 는 약 9일치를 준다(locationforecast, 마지막 날은 시간대에 따라 반쪽). 하루 넉넉히 잡는다:
+ * 이 값은 "받으러 갈 가치가 있는 달인가"만 가르고, 실제로 그 날 예보가 있는가는 언제나 `forecast.time` 이 답한다.
+ */
+export const FORECAST_WINDOW_DAYS = 10;
+
+/**
  * Forecast icons (day cells): fetch only when the viewed month can actually show one — the
- * 16-day window starting today. fetchDailyForecast has its own 1h cache keyed by location, so
+ * FORECAST_WINDOW_DAYS window starting today. fetchDailyForecast has its own 1h cache keyed by location, so
  * this is just avoiding a pointless first-ever fetch for a month that's nowhere near today;
  * once cached, re-navigating within the hour is free. Window/month-range comparison mixes
  * local "today" with the grid's UTC month boundaries — same day-boundary fuzz already accepted
@@ -61,7 +67,7 @@ export function useMonthForecast(
       return;
     }
     const { from, to } = monthRange(viewYear, viewMonth);
-    const windowEnd = isoLocal(new Date(Date.now() + 16 * 24 * 60 * 60 * 1000));
+    const windowEnd = isoLocal(new Date(Date.now() + FORECAST_WINDOW_DAYS * 24 * 60 * 60 * 1000));
     if (to < today.day || from > windowEnd) return;
     let cancelled = false;
     void fetchDailyForecast(weatherLoc).then((f) => {

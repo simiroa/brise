@@ -2,92 +2,70 @@ import { useEffect } from "react";
 import { callSilent } from "./invoke";
 import { useSettingsStore } from "../stores/settings";
 import { useFeatureBriefStore } from "../stores/featureBrief";
-import { FEATURE_BRIEFS, FEATURE_BRIEF_SEED_SENTINEL } from "./featureBriefs";
+import { ARROW_GUIDE, FEATURE_BRIEF_SEED_SENTINEL_V2 } from "./featureBriefs";
+import { arrowSeenId, outwardArrows, type DataArrow } from "./dataMap";
+import type { CollectSourceListOutput } from "./commands.gen";
 
 /**
- * 단일 관문(docs/PLAN-2026-08-30-ai-surface-and-clients.md §4 W7, .claude/CLAUDE.md 코드 방침
- * "모든 호출자가 지나가는 지점에서 한 번 고친다") — 토글이 OFF→ON 될 때 온보딩 브리핑을 띄울지
- * 판단하는 로직 전체(브리핑 존재 여부·이미 봤는지·seenFeatureBriefs 갱신·모달 오픈)가 이 훅
- * 하나에만 있다. 트리거 지점(AiPermissionsSection·AiCapabilityCatalog·SyncSection·
- * SmsParseSection)은 각자의 토글 핸들러 안에서 반환된 함수를 한 줄 부르기만 한다 — 판단 로직을
- * 각자 다시 구현하지 않는다.
+ * 작동 안내 자동 표시의 단일 관문 (GRILL-2026-11-20 Q5, DESIGN.md §안내 "자동으로 띄우는 때").
  *
- * "이미 본 브리핑은 다시 안 뜬다"는 여기서 즉시(모달을 실제로 열기로 결정하는 순간) 커밋한다 —
- * 사용자가 모달을 끝까지 읽었는지와 무관하게 "떴다"가 곧 "봤다"다(닫기 버튼 클릭까지 기다리면
- * ESC/바깥 클릭으로 닫는 사용자는 매번 다시 보게 된다).
+ * 규칙 하나: **데이터 지도에 PC 밖으로 나가는 화살표가 새로 생길 때만** 그 화살표의 안내를 띄운다.
+ * 판정(화살표가 있나)은 lib/dataMap.ts 하나 — 이 훅은 "전에 없었고 지금 있다 + 아직 안 봤다"만 본다.
+ * 호출하는 쪽(AI 켜기·제공자 바꾸기·동기화 켜기·웹 검색 켜기·지역 켜기)은 자기 핸들러에서 한 줄로 부른다.
+ *
+ * "본 것" 기록은 화살표 단위(`arrow:ai` …)이고, 뜬 순간 기록한다(ESC 로 닫는 사람이 매번 다시 보지 않게).
  */
-export function useFeatureBriefTrigger(): (briefId: string, wasOn: boolean, nowOn: boolean) => void {
-  const seen = useSettingsStore((s) => s.seenFeatureBriefs);
-  const setSeen = useSettingsStore((s) => s.setSeenFeatureBriefs);
+export function useFeatureBriefTrigger(): (arrow: DataArrow, wasOut: boolean, nowOut: boolean) => void {
   const open = useFeatureBriefStore((s) => s.open);
-
-  return (briefId, wasOn, nowOn) => {
-    if (wasOn || !nowOn) return; // OFF→ON 전환만 — 끌 때나 이미 켜져 있던 경우는 무시.
-    if (seen.includes(briefId)) return;
-    if (!FEATURE_BRIEFS.some((b) => b.id === briefId)) return; // 이 웨이브가 모르는 id — 조용히 무시.
-    void setSeen([...seen, briefId]);
-    open(briefId, "onboarding");
+  return (arrow, wasOut, nowOut) => {
+    if (wasOut || !nowOut) return;
+    const { seenFeatureBriefs: seen, setSeenFeatureBriefs: setSeen } = useSettingsStore.getState();
+    const id = arrowSeenId(arrow);
+    if (seen.includes(id)) return;
+    void setSeen([...seen, id]);
+    open(ARROW_GUIDE[arrow]);
   };
 }
 
+/** 안내를 띄우지 않고 "본 것"으로만 기록 — 그 자리에 도해가 이미 인라인으로 나온 경우(온보딩 AI 단계). */
+export function markArrowSeen(arrow: DataArrow): void {
+  const { seenFeatureBriefs: seen, setSeenFeatureBriefs: setSeen } = useSettingsStore.getState();
+  const id = arrowSeenId(arrow);
+  if (!seen.includes(id)) void setSeen([...seen, id]);
+}
+
 /**
- * 소급 금지 시딩(§4 W7) — "이미 기능을 켠 채로 업데이트한 사용자에게 과거 브리핑을 몰아서 띄우지
- * 않는다". 설정 스토어가 처음 loaded=true 로 넘어가는 순간 정확히 한 번, 그 시점에 이미 ON인
- * 기능들의 id 를 seenFeatureBriefs 에 채워 넣는다 — 그다음부터 그 기능을 껐다 켜야만(진짜
- * OFF→ON) 브리핑이 뜬다. **영구 완료 표식은 별도 설정 키가 아니라 seenFeatureBriefs 배열 안의
- * sentinel 하나**(FEATURE_BRIEF_SEED_SENTINEL) — 새 설정 키를 또 만들지 않기 위해서다.
- *
- * sentinel 이 이미 있으면(과거에 한 번 시딩됨) 이 훅은 IPC 를 전혀 부르지 않고 즉시 반환한다.
- * SettingsPanel 마운트마다(=설정 창을 열 때마다) 이 훅이 다시 도는 게 정상이다 — 시딩이 아직
- * 안 됐을 때만 실제로 settings_get_all 을 한 번 더 부른다.
+ * 소급 금지 시딩 v2 — 업데이트 직후 **이미 있는 화살표**를 본 것으로 채운다. 그다음부터 화살표가
+ * 새로 생겨야만(예: 껐다 켜기, Ollama→제미니) 안내가 뜬다. 옛 v1 기록(ai_master·sync_server 같은 기능
+ * 단위 id)은 판정에 더 쓰이지 않는다 — 지금 상태 기준으로 다시 채우므로 옮길 필요가 없다.
+ * sentinel 이 있으면 IPC 없이 즉시 끝난다.
  */
 export function useSeedFeatureBriefsOnce(): void {
   const loaded = useSettingsStore((s) => s.loaded);
   const seen = useSettingsStore((s) => s.seenFeatureBriefs);
-  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
-  const aiPostProcess = useSettingsStore((s) => s.aiPostProcess);
-  const linkSuggestions = useSettingsStore((s) => s.linkSuggestions);
-  const aiChatMemory = useSettingsStore((s) => s.aiChatMemory);
   const setSeen = useSettingsStore((s) => s.setSeenFeatureBriefs);
 
   useEffect(() => {
-    if (!loaded || seen.includes(FEATURE_BRIEF_SEED_SENTINEL)) return;
+    if (!loaded || seen.includes(FEATURE_BRIEF_SEED_SENTINEL_V2)) return;
     let cancelled = false;
     void (async () => {
       try {
-        // sync_enabled/capture_*_enabled 는 useSettingsStore 가 들고 있지 않다(SyncSection/
-        // BrowserCaptureSection 이 각자 sync_status/capture_status 로 읽는다) — 시딩 판정에만 쓰는
-        // 원시 스냅샷이라 여기서 한 번 직접 읽는다. 시딩이 끝난 뒤(sentinel 존재)에는 이 분기
-        // 자체에 들어오지 않으므로 매 설정 창 오픈마다 반복되지 않는다.
-        const r = await callSilent<{ settings: Record<string, unknown> }>("settings_get_all");
+        const [r, src] = await Promise.all([
+          callSilent<{ settings: Record<string, unknown> }>("settings_get_all"),
+          callSilent<CollectSourceListOutput>("collect_source_list", {}).catch(() => null), // silent-ok: callSilent 가 진단 로그에 남겼다 — 소스 수 0 으로 본다
+        ]);
         if (cancelled) return;
-        const s = r.settings;
-        const channelOn = (v: unknown) => v === "1";
-        const onNow: string[] = [];
-        if (aiEnabled) onNow.push("ai_master");
-        if (aiPostProcess) onNow.push("ai_post_process");
-        if (linkSuggestions) onNow.push("link_suggestions");
-        if (aiChatMemory) onNow.push("ai_chat_memory");
-        if (s.sync_enabled === true) onNow.push("sync_server");
-        if (
-          channelOn(s.capture_clip_enabled) ||
-          channelOn(s.capture_visits_enabled) ||
-          channelOn(s.capture_ledger_enabled)
-        ) {
-          onNow.push("capture_channel");
-        }
-        const merged = Array.from(new Set([...seen, ...onNow, FEATURE_BRIEF_SEED_SENTINEL]));
+        const present = outwardArrows({ settings: r.settings, collectSources: src?.sources?.length ?? 0 });
+        const merged = Array.from(new Set([...seen, ...[...present].map(arrowSeenId), FEATURE_BRIEF_SEED_SENTINEL_V2]));
         await setSeen(merged);
       } catch {
-        // 조용히 실패해도 sentinel 이 안 심어졌으니 다음 설정 창 오픈 때 다시 시도된다.
+        // callSilent 가 진단 로그에 남겼다 — sentinel 이 안 심어졌으니 다음 설정 창 오픈 때 다시 시도.
       }
     })();
     return () => {
       cancelled = true;
     };
-    // seen/aiEnabled/... 을 deps 에 넣지 않는다 — loaded 가 false→true 로 넘어가는 전환 1회에만
-    // 반응하면 충분하고(그 렌더의 클로저가 이미 최신값을 들고 있다), 넣으면 seen 자체를 이
-    // effect 가 갱신하므로 무한 루프가 된다.
+    // loaded false→true 전환 1회에만 반응한다(seen 을 넣으면 이 effect 가 갱신해 무한 루프).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
 }

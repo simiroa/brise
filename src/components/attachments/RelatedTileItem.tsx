@@ -36,6 +36,7 @@ export function RelatedTileItem({
       ? "related.smart_link_suggest"
       : "related.auto_label",
   );
+  const reason = tile.kind === "auto" ? tile.reason : undefined;
   const targetId = isManual ? tile.attachment.url : tile.note.id;
 
   return (
@@ -56,7 +57,7 @@ export function RelatedTileItem({
         }
       }}
       ariaLabel={`${displayName}${year != null ? ` (${year})` : ""} · ${marker}`}
-      title={`${displayName}${year != null ? `\n${year}` : ""} · ${marker}`}
+      title={`${displayName}${year != null ? `\n${year}` : ""} · ${marker}${reason ? `\n${reason}` : ""}`}
       color={isManual ? "var(--accent)" : hasSuggestion ? "var(--accent)" : "var(--muted)"}
       opacity={isManual ? 1 : 0.85}
       marker={isManual}
@@ -158,6 +159,23 @@ export function RelatedTileItem({
           >
             {displayName}
           </span>
+          {reason && (
+            <span
+              data-testid="related-reason"
+              style={{
+                fontSize: "var(--text-2xs)",
+                color: "var(--muted)",
+                textAlign: "center",
+                overflow: "hidden",
+                maxWidth: "100%",
+                display: "-webkit-box",
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: "vertical",
+              }}
+            >
+              {reason}
+            </span>
+          )}
           {hasSuggestion && (
             <span
               style={{

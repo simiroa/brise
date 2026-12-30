@@ -11,12 +11,13 @@ import {
   type MapPathLine,
   type MapViewportBbox,
 } from "../map/WorldMapAuto";
-import { useSearchStore } from "../../stores/search";
+import { useFilterAxes, useSearchStore } from "../../stores/search";
 import { useSettingsStore } from "../../stores/settings";
 import { useNotesStore, displayTitle, folderColorOfHue } from "../../stores/notes";
 import { useUiStore } from "../../stores/ui";
 import { noteQuery, useNoteQueryVersion } from "../../lib/noteQuery";
 import { useFolderFilter } from "../../lib/useFolderFilter";
+import { folderDisplayName } from "../../lib/folderScope";
 import { noteHasCoords } from "../leftpanel/expanded/viewData";
 import { useViewportMarkers, MAP_MARKER_LIMIT } from "../map/useViewportMarkers";
 import { IconClose } from "../icons";
@@ -57,11 +58,7 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
   // Same filter axes the sidebar map (RegionExpanded) has always honoured — the dashboard map
   // used to ignore them, so a tag/status/region/date filter narrowed every other view but left
   // this one showing the whole notebook.
-  const selectedTags = useSearchStore((s) => s.selectedTags);
-  const tagMode = useSearchStore((s) => s.tagMode);
-  const regionFilter = useSearchStore((s) => s.regionFilter);
-  const statusFilter = useSearchStore((s) => s.statusFilter);
-  const dateRange = useSearchStore((s) => s.dateRange);
+  const axes = useFilterAxes();
   const defaultMapLocation = useSettingsStore((s) => s.defaultMapLocation);
   const uiLang = useSettingsStore((s) => s.uiLang);
   const activeWorkspaceId = useSettingsStore((s) => s.activeWorkspaceId);
@@ -82,7 +79,9 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
   // useState + the home-map-legend rail. Removal (not dim) semantics below (filteredLocated /
   // markers) are unchanged from before the move.
   // 폴더 필터 = 고른 폴더 + 하위 폴더(PLAN-2026-10-29-subfolders 0-6) — 다섯 탭이 같은 범위(useFolderFilter). null = 필터 없음(낡은 id 포함).
-  const { id: folderFilter, scope: folderScope } = useFolderFilter();
+  const { id: folderFilter, exclude: folderExclude, scope: folderScope } = useFolderFilter();
+  // 키로 쓰는 곳은 제외 여부까지(filter-axes W6) — 같은 폴더의 포함↔제외 전환도 필터 변경이다.
+  const folderKey = folderFilter ? `${folderExclude ? "-" : "+"}${folderFilter}` : null;
   const containerRef = useRef<HTMLDivElement>(null);
 
   /** Every axis that changes *which* notes belong on this map, in the form the *user* chose it.
@@ -99,22 +98,14 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
       JSON.stringify([
         activeWorkspaceId,
         yearAxis,
-        selectedTags,
-        tagMode,
-        regionFilter,
-        statusFilter,
-        dateRange,
-        folderFilter,
+        axes,
+        folderKey,
       ]),
     [
       activeWorkspaceId,
       yearAxis,
-      selectedTags,
-      tagMode,
-      regionFilter,
-      statusFilter,
-      dateRange,
-      folderFilter,
+      axes,
+      folderKey,
     ]
   );
 
@@ -137,11 +128,7 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
       workspaceId: activeWorkspaceId ?? undefined,
       yearFrom,
       yearTo,
-      selectedTags,
-      tagMode,
-      regionFilter,
-      statusFilter,
-      dateRange,
+      ...axes,
     },
     noteQueryVersion
   );
@@ -168,14 +155,14 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
   // replicate the side effect declaratively: react only when folderFilter itself actually changes
   // (prevFilterRef guard — a same-value re-render, e.g. from `located` refetching, must not
   // re-fire this).
-  const prevFolderFilterRef = useRef(folderFilter);
+  const prevFolderFilterRef = useRef(folderKey);
   useEffect(() => {
-    if (prevFolderFilterRef.current === folderFilter) return;
-    prevFolderFilterRef.current = folderFilter;
-    if (!folderFilter || !selectedId) return;
+    if (prevFolderFilterRef.current === folderKey) return;
+    prevFolderFilterRef.current = folderKey;
+    if (!folderKey || !selectedId) return;
     const sel = located.find((n) => n.id === selectedId);
     if (sel && !folderScope?.has(sel.folder_id)) setSelectedId(null);
-  }, [folderFilter, folderScope, located, selectedId]);
+  }, [folderKey, folderScope, located, selectedId]);
 
   const filteredLocated = useMemo(() => {
     if (!folderScope) return located;
@@ -210,15 +197,12 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
       try {
         const r = await noteQuery({
           workspaceId: activeWorkspaceId ?? undefined,
-          folderIds: folderFilter ? [folderFilter] : undefined,
+          // 범위 그대로 — 제외면 여집합 폴더들(includeChildren 은 이미 펼친 목록에 무해).
+          folderIds: folderScope ? [...folderScope] : undefined,
           includeChildren: true,
           yearFrom,
           yearTo,
-          selectedTags,
-          tagMode,
-          regionFilter,
-          statusFilter,
-          dateRange,
+          ...axes,
           coords: { kind: "has" },
           sort: "title_asc",
           offset: 0,
@@ -541,9 +525,9 @@ export function HomeMapPane({ active = true }: { active?: boolean }) {
                 const folder = folderById.get(selectedNote.folder_id);
                 const color = folderColorOfHue(folder?.color_hue);
                 return (
-                  <span className="dashboard-folder-chip">
+                  <span className="dashboard-folder-chip chip chip--muted">
                     <i style={{ background: color }} />
-                    {folder?.name ?? "—"}
+                    {folder ? folderDisplayName(folder) : "—"}
                   </span>
                 );
               })()}

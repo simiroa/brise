@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import { AiAgentReviewModal } from "./AiAgentReviewModal";
 import { call, callSilent, emitNotice } from "../lib/invoke";
+import { isBrowser } from "../lib/env";
 
 
 import type { NoteQueryOutput, NoteSummary } from "../lib/commands.gen";
 import { t } from "../i18n/t";
-import { BRAIN_OPEN_RULES_EVENT, BRAIN_ROLES, roleLabel } from "../lib/brain";
-import { dropAiExcluded, isAiExcluded, isBrainLocked, parentCandidates } from "../lib/folderScope";
+import { BRAIN_NATURES as NATURES, BRAIN_OPEN_RULES_EVENT, BRAIN_ROLES, roleLabel } from "../lib/brain";
+import { dropAiExcluded, folderDisplayName, isAiExcluded, isBrainLocked, parentCandidates } from "../lib/folderScope";
 import { setFolderParent } from "../lib/noteActions";
 import { listenMany } from "../lib/tauriListen";
 import { Select } from "./Select";
@@ -192,7 +193,7 @@ export function FolderOrganizeModal() {
   };
 
   const allSelected = notes.length > 0 && notes.every((note) => selected.has(note.id));
-  const folderDisplayName = isInbox ? t("tree.inbox") : folder.name;
+  const displayName = folderDisplayName(folder, inboxId);
   const Glyph = folderIconComp(folder);
   // 유효값(부모 상속 포함). 상속분은 스토어에서 읽고(부모만 바꿀 수 있다), 자기 칸은 스위치 상태를 따른다.
   const aiInherited = isAiExcluded(folder) && !folder.ai_excluded;
@@ -210,7 +211,7 @@ export function FolderOrganizeModal() {
   return (
     <>
       <ModalShell
-        title={isInbox ? `${t("tree.inbox")} — ${t("ctx.folder_organize")}` : t("ctx.folder_organize")}
+        title={isInbox ? `${displayName} — ${t("ctx.folder_organize")}` : t("ctx.folder_organize")}
         onClose={close}
         // 700 = 좌 278(고정) + 간격 18 + 노트 쪽 360 + 카드 좌우 여백 44. 왼쪽은 자기가 담는
         // 것(이름칸·스위치 두 줄·규칙 상자)에 맞춰 278 에서 멈추고, 늘어난 폭은 전부 노트
@@ -236,7 +237,7 @@ export function FolderOrganizeModal() {
               <input
                 className="field"
                 aria-label={t("folderOrganize.name")}
-                value={isInbox ? t("tree.inbox") : name}
+                value={isInbox ? displayName : name}
                 disabled={isInbox}
                 onChange={(e) => setName(e.target.value)}
                 onBlur={() => void saveName()}
@@ -265,7 +266,8 @@ export function FolderOrganizeModal() {
                 어느 스위치가 어느 라벨의 것인지 눈으로 이어야 했다. 두 줄을 한 그리드로 묶어
                 라벨 열을 max-content 로 두면, 스위치가 **가장 긴 라벨 바로 뒤**에 서로 맞춰
                 선다 — 로케일마다 라벨 길이가 달라도 매직 넘버 없이 성립한다. */}
-            {!isInbox && (
+            {/* 원격(브라우저 모드)에선 제외·지침을 못 바꾼다 — folder_set_exclusions·folder_set_rules 가 http:false(레드팀 X1·X2). 죽은 스위치 대신 숨긴다. */}
+            {!isInbox && !isBrowser() && (
               <div className="folder-organize-switches">
                 <span className="folder-organize-field-label">
                   {t("folderOrganize.search_excluded")}
@@ -310,7 +312,7 @@ export function FolderOrganizeModal() {
                     options={[
                       { value: "", label: t("tree.parent_folder_none") },
                       // 지금의 상위 폴더는 후보 목록에 항상 있다(최상위 폴더라서).
-                      ...parentOptions.map((f) => ({ value: f.id, label: f.name })),
+                      ...parentOptions.map((f) => ({ value: f.id, label: folderDisplayName(f, inboxId) })),
                     ]}
                   />
                 </span>
@@ -327,7 +329,9 @@ export function FolderOrganizeModal() {
                   testid="folder-role"
                   options={[
                     { value: "", label: t("brain.role_none") },
-                    ...BRAIN_ROLES.map((r) => ({
+                    // 성격(작업·지침·보관)은 방식 골격이 정한다(B7) — 고를 거리로 내놓지 않고, 지금 성격과 "없음"(지우려면 먼저 푼다)만.
+                    ...(NATURES.includes(folder.auto_role ?? "") ? [{ value: folder.auto_role ?? "", label: roleLabel(folder.auto_role) ?? "" }] : []),
+                    ...BRAIN_ROLES.filter(() => !NATURES.includes(folder.auto_role ?? "")).map((r) => ({
                       value: r,
                       label: roleLabel(r) ?? r,
                       disabled: r === "wiki" && wikiTaken,
@@ -338,6 +342,7 @@ export function FolderOrganizeModal() {
               </div>
             )}
 
+            {!isBrowser() && (
             <label className="folder-organize-label">
               <span className="folder-organize-field-label">
                 {t("folderOrganize.rules")}
@@ -362,6 +367,7 @@ export function FolderOrganizeModal() {
               />
               {rulesLocked && <span className="folder-organize-hint">{t("folderOrganize.rules_locked")}</span>}
             </label>
+            )}
           </div>
 
           <aside className="folder-organize-notes-pane">
@@ -431,7 +437,7 @@ export function FolderOrganizeModal() {
                 title={aiBlockedTitle}
                 onClick={() => {
                   setPlanning(true);
-                  void generateFolderOrganizePlan(folder.id, folderDisplayName)
+                  void generateFolderOrganizePlan(folder.id, displayName)
                     .then((next) => {
                       if (next) setPlan(next);
                       else emitNotice(t("ctx.folder_empty"));

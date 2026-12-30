@@ -18,6 +18,26 @@ pub(super) async fn redirect_to_app(uri: axum::http::Uri) -> Response {
     (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, location)]).into_response()
 }
 
+/// `GET /connect` — 폰 카메라로 QR 을 스캔하면 열리는 안내 페이지(앱 설치 / 앱으로 열기 / 브라우저로 열기).
+/// 인증 없음(`/app` 과 같은 규칙): 토큰은 URL `?token=` 에만 있고 페이지가 클라이언트에서 읽는다 —
+/// 서버는 토큰을 응답 본문에 찍지 않는다. 정적 파일이라 vite·dist 와 무관(include_str!).
+/// 토큰이 든 URL 이 외부로 새지 않게 no-referrer, 인라인 스크립트·같은 출처 fetch 만 허용하는 CSP.
+pub(super) async fn connect_page() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+            ),
+        ],
+        include_str!("../assets/connect.html"),
+    )
+        .into_response()
+}
+
 // ── /app static serving (web client) ───────────────────────────────────────────────────────
 // Release builds embed the built frontend (../dist) into the binary at compile time so the
 // server has no separate deploy step. Debug builds read ../dist off disk at runtime instead —

@@ -15,8 +15,7 @@ import {
 import { t } from "../../../i18n/t";
 
 // Bug: ColorButton/LinkButton's popovers used to render `position: absolute` inside their own
-// trigger wrapper. That wrapper sits inside a `.overlay` ancestor (the selection BubbleMenu,
-// TextBubbleMenu.tsx) or the fixed toolbar's `overflow-x:auto` row in the real app — `.overlay`
+// trigger wrapper. That wrapper sits inside a `.overlay` ancestor (the old selection BubbleMenu) or the fixed toolbar's `overflow-x:auto` row in the real app — `.overlay`
 // sets `overflow: hidden` (tokens.css SINGLE-SHEET ACRYLIC CONTRACT), so the popover was clipped
 // to zero visible/clickable area, which is why picking a color silently did nothing and the link
 // popover was unreachable. Fix: portal to <body> (useFloatingPopover in popover.ts), same
@@ -329,54 +328,50 @@ describe("Wave 2 L2 toolbar composition", () => {
       .replace(/(^|[^:])\/\/.*$/gm, "$1");
   }
 
-  it("TextBubbleMenu mounts inline code + block menu + clear formatting without color/link/clipboard clutter", async () => {
+  it("MdDock selection context carries everything the old selection bubble offered, without clipboard clutter", async () => {
     const { readFileSync } = await import("node:fs");
-    const src = stripComments(readFileSync("src/components/editor/toolbar/TextBubbleMenu.tsx", "utf8"));
-    // Allowed controls (import + JSX)
-    expect(src).toMatch(/HeadingStepButtons/);
-    expect(src).toMatch(/BoldButton/);
-    expect(src).toMatch(/ItalicButton/);
-    expect(src).toMatch(/UnderlineButton/);
-    expect(src).toMatch(/StrikeButton/);
-    expect(src).toMatch(/HighlightButton/);
-    expect(src).toMatch(/InlineCodeButton/);
-    expect(src).toMatch(/BlockFormatMenu/);
-    expect(src).toMatch(/ClearFormattingButton/);
-    // Color/link remain on the fixed toolbar.
-    expect(src).not.toMatch(/ColorButton/);
-    expect(src).not.toMatch(/LinkButton/);
-    expect(src).not.toMatch(/IconCopy|IconCut|IconPaste/);
-    expect(src).not.toMatch(/ParagraphStyleSelect/);
+    const src = stripComments(readFileSync("src/components/editor/dock/MdDock.tsx", "utf8"));
+    const sel = src.slice(src.indexOf("function SelectionTools"), src.indexOf("export function MdDock"));
+    for (const name of [
+      "HeadingStepButtons", "StrikeButton", "HighlightButton", "InlineCodeButton",
+      "BlockFormatMenu", "ClearFormattingButton", "FootnoteButton",
+    ]) expect(sel).toMatch(new RegExp(name));
+    // W5: 복사(copyEditorSelection)는 선택 맥락에 있다 — 잘라내기·붙여넣기는 여전히 없다.
+    expect(sel).not.toMatch(/IconCut|IconPaste/);
+    expect(sel).not.toMatch(/ParagraphStyleSelect/);
   });
 
-  it("FixedToolbar replaces duplicate paragraph style/step controls with paragraph + block menus", async () => {
+  it("MdDock fixed zone is paragraph menu + B/I/U; align/block menus live in the ⋯ menu", async () => {
     const { readFileSync } = await import("node:fs");
-    const src = stripComments(readFileSync("src/components/editor/toolbar/FixedToolbar.tsx", "utf8"));
-    expect(src).toMatch(/ParagraphFormatMenu/);
-    expect(src).toMatch(/BlockFormatMenu/);
+    const src = stripComments(readFileSync("src/components/editor/dock/MdDock.tsx", "utf8"));
+    const fixed = src.slice(src.indexOf("fixed={"), src.indexOf("path={segs}"));
+    expect(fixed).toMatch(/ParagraphFormatMenu/);
+    expect(fixed).toMatch(/BoldButton/);
+    expect(fixed).toMatch(/ItalicButton/);
+    expect(fixed).toMatch(/UnderlineButton/);
     expect(src).not.toMatch(/ParagraphStyleSelect/);
-    expect(src).not.toMatch(/HeadingStepButtons/);
+    const more = stripComments(readFileSync("src/components/editor/dock/DockMoreMenu.tsx", "utf8"));
+    expect(more).toMatch(/useAlignMenuItems/);
+    expect(more).toMatch(/useBlockMenuItems/);
   });
 
-  it("FixedToolbar trailing cluster order is full-width → spellcheck, with no AI entry", async () => {
+  it("DockMoreMenu trailing group order is clear → full-width → spellcheck, with no AI entry", async () => {
     const { readFileSync } = await import("node:fs");
-    const src = stripComments(readFileSync("src/components/editor/toolbar/FixedToolbar.tsx", "utf8"));
-    const trailingStart = src.indexOf('data-testid="fixed-toolbar-trailing"');
-    expect(trailingStart).toBeGreaterThan(-1);
-    const trailing = src.slice(trailingStart);
-    const fullWidth = trailing.indexOf("editor.full_width_toggle");
-    const spell = trailing.indexOf("SpellcheckToggle");
-    expect(fullWidth).toBeGreaterThan(-1);
+    const src = stripComments(readFileSync("src/components/editor/dock/DockMoreMenu.tsx", "utf8"));
+    const clear = src.indexOf("editor.clear_formatting");
+    const fullWidth = src.indexOf("editor.full_width_toggle");
+    const spell = src.indexOf("editor.spellcheck_toggle");
+    expect(clear).toBeGreaterThan(-1);
+    expect(fullWidth).toBeGreaterThan(clear);
     expect(spell).toBeGreaterThan(fullWidth);
-    // 2026-09-26: AI 진입점은 노트 제목 줄(☆ 옆) 한 곳 — 섹션 툴바엔 두지 않는다.
+    // 2026-09-26: AI 진입점은 노트 제목 줄(☆ 옆) 한 곳 — 섹션 툴바(도크)엔 두지 않는다.
     expect(src).not.toMatch(/AiActionsMenu/);
-    // Dictation removed; translate is an AI-menu action — no TranslateControl/DictateControl import/JSX.
     expect(src).not.toMatch(/DictateControl/);
     expect(src).not.toMatch(/TranslateControl/);
   });
 });
 
-// Bug (실사용 리포트): 패널이 통째로 "컴포넌트를 불러오지 못했습니다 / Cannot read properties of
+// Bug (실사용 리포트): 패널이 통째로 "컴포넌트를 불러오지 못했어요 / Cannot read properties of
 // null (reading 'can')" 로 바뀌는 일이 가끔 있었다. TipTap v3 의 Editor.destroy() 는
 // `this.commandManager = null` 로 비우는데, useEditorState 셀렉터 중 commandManager 를 타는 것은
 // UndoButton/RedoButton 의 `ed.can()` 하나뿐이다 — isActive/state 계열은 unmount 후에도 마지막

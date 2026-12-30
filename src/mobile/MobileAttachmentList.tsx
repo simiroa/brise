@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Attachment } from "../lib/commands.gen";
 import { useAttachmentsBase } from "../lib/attachmentsBase";
 import { t } from "../i18n/t";
@@ -9,6 +9,7 @@ import { useNotesStore } from "../stores/notes";
 import { call } from "../lib/invoke";
 import { beginLongPress, cancelLongPress, consumeLongPress, moveLongPress } from "../lib/longPress";
 import { MobileModal } from "./MobileModal";
+import { useBackClosable } from "./useBackClosable";
 import { MobileAudioPlayer } from "./MobileAudioPlayer";
 import { getVoiceDuration } from "./voiceDurations";
 import type { InputAutoMode } from "../stores/settings";
@@ -18,7 +19,9 @@ export interface PendingAttachment {
   key: string;
   name: string;
   kind: AttachKind;
-  status: "uploading" | "error";
+  status: "uploading" | "error" | "queued";
+  previewUrl?: string;
+  sizeBytes?: number;
 }
 
 export interface VoiceRowState {
@@ -44,6 +47,8 @@ interface MobileAttachmentListProps {
   attachments: Attachment[];
   pending: PendingAttachment[];
   onRetry: (key: string) => void;
+  onRemovePending?: (key: string) => void;
+  onInsertImage?: (a: Attachment) => void;
   voice?: VoiceRowProps;
 }
 
@@ -121,9 +126,9 @@ function VoiceChip({ a, voice }: { a: Attachment; voice: VoiceRowProps }) {
  * `internal` kinds are URL/text bookmarks with no file body (src-tauri/src/models.rs::Attachment),
  * they don't fit "image/audio/file" and are out of this feature's scope.
  */
-export function MobileAttachmentList({ attachments, pending, onRetry, voice }: MobileAttachmentListProps) {
+export function MobileAttachmentList({ attachments, pending, onRetry, onRemovePending, onInsertImage, voice }: MobileAttachmentListProps) {
   const { baseDir, convert } = useAttachmentsBase();
-  const [viewerUrl, setViewerUrl] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<{ url: string; att: Attachment } | null>(null);
   // K4 (W6): long-press -> confirm -> attachment_remove. Pessimistic (call first, patch the store
   // only on success) — same call-then-patch order MobileNote.tsx uses for its own section actions
   // and MobileActionSheet's run() helper uses for its 7 verbs, so there is nothing optimistic to
@@ -137,6 +142,18 @@ export function MobileAttachmentList({ attachments, pending, onRetry, voice }: M
   // from `pending`/`pendingFiles` client-side (MobileNote.tsx owns those two — no IPC involved).
   const [confirmDelete, setConfirmDelete] = useState<Attachment | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const closeViewer = useCallback(() => setViewer(null), []);
+  useBackClosable(!!viewer, closeViewer);
+  useEffect(() => {
+    if (!viewer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setViewer(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewer]);
+  useEffect(() => () => cancelLongPress(), []);
 
   const files = attachments.filter((a) => a.rel_path != null);
   const images = files.filter((a) => a.kind === "image");
@@ -153,7 +170,7 @@ export function MobileAttachmentList({ attachments, pending, onRetry, voice }: M
 
   const runDelete = async () => {
     const target = confirmDelete;
-    if (!target) return;
+    if (!target || deleting) return;
     setDeleting(true);
     try {
       await call("attachment_remove", { id: target.id });
@@ -191,7 +208,7 @@ export function MobileAttachmentList({ attachments, pending, onRetry, voice }: M
                 onPointerMove={moveLongPress}
                 onClick={() => {
                   if (consumeLongPress()) return;
-                  if (url) setViewerUrl(url);
+                  if (url) setViewer({ url, att: a });
                 }}
                 aria-label={a.name}
               >
@@ -200,8 +217,27 @@ export function MobileAttachmentList({ attachments, pending, onRetry, voice }: M
             );
           })}
           {pendingPhotos.map((p) => (
-            <div key={p.key} className="mobile-attach-thumb mobile-attach-thumb--pending">
-              {p.status === "uploading" ? (
+            <div key={p.key} className="mobile-attach-thumb mobile-attach-thumb--pending" data-status={p.status}>
+              {p.status === "queued" ? (
+                <>
+                  {p.previewUrl ? (
+                    <img src={p.previewUrl} alt="" />
+                  ) : (
+                    <span className="mobile-attach-pending-badge">{p.name}</span>
+                  )}
+                  <span className="mobile-attach-queued-pill">{t("mobile.queue_local")}</span>
+                  {onRemovePending && (
+                    <button
+                      type="button"
+                      className="mobile-attach-pending-remove"
+                      aria-label={t("mobile.queue_remove")}
+                      onClick={() => onRemovePending(p.key)}
+                    >
+                      <IconClose size={14} strokeWidth={2.2} />
+                    </button>
+                  )}
+                </>
+              ) : p.status === "uploading" ? (
                 <span className="mobile-attach-pending-badge">{t("mobile.attach_uploading")}</span>
               ) : (
                 <button type="button" className="mobile-attach-retry" onClick={() => onRetry(p.key)}>
@@ -279,13 +315,27 @@ export function MobileAttachmentList({ attachments, pending, onRetry, voice }: M
       })}
 
       {pendingOther.map((p) => (
-        <div key={p.key} className="mobile-attach-row">
+        <div key={p.key} className="mobile-attach-row" data-status={p.status}>
           <div className="mobile-attach-row-main">
             <div className="mobile-attach-row-name">{p.name}</div>
             <div className="mobile-attach-row-meta">
-              {p.status === "uploading" ? t("mobile.attach_uploading") : t("mobile.attach_failed")}
+              {p.status === "queued"
+                ? `${p.sizeBytes != null ? `${formatFileSize(p.sizeBytes, "")} · ` : ""}${t("mobile.queue_waiting")}`
+                : p.status === "uploading"
+                  ? t("mobile.attach_uploading")
+                  : t("mobile.attach_failed")}
             </div>
           </div>
+          {p.status === "queued" && onRemovePending && (
+            <button
+              type="button"
+              className="mobile-iconbtn"
+              aria-label={t("mobile.queue_remove")}
+              onClick={() => onRemovePending(p.key)}
+            >
+              <IconClose size={16} strokeWidth={2} />
+            </button>
+          )}
           {p.status === "error" && (
             <button type="button" className="mobile-attach-retry" onClick={() => onRetry(p.key)}>
               {t("mobile.attach_retry")}
@@ -294,14 +344,28 @@ export function MobileAttachmentList({ attachments, pending, onRetry, voice }: M
         </div>
       ))}
 
-      {viewerUrl && (
-        <div className="mobile-attach-viewer" onClick={() => setViewerUrl(null)}>
-          <img src={viewerUrl} alt="" className="mobile-attach-viewer-img" />
+      {viewer && (
+        <div className="mobile-attach-viewer" role="dialog" aria-modal="true" aria-label={viewer.att.name || t("mobile.dial_photo")} onClick={() => setViewer(null)}>
+          <img src={viewer.url} alt="" className="mobile-attach-viewer-img" />
+          {onInsertImage && viewer.att.rel_path && (
+            <button
+              type="button"
+              className="mobile-attach-viewer-insert"
+              data-testid="mobile-viewer-insert-body"
+              onClick={(e) => {
+                e.stopPropagation();
+                onInsertImage(viewer.att);
+                setViewer(null);
+              }}
+            >
+              {`+ ${t("mobile.write_tab_body")}`}
+            </button>
+          )}
           <button
             type="button"
             className="mobile-attach-viewer-close"
             aria-label={t("common.close")}
-            onClick={() => setViewerUrl(null)}
+            onClick={() => setViewer(null)}
           >
             <IconClose size={22} strokeWidth={2} />
           </button>
@@ -311,10 +375,10 @@ export function MobileAttachmentList({ attachments, pending, onRetry, voice }: M
       {confirmDelete && (
         <MobileModal
           title={t("mobile.attach_delete_confirm_title")}
-          onClose={() => setConfirmDelete(null)}
+          onClose={() => { if (!deleting) setConfirmDelete(null); }}
           footer={
             <>
-              <button type="button" className="mobile-text-btn" onClick={() => setConfirmDelete(null)}>
+              <button type="button" className="mobile-text-btn" disabled={deleting} onClick={() => setConfirmDelete(null)}>
                 {t("common.cancel")}
               </button>
               <button

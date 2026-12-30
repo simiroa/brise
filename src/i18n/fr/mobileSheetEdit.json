@@ -1,0 +1,7 @@
+{
+  "hint": "Touchez une cellule pour modifier sa valeur. Ajoutez lignes et colonnes sur ordinateur.",
+  "edit_cell": "Valeur de {{cell}}",
+  "placeholder": "Valeur ou =formule",
+  "save": "Enregistrer",
+  "save_failed": "Impossible d'enregistrer la valeur"
+}

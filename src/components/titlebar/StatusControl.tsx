@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
-import { useDismiss, useMenuPos } from "../../lib/ui";
+import { useDismiss, useMenuPos, popoverRoot } from "../../lib/ui";
 import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
 import {
   BUILT_IN_STATUSES,
@@ -181,7 +181,7 @@ export function StatusControl({
               );
             })}
           </div>,
-          document.body,
+          popoverRoot(btnRef.current),
         )}
     </div>
   );

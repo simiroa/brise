@@ -38,7 +38,7 @@ vi.mock("./settings/AppearanceSection", () => ({ AppearanceSection: () => <div>m
 vi.mock("./settings/ViewSection", () => ({ ViewSection: () => <div>mock-view</div> }));
 vi.mock("./settings/NotificationsSection", () => ({ NotificationsSection: () => <div>mock-notifications</div> }));
 vi.mock("./settings/AiChatSection", () => ({ AiChatSection: () => <div>mock-ai-chat</div> }));
-vi.mock("./settings/BrainSection", () => ({ BrainSection: () => <div>mock-brain</div> }));
+vi.mock("./settings/BrainSection", () => ({ BrainSection: ({ section }: { section?: string }) => <div>{`mock-brain:${section ?? "all"}`}</div> }));
 vi.mock("./settings/LicenseSection", () => ({ LicenseSection: () => <div>mock-license</div> }));
 vi.mock("./settings/AiProviderSection", () => ({ AiProviderSection: () => <div>mock-ai-provider</div> }));
 vi.mock("./settings/AiPresetsSection", () => ({ AiPresetsSection: () => <div id="settings-anchor-ai_presets">mock-ai-presets</div> }));
@@ -229,14 +229,13 @@ describe("SettingsPanel — 레일 5그룹 IA (PLAN-2026-09-12 §1)", () => {
       "settings-nav-view",
       "settings-nav-dashboard",
       "settings-nav-group-feature",
-      "settings-nav-collect",
+      "settings-nav-stack",
       "settings-nav-connect",
       "settings-nav-group-ai",
       "settings-nav-ai",
       "settings-nav-ai_permissions",
       "settings-nav-ai_features",
       "settings-nav-ai_chat",
-      "settings-nav-brain",
       "settings-nav-group-system",
       "settings-nav-data",
       "settings-nav-license",
@@ -272,7 +271,7 @@ describe("SettingsPanel — 레일 5그룹 IA (PLAN-2026-09-12 §1)", () => {
 describe("SettingsPanel — 알림 및 일정 페이지 · 본문 블록 간격 (QA 2026-09-15)", () => {
   // 2026-09-20: "에디터" 페이지가 일반 바로 뒤에 새로 끼어들면서, 알림 및 일정은 이제 일반의
   // 바로 다음이 아니라 에디터 다음이다 — R5 가 정한 "일반 바로 뒤"는 이제 에디터가 차지한다.
-  it("R5: 알림 및 일정 페이지가 일반·에디터 바로 뒤에 서고, 누르면 그 섹션만 렌더한다 (데스크톱 17페이지)", async () => {
+  it("R5: 알림 및 일정 페이지가 일반·에디터 바로 뒤에 서고, 누르면 그 섹션만 렌더한다 (데스크톱 16페이지)", async () => {
     const userEvent = (await import("@testing-library/user-event")).default;
     render(<SettingsPanel onClose={() => {}} />);
 
@@ -280,7 +279,7 @@ describe("SettingsPanel — 알림 및 일정 페이지 · 본문 블록 간격 
     const pages = Array.from(nav.children)
       .map((el) => el.getAttribute("data-testid") ?? "")
       .filter((id) => id.startsWith("settings-nav-") && !id.startsWith("settings-nav-group-") && id !== "settings-nav-footer");
-    expect(pages).toHaveLength(17);
+    expect(pages).toHaveLength(16);
     expect(pages.indexOf("settings-nav-editor")).toBe(pages.indexOf("settings-nav-general") + 1);
     expect(pages.indexOf("settings-nav-attachments")).toBe(pages.indexOf("settings-nav-editor") + 1); // 2026-10-27 신설
     expect(pages.indexOf("settings-nav-notifications")).toBe(pages.indexOf("settings-nav-attachments") + 1);
@@ -338,7 +337,7 @@ describe("SettingsPanel — 헤더 노트북 선택 (W8)", () => {
 
     expect((await screen.findByTestId("settings-scope-chip")).textContent).toBe("역사 노트");
 
-    for (const id of ["collect", "connect", "license", "pet", "appearance", "ai", "data"]) {
+    for (const id of ["stack", "connect", "license", "pet", "appearance", "ai", "data"]) {
       await userEvent.click(screen.getByTestId(`settings-nav-${id}`));
       await waitFor(() => expect(screen.getByTestId("settings-scope-chip").textContent).toBe("역사 노트"));
       expect(screen.getByTestId("settings-scope-chip").getAttribute("data-scope")).toBe("notebook");
@@ -428,26 +427,49 @@ describe("SettingsPanel — 연결 페이지 (PLAN-2026-09-01 W0·W6)", () => {
 
 describe("SettingsPanel — 수집 페이지 (PLAN-2026-09-01 W0)", () => {
   it("수집 페이지는 CollectSection 하나가 그린다(제외 도메인 카드는 그 안에 있다)", async () => {
-    const userEvent = (await import("@testing-library/user-event")).default;
     render(<SettingsPanel onClose={() => {}} />);
 
-    await userEvent.click(screen.getByTestId("settings-nav-collect"));
-    expect(await screen.findByText("mock-collect")).toBeTruthy();
-    expect(screen.queryByText("mock-excluded-domains")).toBeNull();
+    // 레일엔 "자동으로 쌓기" 한 항목 — 수집은 들어가는 장이라 딥링크로 연다(옛 id 그대로).
+    expect(screen.queryByTestId("settings-nav-collect")).toBeNull();
+    const orig = window.location.href;
+    window.history.replaceState(null, "", "/index.html?page=collect#/settings");
+    try {
+      render(<SettingsPanel onClose={() => {}} />);
+      expect(await screen.findByText("mock-collect")).toBeTruthy();
+      expect(screen.queryByText("mock-excluded-domains")).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", orig);
+    }
   });
 });
 
-describe("SettingsPanel — 수집 레일 뱃지 (PLAN-2026-09-04-local-import §3b)", () => {
-  it("collectDetectPending이 0보다 크면 수집 레일에 카운트 필이 붙고, 0이면 붙지 않는다", () => {
-    useSettingsStore.setState({ collectDetectPending: 3 } as any);
-    const { unmount } = render(<SettingsPanel onClose={() => {}} />);
-    expect(screen.getByTestId("settings-nav-badge-collect").textContent).toBe("3");
-    unmount();
+describe("SettingsPanel — 자동으로 쌓기: 옛 딥링크가 맞는 장을 연다 (PLAN-2026-12-19 G2)", () => {
+  // 옛 id(collect · brain)는 그대로, 새 들어가는 장은 같은 규칙으로 — 레일은 늘 "자동으로 쌓기" 한 항목을 켠다.
+  const cases: Array<[string, string]> = [
+    ["stack", "mock-brain:summary"],
+    ["collect", "mock-collect"],
+    ["brain", "mock-brain:all"],
+    ["brain_how", "mock-brain:how"],
+    ["brain_log", "mock-brain:log"],
+    ["brain_adv", "mock-brain:advanced"],
+  ];
+  it.each(cases)("?page=%s → %s, 레일은 stack 을 켠다", async (id, text) => {
+    const orig = window.location.href;
+    window.history.replaceState(null, "", `/index.html?page=${id}#/settings`);
+    try {
+      render(<SettingsPanel onClose={() => {}} />);
+      expect(await screen.findByText(text)).toBeTruthy();
+      expect(screen.getByTestId("settings-nav-stack").getAttribute("data-selected")).toBe("true");
+      if (id !== "stack") expect(await screen.findByTestId("stack-back")).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, "", orig);
+    }
+  });
 
-    useSettingsStore.setState({ collectDetectPending: 0 } as any);
+  it("이미 열린 창에서 settings-navigate {page:'brain', anchor:'brain_enabled'} 도 한 장짜리 brain 으로 온다", async () => {
     render(<SettingsPanel onClose={() => {}} />);
-    expect(screen.queryByTestId("settings-nav-badge-collect")).toBeNull();
-    expect(screen.getByTestId("settings-nav-collect").textContent).toBe(t("settings.page_collect"));
+    act(() => navListeners["settings-navigate"]({ payload: { page: "brain", anchor: "brain_enabled" } }));
+    expect(await screen.findByText("mock-brain:all")).toBeTruthy();
   });
 });
 

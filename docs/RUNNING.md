@@ -69,6 +69,14 @@ dev에서 뭘 해도 실제 사용 데이터는 안전하다. (`npm run tauri de
 로 돌리면 릴리즈와 같은 identifier로 떠서 실데이터를 건드리니 **반드시 `tauri:dev`
 스크립트를 쓸 것**.)
 
+### 챗 UI 격리 인스턴스(chatlab, 로컬 전용)
+
+`.eval/chatlab/`(gitignore — 이 PC 에만 있다)은 챗 UI 를 실앱에서 시험하는 격리 인스턴스다. identifier
+`com.brise.app.chatlab` 이라 dev·릴리즈 DB 와 분리된다. `proxy.mjs`(127.0.0.1:11500, 아는 질문은 대본·나머지는
+로컬 Ollama) · `seed.mjs`(앱 커맨드로 시드, identifier 확인 뒤에만) · `ask.mjs`/`shot.mjs`(CDP 캡처).
+띄우기: 터미널 둘 — `node .eval/chatlab/proxy.mjs` /
+`$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9377'; npx tauri dev --config src-tauri/tauri.dev.conf.json --config .eval/chatlab/tauri.conf.json`.
+
 ## 릴리즈 빌드
 
 ```bash
@@ -77,6 +85,8 @@ npm run tauri build
 
 `beforeBuildCommand`(= `tsc && vite build`) 후 release 프로필로 번들(msi/exe)까지 만든다.
 빌드 결과는 `src-tauri/target/release/`, 번들은 `src-tauri/target/release/bundle/`.
+
+폰 앱(APK)을 설치 파일에 넣으려면 **그 전에** `npm run build:shell` 을 먼저 돌려야 한다(`beforeBuildCommand` 는 돌리지 않는다) — 절차·서명은 [SYNC.md §11](SYNC.md).
 
 ## 관련 문서
 

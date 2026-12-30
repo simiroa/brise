@@ -18,7 +18,7 @@ vi.mock("../lib/invoke", async (importOriginal) => ({
 import { emitNotice, flushAll } from "../lib/invoke";
 import { t } from "../i18n/t";
 import { useNotesStore } from "./notes";
-import { clearAllSaveFailures, fieldFailureKey, hasSaveFailed } from "../lib/sectionSaveFailures";
+import { clearAllSaveFailures, fieldFailureKey, hasSaveFailed, retryFailedSaves } from "../lib/sectionSaveFailures";
 
 const TYPED = "typed text";
 
@@ -136,7 +136,7 @@ describe("ensureMaterialized — note_create 성공 뒤 실패 (P0-2)", () => {
 });
 
 describe("제목 저장 실패 (M-16)", () => {
-  it("실패하면 다시 시도(flushAll)가 제목을 다시 보내고, 토스트는 raw 메시지가 아니라 i18n 실패 문구다", async () => {
+  it("실패하면 다시 시도 버튼이 제목을 한 번만 다시 보내고, 토스트는 i18n 실패 문구다", async () => {
     const real = createdDetail();
     useNotesStore.setState({ activeNote: real, activeDraft: false, savedState: "saved" } as any);
     callMock.mockImplementation(async (cmd: string) => {
@@ -150,7 +150,9 @@ describe("제목 저장 실패 (M-16)", () => {
     expect(useNotesStore.getState().savedState).toBe("failed");
 
     callMock.mockClear();
-    callMock.mockImplementation(async () => ({ title: "New title" }));
+    callMock.mockImplementation(async (cmd: string) => cmd === "note_get" ? createdDetail() : { title: "New title" });
+    // App의 다시 시도 경로. 일반 flush는 실패한 쓰기를 중복 전송하지 않는다.
+    await retryFailedSaves();
     await flushAll();
     expect(callMock.mock.calls.filter((c) => c[0] === "note_update").map((c) => c[1])).toEqual([
       { id: "real1", title: "New title" },

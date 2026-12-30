@@ -51,6 +51,7 @@ pub fn run() {
         Box::new(tauri::generate_handler![
             // notes + folders
             commands::notes::note_create,
+            commands::notes::note_create_queued,
             commands::notes::note_get,
             commands::notes::note_get_many,
             commands::notes::note_update,
@@ -66,6 +67,7 @@ pub fn run() {
             commands::notes::note_query,
             commands::notes::note_year_histogram,
             commands::notes::note_record_histogram,
+            commands::notes::note_mark_opened,
             commands::notes::note_toggle_favorite,
             commands::notes::note_toggle_content_lock,
             commands::notes::note_set_tags,
@@ -84,6 +86,9 @@ pub fn run() {
             commands::notes::note_region_move,
             commands::notes::region_registry,
             commands::notes::note_knowledge_get,
+            commands::notes::note_context_get,
+            commands::notes::note_ai_brief,
+            commands::notes::note_ai_points,
             commands::notes::note_verify,
             commands::notes::note_lifecycle_set,
             commands::notes::note_citations_list,
@@ -141,8 +146,12 @@ pub fn run() {
             commands::sections::sheet_set_cells,
             commands::sections::section_import_file,
             commands::sections::doc_import_html,
+            commands::sections::section_fetch_remote_images,
+            commands::sections::doc_render_pages,
             commands::sections::section_import_scan,
             // note snapshots (editor autosave cache — http:false, commands/snapshots.yaml)
+            commands::live_view::live_view_read,
+            commands::live_view::live_view_expand,
             commands::snapshots::note_snapshot_capture,
             commands::snapshots::note_snapshot_list,
             commands::snapshots::note_snapshot_get,
@@ -160,6 +169,7 @@ pub fn run() {
             commands::attachments::attachment_add_link,
             commands::attachments::attachment_add_internal,
             commands::attachments::attachment_add_chart,
+            commands::attachments::attachment_add_bookmark,
             // 각주(Wave 4, d2f7b5d) — 도입 당시 여기 등록이 빠져 데스크톱 웹뷰에서 호출하면
             // 런타임에 거부됐다(src/components/editor/footnoteMark.ts 가 부른다). HTTP 경로는
             // dispatch.gen.rs 가 생성해 주므로 모바일에서만 멀쩡했고, invariant_command_registry
@@ -179,6 +189,8 @@ pub fn run() {
             commands::attachments::attachment_thumbs_for_ids,
             // 슬라이드 프리뷰(pptx → pdf, LibreOffice headless)
             commands::slides::slide_preview_render,
+            // 유튜브·깃허브 링크 카드 (Q6 W4)
+            commands::link_cards::link_card_resolve,
             // search
             commands::search::search_notes,
             commands::suggestions::suggestions_list,
@@ -194,6 +206,7 @@ pub fn run() {
             commands::collect::collect_source_add_nl,
             commands::collect::collect_source_run_now,
             commands::collect::collect_source_dry_run,
+            commands::collect::collect_subtitle_retry,
             commands::collect::collect_ytdlp_status,
             commands::collect::collect_ytdlp_install,
             commands::collect::collect_source_create,
@@ -263,10 +276,41 @@ pub fn run() {
             commands::automation::automation_list,
             commands::automation::brain_ensure_source,
             commands::automation::automation_set_enabled,
+            commands::automation::automation_profile_usage,
+            commands::automation::automation_set_profile,
+            commands::automation::brain_propose_roles,
+            commands::automation::brain_apply_roles,
+            commands::automation::brain_method_info,
+            commands::automation::brain_method_preview,
+            commands::automation::brain_method_apply,
+            commands::automation::brain_method_undo,
+            commands::automation::brain_preset_save,
+            commands::automation::brain_preset_delete,
+            commands::automation::brain_preset_export,
+            commands::automation::brain_preset_import,
+            commands::automation::brain_resort_start,
+            commands::automation::brain_resort_stop,
+            commands::automation::brain_resort_status,
             commands::automation::automation_delete,
             commands::automation::automation_reorder,
+            commands::automation::automation_group_save,
+            commands::automation::automation_group_reorder,
+            commands::automation::automation_step_move,
+            commands::automation::automation_group_delete,
             commands::automation::automation_scope_preview,
-            commands::automation::brain_run_now,
+            commands::automation::automation_group_estimate,
+            commands::automation::brain_run_all,
+            commands::automation::brain_run_group,
+            commands::automation::brain_tidy_preview,
+            commands::automation::brain_tidy_preview_get,
+            commands::automation::brain_tidy_apply,
+            commands::automation::automation_group_check,
+            commands::automation::automation_card_save_lines,
+            commands::automation::automation_card_save_frame,
+            commands::automation::automation_group_reset,
+            commands::automation::automation_group_export,
+            commands::automation::automation_group_import,
+            commands::automation::automation_group_draft,
             commands::automation::brain_runs_list,
             commands::automation::brain_run_get,
             commands::automation::brain_run_undo,
@@ -281,6 +325,9 @@ pub fn run() {
             commands::automation::chat_rule_add,
             commands::automation::chat_rule_remove,
             commands::automation::chat_metrics,
+            commands::automation::brain_line_parse,
+            commands::automation::brain_card_refine,
+            commands::automation::brain_decision_record,
             commands::automation::brain_digest,
             commands::automation::brain_proposals,
             commands::automation::note_mark_collected,
@@ -298,6 +345,7 @@ pub fn run() {
             commands::ai::ai_cancel_call,
             commands::ai::ai_calls_summary,
             commands::ai::ai_efficiency_report,
+            commands::ai::ai_profile_usage,
             commands::ai::ai_call_annotate,
             // pet (W6-d2 챗 코어 — specs/commands/pet.yaml, 전부 http:false)
             commands::pet::pet_chat,
@@ -307,15 +355,16 @@ pub fn run() {
             commands::pet::pet_chat_clear,
             commands::pet::pet_session_list,
             commands::pet::pet_session_search,
+            commands::pet::pet_recent_questions,
             commands::pet::pet_session_new,
             commands::pet::pet_session_open,
             commands::pet::pet_session_delete,
             commands::pet::pet_chat_rewind,
             commands::pet::pet_chat_delete,
+            commands::pet::pet_chat_section_mark,
             commands::pet::pet_chat_read_attach,
             commands::pet::pet_note_create,
             commands::pet::pet_conversation_save,
-            commands::pet::pet_notifications,
             commands::pet::pet_open_main,
             commands::pet::pet_close,
             commands::pet::pet_menu_popup,
@@ -369,6 +418,7 @@ pub fn run() {
             commands::workspaces::workspace_set_bg_image,
             commands::workspaces::workspace_clear_bg_image,
             commands::workspaces::workspace_set_icon,
+            commands::workspaces::workspace_reorder,
             commands::workspaces::workspace_bg_base_dir,
             // routine (docs/PLAN-2026-08-16-space-widgets.md §4 W13)
             commands::routine::routine_toggle,
@@ -384,6 +434,9 @@ pub fn run() {
             commands::habits::habit_list,
             commands::habits::habit_create,
             commands::habits::habit_update,
+            commands::habits::habit_list_archived,
+            commands::habits::habit_set_archived,
+            commands::habits::habit_skip,
             commands::habits::habit_delete,
             commands::habits::habit_reorder,
             commands::habits::habit_check,
@@ -396,6 +449,7 @@ pub fn run() {
             commands::collect::collect_history,
             commands::collect::collected_recent,
             commands::briefing::briefing_recent_notes,
+            commands::briefing::briefing_resume,
             // PLAN-2026-10-19-briefing-rewrite W2 — 시간축 일정 만들기 · 내 노트 인용.
             commands::briefing::briefing_block_create,
             commands::briefing::briefing_note_quote,
@@ -435,6 +489,7 @@ pub fn run() {
             commands::sync::sync_set_enabled,
             commands::sync::sync_regenerate_token,
             commands::sync::agent_skill_install,
+            commands::sync::shell_install_info,
             // capture (Phase 2): 크롬 익스텐션 클리핑용 loopback ingest 리스너
             commands::capture::capture_status,
             commands::capture::capture_set_ledger_enabled,
@@ -495,6 +550,8 @@ pub fn run() {
                 // pptx→pdf 파생 캐시 — 프런트가 convertFileSrc 로 여는 대상이라 여기 없으면
                 // asset.localhost 가 403 으로 조용히 막는다(위 주석의 그 사고).
                 db::slide_cache_dir(&data_dir),
+                // 유튜브·깃허브 링크 카드 썸네일 캐시 (Q6 W4) — convertFileSrc 대상, CSP 무변경.
+                db::link_preview_dir(&data_dir),
                 // 내려받기 글꼴(PLAN-2026-10-27-fonts) — 지연 로더가 FontFace 로 asset URL 을 읽는다.
                 repo::fonts::fonts_dir(&data_dir),
             ] {
@@ -530,7 +587,7 @@ pub fn run() {
             // 띄우기 전이라도 네이티브 블로킹 다이얼로그는 표시할 수 있으므로, 여기서 실패 원인과
             // 백업 위치를 보여주고 숨은 패닉 대신 명시적으로 종료한다.
             boot_timing::mark("pre_bootstrap");
-            let conn = match db::bootstrap(&data_dir) {
+            let mut conn = match db::bootstrap(&data_dir) {
                 Ok(conn) => conn,
                 Err(e) => {
                     app.dialog()
@@ -559,9 +616,9 @@ pub fn run() {
             let _ = repo::slide_render::orphan_cleanup(&conn, &data_dir);
             // 지난 실행의 백업 스테이징 잔해 청소 — 이 프로세스의 어떤 백업(아래 auto_backup·티커, AppState 뒤의 IPC)보다도 앞이고 single-instance 라 진행 중인 걸 지울 수 없다.
             repo::transfer::backup::cleanup_stale_staging(&data_dir);
-            // 자동화 유형 표(레지스트리 거울) 동기화 + 기본 역할(정돈·보고서) 보장 — V118 이 표 일가를 다시 만든 뒤 첫 부팅에 다시 심는다(꺼진 채, Q14).
-            if let Err(e) = repo::automation::def::reseed_builtins(&conn, &crate::util::now_iso()) {
-                diag::warn("automation", "builtin_reseed_failed", format!("{e}"));
+            // 자동화 유형 표(레지스트리 거울) 동기화. 기본 세트는 부팅 때 다시 심지 않는다(GRILL-2026-11-11 7차 Z2 — 노트북마다 처음 한 번, `def::seed_defaults`).
+            if let Err(e) = automation::registry::sync_kinds(&conn) {
+                diag::warn("automation", "kinds_sync_failed", format!("{e}"));
             }
             // V118 이 비운 위키 섹션 역할을 기존 주제 노트에 다시 단다(멱등 — 이미 단 노트는 건너뛴다). 단 수를 진단에 남긴다(함정 11).
             match automation::wiki::adopt_orphan_topics(&conn) {
@@ -572,6 +629,28 @@ pub fn run() {
             // 묶음 폴더(S6) 전에 켜 둔 세컨드 브레인 노트북을 한 번 맞춘다 — 프런트가 트리를 읽기 전이라 새로고침이 필요 없다.
             if let Err(e) = repo::automation::brain::fit_legacy_bundles(&conn) {
                 diag::warn("automation", "brain_bundle_boot_fit_failed", format!("{e}"));
+            }
+            // 이 판 전에 켠 노트북의 손대지 않은 기본 카드를 LLM 위키 기본값으로(노트북마다 한 번, 묶음 폴더 맞춤 뒤 — 지침 노트 자리가 그 폴더다).
+            match repo::automation::brain::upgrade_llm_wiki_defaults(&conn) {
+                Ok(0) => {}
+                Ok(n) => diag::warn("automation", "brain_defaults_upgraded", format!("{n} notebook(s) moved to the LLM wiki default set")),
+                Err(e) => diag::warn("automation", "brain_defaults_upgrade_failed", format!("{e}")),
+            }
+            // 지침 한 곳(PLAN-2026-11-18-brain-methods M4) — 묶음 안 지침 폴더 + 기본 지침 노트를 그 안으로(업그레이드가 지침 노트를 묶음에 만든 뒤).
+            if let Err(e) = automation::methods::fit_guide_all(&conn) {
+                diag::warn("automation", "brain_guide_fit_failed", format!("{e}"));
+            }
+            // 앱이 꺼져 있던 동안 바깥 에이전트가 data_dir/agent-drop/ 에 남긴 오프라인 메모를 '정리 전' 폴더로 흡수한다.
+            let drop_summary = repo::okf::ingest_offline_drops(&mut conn, &data_dir);
+            if drop_summary.ingested > 0 || drop_summary.rejected > 0 {
+                diag::warn(
+                    "okf",
+                    "offline_drops_boot",
+                    format!(
+                        "ingested={} deferred={} rejected={}",
+                        drop_summary.ingested, drop_summary.deferred, drop_summary.rejected
+                    ),
+                );
             }
             boot_timing::mark("orphan_cleanup");
             // Settings redesign (Données ②): 사용자 스케줄 기반 전체 zip 자동 백업 — bootstrap()

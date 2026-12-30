@@ -1,0 +1,58 @@
+/* 설정 › 세컨드 브레인 카드(PLAN-2026-11-18-brain-methods M1) — 사용법 줄 · 폴더 줄. 토큰만, 굵기 400/600. */
+.bp-frow { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto 160px; gap: var(--space-4); align-items: center; padding: var(--space-3) 0; font-size: var(--text-sm); }
+/* 선은 줄 사이에만 — 카드 첫 줄 위엔 없다. */
+.bp-frow + .bp-frow { border-top: 1px solid var(--divider); }
+.bp-fname svg { vertical-align: -1px; color: var(--muted); }
+.bp-fname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bp-fdesc { min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bp-fedit-btn { opacity: 0; }
+.bp-fbtns { display: inline-flex; gap: var(--space-1); }
+.bp-frow:hover .bp-fedit-btn, .bp-fedit-btn:focus-visible { opacity: 1; }
+.bp-fedit { grid-column: span 2; display: flex; flex-direction: column; gap: var(--space-2); }
+.bp-fedit textarea { width: 100%; font-size: var(--text-sm); }
+.bp-factions { display: flex; gap: var(--space-2); }
+.bp-frole { font-size: var(--text-xs); color: var(--faint); text-align: end; }
+.bp-faint { color: var(--faint); }
+@media (max-width: 640px) { .bp-frow { grid-template-columns: 1fr auto; } .bp-fdesc, .bp-frole { grid-column: 1; } .bp-frole { text-align: start; } }
+.bp-at { width: auto; font: inherit; font-size: var(--text-md); cursor: pointer; }
+.bp-use-line { font-size: var(--text-md); color: var(--muted); }
+#brain-usage-card .fc__row, [data-testid=brain-usage-card] .fc__row { padding: var(--space-2) 0; }
+.bp-switch { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) 0; border-top: 1px solid var(--divider); font-size: var(--text-sm); }
+.bp-maprow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--space-3); align-items: center; }
+@media (max-width: 640px) { .bp-maprow { grid-template-columns: 1fr; } }
+.bp-keep { display: inline-flex; align-items: center; gap: var(--space-2); }
+.bp-fname-text { cursor: text; }
+.bp-rename { width: 120px; font-size: var(--text-sm); font-weight: 600; padding: 0 var(--space-2); }
+.bp-add { position: relative; }
+/* 면은 공용 팝업 면 `.overlay` — 반투명 토큰으로 뒤가 비치지 않게. */
+.bp-add-menu.overlay { position: absolute; top: calc(100% + var(--space-1)); inset-inline-end: 0; z-index: var(--z-dropdown); min-width: 200px; max-height: 300px; overflow-y: auto; padding: var(--space-1); box-shadow: var(--shadow-lg); }
+.bp-add-item { display: flex; align-items: center; gap: var(--space-2); width: 100%; font: inherit; font-size: var(--text-sm); text-align: start; background: none; border: 0; border-radius: var(--radius-sm); padding: var(--space-2); color: var(--text); cursor: pointer; }
+.bp-add-item:hover, .bp-add-item:focus-visible { background: var(--hover); outline: 0; }
+/* 방식 + 폴더 한 카드(2026-11-18) — 방식 칩 줄, 고르면 폴더 줄마다 갈 자리 · 새로 생길 폴더 · 바꾸기 줄. */
+.bp-method-row { padding: var(--space-3) 0; }
+.bp-method-seg { max-width: 100%; }
+.bp-switch-hint { margin: 0 0 var(--space-2); font-size: var(--text-sm); }
+.bp-fmap { display: inline-flex; align-items: center; gap: var(--space-2); }
+.bp-frow--new .bp-fname { color: var(--ok); }
+.bp-switch-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3) 0; border-top: 1px solid var(--divider); }
+/* 폴더 칩 묶음(2026-11-18) — 줄 = [라벨 | 칩들], 칩을 누르면 그 줄 아래 패널. */
+.bp-fgroup { padding: var(--space-2) 0; }
+.bp-fchip-wrap { display: inline-flex; align-items: center; gap: var(--space-1); }
+.bp-fchip { cursor: pointer; }
+.bp-fchip--on { box-shadow: 0 0 0 2px var(--folder); }
+.bp-fchip--bare { opacity: .7; }
+.bp-fmap { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--muted); }
+.bp-fmap-sel { font: inherit; font-size: var(--text-sm); border: 1px solid var(--divider); border-radius: var(--radius-sm); background: var(--app-sheet-base); color: var(--text); padding: 0 var(--space-2); }
+.bp-fpanel { display: flex; flex-direction: column; gap: var(--space-2); margin: 0 0 var(--space-3) calc(76px + var(--space-4)); padding: var(--space-3); border: 1px solid var(--divider); border-radius: var(--radius-md); } /* type-scale-exempt: 라벨 열(.fc__row 의 76px)과 같은 세로선 */
+.bp-fpanel textarea { width: 100%; font-size: var(--text-sm); }
+.bp-fpanel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.bp-fpanel-name { display: inline-flex; align-items: center; gap: var(--space-1); font: inherit; font-weight: 600; background: none; border: 0; padding: 0; color: var(--text); cursor: text; }
+.bp-fpanel-name svg { color: var(--muted); }
+.bp-revoke { margin-inline-start: auto; color: var(--danger); }
+.bp-add-btn { color: var(--accent); }
+.bp-use-row--next .bp-use-line { color: var(--accent); }
+/* 방식 바꾸기 확인 창(method-presets P5) — 줄 = [라벨 | 목록], 사용법·폴더 카드와 같은 라벨 열. */
+.bp-sw { display: flex; flex-direction: column; gap: var(--space-3); }
+.bp-sw-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--space-4); align-items: start; } /* type-scale-exempt: 라벨 열(.fc__row 의 76px)과 같은 세로선 */
+.bp-sw-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-md); }
+.bp-sw-warn .bp-sw-list { color: var(--warn); }

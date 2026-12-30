@@ -47,6 +47,14 @@ describe("status_style resolver", () => {
     expect(isPinned(overdue, "exported", { exported: { kind: "active" } })).toBe(true);
     expect(isPinned(overdue, "custom-id", { "custom-id": { kind: "done" } })).toBe(false);
   });
+  it("핀 기준일 = 종료일, 없으면 시작일 — Rust pin_anchor_ord 와 같은 규칙", () => {
+    const n = (o: Partial<BoardNote>) => ({ remind: true, year: 2000, month: null, day: null, end_year: null, end_month: null, end_day: null, ...o }) as BoardNote;
+    expect(isPinned(n({ month: 1, day: 1 }), null)).toBe(true); // 시작일만 있는 과거 일정
+    expect(isPinned(n({ month: 1, day: 1, end_year: 2999, end_month: 1, end_day: 1 }), null)).toBe(false); // 종료일이 미래
+    expect(isPinned(n({ month: 1, day: 1, end_year: 2999, end_month: 1 }), null)).toBe(true); // 종료일 정밀도 모자람 → 시작일
+    expect(isPinned(n({}), null)).toBe(false); // 연도만
+    expect(isPinned(n({ month: 2, day: 30 }), null)).toBe(false); // 달력에 없는 날
+  });
   it("모르는 필드는 보존한다 (새 버전이 더한 필드를 구버전이 지우지 않게)", () => {
     expect(normalizeStatusStyle({ done: { color: "#bad", future: { n: 7 } } })).toEqual({ done: { future: { n: 7 } } });
   });

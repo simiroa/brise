@@ -565,8 +565,11 @@ features:
         - src/components/titlebar/DatesPanel.test.tsx
         - src/components/titlebar/scheduleRrule.test.ts
         - src/components/home/calendar/DayDetailPanel.test.tsx
-        # 시간축 상호작용(드래그·리사이즈·확인·되돌리기 …)은 달력 상세에서 빠졌고(W7) 브리프가 같은 컴포넌트를 쓴다 — 회귀는 예전 호스트 위에 보존.
+        # 시간축은 하루 타임라인(DayTimeline) 하나다 — 브리프·달력 우측 패널·사이드바 달력이 같이 쓴다(PLAN-2026-11-25 E5).
         - src/components/home/calendar/DayAxis.interactions.test.tsx
+        - src/components/home/calendar/DayTimeline.test.tsx
+        - src/components/home/calendar/DayWeatherChip.test.tsx
+        - src/components/home/calendar/MonthGrid.dday.test.tsx
         - src/components/home/CalendarTab.test.tsx
         # 축의 픽셀↔분 산수와 드롭 판정은 순수 함수로 나가 있다(계산을 컴포넌트에 흩뿌리지 않는다).
         - src/components/home/calendarLayout.test.ts
@@ -730,21 +733,21 @@ features:
           command: "note_date_update"
         covered_by: 정밀도 낮은 행 → 놓은 날로 날짜가 확정되고 종료 트리플이 비워진다
 
-      # 2026-09-11 그릴(GRILL-2026-09-11-day-panel-date-model) D2 — 결과가 다른 날(첫날)에
-      # 나타나는 조작이라 이제 즉시 쓰지 않고 다이얼로그로 고르게 한다.
+      # 2026-09-11 그릴(GRILL-2026-09-11-day-panel-date-model) D2, 2026-11-21 개정 — 묻지 않고
+      # 놓은 날에 관련 날짜 행을 새로 만든다. span 행(범위)은 그대로.
       - id: allday-drop-keeps-span-range
         given:
           row: "여러 날 span, 놓은 날이 첫날 아님"
         expect:
-          testid: "modal-shell"
-        covered_by: 중간 날(8/9)에 놓으면 즉시 쓰지 않고 다이얼로그로 고르게 한다
+          command: "note_date_add"
+        covered_by: 중간 날(8/9)에 놓으면 묻지 않고 그 날에 새 관련 행을 만든다 — span 행은 그대로
 
       - id: axis-empty-drag-creates-note
         given:
           drag: "축의 빈 곳"
         expect:
           preview: "cal-time-new-range"
-        covered_by: 빈 곳을 끌면 (날짜, 시작분, 끝분) 으로 한 번만 불린다
+        covered_by: 빈 곳을 끌면 (날짜, 시작분, 끝분) 의 초안이 하나 열린다
 
       - id: now-line-only-today
         given:
@@ -753,14 +756,57 @@ features:
           testid: "cal-time-now"
         covered_by: 오늘이 아니면 눈금도 라벨도 없다
 
-      # 2026-09-11 오너 실기 W11 — 요약 아래 구분선, 시각 라벨 대비/틱모양, 칩 3줄, 설정 인라인 편집.
-      - id: briefing-divider-only-when-day-picked
+      # PLAN-2026-11-25 E5~E8 — 하루 = 날짜·날씨 칩 + 하루 타임라인(브리프와 같은 조립). 옛 큰 브리핑 블록·구분선은 없다.
+      - id: day-chip-above-axis-when-day-picked
         given:
           selectedDay: "picked"
         expect:
-          testid: "cal-briefing-divider"
-        covered_by: 날짜를 고르면 브리핑 바로 아래·나머지 위에 선 하나
+          testid: "cal-day-briefing"
+        covered_by: 날짜를 고르면 칩이 맨 위, 그 아래 축 — 구분선은 없다
 
+      - id: day-timeline-shared-by-three-surfaces
+        given:
+          surfaces: "브리프 · 달력 우측 패널 · 사이드바"
+        expect:
+          testid: "day-timeline"
+        covered_by: 브리프 · 달력 우측 패널 · 사이드바가 같은 하루 타임라인이다 — 축 · 칩 · 습관 표지 · 새 일정(N)
+
+      - id: day-timeline-edit-reflects-elsewhere
+        given:
+          edit: "달력 패널의 칩을 +15분"
+        expect:
+          brief_top: "topOf(555)"
+        covered_by: 달력에서 고친 시각이 브리프 축에 즉시 보인다(노트 변경 신호 하나)
+
+      - id: day-timeline-updates-without-brief
+        given:
+          brief: "한 번도 안 열림"
+        expect:
+          command: "dashboard_calendar"
+        covered_by: 브리프를 한 번도 안 열어도 달력 축이 갱신된다 — 마운트된 축이 없을 때의 캐시도 낡지 않는다
+
+      - id: day-chip-today
+        given:
+          day: "오늘, 현재 기온 25.6"
+        expect:
+          temp: "26°"
+        covered_by: 오늘 — 현재 시각 + 현재 기온 + 상태 + 최고/최저, 하늘이 깔린다
+
+      - id: day-chip-forecast
+        given:
+          day: "예보 있는 날"
+        expect:
+          range: "31°/23°"
+        covered_by: 예보 있는 날 — 최고/최저 + 정오 하늘, 현재 시각·현재 기온은 없다
+
+      - id: day-filter-dims-not-hides
+        given:
+          folder_filter: "f1"
+        expect:
+          attr: "data-search-dim"
+        covered_by: 필터 밖 일정은 축·종일 줄에 남고 흐려진다 — 숨김 안내는 없다
+
+      # 2026-09-11 오너 실기 W11 — 시각 라벨 대비/틱모양, 칩 3줄, 설정 인라인 편집.
       - id: tick-labels-share-mask-class
         given:
           labels: "hour ruler + now-line"
@@ -835,7 +881,7 @@ features:
   # 사이드바 달력 아래에도 이식. 본체는 하나, 껍데기(DayDetailPanel aside)와 사이드바 탭
   # 셸이 각자 감싼다 — 두 번째 구현이 아니라 같은 컴포넌트의 두 번째 자리다.
   - id: F-D07
-    name: 사이드바 달력 아래 "오늘 할 일 / 월간 일정" 탭 — DayDetailBody 이식 + 경계 fetch
+    name: 사이드바 달력 아래 "오늘 할 일 / 월간 일정" 탭 — DayDetailBody(하루 타임라인) 이식
     status: shipped
     commands: [commands/dashboard.yaml, commands/notes.yaml]
     db: [db/schemas/notes.sql]
@@ -850,7 +896,7 @@ features:
         expect:
           tab: "calendar-tab-today"
           briefing: "cal-day-briefing"
-        covered_by: "defaults to the today tab: briefing shows today, month fetched once, no old header row"
+        covered_by: "defaults to the today tab: chip shows today, month fetched once each, no old header row"
 
       - id: pick-day-toggles-briefing
         given:
@@ -866,35 +912,27 @@ features:
           text: "Reminders this month"
         covered_by: "month tab lists the month's reminders and ignores the picked day"
 
-      - id: today-tab-has-no-time-axis
+      - id: today-tab-shows-day-timeline
         given:
-          open: "사이드바 오늘 할 일 탭, 20:00 (W7 — 시간축은 브리프 탭에만 있다)"
+          open: "사이드바 오늘 할 일 탭, 20:00 (PLAN-2026-11-25 E5 — W7 되돌림)"
         expect:
-          testid: "cal-briefing-now"
+          testid: "day-timeline"
           label: "20:00"
-        covered_by: "오늘 할 일 탭에는 시간축이 없다 — 현재 시각은 한 줄 헤더에만 (W7)"
+        covered_by: "오늘 할 일 탭에 하루 타임라인이 있다 — 오늘이면 현재 시각 눈금"
 
-      - id: boundary-fetch-when-today-outside-viewed-month
+      - id: today-timeline-stays-when-viewing-another-month
         given:
           nav: "다른 달로 넘기고 날짜 미선택 — 오늘은 보는 달 밖"
         expect:
           command: "dashboard_calendar"
-        covered_by: "D6: navigating to another month with no pick fetches the viewed month plus today's month"
+        covered_by: "D6: navigating to another month with no pick fetches only the viewed month — today's timeline stays"
 
       - id: tab-switch-does-not-refetch
         given:
-          action: "탭만 전환, 데이터는 그대로 items 를 공유"
+          action: "탭만 전환 — 월간 일정은 items, 타임라인은 월 캐시"
         expect:
           assertion: "toHaveLength(0)"
         covered_by: "switching tabs does not refetch"
-
-      - id: day-fetch-month-is-pure
-        given:
-          call: "dayFetchMonth(선택된 날, 보는 연, 보는 월)"
-        expect:
-          same_month: "toBeNull"
-          other_month: "year: 2026, month: 7"
-        covered_by: "dayFetchMonth: same month → null, other month → that month"
 
       # 2026-09-12 오너 요청 — 미니 달력 드래그로 여러 날에 걸친 노트 생성. 대시보드 월 그리드와
       # 같은 훅(useCalendarDrag)·같은 팝오버(CreateRangePopover, F-D06 에서 분리) 재사용 —

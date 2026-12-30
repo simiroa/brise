@@ -200,6 +200,7 @@ pub fn backup_create(conn: &Connection, data_dir: &Path, dest_path: &Path) -> Ap
 
         zip_add_dir(&mut zip, &db::attachments_dir(data_dir), "attachments", stored)?;
         zip_add_dir(&mut zip, &db::workspace_bg_dir(data_dir), "workspace_bg", stored)?;
+        zip_add_dir(&mut zip, &super::swap::phrase_packs_dir(data_dir), "phrase_packs", opts)?;
 
         zip.finish()
             .map_err(|e| AppError::Io(format!("zip finalize error: {e}")))?;
@@ -455,12 +456,16 @@ fn zip_add_dir(
 /// 모드의 "복사 먼저, 커밋은 나중" 순서와 동일한 이유 — 실패해도 기존 상태가 100% 그대로여야 한다).
 fn stage_from_zip(data_dir: &Path, zip_path: &Path, cur_schema: i64) -> AppResult<Staged> {
     let id = new_id();
-    let staged = Staged {
+    let staged_pp_buf = data_dir.join(format!("phrase_packs.incoming-{id}"));
+    let mut staged = Staged {
         db_path: data_dir.join(format!("brise.restore-incoming-{id}.db")),
         att_path: attachments_sibling(data_dir, &format!("attachments.incoming-{id}")),
         bg_path: data_dir.join(format!("workspace_bg.incoming-{id}")),
+        phrase_packs_path: Some(staged_pp_buf),
     };
     let (staged_db, staged_att, staged_bg) = (&staged.db_path, &staged.att_path, &staged.bg_path);
+    let staged_pp = staged.phrase_packs_path.as_ref().unwrap();
+    let mut has_phrase_packs = false;
 
     let result = (|| -> AppResult<()> {
         let file = std::fs::File::open(zip_path).map_err(io)?;
@@ -521,19 +526,26 @@ fn stage_from_zip(data_dir: &Path, zip_path: &Path, cur_schema: i64) -> AppResul
             }
         }
 
-        // 첨부/배경 이미지를 스테이징 디렉토리로 스트리밍(라이브 트리는 아직 미동).
+        // 첨부/배경 이미지/사용자 문구 묶음을 스테이징 디렉토리로 스트리밍(라이브 트리는 아직 미동).
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
                 .map_err(|e| AppError::Validation(format!("zip error: {e}")))?;
+            let name = entry.name().map_err(|e| AppError::Validation(format!("zip error: {e}")))?.to_string();
             if entry.is_dir() {
+                if name == "phrase_packs/" || name.starts_with("phrase_packs/") {
+                    has_phrase_packs = true;
+                    std::fs::create_dir_all(staged_pp).map_err(io)?;
+                }
                 continue;
             }
-            let name = entry.name().map_err(|e| AppError::Validation(format!("zip error: {e}")))?.to_string();
             let (base, rel) = if let Some(rel) = name.strip_prefix("attachments/") {
                 (staged_att, rel)
             } else if let Some(rel) = name.strip_prefix("workspace_bg/") {
                 (staged_bg, rel)
+            } else if let Some(rel) = name.strip_prefix("phrase_packs/") {
+                has_phrase_packs = true;
+                (staged_pp, rel)
             } else {
                 continue; // brise.db / manifest.json / 알 수 없는 최상위 항목 — 트리 복사 대상 아님
             };
@@ -555,6 +567,11 @@ fn stage_from_zip(data_dir: &Path, zip_path: &Path, cur_schema: i64) -> AppResul
     if let Err(e) = result {
         staged.discard();
         return Err(e);
+    }
+
+    // 옛 백업 ZIP 에 phrase_packs/ 항목이 없으면 기존 로컬 문구 묶음을 건드리지 않는다.
+    if !has_phrase_packs {
+        staged.phrase_packs_path = None;
     }
 
     Ok(staged)
@@ -763,7 +780,7 @@ mod tests {
         )
         .unwrap();
         let future_db = data_dir.path().join("future.db");
-        conn.backup(MAIN_DB, &future_db, None).unwrap();
+        db::backup_to(&conn, &future_db).unwrap();
         // 방금 얹은 가짜 미래 버전 행은 라이브 conn 에서는 되돌린다(이후 라이브 검증에 영향 없게).
         conn.execute("DELETE FROM schema_migrations WHERE version=?1", params![cur + 1])
             .unwrap();
@@ -791,7 +808,7 @@ mod tests {
 
         // 유효한 brise.db 스냅샷(스키마는 통과) + 탈출 시도 항목.
         let staging_db = data_dir.path().join("valid.db");
-        conn.backup(MAIN_DB, &staging_db, None).unwrap();
+        db::backup_to(&conn, &staging_db).unwrap();
         let db_bytes = std::fs::read(&staging_db).unwrap();
 
         let zip_path = data_dir.path().join("evil-backup.zip");
@@ -1410,6 +1427,38 @@ mod tests {
         // 두 번째 부팅: 남은 게 없으니 조용히 지나간다.
         cleanup_stale_staging(d);
         assert!(d.join("brise.db").exists());
+    }
+
+    #[test]
+    fn backup_roundtrips_phrase_packs_and_old_zip_leaves_local_packs_untouched() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut conn = db::bootstrap(data_dir.path()).unwrap();
+        let pp_dir = super::super::swap::phrase_packs_dir(data_dir.path());
+        std::fs::create_dir_all(&pp_dir).unwrap();
+        let pack_json = br#"{"name":"My Pack","items":["Hello"]}"#;
+        std::fs::write(pp_dir.join("custom.json"), pack_json).unwrap();
+
+        let zip_with_packs = data_dir.path().join("with-packs.zip");
+        backup_create(&conn, data_dir.path(), &zip_with_packs).unwrap();
+
+        // Mutate and remove after backup -> restore must bring custom.json back byte-for-byte.
+        std::fs::remove_file(pp_dir.join("custom.json")).unwrap();
+        std::fs::write(pp_dir.join("extra.json"), b"{}").unwrap();
+        backup_restore(&mut conn, data_dir.path(), &zip_with_packs, "RESTORE").unwrap();
+        assert_eq!(std::fs::read(pp_dir.join("custom.json")).unwrap(), pack_json);
+        assert!(!pp_dir.join("extra.json").exists());
+
+        // Old ZIP with NO phrase_packs/ entries must leave local phrase_packs/keep.json untouched.
+        let staging_db = data_dir.path().join("old.db");
+        db::backup_to(&conn, &staging_db).unwrap();
+        let db_bytes = std::fs::read(&staging_db).unwrap();
+        let old_zip = data_dir.path().join("old-no-packs.zip");
+        make_zip(&old_zip, &[(db::DB_FILE, &db_bytes)]);
+
+        std::fs::write(pp_dir.join("keep.json"), b"local-only").unwrap();
+        backup_restore(&mut conn, data_dir.path(), &old_zip, "RESTORE").unwrap();
+        assert_eq!(std::fs::read(pp_dir.join("keep.json")).unwrap(), b"local-only");
+        assert_eq!(std::fs::read(pp_dir.join("custom.json")).unwrap(), pack_json);
     }
 }
 

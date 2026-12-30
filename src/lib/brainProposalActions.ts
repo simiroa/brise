@@ -2,7 +2,7 @@
  * 세컨드 브레인 제안을 **처리하는** 동작 한 벌 — 보고서 모달(`ReportModal`)과 브리프 제안 덱(`ProposalDeck`)이 같이 쓴다
  * (PLAN-2026-11-08-brief-tab W5, "두 번째 구현 금지": 같은 일을 하는 두 화면은 같은 관문을 지난다).
  *
- * 각 함수는 성공하면 true — 호출자는 true 일 때만 그 칸을 화면에서 치운다(낙관적 갱신이 아니라 성공 뒤 갱신이라 롤백이 필요 없다).
+ * 단일 작업은 성공하면 true — 호출자는 true 일 때만 그 칸을 화면에서 치운다(낙관적 갱신이 아니라 성공 뒤 갱신이라 롤백이 필요 없다).
  * 실패는 `call()` 이 이미 토스트를 띄웠으므로 여기서는 false 만 돌려준다(칸은 그대로 남는다).
  */
 import { call, callSilent } from "./invoke";
@@ -41,18 +41,26 @@ export async function acceptMerge(keepId: string, dropId: string): Promise<boole
   }
 }
 
-/**
- * 정돈의 덮어쓰기 제안(날짜·지역) 처리 — 사람이 [바꾸기](accepted: Rust 가 값을 적용) 또는 [그대로](dismissed)를 고른 뒤 그 노트의 "확인 필요"를 푼다.
- * 성공한 뒤에만 true(낙관적 갱신 없음 → 롤백 불필요). 하나라도 실패하면 call() 이 토스트를 띄웠고 false — 카드는 남는다.
- */
-export async function resolveMetaOverwrite(noteId: string, suggestionIds: string[], status: "accepted" | "dismissed"): Promise<boolean> {
-  try {
-    for (const id of suggestionIds) await call("suggestion_set_status", { id, status });
-  } catch {
-    // call() 이 토스트를 띄웠다 — 카드는 그대로 남는다.
-    return false;
+export interface MetaResolution {
+  completed: string[];
+  failed: string[];
+  unattempted: string[];
+  reviewDone: boolean;
+}
+
+/** 첫 실패에서 멈춘다. 마지막 확인만 실패한 경우에는 남은 필드가 없다. */
+export async function resolveMetaOverwrite(noteId: string, suggestionIds: string[], status: "accepted" | "dismissed"): Promise<MetaResolution> {
+  const ids = [...new Set(suggestionIds)];
+  const completed: string[] = [];
+  for (const [index, id] of ids.entries()) {
+    try {
+      await call("suggestion_set_status", { id, status });
+      completed.push(id);
+    } catch {
+      return { completed, failed: [id], unattempted: ids.slice(index + 1), reviewDone: false };
+    }
   }
-  return markReviewDone(noteId);
+  return { completed, failed: [], unattempted: [], reviewDone: await markReviewDone(noteId) };
 }
 
 /**

@@ -15,6 +15,7 @@ vi.mock("./notes", () => ({
   },
 }));
 
+import { useSettingsStore } from "./settings";
 import { useTrashStore } from "./trash";
 
 const note = (id: string, title: string): any => ({
@@ -33,10 +34,11 @@ const note = (id: string, title: string): any => ({
 
 describe("trash store", () => {
   beforeEach(() => {
-    callMock.mockClear();
+    callMock.mockReset();
+    useSettingsStore.setState({ activeWorkspaceId: "work" });
     loadTreeMock.mockClear();
     responses = {};
-    useTrashStore.setState({ trashList: [], trashCount: 0, sectionTrash: [] });
+    useTrashStore.setState({ trashList: [], trashCount: 0, sectionTrash: [], purgeResult: null });
   });
 
   it("loadTrash() calls note_trash_list with no args (active-workspace convention) and sets trashList/trashCount from the result", async () => {
@@ -98,9 +100,57 @@ describe("trash store", () => {
 
     await useTrashStore.getState().purgeAll();
 
-    expect(callMock).toHaveBeenCalledWith("note_purge", { id: "n1" });
-    expect(callMock).toHaveBeenCalledWith("note_purge", { id: "n2" });
+    for (const id of ["n1", "n2"]) expect(callMock).toHaveBeenCalledWith("note_purge", { id, trash_workspace_id: "work" });
     expect(useTrashStore.getState().trashCount).toBe(0);
+  });
+
+  it("reconciles lost replies, retries only survivors and never deletes a new arrival", async () => {
+    const rows = ["a","b","c"].map(id => note(id, id));
+    useTrashStore.setState({ trashList: rows, trashCount: 3 });
+    responses.note_trash_list = [rows[1], note("new","new")];
+    responses.note_archived_count = { count: 1 };
+    callMock.mockRejectedValueOnce(Error("lost")).mockRejectedValueOnce(Error("locked"));
+    await Promise.all([useTrashStore.getState().purgeAll(), useTrashStore.getState().purgeAll()]);
+    expect(useTrashStore.getState()).toMatchObject({ trashCount: 2, purgeResult: { removed: 2, remaining: ["b"] } });
+    expect(callMock).toHaveBeenCalledWith("note_archived_count", { workspace_id: "work" });
+    responses.note_trash_list = [note("new","new")];
+    await useTrashStore.getState().retryPurge();
+    expect(callMock.mock.calls.filter(([k]) => k === "note_purge").map(([,v]) => v)).toEqual(["a","b","c","b"].map(id => ({id, trash_workspace_id: "work"})));
+  });
+
+  it("reports two deleted and one failed when only B stays in trash", async () => {
+    const rows = ["a", "b", "c"].map(id => note(id, id));
+    useTrashStore.setState({ trashList: rows, trashCount: 3 });
+    responses.note_trash_list = [rows[1]];
+    responses.note_archived_count = { count: 0 };
+    callMock.mockResolvedValueOnce({ deleted: true }).mockRejectedValueOnce(Error("busy"));
+    await useTrashStore.getState().purgeAll();
+    expect(useTrashStore.getState()).toMatchObject({
+      trashCount: 1, trashList: [rows[1]], purgeResult: { removed: 2, remaining: ["b"], unknown: false }
+    });
+  });
+
+  it("rechecks an unknown result without sending a second purge", async () => {
+    useTrashStore.setState({ trashList: [note("a","a")] });
+    callMock.mockResolvedValueOnce(null).mockRejectedValueOnce(Error("offline"));
+    responses.note_archived_count = { count: 0 };
+    await useTrashStore.getState().purgeAll();
+    expect(useTrashStore.getState().purgeResult?.unknown).toBe(true);
+    responses.note_trash_list = [];
+    await useTrashStore.getState().retryPurge();
+    expect(useTrashStore.getState().trashList).toEqual([]);
+    expect(callMock.mock.calls.filter(([k]) => k === "note_purge")).toHaveLength(1);
+  });
+
+  it("does not publish results in a different workspace", async () => {
+    useTrashStore.setState({ trashList: [note("a","a")] });
+    responses.note_trash_list = [];
+    const done = useTrashStore.getState().purgeAll();
+    useSettingsStore.setState({ activeWorkspaceId: "other" });
+    useTrashStore.setState({ trashList: [note("other","other")] });
+    await done;
+    expect(useTrashStore.getState().trashList[0].id).toBe("other");
+    expect(useTrashStore.getState().purgeResult).toBeNull();
   });
 
   // W5 (PLAN-2026-09-10 D4): 섹션 휴지통은 같은 스토어에 얹히되 배지(trashCount)에는 안 섞인다.
@@ -131,6 +181,6 @@ describe("trash store", () => {
     await useTrashStore.getState().purgeAll();
 
     expect(callMock).not.toHaveBeenCalledWith("note_purge", expect.anything());
-    expect(callMock).toHaveBeenCalledWith("note_trash_list", {});
+    expect(callMock).toHaveBeenCalledWith("note_trash_list", { workspace_id: "work" });
   });
 });

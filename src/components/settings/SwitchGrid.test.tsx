@@ -85,12 +85,12 @@ describe("SwitchGrid (PLAN-2026-09-12 §3, D3)", () => {
     expect(screen.getByLabelText("한 줄 힌트")).toBeTruthy();
   });
 
-  // 2026-10-18 화면 보드(31-settings-ai_chat · ai_permissions): 2열 셀에서 "사용자 폴더와 파일을 봅니다" 가
+  // 2026-10-18 화면 보드(31-settings-ai_chat · ai_permissions): 2열 셀에서 "사용자 폴더와 파일을 봐요" 가
   // nowrap + ellipsis 로 "…봅…" 까지 잘렸다. 라벨은 줄바꿈해야 한다 — 폭 계산은 jsdom 이 못 하니 스타일로 본다.
   it("라벨은 한 줄 말줄임으로 자르지 않고 줄바꿈한다", () => {
-    render(<SwitchGrid items={items([{ label: "사용자 폴더와 파일을 봅니다" }])} aria-label="스위치 묶음" />);
+    render(<SwitchGrid items={items([{ label: "사용자 폴더와 파일을 봐요" }])} aria-label="스위치 묶음" />);
 
-    const text = screen.getByText("사용자 폴더와 파일을 봅니다");
+    const text = screen.getByText("사용자 폴더와 파일을 봐요");
     expect(text.style.whiteSpace).not.toBe("nowrap");
     expect(text.style.textOverflow).toBe("");
     expect(text.style.overflow).not.toBe("hidden");

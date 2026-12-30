@@ -60,6 +60,8 @@ export interface AiActionPreset {
   blank?: boolean;
   /** 단일 정렬 순서(Q7). */
   order?: number;
+  /** 이 프리셋을 실행할 AI 프로필 id(PLAN-2026-11-11 W2). 없음·"" = 기본 프로필. 질문 답변 역할은 역할 profile > 이 값 > 기본. */
+  profile_id?: string;
   // 프리셋은 예약을 갖지 않는다 — 반복은 브레인 화면의 질문 답변 역할(`answer`)이 프리셋 id 를 참조해 갖는다(PLAN-2026-11-10 W5).
 }
 
@@ -377,6 +379,49 @@ export function isSheetEditPreset(p: AiActionPreset): boolean {
 
 export function buildSheetEditPrompt(currentJson: string, instruction: string): string {
   return `${SHEET_EDIT_RULES}\n\n[기존 시트 JSON]\n${currentJson}\n\n[사용자 요청]\n${instruction}`;
+}
+
+// ── HTML 계열 섹션(페이지·슬라이드·문서) 생성·수정 규칙 ────────────────────────────────
+// 사용자 편집 가능한 프리셋이 아니라 앱 고정 계약이다 — 렌더 격리(스크립트 금지·외부 주소 차단·att: 이미지)가 이 규칙과
+// 짝이라, 사용자가 지우면 결과가 조용히 깨진다(sanitizer 가 어차피 걷어내지만 AI 가 쓰지 않는 쪽이 낫다).
+// 색·글꼴은 자유다(앱 테마에 맞추라고 지시하지 않는다 — 오너 결정 2026-12-04).
+// K6 데이터 블록 — 노트 안 시트·글 섹션의 값을 쓰는 유일한 길. 부모 앱이 열 때마다 읽어 채우므로 숫자를 본문에 베끼면 낡는다.
+// 조건 글은 글 섹션의 brise-view 와 같은 `칸: 값` 줄이다(파서 하나). [참조할 수 있는 데이터]에 없는 id 는 쓰지 마세요.
+export const PAGE_BLOCK_RULES =
+  "- 시트·글 섹션의 값은 숫자를 직접 쓰지 말고 데이터 블록으로 참조하세요. 블록은 <div data-b=\"view\"> 요소(값 하나는 <span data-b=\"view\">)이고, 안에 아래 줄만 적습니다(다른 글 금지).\n" +
+  "  · 값: view: sheet / sheet: 시트이름 (섹션id) / show: value / range: B3\n" +
+  "  · 표: view: sheet / sheet: 시트이름 (섹션id) / range: A1:C5 (첫 줄이 머리글)\n" +
+  "  · 지표: view: sheet / sheet: 시트이름 (섹션id) / show: kpi / range: C5 / delta: C4(비교 칸, 선택) / title: 라벨\n" +
+  "  · 차트: view: sheet / sheet: 시트이름 (섹션id) / show: chart / chart: 차트id — 차트 블록은 style 로 너비·높이를 명시하세요.\n" +
+  "  · 글 섹션: view: section / section: 섹션이름 (섹션id)\n" +
+  "  · 포인트(값 하나, 끊어지면 마지막 값을 알아서 표시): view: point / point: 라벨 (포인트id) — 목록의 '포인트' 줄 id 만\n" +
+  "- 블록 하나에 참조 하나. 이 노트 안의 시트·섹션·차트만 참조하고, [이 노트에서 참조할 수 있는 데이터]에 적힌 id 만 쓰세요. 블록 밖의 모양은 자유입니다.\n";
+
+export const PAGE_AI_RULES =
+  "- HTML 조각 하나만 출력하세요. 설명, 인사말, 코드 펜스(```)를 절대 붙이지 마세요.\n" +
+  "- <html>/<head>/<body> 는 쓰지 말고, 스타일은 <style> 요소 하나에 담으세요.\n" +
+  "- 스크립트(<script>, onclick 같은 이벤트 속성)와 외부 리소스(http(s) 주소의 이미지·글꼴·스타일시트·링크)는 쓰지 마세요. 링크(<a href>)도 쓰지 마세요.\n" +
+  "- 이미지는 노트 첨부만 쓸 수 있고 src=\"att:<첨부 id>\" 로 적습니다. 첨부 id 를 모르면 이미지를 넣지 마세요.\n" +
+  "- 고정 폭(px 단위 가로 크기)을 가정하지 마세요. 폭은 %·rem·max-width 로, 창 크기에 따라 줄어들게 만드세요.\n" +
+  "- 배경색을 지정하면 글자색도 함께 지정하세요. 색·글꼴·배치는 자유롭게 정해도 됩니다.\n" +
+  "- [이 노트에서 참조할 수 있는 데이터]에 '출처:' 표시가 있으면 보고서에 그 출처와 시점을 작게 밝히고(캡션 한 줄), 미확인 외부 수치를 확정된 사실처럼 쓰지 마세요.\n" +
+  PAGE_BLOCK_RULES;
+
+export const PAGE_CREATE_RULES = "요청에 맞는 HTML 페이지를 만드세요.\n\n규칙:\n" + PAGE_AI_RULES;
+
+export const PAGE_EDIT_RULES =
+  "기존 HTML 페이지를 사용자의 요청에 맞게 수정하세요. 요청과 무관한 부분은 그대로 두세요.\n\n규칙:\n" +
+  "- 수정한 페이지 전체를 온전하게 출력하세요(일부만 출력하지 마세요).\n" +
+  PAGE_AI_RULES;
+
+/** 페이지 생성(현재 본문이 비었을 때) 또는 수정 프롬프트. `extra` 는 참조 블록들(노트·파일 등)이다. */
+export function buildPageAiPrompt(currentHtml: string, instruction: string, extra: string[] = []): string {
+  const edit = currentHtml.trim().length > 0;
+  const parts = [edit ? PAGE_EDIT_RULES : PAGE_CREATE_RULES];
+  if (edit) parts.push(`[기존 페이지 HTML]\n${currentHtml}`);
+  parts.push(...extra);
+  parts.push(`[사용자 요청]\n${instruction}`);
+  return parts.join("\n\n");
 }
 
 export function stripJsonFence(text: string): string {

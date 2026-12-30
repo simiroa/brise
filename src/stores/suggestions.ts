@@ -1,9 +1,8 @@
 import { create } from "zustand";
-import { callSilent } from "../lib/invoke";
+import { call, callSilent } from "../lib/invoke";
 import type { Suggestion, SuggestionsListOutput } from "../lib/commands.gen";
 import { useNotesStore } from "./notes";
-import { acceptSuggestion as bridgeAccept, dismissSuggestion as bridgeDismiss } from "../plugins/pet/bridge/petSuggestionsBridge";
-import { addInternalAttachment } from "../lib/attachmentService";
+import { acceptSuggestion as bridgeAccept, dismissSuggestion as bridgeDismiss, refreshPetSuggestions } from "../plugins/pet/bridge/petSuggestionsBridge";
 
 export interface SuggestionsState {
   suggestions: Suggestion[];
@@ -48,29 +47,24 @@ export const useSuggestionsStore = create<SuggestionsState>((set, get) => ({
     suggestionId: string,
     sourceNoteId?: string,
     targetNoteId?: string,
-    targetTitle?: string,
   ) => {
-    // 1) If source and target note IDs are provided, add internal attachment link
     if (sourceNoteId && targetNoteId) {
-      await addInternalAttachment(sourceNoteId, targetNoteId, targetTitle || "Internal Link");
+      await call("graph_suggestion_accept", { id: suggestionId, source_note_id: sourceNoteId });
+      await refreshPetSuggestions();
+    } else {
+      await bridgeAccept(suggestionId);
     }
 
-    // 2) Update suggestion status to accepted + refresh pet badge (petSuggestionsBridge —
-    // consolidates the "suggestion_set_status + pet-suggestions-refresh emit" pair so the pet
-    // window doesn't wait up to 60s for its own poll).
-    await bridgeAccept(suggestionId);
-
-    // 3) Update local state
     set((state) => ({
       suggestions: state.suggestions.filter((s) => s.id !== suggestionId),
     }));
 
-    // 4) Refresh active note and tree if applicable
+    // Refresh the graph even if the user has already switched notes.
     const activeNote = useNotesStore.getState().activeNote;
     if (activeNote && (activeNote.note.id === sourceNoteId || activeNote.note.id === targetNoteId)) {
       await useNotesStore.getState().selectNote(activeNote.note.id);
-      useNotesStore.getState().bumpAttachmentRevision();
     }
+    useNotesStore.getState().bumpAttachmentRevision();
   },
 
   dismissSuggestion: async (suggestionId: string) => {

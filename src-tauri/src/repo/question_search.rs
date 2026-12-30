@@ -61,7 +61,7 @@ const PARTICLES: &[&str] = &[
     "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "도", "만", "의", "랑", "요",
 ];
 
-fn is_hangul(c: char) -> bool {
+pub(crate) fn is_hangul(c: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&c)
 }
 

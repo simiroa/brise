@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { IconCheck, IconUndo } from "../../icons";
+import { ChatCard, DoneState } from "./ChatCard";
 import { t } from "../../../i18n/t";
 import { isBrowser } from "../../../lib/env";
 import { restoreContextSection, saveChatMemories } from "../../../lib/chatMemoryExtractor";
@@ -40,23 +40,21 @@ export function MemoryChips({ texts }: { texts: string[] }) {
     }
   };
   return (
-    <div className="chat-msg__chips" data-testid="chat-memory">
-      {texts.map((text) =>
-        text in done ? (
-          <span key={text} className="chat-msg__done" data-testid="chat-memory-done">
-            <span className="chat-msg__done-ok">
-              <IconCheck size={13} strokeWidth={2} aria-hidden /> {text}
-            </span>
-            <button type="button" className="pet-chat__icon-btn" data-testid="chat-memory-undo" disabled={busy} aria-label={t("search.chat_section_undo")} title={t("search.chat_section_undo")} onClick={() => void undo(text)}>
-              <IconUndo size={13} strokeWidth={2} />
-            </button>
-          </span>
-        ) : (
-          <button key={text} type="button" className="pet-chip" data-testid="chat-memory-add" disabled={busy} title={t("search.chat_memory_add_context")} onClick={() => void add(text)}>
-            + {text}
-          </button>
-        ),
-      )}
-    </div>
+    <ChatCard testId="chat-memory">
+      <ul className="chat-rows">
+        {texts.map((text) => (
+          <li key={text} className="chat-row chat-row--act">
+            <span>{text}</span>
+            {text in done ? (
+              <DoneState id="chat-memory" busy={busy} onUndo={() => void undo(text)} />
+            ) : (
+              <button type="button" className="chip-btn" data-testid="chat-memory-add" disabled={busy} onClick={() => void add(text)}>
+                {t("search.chat_memory_add_context")}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </ChatCard>
   );
 }

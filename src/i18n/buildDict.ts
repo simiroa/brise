@@ -3,9 +3,10 @@
 // name, so dot-path lookups are unchanged from the single-file era.
 export function buildDict(glob: Record<string, unknown>): Record<string, unknown> {
   const dict: Record<string, unknown> = {};
-  for (const [file, mod] of Object.entries(glob)) {
+  // Import JSON defaults directly so the bundler can omit per-key namespace getters.
+  for (const [file, messages] of Object.entries(glob)) {
     const ns = file.slice(file.lastIndexOf("/") + 1).replace(/\.json$/, "");
-    dict[ns] = (mod as { default: unknown }).default;
+    dict[ns] = messages;
   }
   return dict;
 }

@@ -3,10 +3,14 @@
  * 돌려준 메시지(transport.rs::check_ai_status 문구 포함)에서 범주만 뽑아 사용자에게 보이고 진단 로그에도
  * 같은 범주를 남긴다. 노트 본문은 이 입력에 없다(에러 메시지만).
  */
-export type ChatFailureKind = "quota" | "auth" | "privacy" | "timeout" | "network" | "empty" | "unknown";
+export type ChatFailureKind = "busy" | "quota" | "auth" | "privacy" | "timeout" | "network" | "empty" | "profile_cap" | "unknown";
 
 export function classifyChatFailure(message: string): ChatFailureKind {
   const m = message.toLowerCase();
+  // 프로필 하루 호출 한도(Rust gateway::PROFILE_CAP_CODE) — 오류 메시지 접두사가 안정 계약. 다른 범주 낱말과 섞이기 전에 먼저.
+  if (m.includes("profile_cap_reached")) return "profile_cap";
+  // C2 — 같은 노트북의 챗 턴이 이미 도는 중(서버 chat_busy). 다른 범주의 낱말과 섞이기 전에 먼저.
+  if (m.includes("chat_busy")) return "busy";
   if (/\b429\b|rate.?limit|quota|too many requests|resource.?exhausted/.test(m)) return "quota";
   if (/\b40[13]\b|api key|unauthor|forbidden|permission/.test(m)) return "auth";
   if (/ai_enabled|privacy|consent/.test(m)) return "privacy";

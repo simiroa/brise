@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { IconCheck, IconExternalLink, IconUndo } from "../../icons";
+import { IconExternalLink } from "../../icons";
+import { ChatCard, DoneState } from "./ChatCard";
 import { runSummary, type RunDraft } from "../../../lib/chatSchedule";
 import { isBrowser } from "../../../lib/env";
 import { call } from "../../../lib/invoke";
@@ -66,27 +67,24 @@ export function RunChip({ draft }: { draft: RunDraft }) {
     }
     setBusy(false);
   };
-  if (created) {
-    return (
-      <span className="chat-msg__done" data-testid="chat-run-done">
-        <span className="chat-msg__done-ok">
-          <IconCheck size={13} strokeWidth={2} aria-hidden /> {t("search.chat_run_done")}
-        </span>
-        <button type="button" className="pet-chat__icon-btn" data-testid="chat-run-undo" disabled={busy} aria-label={t("search.chat_section_undo")} title={t("search.chat_section_undo")} onClick={() => void undo()}>
-          <IconUndo size={13} strokeWidth={2} />
-        </button>
-      </span>
-    );
-  }
   return (
-    <div className="chat-msg__chips" data-testid="chat-run">
-      <span className="chat-msg__sched" data-testid="chat-run-summary" title={draft.prompt}>
+    <ChatCard
+      line
+      testId="chat-run"
+      foot={
+        created ? (
+          <DoneState id="chat-run" label={t("search.chat_run_done")} busy={busy} onUndo={() => void undo()} />
+        ) : (
+          <button type="button" className="btn btn-primary btn--sm" data-testid="chat-run-create" disabled={busy} title={t("search.chat_run_create_tip")} onClick={() => void create()}>
+            {t("search.chat_run_create")}
+          </button>
+        )
+      }
+    >
+      <div className="chat-card__body" data-testid="chat-run-summary" title={draft.prompt}>
         {runSummary(draft)}
-      </span>
-      <button type="button" className="pet-chip pet-chip--plan" data-testid="chat-run-create" disabled={busy} title={t("search.chat_run_create_tip")} onClick={() => void create()}>
-        {t("search.chat_run_create")}
-      </button>
-    </div>
+      </div>
+    </ChatCard>
   );
 }
 
@@ -109,24 +107,32 @@ export function ScheduledCard({
   const ok = scheduled.status === "ok" && scheduled.note_id;
   const title = `${scheduled.date} ${scheduled.name}`;
   return (
-    <div className="chat-report-card" data-testid="chat-scheduled-card" data-status={scheduled.status}>
-      <strong>{t("search.chat_run_card_title", { name: scheduled.name })}</strong>
-      {ok ? (
-        <span className="chat-msg__chips">
-          <button type="button" className="pet-chip" data-testid="chat-scheduled-open" onClick={() => onOpenNote(scheduled.note_id as string)}>
-            <IconExternalLink size={12} strokeWidth={2} aria-hidden /> {t("search.chat_open_note")}
-          </button>
-          {onFollowup ? (
-            <button type="button" className="pet-chip" data-testid="chat-scheduled-followup" onClick={() => onFollowup(scheduled.note_id as string, title)}>
-              {t("search.chat_report_followup")}
-            </button>
-          ) : null}
-        </span>
-      ) : (
-        <span className="chat-report-card__review" data-testid="chat-scheduled-failed">
-          {reasonText(scheduled.reason)}
-        </span>
-      )}
+    <div data-testid="chat-scheduled-card" data-status={scheduled.status}>
+      <ChatCard
+        foot={
+          ok ? (
+            <>
+              {onFollowup ? (
+                <button type="button" className="chip-btn" data-testid="chat-scheduled-followup" onClick={() => onFollowup(scheduled.note_id as string, title)}>
+                  {t("search.chat_report_followup")}
+                </button>
+              ) : null}
+              <button type="button" className="chip-btn" data-testid="chat-scheduled-open" onClick={() => onOpenNote(scheduled.note_id as string)}>
+                <IconExternalLink size={12} strokeWidth={2} aria-hidden /> {t("search.chat_open_note")}
+              </button>
+            </>
+          ) : null
+        }
+      >
+        <div className="chat-card__body">
+          <div className="chat-card__title">{t("search.chat_run_card_title", { name: scheduled.name })}</div>
+          {ok ? null : (
+            <span className="chat-card__note" data-testid="chat-scheduled-failed">
+              {reasonText(scheduled.reason)}
+            </span>
+          )}
+        </div>
+      </ChatCard>
     </div>
   );
 }

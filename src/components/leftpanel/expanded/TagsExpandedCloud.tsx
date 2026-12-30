@@ -6,7 +6,7 @@ import { folderColorCss } from "../../../lib/ui";
 import { setTagColor } from "../../../lib/noteActions";
 import { TagColorDialog } from "../../ContextMenuDialogs";
 import { t } from "../../../i18n/t";
-import { chipStyle, addChipStyle, draftInputStyle } from "../yearfilter/shared";
+import { draftInputStyle } from "../yearfilter/shared";
 import { IconPlus } from "../../icons";
 import {
   ADD_TAG_KEY,
@@ -21,6 +21,8 @@ export interface TagsExpandedCloudProps {
   maxLines?: number;
   /** 부모가 높이를 주지 않는 자리(필터 모달) — 행 수만큼만, 최대 maxRows 행. 없으면 부모 높이를 채운다(flex:1). */
   maxRows?: number;
+  /** 필터 모달의 "제외" 모드(filter-axes W3) — 칩이 제외 목록을 켜고 끈다(누를 때마다 토글, 바꿔치기 없음). */
+  exclude?: boolean;
 }
 
 interface CloudRowProps {
@@ -121,7 +123,7 @@ function CloudChipRow({
                 }}
                 title={t("search.tag_add")}
                 aria-label={t("search.tag_add")}
-                style={addChipStyle}
+                className="chip-btn chip-btn--add"
               >
                 <IconPlus size={11} strokeWidth={2.2} />
               </button>
@@ -131,7 +133,6 @@ function CloudChipRow({
 
         const active = selectedTags.includes(tg);
         const hue = tagColors?.[tg];
-        const baseStyle = chipStyle(active);
         const tagColor = hue !== undefined && hue !== null ? folderColorCss(hue) : null;
         // Content-sized: packTagsIntoRows already decided how many fit this row, so a
         // short tag must not reserve a full column.
@@ -148,25 +149,16 @@ function CloudChipRow({
           overflow: "hidden",
           boxSizing: "border-box",
         };
-        const finalStyle: React.CSSProperties = tagColor
-          ? {
-              ...baseStyle,
-              ...third,
-              color: active ? "var(--accent)" : tagColor,
-              borderColor: active
-                ? "var(--accent)"
-                : `color-mix(in srgb, ${tagColor} 40%, var(--divider))`,
-              background: active
-                ? "color-mix(in srgb,var(--accent) 12%,transparent)"
-                : `color-mix(in srgb, ${tagColor} 8%, transparent)`,
-            }
-          : { ...baseStyle, ...third };
+        const finalStyle: React.CSSProperties = tagColor ? { ...third, "--chip-c": tagColor } as React.CSSProperties : third;
 
         return (
           <button
             type="button"
             key={tg}
             data-tag-chip={tg}
+            className="chip-btn chip-btn--filter"
+            data-active={active}
+            data-toned={tagColor ? "" : undefined}
             // Ctrl/Cmd is the platform's add-to-selection modifier; Shift is accepted too
             // because it is the one people reach for first and costs nothing to honour.
             onClick={(e) => {
@@ -216,10 +208,15 @@ function CloudChipRow({
  * Virtualised tag cloud — packs chips into rows, then only mounts the
  * viewport slice. Supports drag-to-pan, maxLines capping, and inline tag addition.
  */
-export function TagsExpandedCloud({ tags, tagCounts, maxLines, maxRows }: TagsExpandedCloudProps) {
+export function TagsExpandedCloud({ tags, tagCounts, maxLines, maxRows, exclude = false }: TagsExpandedCloudProps) {
   const tagColors = useNotesStore((s) => s.tagColors);
-  const selectedTags = useSearchStore((s) => s.selectedTags);
-  const selectTag = useSearchStore((s) => s.selectTag);
+  const selectedTags = useSearchStore((s) => (exclude ? s.excludedTags : s.selectedTags));
+  const includeTag = useSearchStore((s) => s.selectTag);
+  const toggleExcludedTag = useSearchStore((s) => s.toggleExcludedTag);
+  const selectTag = useCallback(
+    (name: string, additive: boolean) => (exclude ? toggleExcludedTag(name) : includeTag(name, additive)),
+    [exclude, includeTag, toggleExcludedTag],
+  );
 
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
@@ -259,12 +256,13 @@ export function TagsExpandedCloud({ tags, tagCounts, maxLines, maxRows }: TagsEx
     const name = draft.trim();
     cancelAdd();
     if (name) {
-      const current = useSearchStore.getState().selectedTags;
+      const st = useSearchStore.getState();
+      const current = exclude ? st.excludedTags : st.selectedTags;
       if (!current.includes(name)) {
         selectTag(name, true);
       }
     }
-  }, [draft, cancelAdd, selectTag]);
+  }, [draft, cancelAdd, selectTag, exclude]);
 
   const onToggle = useCallback(
     (name: string, additive: boolean) => selectTag(name, additive),

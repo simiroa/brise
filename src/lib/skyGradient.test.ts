@@ -7,6 +7,7 @@ import {
   skyStyle,
   solarElevation,
   toneForPalette,
+  worstContrast,
   type RGB,
   type SkyPalette,
 } from "./skyGradient";
@@ -111,10 +112,11 @@ describe("applyWeather", () => {
     expect(storm).toBeLessThan(rain);
   });
 
-  it("눈(71)은 밝게/하얗게", () => {
+  it("눈(71)은 흐린 잿빛 — 맑은 낮보다 어둡고 비보다 밝다(흰 눈이 보이게)", () => {
     const snow = applyWeather(day, 71);
-    expect(avgLum(snow)).toBeGreaterThan(avgLum(day));
-    expect(spread(snow[0])).toBeLessThan(spread(day[0])); // 하얘진다 = 채널 폭 감소
+    expect(avgLum(snow)).toBeLessThan(avgLum(day));
+    expect(avgLum(snow)).toBeGreaterThan(avgLum(applyWeather(day, 63)));
+    expect(spread(snow[0])).toBeLessThan(spread(day[0])); // 잿빛 = 채널 폭 감소
   });
 
   it("흐림(3)은 채도를 떨어뜨린다", () => {
@@ -170,5 +172,16 @@ describe("skyStyle", () => {
     const storm = skyStyle({ date: SUMMER_NOON, loc: SEOUL, weatherCode: 95 });
     expect(storm.background).not.toBe(clear.background);
     expect(avgLum(storm.palette)).toBeLessThan(avgLum(clear.palette));
+  });
+});
+
+describe("히어로 글자 대비 보증(pickInk)", () => {
+  const SEOUL_ = { lat: 37.5665, lng: 126.978 };
+  it.each([0, 2, 3, 45, 63, 73, 95])("날씨 %i × 하루 어느 시각이든 muted 글자 ≥ 4.5:1", (code) => {
+    for (const h of [0, 4, 6, 7, 8, 10, 12, 15, 17, 18, 19, 21]) {
+      const s = skyStyle({ date: new Date(2026, 10, 7, h, 0), loc: SEOUL_, weatherCode: code });
+      const alpha = Number(/,([\d.]+)\)$/.exec(s.vars["--sky-scrim"])![1]);
+      expect(worstContrast(s.palette, s.tone, alpha), `${code}@${h}`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

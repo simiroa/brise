@@ -23,6 +23,8 @@ vi.mock("../../../../lib/noteActions", () => ({
 vi.mock("../../../../lib/urls", () => ({ openExternalUrl: vi.fn() }));
 
 import { ChatMarkdown } from "../ChatMarkdown";
+import { ChatTurnContext } from "./turnContext";
+import { t } from "../../../../i18n/t";
 import { useNotesStore } from "../../../../stores/notes";
 
 const md = (text: string) => render(<ChatMarkdown text={text} formats />);
@@ -169,5 +171,105 @@ describe("answer format blocks (W8)", () => {
     fireEvent.click(screen.getByTestId("chat-fmt-diagram-save"));
     await waitFor(() => expect(noticeMock).toHaveBeenCalled());
     expect(insertMock).not.toHaveBeenCalled();
+  });
+
+  it("compare (chat-answer-ui W1): one card per item in order, ± lines, and a sheet chip built from the attributes", async () => {
+    md("```compare\n# 클라우드\n가격: 월 5천원\n+ 자동\n# 외장 디스크\n가격: 15만원\n- 수동\n```\n");
+    const cards = screen.getAllByTestId("chat-fmt-compare-item");
+    expect(cards.map((c) => c.querySelector(".chat-cmp__name")?.textContent)).toEqual(["클라우드", "외장 디스크"]);
+    expect(cards[1].textContent).toContain("수동");
+    fireEvent.click(screen.getByTestId("chat-fmt-table-sheet"));
+    await waitFor(() => expect(insertMock).toHaveBeenCalledWith(expect.any(String), expect.any(String), "n1", "sheet"));
+  });
+
+  it("compare: a broken block falls back to the readable code block and is reported", () => {
+    md("```compare\n가격: 5천원\n```\n");
+    expect(screen.queryByTestId("chat-fmt-compare")).toBeNull();
+    expect(reportMock).toHaveBeenCalledWith("chat", "format_invalid", "compare");
+  });
+
+  it("notes (chat-answer-ui W2): only this turn's notes become live cards filled from the tree cache; the rest are dropped and logged", async () => {
+    const summary = { id: "n-1", title: "회의록", folder_id: "f1", status: null, year: 2026, month: 11, day: 3 };
+    useNotesStore.setState({ folders: [{ id: "f1", name: "업무" }], ensureNoteSummaries: async (ids: string[]) => new Map(ids.filter((i) => i === "n-1").map((i) => [i, summary])) } as never);
+    const open = vi.fn();
+    render(
+      <ChatTurnContext.Provider value={{ notes: [{ id: "n-1", title: "회의록" }, { id: "n-2", title: "지운 노트" }], onOpenNote: open }}>
+        <ChatMarkdown text={"```notes\nn-1 | 지난주 결정\n지운 노트\n남의 노트\n```\n"} formats />
+      </ChatTurnContext.Provider>,
+    );
+    const cards = screen.getAllByTestId("chat-fmt-note");
+    expect(cards).toHaveLength(2);
+    await waitFor(() => expect(cards[0].textContent).toContain("업무 · 2026-11-03"));
+    expect(cards[0].textContent).toContain("지난주 결정");
+    expect(cards[1].textContent).toContain(t("search.chat_fmt_note_gone"));
+    expect(reportMock).toHaveBeenCalledWith("chat", "note_ref_dropped", "1");
+    fireEvent.click(cards[0]);
+    expect(open).toHaveBeenCalledWith("n-1");
+  });
+
+  it("notes: with no turn context nothing resolves — the raw block stays readable", () => {
+    md("```notes\nn-1\n```\n");
+    expect(screen.queryByTestId("chat-fmt-notes")).toBeNull();
+    expect(reportMock).toHaveBeenCalledWith("chat", "format_invalid", "notes");
+  });
+
+  // chat-answer-ui W5
+  it("compare W5: more than six items fold behind a notice that opens them, and a lead-in line is kept", () => {
+    md("```compare\n아래는 비교예요\n" + Array.from({ length: 8 }, (_, i) => `# 항목${i}\n+ x${i}`).join("\n") + "\n```\n");
+    expect(screen.getByTestId("chat-fmt-compare-intro").textContent).toBe("아래는 비교예요");
+    expect(screen.getAllByTestId("chat-fmt-compare-item")).toHaveLength(6);
+    const more = screen.getByTestId("chat-fmt-compare-more");
+    expect(more.textContent).toBe(t("search.chat_fmt_compare_more", { n: 2 }));
+    fireEvent.click(more);
+    expect(screen.getAllByTestId("chat-fmt-compare-item")).toHaveLength(8);
+  });
+
+  it("compare W5: a pros/cons-only comparison also offers the sheet chip", async () => {
+    md("```compare\n# 재택\n+ 편하다\n- 외롭다\n```\n");
+    fireEvent.click(screen.getByTestId("chat-fmt-table-sheet"));
+    await waitFor(() => expect(insertMock).toHaveBeenCalled());
+    expect(insertMock.mock.calls[0][1]).toContain("외롭다");
+  });
+
+  it("compare W5: inline markdown and tables inside a card are drawn, not shown raw — and no raw html gets in", () => {
+    md("```compare\n# **A** 안\n가격: **80만원** <img src=x onerror=alert(1)>\n+ `빠름`\n| a | b |\n|---|---|\n| 1 | 2 |\n```\n");
+    const card = screen.getByTestId("chat-fmt-compare-item");
+    expect(card.textContent).not.toMatch(/\*\*|\|---|`/);
+    expect(card.querySelector("dd strong")?.textContent).toBe("80만원");
+    expect(card.querySelector("code")?.textContent).toBe("빠름");
+    expect(card.querySelectorAll("td")).toHaveLength(2);
+    expect(card.querySelector("img,[onerror]")).toBeNull();
+  });
+
+  it("notes W5: tells the message which notes it can open, and takes it back when the block goes away", async () => {
+    useNotesStore.setState({ folders: [], ensureNoteSummaries: async () => new Map([["n-1", { id: "n-1", title: "회의록", folder_id: "f", status: null, year: 0 }]]) } as never);
+    const back = vi.fn();
+    const onNotesShown = vi.fn((_ids: string[]) => back);
+    const { unmount } = render(
+      <ChatTurnContext.Provider value={{ notes: [{ id: "n-1", title: "회의록" }, { id: "n-2", title: "지운 노트" }], onNotesShown }}>
+        <ChatMarkdown text={"```notes\nn-1\nn-2\n```\n"} formats />
+      </ChatTurnContext.Provider>,
+    );
+    await waitFor(() => expect(onNotesShown).toHaveBeenCalledWith(["n-1"], true)); // 못 여는 노트(n-2)는 알리지 않는다 — 근거가 남아야 한다.
+    unmount();
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  // chat-answer-ui W6 — 나란히 놓였을 때 같은 속성이 같은 줄에 오도록 항목마다 칸 순서·수가 같다.
+  it("compare W6: every item has the same rows in the same order; gaps are marked, not skipped", () => {
+    md("```compare\n# A\n가격: 1\n+ 좋다\n# B\n무게: 2\n- 나쁘다\n```\n");
+    const rows = screen.getAllByTestId("chat-fmt-compare-item").map((c) => [...c.querySelector(".chat-cmp__body")!.children].map((x) => [x.querySelector("dt")?.textContent ?? x.className, x.hasAttribute("data-empty")]));
+    expect(rows[0].map((r) => r[0])).toEqual(["가격", "무게", "chat-cmp__pc", "chat-cmp__pc"]);
+    expect(rows[1].map((r) => r[0])).toEqual(rows[0].map((r) => r[0]));
+    expect(rows[0].map((r) => r[1])).toEqual([false, true, false, true]);
+    expect(rows[1].map((r) => r[1])).toEqual([true, false, true, false]);
+  });
+
+  it("W6: the block's action lives in the card's bottom row and the done state replaces it there", async () => {
+    md("```diagram\n바닥줄\n  고객\n  가격\n```\n");
+    const foot = screen.getByTestId("chat-fmt-diagram").querySelector(".chat-card__foot")!;
+    expect(foot.querySelector("[data-testid=chat-fmt-diagram-save]")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("chat-fmt-diagram-save"));
+    await waitFor(() => expect(foot.querySelector("[data-testid=chat-fmt-diagram-save-done]")).toBeTruthy());
   });
 });

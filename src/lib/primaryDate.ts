@@ -14,6 +14,7 @@ import { call } from "./invoke";
 import type { NoteDate, NoteDetail, NoteSummary } from "./commands.gen";
 import { orderIsoRange, parseIsoDay } from "../components/home/calendarLayout";
 import { useNotesStore } from "../stores/notes";
+import { createNoteIn, noRefresh } from "./createNote";
 import { bumpNoteQueryVersion } from "./noteQuery";
 
 export interface PrimaryDatePatch {
@@ -134,7 +135,7 @@ export interface DateParts {
 
 /**
  * 날짜를 가진 노트 하나를 만드는 **유일한 경로**의 핵심(2026-10-28 정리). 달력(드래그·"+"·AI 확정)·타임라인
- * (드래그·우클릭)·사이드바가 전부 여기를 지난다 — 인박스 해석 → `note_create` → (기간이면) 종료 날짜 얹기 →
+ * (드래그·우클릭)·사이드바가 전부 여기를 지난다 — `createNoteIn`(인박스 해석) → (기간이면) 종료 날짜 얹기 →
  * loadTree → 재조회 bump → (원하면) 열기, 이 순서가 호출처마다 따로 구현돼 어긋나던 것(폴더 없이 만들거나 인박스가
  * 로드되기 전에 빈 폴더로 만드는 등)을 한 곳으로 모았다.
  *
@@ -153,18 +154,14 @@ export async function createNoteWithDates(
   end: DateParts | null,
   opts?: { title?: string; folderId?: string; open?: boolean },
 ): Promise<string | null> {
-  const store = useNotesStore.getState();
   let id: string;
   try {
-    const folderId = opts?.folderId ?? store.inboxId ?? (await store.ensureInboxId());
-    const created = await call<NoteDetail>("note_create", {
-      folder_id: folderId,
-      title: opts?.title?.trim() || undefined,
-      year: start.year,
-      month: start.month,
-      day: start.day,
-    });
-    id = created.note.id;
+    ({ id } = await createNoteIn({
+      folderId: opts?.folderId,
+      title: opts?.title,
+      date: { year: start.year, month: start.month, day: start.day },
+      afterWrite: noRefresh, // 종료 날짜를 얹은 뒤에 읽는다
+    }));
   } catch {
     return null; // call() 이 토스트를 띄웠다 — 노트가 만들어지지 않았다.
   }
@@ -208,4 +205,30 @@ export async function createNoteForRange(
   const end = parseIsoDay(hi);
   if (!start || !end) return null;
   return createNoteWithDates(start, lo !== hi ? end : null, opts);
+}
+
+/** 대표 행을 "지우되 남길 행이 없을 때" 비우는 필드 — 연도는 DB CHECK 상 비울 수 없어 남는다. */
+export const CLEARED_PRIMARY_FIELDS = {
+  month: null,
+  day: null,
+  end_year: null,
+  end_month: null,
+  end_day: null,
+  start_time: null,
+  end_time: null,
+  rrule: null,
+} as const satisfies Partial<NoteDate>;
+
+/** 날짜 행 하나를 "지운다"의 뜻 — 날짜 목록·달력 칩 등 지우기를 가진 모든 표면이 이 판정을 따른다.
+ *  · 관련 행(position ≠ 0) → `remove`
+ *  · 대표 + 관련 행 있음 → `promote`: 다음 행을 승격한 뒤 옛 대표를 지운다(서버가 position 0
+ *    삭제를 거부하므로 순서가 필수, dates.rs::date_remove).
+ *  · 대표 혼자 → `clear`: 행은 못 지우니 정밀도·시각·반복을 비운다(`CLEARED_PRIMARY_FIELDS`).
+ *  `rows` 는 그 노트의 `note_dates_list` 그대로(position ASC). */
+export type DateRemovalPlan = { kind: "remove" } | { kind: "promote"; nextId: string } | { kind: "clear" };
+
+export function planDateRemoval(row: Pick<NoteDate, "id" | "position">, rows: readonly Pick<NoteDate, "id" | "position">[]): DateRemovalPlan {
+  if (row.position !== 0) return { kind: "remove" };
+  const next = rows.filter((d) => d.id !== row.id && d.position !== 0).sort((a, b) => a.position - b.position)[0];
+  return next ? { kind: "promote", nextId: next.id } : { kind: "clear" };
 }

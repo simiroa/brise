@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Brise</title>
+<style>
+:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4;--accent:#2563eb;--accent-fg:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#fafaf9;--muted:#a8a29e;--card:#292524;--line:#44403c;--accent:#60a5fa;--accent-fg:#0c0a09}}
+*{box-sizing:border-box}
+body{margin:0;padding:20px 16px;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Noto Sans KR",sans-serif}
+main{max-width:420px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+h1{font-size:20px;margin:0 0 4px}
+p{margin:0;color:var(--muted);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.btn{display:block;text-align:center;text-decoration:none;font:inherit;font-weight:600;padding:12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);width:100%}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.small{font-size:13px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Brise</h1>
+  <p id="lead"></p>
+  <div id="empty" class="card" hidden><p id="empty-msg"></p></div>
+  <div id="links" hidden>
+    <div class="card" id="install-card">
+      <a id="install" class="btn primary" href="#"></a>
+      <p id="install-meta" class="small"></p>
+      <p id="install-hint" class="small"></p>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <a id="open-app" class="btn" href="#"></a>
+      <p id="open-hint" class="small"></p>
+      <a id="deeplink" class="small" href="#"></a>
+      <button id="copy" class="btn small" type="button"></button>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <a id="browser" class="btn" href="#"></a>
+    </div>
+  </div>
+</main>
+<script>
+/*PURE:START*/
+// 링크 생성 — DOM 을 만지지 않는 순수 함수(src/lib/connectPage.test.ts 가 이 구간만 잘라 평가한다).
+function buildLinks(origin, token) {
+  if (!token) return null;
+  var t = encodeURIComponent(token);
+  var o = encodeURIComponent(origin);
+  var connectUrl = origin + "/app?token=" + t;
+  var back = origin + "/connect?token=" + t;
+  return {
+    install: origin + "/api/v1/shell/brise.apk?token=" + t,
+    info: origin + "/api/v1/shell/info?token=" + t,
+    connectUrl: connectUrl,
+    browser: connectUrl,
+    deeplink: "brise://connect?u=" + o + "&t=" + t,
+    intent: "intent://connect?u=" + o + "&t=" + t +
+      "#Intent;scheme=brise;package=com.brise.shell;S.browser_fallback_url=" + encodeURIComponent(back) + ";end"
+  };
+}
+/*PURE:END*/
+
+var I18N = {
+  ko: {
+    lead: "폰에서 이 PC 의 Brise 에 연결해요.",
+    install: "앱 설치", open: "앱으로 열기", browser: "브라우저로 열기", copy: "주소 복사", copied: "복사했어요",
+    openHint: "앱이 이미 설치돼 있으면 눌러 보세요. 열리지 않으면 아래 링크나 주소 복사를 써요.",
+    installHint: "설치한 뒤에는 이 페이지로 돌아와 ‘앱으로 열기’를 눌러요. 설치 주소는 복사해 둬요.",
+    deeplink: "앱 링크 직접 열기",
+    empty: "QR 을 다시 스캔해 주세요. 주소에 연결 정보가 없어요.",
+    meta: "앱 v{v} · {mb} MB"
+  },
+  en: {
+    lead: "Connect your phone to Brise on your PC.",
+    install: "Install app", open: "Open in app", browser: "Open in browser", copy: "Copy address", copied: "Copied",
+    openHint: "Tap if the app is already installed. If nothing opens, use the link below or copy the address.",
+    installHint: "After installing, come back to this page and tap “Open in app”. The address is copied for you.",
+    deeplink: "Open app link directly",
+    empty: "Please scan the QR again. This address has no connection info.",
+    meta: "App v{v} · {mb} MB"
+  },
+  fr: {
+    lead: "Connectez votre téléphone à Brise sur votre PC.",
+    install: "Installer l’app", open: "Ouvrir dans l’app", browser: "Ouvrir dans le navigateur", copy: "Copier l’adresse", copied: "Copié",
+    openHint: "Touchez si l’app est déjà installée. Sinon, utilisez le lien ci-dessous ou copiez l’adresse.",
+    installHint: "Après l’installation, revenez ici et touchez « Ouvrir dans l’app ». L’adresse est copiée pour vous.",
+    deeplink: "Ouvrir directement le lien de l’app",
+    empty: "Scannez de nouveau le QR. Cette adresse ne contient pas d’infos de connexion.",
+    meta: "App v{v} · {mb} Mo"
+  }
+};
+var lang = (navigator.language || "ko").slice(0, 2);
+var L = I18N[lang] || I18N.ko;
+document.documentElement.lang = I18N[lang] ? lang : "ko";
+
+function $(id) { return document.getElementById(id); }
+function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).catch(function () {}); return; }
+  } catch (e) { /* 조용히 무시 */ }
+  try { // http(비보안 컨텍스트)에서는 navigator.clipboard 가 없다 — 탭 제스처 안에서만 되는 옛 방식
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta);
+  } catch (e) { /* 복사 실패해도 설치는 계속 */ }
+}
+
+$("lead").textContent = L.lead;
+var token = new URLSearchParams(location.search).get("token");
+var links = buildLinks(location.origin, token);
+if (!links) {
+  $("empty-msg").textContent = L.empty;
+  $("empty").hidden = false;
+} else {
+  $("links").hidden = false;
+  $("install").textContent = L.install;
+  $("install").href = links.install;
+  $("install").addEventListener("click", function () { copyText(links.connectUrl); });
+  $("install-hint").textContent = L.installHint;
+  $("open-app").textContent = L.open;
+  $("open-app").href = links.intent;
+  $("open-hint").textContent = L.openHint;
+  $("deeplink").textContent = L.deeplink;
+  $("deeplink").href = links.deeplink;
+  $("copy").textContent = L.copy;
+  $("copy").addEventListener("click", function () { copyText(links.connectUrl); $("copy").textContent = L.copied; });
+  $("browser").textContent = L.browser;
+  $("browser").href = links.browser;
+  // 번들에 APK 가 없으면(개발 빌드) 설치 버튼을 숨긴다. 조회가 실패하면 버튼은 그대로 둔다.
+  fetch(links.info).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d) return;
+    if (!d.available) { $("install-card").hidden = true; return; }
+    $("install-meta").textContent = L.meta.replace("{v}", d.version_name || "").replace("{mb}", (d.size_bytes / 1048576).toFixed(1));
+  }).catch(function () {});
+}
+</script>
+</body>
+</html>

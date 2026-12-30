@@ -4,13 +4,16 @@
  * 올바른 인자로 불린다)만 덮고 있고, 실패 시 **되돌리기**(CLAUDE.md 함정 9 — 낙관적 갱신엔
  * 롤백이 짝이다)는 한 줄도 덮지 않았다. 옮기면서 그 짝이 조용히 빠져도 아무도 못 잡는다.
  *
- * 훅을 직접 렌더하지 않고 `DayDetailBody` 를 통해 본다 — 이 값들이 실제로 쓰이는 자리가
+ * 훅을 직접 렌더하지 않고 하루 타임라인(`DayTimeline`)을 통해 본다 — 이 값들이 실제로 쓰이는 자리가
  * 화면이고, 훅만 떼어 렌더하면 "화면이 그 값을 정말 그렇게 쓰는가"를 못 본다.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, waitFor, fireEvent } from "@testing-library/react";
 import type { CalendarItem } from "../../../lib/commands.gen";
-import { LegacyAxisBody as DayDetailBody } from "./LegacyAxisHost";
+import { DayTimeline } from "./DayTimeline";
+import { useSettingsStore } from "../../../stores/settings";
+import { resetScheduleCache } from "../../../briefing/scheduleCache";
+import { bumpNoteQueryVersion } from "../../../lib/noteQuery";
 
 const callMock = vi.fn();
 
@@ -23,6 +26,8 @@ vi.mock("../../../lib/invoke", () => ({
 }));
 
 const DAY = "2026-08-09";
+/** dashboard_calendar 가 돌려줄 그 달 항목 — renderBody 가 채운다. */
+let monthItems: CalendarItem[] = [];
 
 function item(p: Partial<CalendarItem> & Pick<CalendarItem, "note_id" | "kind">): CalendarItem {
   return {
@@ -64,6 +69,8 @@ function mockNote(bodyMd: string, toggleFails: boolean) {
       };
     }
     if (cmd === "note_dates_list") return { dates: [] };
+    if (cmd === "dashboard_calendar") return { year: 2026, month: 8, items: monthItems };
+    if (cmd === "timeline_routine_list") return { routines: [] };
     if (cmd === "todo_toggle") {
       if (toggleFails) throw { code: "IO", message: "test" };
       return { checked: true };
@@ -73,30 +80,26 @@ function mockNote(bodyMd: string, toggleFails: boolean) {
 }
 
 function renderBody(items: CalendarItem[]) {
-  return render(
-    <DayDetailBody
-      selectedDay={DAY}
-      monthLabel="2026년 8월"
-      detailNotes={items}
-      onOpen={() => {}}
-      focusedNoteId={null}
-      forecast={null}
-      holidayName={null}
-    />,
-  );
+  monthItems = items;
+  return render(<DayTimeline day={DAY} onOpen={() => {}} showTasks />);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  // 앞 테스트가 남긴 변경 신호(200~250ms 합치기)가 이 테스트의 재조회로 새지 않게 흘려보낸다.
+  await new Promise((r) => setTimeout(r, 260));
   callMock.mockReset();
+  resetScheduleCache();
+  useSettingsStore.setState({ activeWorkspaceId: "ws1", calendarAxisTailHours: 0 } as never);
 });
 
-describe("DayDetailBody 데이터 계층 — 인라인 할 일(전역 집계) 토글", () => {
+describe("DayTimeline 데이터 계층 — 인라인 할 일(전역 집계) 토글", () => {
   // 노트를 직접 읽어 온 경우(propInlineTasks 없음)의 로컬 토글. 부모가 inlineTasks 를 내려주면
   // 토글은 부모의 것이고 이 경로 자체가 없다.
   it("실패하면 체크가 원래대로 돌아온다", async () => {
     mockNote("- [ ] 2026-08-09 할 일 A", true);
     const view = renderBody([item({ note_id: "n1", kind: "event" })]);
 
+    fireEvent.click(await view.findByTestId("cal-inline-tasks-toggle")); // 접힘이 기본
     const checkbox = (await view.findByTestId(
       "cal-inline-task-checkbox-n1:s1:0",
     )) as HTMLInputElement;
@@ -119,6 +122,7 @@ describe("DayDetailBody 데이터 계층 — 인라인 할 일(전역 집계) �
     mockNote("- [ ] 2026-08-09 할 일 A", false);
     const view = renderBody([item({ note_id: "n1", kind: "event" })]);
 
+    fireEvent.click(await view.findByTestId("cal-inline-tasks-toggle")); // 접힘이 기본
     const checkbox = (await view.findByTestId(
       "cal-inline-task-checkbox-n1:s1:0",
     )) as HTMLInputElement;
@@ -127,7 +131,7 @@ describe("DayDetailBody 데이터 계층 — 인라인 할 일(전역 집계) �
   });
 });
 
-describe("DayDetailBody 데이터 계층 — 축 칩의 체크리스트 토글", () => {
+describe("DayTimeline 데이터 계층 — 축 칩의 체크리스트 토글", () => {
   // 위와 같은 모양이지만 입력이 다르다(note_id/section_id/line_index 뿐) — 두 경로가 각자
   // 자기 state 를 되돌린다.
   it("실패하면 체크가 원래대로 돌아온다", async () => {
@@ -163,7 +167,7 @@ describe("DayDetailBody 데이터 계층 — 축 칩의 체크리스트 토글",
   });
 });
 
-describe("DayDetailBody 데이터 계층 — 발췌·체크리스트는 한 번의 note_get_many 부산물", () => {
+describe("DayTimeline 데이터 계층 — 발췌·체크리스트는 한 번의 note_get_many 부산물", () => {
   it("체크리스트 줄은 발췌에서 빠지고, 본문 조회는 한 번만 돈다", async () => {
     mockNote("본문 첫 줄\n- [ ] 할일 하나\n둘째 줄", false);
     const view = renderBody([item({ note_id: "n1", kind: "event", start_time: "09:00", end_time: "12:00" })]);
@@ -177,7 +181,7 @@ describe("DayDetailBody 데이터 계층 — 발췌·체크리스트는 한 번�
   });
 });
 
-describe("DayDetailBody 데이터 계층 — 노트 N 개에 IPC 1 회 (달력 N+1 회귀 방지)", () => {
+describe("DayTimeline 데이터 계층 — 노트 N 개에 IPC 1 회 (달력 N+1 회귀 방지)", () => {
   /** 받은 ids 마다 본문을 지어 **받은 순서대로** 돌려준다 — 서버처럼. 휴지통/없는 노트는 빠진다. */
   function mockMany(gone: Set<string> = new Set()) {
     callMock.mockImplementation(async (cmd: string, args?: { ids?: string[] }) => {
@@ -196,6 +200,8 @@ describe("DayDetailBody 데이터 계층 — 노트 N 개에 IPC 1 회 (달력 N
         };
       }
       if (cmd === "note_dates_list") return { dates: [] };
+      if (cmd === "dashboard_calendar") return { year: 2026, month: 8, items: monthItems };
+      if (cmd === "timeline_routine_list") return { routines: [] };
       throw { code: "IO", message: "test" };
     });
   }
@@ -231,5 +237,32 @@ describe("DayDetailBody 데이터 계층 — 노트 N 개에 IPC 1 회 (달력 N
       expect(view.getByTestId("cal-chip-excerpt-n1").textContent).toBe("n1 본문"),
     );
     expect(view.queryByTestId("cal-chip-excerpt-n2")).toBeNull();
+  });
+});
+
+describe("DayTimeline 데이터 계층 — 일정 신호로 본문도 다시 읽는다 (PLAN-2026-11-25 E5)", () => {
+  it("다른 화면이 체크를 켜면(노트 변경 신호) 같은 노트의 본문을 한 번 더 읽어 체크가 보인다", async () => {
+    mockNote("- [ ] 할일 하나", false);
+    const view = renderBody([item({ note_id: "n1", kind: "event", start_time: "09:00", end_time: "12:00" })]);
+    const box = async () => (await view.findByTestId("cal-chip-checklist-checkbox-n1-0")) as HTMLInputElement;
+    expect((await box()).checked).toBe(false);
+    mockNote("- [x] 할일 하나", false);
+    bumpNoteQueryVersion();
+    await waitFor(async () => expect((await box()).checked).toBe(true), { timeout: 2000 });
+    expect(callMock.mock.calls.filter((c) => c[0] === "note_get_many")).toHaveLength(2);
+  });
+
+  it("재조회가 실패해도 이미 보이는 본문은 비우지 않는다", async () => {
+    mockNote("본문 첫 줄", false);
+    const view = renderBody([item({ note_id: "n1", kind: "event", start_time: "09:00", end_time: "12:00" })]);
+    await waitFor(() => expect(view.getByTestId("cal-chip-excerpt-n1").textContent).toBe("본문 첫 줄"));
+    const ok = callMock.getMockImplementation()!;
+    callMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "note_get_many") throw { code: "IO", message: "test" };
+      return ok(cmd, args);
+    });
+    bumpNoteQueryVersion();
+    await waitFor(() => expect(callMock.mock.calls.filter((c) => c[0] === "note_get_many")).toHaveLength(2), { timeout: 2000 });
+    expect(view.getByTestId("cal-chip-excerpt-n1").textContent).toBe("본문 첫 줄");
   });
 });

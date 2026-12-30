@@ -86,7 +86,7 @@ pub(crate) fn gallery_sql_ordered(kind_count: usize, has_name: bool, order_by: &
         let index = if order_by == NAME_ORDER_BY { "idx_attachments_name" } else { "idx_attachments_created" };
         (
             format!("attachments a INDEXED BY {index}"),
-            "a.kind <> 'internal'".to_string(),
+            "a.kind NOT IN ('internal','bookmark')".to_string(),
         )
     } else {
         let kind_ph = (0..kind_count).map(|_| "?").collect::<Vec<_>>().join(", ");
@@ -776,7 +776,7 @@ mod tests {
                     // (실측 30k: IN 목록 373ms vs 고정 93ms). 커버리지는 gallery_sql 주석 참조.
                     norm.contains(
                         "FROM attachments a INDEXED BY idx_attachments_created JOIN notes n ON n.id = a.note_id",
-                    ) && norm.contains("WHERE a.kind <> 'internal'")
+                    ) && norm.contains("WHERE a.kind NOT IN ('internal','bookmark')")
                 } else {
                     norm.contains("FROM attachments a JOIN notes n ON n.id = a.note_id")
                 };

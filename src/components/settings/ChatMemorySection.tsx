@@ -4,7 +4,6 @@ import { t } from "../../i18n/t";
 import { IconHistory } from "../icons";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
-import { useFeatureBriefTrigger } from "../../lib/useFeatureBrief";
 import { SettingsCard } from "./SettingsCard";
 import { NotebookContextModal } from "../../lazySurfaces";
 import { preloadIntentProps } from "../../lib/lazyPreload";
@@ -19,7 +18,6 @@ const contextIntent = preloadIntentProps(NotebookContextModal);
 export function ChatMemorySection() {
   const aiChatMemory = useSettingsStore((s) => s.aiChatMemory);
   const setAiChatMemory = useSettingsStore((s) => s.setAiChatMemory);
-  const notifyFeatureBrief = useFeatureBriefTrigger();
   const [open, setOpen] = useState(false);
 
   return (
@@ -37,7 +35,6 @@ export function ChatMemorySection() {
           <Toggle
             checked={aiChatMemory}
             onChange={(next) => {
-              notifyFeatureBrief("ai_chat_memory", aiChatMemory, next);
               void setAiChatMemory(next);
             }}
             aria-label={t("aiCapabilities.ai_chat_memory_name")}

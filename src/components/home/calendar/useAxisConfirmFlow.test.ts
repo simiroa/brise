@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { useAxisConfirmFlow, mdLabel } from "./useAxisConfirmFlow";
+import { useAxisConfirmFlow } from "./useAxisConfirmFlow";
 import type { ConfirmState } from "./useAxisConfirmFlow";
 import type { TimedDayPlan } from "../calendarLayout";
 
@@ -35,17 +35,8 @@ vi.mock("./dateWrite", () => ({
 }));
 
 describe("useAxisConfirmFlow pure unit tests", () => {
-  const setDropPreviewMock = vi.fn();
-
   beforeEach(() => {
     vi.clearAllMocks();
-  });
-
-  describe("mdLabel", () => {
-    it("converts YYYY-MM-DD to MM.DD", () => {
-      expect(mdLabel("2026-08-01")).toBe("08.01");
-      expect(mdLabel("2026-12-31")).toBe("12.31");
-    });
   });
 
   describe("state transitions & cancellation", () => {
@@ -54,43 +45,9 @@ describe("useAxisConfirmFlow pure unit tests", () => {
         useAxisConfirmFlow({
           selectedDay: "2026-08-09",
           plan: null,
-          setDropPreview: setDropPreviewMock,
         }),
       );
       expect(result.current.confirm).toBeNull();
-    });
-
-    it("requestSpanDrop sets spanDrop confirm state", () => {
-      const { result } = renderHook(() =>
-        useAxisConfirmFlow({
-          selectedDay: "2026-08-09",
-          plan: null,
-          setDropPreview: setDropPreviewMock,
-        }),
-      );
-
-      act(() => {
-        result.current.requestSpanDrop({
-          key: "k1",
-          noteId: "n1",
-          dateId: "d1",
-          day: "2026-08-09",
-          firstDay: "2026-08-01",
-          startMin: 600,
-          title: "Trip",
-        });
-      });
-
-      expect(result.current.confirm).toEqual({
-        kind: "spanDrop",
-        key: "k1",
-        noteId: "n1",
-        dateId: "d1",
-        day: "2026-08-09",
-        firstDay: "2026-08-01",
-        startMin: 600,
-        title: "Trip",
-      });
     });
 
     it("requestRepeatApply sets repeatApply confirm state", () => {
@@ -98,7 +55,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
         useAxisConfirmFlow({
           selectedDay: "2026-08-09",
           plan: null,
-          setDropPreview: setDropPreviewMock,
         }),
       );
 
@@ -127,7 +83,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
         useAxisConfirmFlow({
           selectedDay: "2026-08-09",
           plan: null,
-          setDropPreview: setDropPreviewMock,
         }),
       );
 
@@ -152,7 +107,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
         useAxisConfirmFlow({
           selectedDay: "2026-08-09",
           plan: null,
-          setDropPreview: setDropPreviewMock,
         }),
       );
 
@@ -172,41 +126,11 @@ describe("useAxisConfirmFlow pure unit tests", () => {
       expect(result.current.confirm).toBeNull();
     });
 
-    it("cancelConfirm resets dropPreview if confirm kind was spanDrop", () => {
+    it("cancel clears the confirm state", () => {
       const { result } = renderHook(() =>
         useAxisConfirmFlow({
           selectedDay: "2026-08-09",
           plan: null,
-          setDropPreview: setDropPreviewMock,
-        }),
-      );
-
-      act(() => {
-        result.current.requestSpanDrop({
-          key: "k1",
-          noteId: "n1",
-          dateId: "d1",
-          day: "2026-08-09",
-          firstDay: "2026-08-01",
-          startMin: 600,
-          title: "Trip",
-        });
-      });
-
-      act(() => {
-        result.current.cancelConfirm();
-      });
-
-      expect(result.current.confirm).toBeNull();
-      expect(setDropPreviewMock).toHaveBeenCalledWith(null);
-    });
-
-    it("cancelConfirm does not reset dropPreview if confirm kind was not spanDrop", () => {
-      const { result } = renderHook(() =>
-        useAxisConfirmFlow({
-          selectedDay: "2026-08-09",
-          plan: null,
-          setDropPreview: setDropPreviewMock,
         }),
       );
 
@@ -223,162 +147,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
       });
 
       expect(result.current.confirm).toBeNull();
-      expect(setDropPreviewMock).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("resolveSpanDrop", () => {
-    const spanState: Extract<ConfirmState, { kind: "spanDrop" }> = {
-      kind: "spanDrop",
-      key: "k1",
-      noteId: "n1",
-      dateId: "d1",
-      day: "2026-08-09",
-      firstDay: "2026-08-01",
-      startMin: 600,
-      title: "Trip",
-    };
-
-    it("choice === 'first' commits date row with startMin and time change label", async () => {
-      commitDateRowMock.mockResolvedValueOnce(true);
-
-      const { result } = renderHook(() =>
-        useAxisConfirmFlow({
-          selectedDay: "2026-08-09",
-          plan: null,
-          setDropPreview: setDropPreviewMock,
-        }),
-      );
-
-      await act(async () => {
-        await result.current.resolveSpanDrop(spanState, "first");
-      });
-
-      expect(result.current.confirm).toBeNull();
-      expect(setDropPreviewMock).toHaveBeenCalledWith({
-        key: "k1",
-        title: "Trip",
-        startMin: 600,
-        saving: true,
-      });
-      expect(commitDateRowMock).toHaveBeenCalledWith(
-        "n1",
-        "d1",
-        expect.any(Function),
-        "home.cal_time_changed",
-      );
-
-      // Verify the patch function passed to commitDateRow calls planAllDayDrop
-      const patchFn = commitDateRowMock.mock.calls[0][2];
-      const dummyRow = {
-        id: "d1",
-        note_id: "n1",
-        year: 2026,
-        month: 8,
-        day: 1,
-        end_year: 2026,
-        end_month: 8,
-        end_day: 20,
-        start_time: null,
-        end_time: null,
-        remind: false,
-        remind_offset_min: null,
-        rrule: null,
-      };
-      const patch = patchFn(dummyRow);
-      expect(patch).toMatchObject({
-        start_time: "10:00",
-      });
-    });
-
-    it("choice === 'first' clears dropPreview if commitDateRow returns false", async () => {
-      commitDateRowMock.mockResolvedValueOnce(false);
-
-      const { result } = renderHook(() =>
-        useAxisConfirmFlow({
-          selectedDay: "2026-08-09",
-          plan: null,
-          setDropPreview: setDropPreviewMock,
-        }),
-      );
-
-      await act(async () => {
-        await result.current.resolveSpanDrop(spanState, "first");
-      });
-
-      expect(setDropPreviewMock).toHaveBeenLastCalledWith(null);
-    });
-
-    it("choice === 'here' calls note_date_add IPC and syncAfterDateWrite", async () => {
-      callMock.mockResolvedValueOnce({ id: "d-new" });
-      syncAfterDateWriteMock.mockResolvedValueOnce(undefined);
-
-      const { result } = renderHook(() =>
-        useAxisConfirmFlow({
-          selectedDay: "2026-08-09",
-          plan: null,
-          setDropPreview: setDropPreviewMock,
-        }),
-      );
-
-      await act(async () => {
-        await result.current.resolveSpanDrop(spanState, "here");
-      });
-
-      expect(result.current.confirm).toBeNull();
-      expect(callMock).toHaveBeenCalledWith(
-        "note_date_add",
-        expect.objectContaining({
-          note_id: "n1",
-          year: 2026,
-          month: 8,
-          day: 9,
-          start_time: "10:00",
-          end_time: "10:30",
-          remind: false,
-          remind_offset_min: null,
-          rrule: null,
-        }),
-      );
-      expect(syncAfterDateWriteMock).toHaveBeenCalledWith("n1");
-      expect(setDropPreviewMock).toHaveBeenLastCalledWith(null);
-    });
-
-    it("choice === 'here' clears dropPreview even if call throws", async () => {
-      callMock.mockRejectedValueOnce(new Error("IPC failed"));
-
-      const { result } = renderHook(() =>
-        useAxisConfirmFlow({
-          selectedDay: "2026-08-09",
-          plan: null,
-          setDropPreview: setDropPreviewMock,
-        }),
-      );
-
-      await act(async () => {
-        await result.current.resolveSpanDrop(spanState, "here");
-      });
-
-      expect(setDropPreviewMock).toHaveBeenLastCalledWith(null);
-    });
-
-    it("choice === 'here' clears dropPreview if date parsing fails", async () => {
-      const invalidState = { ...spanState, day: "invalid-day" };
-
-      const { result } = renderHook(() =>
-        useAxisConfirmFlow({
-          selectedDay: "invalid-day",
-          plan: null,
-          setDropPreview: setDropPreviewMock,
-        }),
-      );
-
-      await act(async () => {
-        await result.current.resolveSpanDrop(invalidState, "here");
-      });
-
-      expect(callMock).not.toHaveBeenCalled();
-      expect(setDropPreviewMock).toHaveBeenLastCalledWith(null);
     });
   });
 
@@ -388,7 +156,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
         useAxisConfirmFlow({
           selectedDay: "2026-08-09",
           plan: null,
-          setDropPreview: setDropPreviewMock,
         }),
       );
 
@@ -414,7 +181,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
         useAxisConfirmFlow({
           selectedDay: "2026-08-09",
           plan: null,
-          setDropPreview: setDropPreviewMock,
         }),
       );
 
@@ -452,7 +218,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
           useAxisConfirmFlow({
             selectedDay: day,
             plan,
-            setDropPreview: setDropPreviewMock,
           }),
         { initialProps: { plan: planState, day: "2026-08-09" } },
       );
@@ -521,7 +286,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
           useAxisConfirmFlow({
             selectedDay: day,
             plan,
-            setDropPreview: setDropPreviewMock,
           }),
         { initialProps: { plan: planBefore, day: "2026-08-09" } },
       );
@@ -550,7 +314,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
           useAxisConfirmFlow({
             selectedDay: day,
             plan,
-            setDropPreview: setDropPreviewMock,
           }),
         { initialProps: { plan: planBefore, day: "2026-08-09" } },
       );
@@ -590,7 +353,6 @@ describe("useAxisConfirmFlow pure unit tests", () => {
               plan: p.plan,
               tailHours: 4,
               tailPlan: p.tailPlan,
-              setDropPreview: setDropPreviewMock,
             }),
           { initialProps: props },
         );

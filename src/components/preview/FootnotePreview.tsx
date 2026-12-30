@@ -49,11 +49,14 @@ async function loadFootnoteText(att: Attachment): Promise<string> {
 export function FootnotePreview({
   footnotes,
   focusId,
+  embedded,
 }: {
   /** All footnote-kind attachments on the active note (already filtered/ordered preferred). */
   footnotes: Attachment[];
   /** Scroll to + highlight this entry (footnote marker click). Undefined = plain list. */
   focusId?: string;
+  /** "포인트" 미리보기(PointPreview)의 한 구역으로 놓일 때 — 자체 스크롤·빈 화면 없이 흐름 안에 그린다. 동작은 그대로. */
+  embedded?: boolean;
 }) {
   const list = useMemo(() => footnoteAttachments(footnotes), [footnotes]);
   const [bodies, setBodies] = useState<Record<string, string>>({});
@@ -117,6 +120,7 @@ export function FootnotePreview({
   };
 
   if (list.length === 0) {
+    if (embedded) return null;
     return (
       <div
         data-testid="footnote-preview-empty"
@@ -135,7 +139,7 @@ export function FootnotePreview({
   return (
     <div
       data-testid="footnote-preview"
-      style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}
+      style={embedded ? undefined : { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}
     >
       <div
         data-testid="footnote-preview-header"
@@ -164,7 +168,7 @@ export function FootnotePreview({
         </div>
       </div>
 
-      <div className="scroll" style={{ flex: 1, overflow: "auto", padding: "var(--space-5) var(--space-6)" }}>
+      <div className={embedded ? undefined : "scroll"} style={embedded ? { padding: "var(--space-5) var(--space-6)" } : { flex: 1, overflow: "auto", padding: "var(--space-5) var(--space-6)" }}>
         {loading && Object.keys(bodies).length === 0 ? (
           <div data-testid="footnote-preview-loading" style={centeredHintStyle}>
             {t("common.loading")}

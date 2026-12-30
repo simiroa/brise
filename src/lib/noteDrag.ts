@@ -17,6 +17,12 @@
 // 이제 전부 그쪽에서 import 한다.
 import { DETACH_DWELL_MS, DETACH_EDGE_PX, DRAG_THRESHOLD_PX } from "./pointerContract";
 import { createEdgeAutoScroll } from "./edgeAutoScroll";
+import { cancelLongPress, onLongPressFire } from "./longPress";
+
+// 길게 누르기 ↔ 드래그 관문(한 곳). 드래그가 실제로 시작되면(고스트) 길게 누르기를 취소하고, 길게 누르기가 발동하면 아직 임계값 전인
+// 대기 중 드래그를 취소한다 — 안 그러면 방금 연 노트를 손 안 뗀 채 움직여 트리 폴더에 떨어뜨릴 수 있다. 이미 고스트가 뜬 드래그는 건드리지 않는다.
+let cancelPendingDrag: (() => void) | null = null;
+onLongPressFire(() => cancelPendingDrag?.());
 
 const TARGET_ATTR = "data-note-drop-target";
 
@@ -146,13 +152,15 @@ export function consumeDragClick(): boolean {
 function findTargetAt(
   clientX: number,
   clientY: number,
-  kind: "note" | "image" | "section" | "folder",
+  kind: "note" | "image" | "section" | "folder" | "context",
 ): HTMLElement | null {
   const el = document.elementFromPoint(clientX, clientY);
   if (!el) return null;
   const target = (el as HTMLElement).closest(`[${TARGET_ATTR}]`) as HTMLElement | null;
   if (!target) return null;
   const targetId = target.getAttribute(TARGET_ATTR) ?? "";
+  // 앱의 것(칸반 열 머리 등)을 챗에 얹는 끌기는 챗만 받는다.
+  if (kind === "context") return targetId.startsWith("chat:") ? target : null;
   // 폴더는 트리 폴더 행(folderRowProps)만 받는다 — 미분류 헤더·칸반·지도·위젯은 아니다.
   if (kind === "folder") return targetId.startsWith("folder:") && target.hasAttribute("data-folder-row") ? target : null;
   // 섹션은 섹션 탭(재정렬)·노트 행(다른 노트로 이동)·미리보기 카드(고정)만 받는다 —
@@ -182,6 +190,18 @@ function clearHover(): void {
     .querySelectorAll(".note-drop-over, .note-drop-before, .note-drop-after")
     .forEach((el) => el.classList.remove(...HOVER_CLASSES));
 }
+
+/**
+ * 자기 몸짓이 따로 있는 끌기(달력 날짜·관계도 노드)가 챗 위인지 — 챗 위면 대상 표시를 켠다. 놓을 때 `clearChatHover` 로 끈다.
+ * 그 끌기들은 이 파일의 세션이 아니라서 같은 대상 표식만 나눠 쓴다.
+ */
+export function hoverChat(clientX: number, clientY: number): boolean {
+  const target = findTargetAt(clientX, clientY, "context");
+  clearHover();
+  target?.classList.add("note-drop-over");
+  return target !== null;
+}
+export const clearChatHover = (): void => clearHover();
 
 /** 커서를 따라다니는 고스트. pin 이면 "여기에 꽂는다"는 의미가 커서에서 읽히도록 핀 아이콘을 붙인다. */
 function makeGhost(label: string, pin: boolean): HTMLElement {
@@ -239,6 +259,10 @@ export interface NoteDragOpts {
   section?: NoteDragSection;
   /** 폴더를 끈다 — 폴더 행만 대상이고 드롭은 registerFolderDropHandler 로 간다. */
   folder?: NoteDragFolder;
+  /** 노트가 아닌 것(칸반 열 머리)을 챗에 얹는 끌기 — 챗 위에 놓였을 때만 부른다. 있으면 다른 대상은 받지 않는다. */
+  onChatDrop?: () => void;
+  /** 이 대상은 받지 않는다 — 챗 안의 줄을 조금 움직였다고 그 챗에 다시 얹히지 않게. */
+  skipTarget?: string;
   /** 임계값을 넘겨 실제로 드래그가 시작되는 순간 한 번(행의 길게 누르기 취소 등). */
   onDragStart?: () => void;
   /**
@@ -264,7 +288,7 @@ export function startNoteDrag(
   const startX = e.clientX;
   const startY = e.clientY;
   const folder = opts?.folder;
-  const dragKind = folder ? "folder" : opts?.section ? "section" : opts?.image ? "image" : "note";
+  const dragKind = opts?.onChatDrop ? "context" : folder ? "folder" : opts?.section ? "section" : opts?.image ? "image" : "note";
   const onOutsideDrop = opts?.onOutsideDrop;
   let ghost: HTMLElement | null = null;
   // 창 밖 분리(onOutsideDrop 이 있을 때만 쓰인다). 창은 **놓는 순간**에만 만든다 — 누른 채 만들면
@@ -306,6 +330,7 @@ export function startNoteDrag(
   const hoverAt = (x: number, y: number): HTMLElement | null => {
     clearHover();
     let target = findTargetAt(x, y, dragKind);
+    if (target && opts?.skipTarget && target.getAttribute(TARGET_ATTR) === opts.skipTarget) target = null;
     if (target && folder) {
       const zone = folderDropZone(target, y, folder);
       if (zone) target.classList.add(zone === "inside" ? "note-drop-over" : `note-drop-${zone}`);
@@ -325,10 +350,12 @@ export function startNoteDrag(
         return;
       }
       ghost = makeGhost(label, opts?.pin ?? false);
+      // z-ok: 드래그 고스트(--z-drag)
       document.body.appendChild(ghost);
       document.body.style.cursor = "grabbing";
       // 드래그 중 텍스트 선택이 따라붙지 않도록.
       document.body.style.userSelect = "none";
+      cancelLongPress();
       opts?.onDragStart?.();
     }
     // 핀 끝이 커서에 오도록 살짝 위로 띄운다.
@@ -367,6 +394,7 @@ export function startNoteDrag(
     window.removeEventListener("pointercancel", onCancel);
     window.removeEventListener("blur", onCancel);
     window.removeEventListener("keydown", onKey, true);
+    if (cancelPendingDrag === cancelPending) cancelPendingDrag = null;
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
     autoScroll.stop();
@@ -396,7 +424,11 @@ export function startNoteDrag(
       return;
     }
     const targetId = findTargetAt(ev.clientX, ev.clientY, dragKind)?.getAttribute(TARGET_ATTR);
-    if (!targetId) return;
+    if (!targetId || targetId === opts?.skipTarget) return;
+    if (opts?.onChatDrop) {
+      opts.onChatDrop();
+      return;
+    }
     for (const h of handlers) h(noteId, targetId, ev.clientX, ev.clientY, opts?.image, opts?.section);
   };
   const onUp = (ev: PointerEvent) => finish(ev);
@@ -405,6 +437,11 @@ export function startNoteDrag(
     if (ev.key === "Escape") finish(null);
   };
 
+  const cancelPending = () => {
+    if (!ghost) finish(null);
+  };
+  cancelPendingDrag?.(); // 앞 제스처의 대기 세션이 남았으면 정리(리스너 누수 방지)
+  cancelPendingDrag = cancelPending;
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
   window.addEventListener("pointercancel", onCancel);

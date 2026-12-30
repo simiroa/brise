@@ -52,7 +52,7 @@ pub fn mark_log_lines(conn: &mut Connection, run_id: &str, wiki_folder: &str, no
         .prepare(
             "SELECT s.id, s.note_id, s.body_md, s.ai_origin FROM sections s JOIN notes n ON n.id=s.note_id
              LEFT JOIN automation_section_roles r ON r.section_id=s.id
-             WHERE n.folder_id=?1 AND n.deleted_at IS NULL AND (r.role='log' OR s.name LIKE '% ' || ?2)",
+             WHERE n.folder_id=?1 AND n.deleted_at IS NULL AND COALESCE(r.user_released, 0)=0 AND (r.role='log' OR s.name LIKE '% ' || ?2)",
         )
         .map_err(dberr)?;
     let sections = stmt
@@ -63,9 +63,11 @@ pub fn mark_log_lines(conn: &mut Connection, run_id: &str, wiki_folder: &str, no
     drop(stmt);
     let mut cache: HashMap<String, Option<Option<(String, String)>>> = HashMap::new();
     let (mut gone, mut superseded) = (0, 0);
+    let mut sup_by: Vec<String> = vec![]; // 한 섹션에서 대체로 표식된 줄의 대체 노트 id — 커밋 뒤 이유 코드로
     for (sid, note_id, body, origin) in sections {
         let mut changed = false;
         let mut dead: Vec<String> = vec![];
+        sup_by.clear();
         let lines: Vec<String> = body
             .lines()
             .map(|line| {
@@ -84,6 +86,9 @@ pub fn mark_log_lines(conn: &mut Connection, run_id: &str, wiki_folder: &str, no
                             dead.push(src);
                         } else {
                             superseded += 1;
+                            if let Some(Some((by, _))) = st {
+                                sup_by.push(by.clone());
+                            }
                         }
                         format!("{}{mark}", line.trim_end())
                     }
@@ -105,6 +110,12 @@ pub fn mark_log_lines(conn: &mut Connection, run_id: &str, wiki_folder: &str, no
         }
         crate::repo::fts::fts_upsert(&tx, &note_id)?;
         tx.commit().map_err(dberr)?;
+        for d in &dead {
+            crate::repo::automation::note_trace::put(conn, &note_id, None, Some(run_id), crate::repo::automation::note_trace::act::MARKED, crate::repo::automation::note_trace::Reason::SourceDeleted, Some(&json!({ "source": d })), now);
+        }
+        for by in &sup_by {
+            crate::repo::automation::note_trace::put(conn, &note_id, None, Some(run_id), crate::repo::automation::note_trace::act::MARKED, crate::repo::automation::note_trace::Reason::SupersededBy, Some(&json!({ "by": by })), now);
+        }
     }
     Ok((gone, superseded))
 }
@@ -162,7 +173,12 @@ pub fn lint(conn: &Connection, workspace_id: &str, now: &str) -> AppResult<Lint>
         }
     }
     let now_t = crate::repo::automation::runs::parse_ts(now);
-    if let (Some(now_t), Some(tidy)) = (now_t, crate::repo::automation::runs::state_of(conn, workspace_id, "tidy")?) {
+    // 씨앗은 위키 가꾸기 단계 것(7차 Z5) — 첫 위키 단계, 없으면 분류 단계(씨앗 0 — 보관 제안만 센다).
+    let owner = match crate::repo::automation::runs::state_of(conn, workspace_id, "wiki")? {
+        Some(s) => Some(s),
+        None => crate::repo::automation::runs::state_of(conn, workspace_id, "tidy")?,
+    };
+    if let (Some(now_t), Some(tidy)) = (now_t, owner) {
         out.expired_seeds = wiki::load_seeds(conn, &tidy.id)?.iter().filter(|s| crate::repo::automation::runs::parse_ts(&s.at).is_some_and(|at| at < now_t - chrono::Duration::days(wiki::SEED_INDEX_DAYS))).count();
         let archive_cut = (now_t - chrono::Duration::days(ARCHIVE_AFTER_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut stmt = conn
@@ -248,6 +264,20 @@ mod tests {
 
         assert_eq!(mark_log_lines(&mut conn, &run, &wiki, "2026-11-03T00:01:00Z").unwrap(), (0, 0), "두 번째는 없음");
         crate::repo::automation::journal::undo(&mut conn, &run, None, "2026-11-03T01:00:00Z").unwrap();
+        assert_eq!(body(&conn, &lg), lines);
+    }
+
+    /// A7 — 사람이 꺼내 간(user_released) 기록 섹션은 점검이 표식을 붙이지 않는다.
+    #[test]
+    fn released_log_section_is_not_marked() {
+        let (mut conn, ws, wiki, tidy) = setup();
+        let material = brain::folder_with_role(&conn, &ws, "material").unwrap().unwrap();
+        let _ = note_in(&mut conn, &material, "자료");
+        let lines = wiki::log_line("2026-10-01", None, "t", "gone-id");
+        let (_, lg) = topic(&mut conn, &wiki, &tidy, "주제", &lines);
+        conn.execute("UPDATE automation_section_roles SET user_released=1 WHERE section_id=?1", [&lg]).unwrap();
+        let run = runs::create_run(&conn, &tidy, "schedule", false, "2026-11-03T00:00:00Z").unwrap();
+        assert_eq!(mark_log_lines(&mut conn, &run, &wiki, "2026-11-03T00:00:00Z").unwrap(), (0, 0));
         assert_eq!(body(&conn, &lg), lines);
     }
 

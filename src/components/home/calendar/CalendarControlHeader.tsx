@@ -7,6 +7,7 @@
  * optional new-event · caller's rightSlot, e.g. the .ics import/export icon group). Only the right
  * cluster carries `marginLeft: auto`; nothing else floats on its own.
  */
+import { SegmentedControl } from "../../common/SegmentedControl";
 import { memo } from "react";
 import { t } from "../../../i18n/t";
 import { IconCaret, IconPlus } from "../../icons";
@@ -60,23 +61,6 @@ export function HeaderGroup({
     </div>
   );
 }
-
-/** Text item inside a HeaderGroup (segment). Line glow styling: transparent bg, glow accent when active. */
-const segStyle = (on: boolean): React.CSSProperties => ({
-  border: "none",
-  background: "transparent",
-  color: on ? "var(--accent)" : "var(--muted)",
-  filter: on ? "drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 60%, transparent))" : "none",
-  // check:type-scale ⓒ — `fontWeight:` 뒤엔 리터럴만. 삼항은 스크립트가 값을 못 읽어 거부한다.
-  ...(on ? { fontWeight: 600 } : { fontWeight: 400 }),
-  fontFamily: "inherit",
-  fontSize: "var(--text-xs)",
-  padding: "0 var(--space-2)",
-  cursor: "pointer",
-  display: "inline-flex",
-  alignItems: "center",
-  transition: "color var(--dur-fast), filter var(--dur-fast)",
-});
 
 export const CalendarControlHeader = memo(function CalendarControlHeader({
   monthLabel,
@@ -199,21 +183,18 @@ export const CalendarControlHeader = memo(function CalendarControlHeader({
 
       <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", marginLeft: "auto" }}>
         {viewMode && onViewModeChange && (
-          <HeaderGroup role="radiogroup" testId="cal-view-toggle">
-            {(["month", "year"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                role="radio"
-                aria-checked={viewMode === mode}
-                data-testid={`cal-view-${mode}`}
-                onClick={() => onViewModeChange(mode)}
-                style={segStyle(viewMode === mode)}
-              >
-                {t(mode === "month" ? "home.cal_view_month" : "home.cal_view_year")}
-              </button>
-            ))}
-          </HeaderGroup>
+          <SegmentedControl<CalendarViewMode>
+            compact
+            testId="cal-view-toggle"
+            ariaLabel={t("home.cal_view_toggle")}
+            value={viewMode}
+            onChange={onViewModeChange}
+            options={(["month", "year"] as const).map((mode) => ({
+              value: mode,
+              label: t(mode === "month" ? "home.cal_view_month" : "home.cal_view_year"),
+              testId: `cal-view-${mode}`,
+            }))}
+          />
         )}
 
         {onNewEvent && (

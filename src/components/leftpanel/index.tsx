@@ -146,15 +146,18 @@ export function LeftPanel() {
           data-tauri-drag-region=""
           style={{
             display: "flex",
-            alignItems: "center",
             // W23: 스트립 하단선 제거(오너 — 캔버스 외곽선이 구분 전담). W24: 48px 고정도 폐기 —
             // 선이 사라져 좌우 y 정렬 근거가 없어졌고, 오너가 "칩 위 여백 = 푸터 새노트 버튼
-            // 아래 여백(--space-5)" 대칭을 요구해 높이는 패딩이 결정한다(위 12px = 사이드바
-            // 최하단과 데칼코마니, 아래 6px = 검색박스와의 그룹 내 간격).
+            // 아래 여백(--space-5)" 대칭을 요구해 칩 위 12px 는 패딩이 정한다(사이드바 최하단과 데칼코마니).
             flex: "none",
+            // 2026-11-19(오너): 검색박스 윗선 = 본문 캔버스 윗선. 예전엔 높이를 패딩+칩이 정해(12+칩+6)
+            // 칩 높이(--text-xl 이 --fs 로 자란다)에 따라 캔버스 윗선(--row-chrome)과 1~2px 어긋났다 —
+            // 높이를 --row-chrome 으로 못 박고 칩은 위(12px)에 붙인다. 칩 아래 간격은 남는 높이(fs1 에서 ~7px).
+            height: "var(--row-chrome)",
+            alignItems: "flex-start",
             // W24: 좌우 인셋은 이 스트립이 단독 소유(--sidebar-pad) — 검색박스·트리·푸터와 같은
             // 그리드. WorkspaceSwitcher 자체 패딩은 제거됨(이중 인셋으로 칩이 좁아지던 원인).
-            padding: "var(--space-5) var(--sidebar-pad) var(--space-2)",
+            padding: "var(--space-5) var(--sidebar-pad) 0",
             boxSizing: "border-box",
           }}
         >
@@ -250,7 +253,7 @@ export function LeftPanel() {
           right: -5,
           width: 10,
           cursor: uiLock ? "not-allowed" : "col-resize",
-          zIndex: "var(--z-dropdown)",
+          zIndex: "var(--z-sidebar)",
           display: uiLock ? "none" : "grid",
           placeItems: "center",
         }}

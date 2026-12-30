@@ -1,0 +1,20 @@
+{
+  "title": "Connect your phone",
+  "version": "Phone app v{{version}}",
+  "sha": "Install file sha256 {{sha}}",
+  "url_label": "Install file URL (direct APK)",
+  "off": "Turn on the sync server to see the QR",
+  "loopback": "Tailscale is off, so a QR your phone can open can’t be made. Turn Tailscale on at this PC.",
+  "tailscale_link": "Get Tailscale",
+  "steps_title": "Steps to connect your phone",
+  "step1": "Install Tailscale on your phone and sign in with the same account as this PC.",
+  "step2_apk": "Scan the QR with your phone camera. On the page that opens, tap “Install app” or “Open in app”.",
+  "step2_web": "Scan the QR with your phone camera. On the page that opens, tap “Open in browser”.",
+  "trouble_title": "If installing is blocked",
+  "trouble_browser": "Your browser may warn that “this type of file can harm your device”. Choose “Continue” or “Keep” to download.",
+  "trouble_protect": "If Play Protect warns you, choose “Details → Install anyway”.",
+  "trouble_unknown": "Where to allow it differs by maker. Usually Settings → Apps → Special access → Install unknown apps, then allow the browser you downloaded with.",
+  "trouble_url": "Use “Copy address” on the page to copy the address and open it in your phone’s browser.",
+  "trouble_nolink": "If the app opens without a connection right after installing, go back to the browser and tap “Open in app”, or accept the app’s connection offer.",
+  "advanced_title": "Advanced"
+}

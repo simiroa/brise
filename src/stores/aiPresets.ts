@@ -178,7 +178,7 @@ function parseStored(raw: unknown): ParsedPresets | null {
 
     if (tile) {
       // 내장 타일 — DEFS 의 모양(아이콘·대상·위치·필요 참조)에 저장된 이름·숨김, 그리고 새 형식이면 사용자가 고친 문장.
-      out.push({ ...tile, name: p.name || tile.name, hidden: p.hidden, prompt: legacy || !p.prompt.trim() ? tile.prompt : p.prompt, order: p.order });
+      out.push({ ...tile, name: p.name || tile.name, hidden: p.hidden, prompt: legacy || !p.prompt.trim() ? tile.prompt : p.prompt, order: p.order, ...(p.profile_id ? { profile_id: p.profile_id } : {}) });
     } else if (def) {
       out.push({ ...actionSlot(def, p.hidden), order: p.order });
     } else if (p.isBuiltin) {
@@ -317,7 +317,7 @@ interface AiPresetsState {
     targets?: AskAiKind[],
     extra?: Pick<AiActionPreset, "where" | "needs">,
   ) => Promise<void>;
-  updateItem: (id: string, patch: { name?: string; prompt?: string }) => Promise<void>;
+  updateItem: (id: string, patch: { name?: string; prompt?: string; profile_id?: string }) => Promise<void>;
   resetItem: (id: string) => Promise<void>;
   deleteItem: (id: string) => Promise<void>;
   /** PLAN-2026-08-30 §3 W2: AI 기능 카탈로그의 온디맨드 토글이 쓰는 단일-항목 hidden 세터 —
@@ -420,7 +420,13 @@ export const useAiPresetsStore = create<AiPresetsState>((set, get) => ({
     const prev = get().list;
     const next = prev.map((p) =>
       p.id === id
-        ? { ...p, ...(patch.name !== undefined ? { name: patch.name.trim() || p.name } : {}), ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}) }
+        ? {
+            ...p,
+            ...(patch.name !== undefined ? { name: patch.name.trim() || p.name } : {}),
+            ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+            // "" = 기본 프로필로 되돌림 — 필드를 지워 저장 JSON 을 가볍게 둔다.
+            ...(patch.profile_id !== undefined ? { profile_id: patch.profile_id || undefined } : {}),
+          }
         : p,
     );
     await withPersist(set, prev, next);

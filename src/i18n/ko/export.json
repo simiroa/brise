@@ -34,7 +34,7 @@
   "diff_remote_images": "웹 주소 그림 {{n}}개 → 넣지 못해요",
   "diff_sheets": "시트 {{n}}개 → 값만 든 표(수식·칸 서식 제외)",
   "diff_sheets_md": "시트 {{n}}개 → 칸에 적힌 그대로의 표(수식은 계산 값이 아니라 글자로 · 미리보기엔 안 보여요)",
-  "diff_excluded": "관계도 섹션 {{n}}개 → 제외",
+  "diff_excluded": "그 밖 섹션 {{n}}개 → 제외",
   "diff_rich_format": "색·정렬·병합 표 등 서식 {{n}}곳 → HTML 조각으로 들어가서 마크다운 뷰어에 따라 안 보일 수 있어요",
   "hint_hwpx": "한글에서 열면 대략 이렇게 보여요",
   "hint_docx": "Word에서 열면 대략 이렇게 보여요",
@@ -70,6 +70,15 @@
   "open_file": "기본 앱으로 열기",
   "open_folder": "폴더 열기",
   "import_fallback_text": "서식을 옮기지 못해 글자만 가져왔어요({{n}}개)",
+  "import_legacy_format": "{{ext}} 형식은 변환할 수 없어 첨부로 넣었어요. docx·hwpx·xlsx 로 저장해서 올리면 문서·시트로 들어가요",
   "import_encrypted": "암호가 걸린 문서는 가져올 수 없어요",
-  "import_busy": "이미 가져오는 중이에요"
+  "import_busy": "이미 가져오는 중이에요",
+  "import_opts_title": "가져오기 방법",
+  "import_opts_go": "가져오기",
+  "import_opts_target": "어디로 가져올까요?",
+  "import_opts_target_sections": "새 섹션으로",
+  "import_opts_target_sections_d": "문서·표는 섹션으로 만들어요",
+  "import_opts_target_attach": "첨부로만",
+  "import_opts_target_attach_d": "파일 그대로 첨부 목록에 넣어요",
+  "import_hwp_attach_only": ".hwp 는 글자로 변환할 수 없어 첨부로만 넣었어요. 미리보기로만 볼 수 있어요"
 }

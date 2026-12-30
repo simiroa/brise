@@ -24,7 +24,7 @@ pub fn collect(config_json: &str, ctx: &CollectCtx) -> AppResult<Vec<CollectedIt
 
     let mut hasher = Sha256::new();
     hasher.update(body.as_bytes());
-    let guid = format!("{:x}", hasher.finalize());
+    let guid = hex::encode(hasher.finalize());
 
     let title = content
         .title
@@ -32,6 +32,7 @@ pub fn collect(config_json: &str, ctx: &CollectCtx) -> AppResult<Vec<CollectedIt
         .unwrap_or_else(|| cfg.url.clone());
 
     Ok(vec![CollectedItem {
+        subtitle_failure: None,
         guid,
         title,
         body_md: body.to_string(),

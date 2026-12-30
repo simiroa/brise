@@ -1,0 +1,17 @@
+{
+  "title": "Points",
+  "add": "Add point",
+  "remove": "Remove point",
+  "gone": "The section is gone",
+  "broken_row": "Broken · last value {{value}}",
+  "pin": "Pin as point",
+  "pinned": "Pinned as a point",
+  "group_made": "Marked by hand",
+  "group_highlight": "Highlights",
+  "broken": "This point is broken · last value: {{value}}",
+  "default_label": "Point",
+  "needs_selection": "Select some text first to add a point",
+  "save_blocked": "Couldn't change the point because saving is blocked",
+  "already": "This text is already a point",
+  "too_large": "Section is too large to read the value"
+}

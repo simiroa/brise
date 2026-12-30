@@ -113,6 +113,38 @@ fn hash_merge_update_in_place_also_remaps_links() {
     assert_eq!(link(&body(&dst, &b, "diagram")).0, a);
 }
 
+/// 노트 A 에 페이지 섹션(`att:att-1` 이미지)과 그 첨부 한 줄.
+fn with_page_image(conn: &Connection) {
+    conn.execute_batch(&format!(
+        "INSERT INTO sections(id, note_id, name, body_md, position, kind) VALUES ('sec-p', 'note-a', '', '<img src=\"att:att-1\">', 1, 'page');
+         INSERT INTO attachments(id, note_id, name, kind, rel_path, position, created_at) VALUES ('att-1', 'note-a', 'i.png', 'image', 'note-a/i.png', 0, '{T}');"
+    ))
+    .unwrap();
+}
+
+fn page_att(conn: &Connection, note: &str) -> (String, String) {
+    let b = body(conn, note, "page");
+    let att: String = conn.query_row("SELECT id FROM attachments WHERE note_id=?1", [note], |r| r.get(0)).unwrap();
+    (b, att)
+}
+
+#[test]
+fn page_att_refs_follow_the_new_attachment_ids_on_duplicate_and_merge() {
+    let (mut conn, ws) = source();
+    with_page_image(&conn);
+    let data = tempfile::tempdir().unwrap();
+    let copy = duplicate_notebook(&mut conn, data.path(), &ws, "사본").unwrap();
+    let a = note_id(&conn, &copy, "A 노트");
+    let (b, att) = page_att(&conn, &a);
+    assert_ne!(att, "att-1");
+    assert_eq!(b, format!("<img src=\"att:{att}\">"), "복제: 페이지 본문 att: 가 새 첨부 id");
+
+    let (dst, target) = merge_into_fresh(&conn, &ws, false);
+    let a = note_id(&dst, &target, "A 노트");
+    let (b, att) = page_att(&dst, &a);
+    assert_eq!(b, format!("<img src=\"att:{att}\">"), "병합: 페이지 본문 att: 가 새 첨부 id");
+}
+
 #[test]
 fn refs_outside_the_bundle_are_left_alone() {
     use std::collections::HashMap;

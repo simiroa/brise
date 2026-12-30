@@ -66,18 +66,9 @@ describe("EditorPanel live editor registers the round-trip-safe TextStyle varian
 // toolbar/buttons.tsx.
 describe("selection BubbleMenu's shouldShow recognizes portalled popovers", () => {
   const buttonsSrc = readFileSync("src/components/editor/toolbar/buttons.tsx", "utf8");
-  const textBubbleMenuSrc = readFileSync("src/components/editor/toolbar/TextBubbleMenu.tsx", "utf8");
 
   it("LinkButton, ColorButton, and TableButton popovers carry the data-editor-pop marker", () => {
     const matches = buttonsSrc.match(/data-editor-pop=""/g) ?? [];
     expect(matches.length).toBe(3);
-  });
-
-  it("shouldShow's isChildOfMenu also accepts focus inside [data-editor-pop]", () => {
-    const shouldShow = textBubbleMenuSrc.slice(
-      textBubbleMenuSrc.indexOf("shouldShow={({ editor: ed, element, view, state, from, to })"),
-      textBubbleMenuSrc.indexOf("getReferencedVirtualElement={() => {")
-    );
-    expect(shouldShow).toMatch(/data-editor-pop/);
   });
 });

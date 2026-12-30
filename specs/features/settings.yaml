@@ -157,14 +157,14 @@ features:
           last_group: "settings-nav-group-plugins"
         covered_by: "레일이 일반·기능·AI·시스템·플러그인 순으로 갈리고 고아 항목이 없다"
 
-      # 2026-10-28 WB1: 세컨드 브레인 페이지는 AI 그룹의 마지막 항목(채팅 다음, 시스템 그룹 앞)이다.
-      - id: rail-brain-page-closes-the-ai-group
+      # 2026-12-20 QA2-G2: 수집·세컨드 브레인은 레일에서 "자동으로 쌓기" 한 항목(기능 그룹)이 되고, 둘은 눌러서 들어가는 장이다(id·앵커 그대로, 딥링크로 연다).
+      - id: rail-stack-page-opens-the-feature-group
         given:
           open: settings
         expect:
-          nav: "settings-nav-brain"
-          after: "settings-nav-ai_chat"
-          before: "settings-nav-group-system"
+          nav: "settings-nav-stack"
+          after: "settings-nav-group-feature"
+          before: "settings-nav-connect"
         covered_by: "레일이 일반·기능·AI·시스템·플러그인 순으로 갈리고 고아 항목이 없다"
 
       - id: rail-labels-drop-ai-prefix-and-view-becomes-region

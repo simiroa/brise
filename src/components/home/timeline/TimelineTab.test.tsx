@@ -7,6 +7,7 @@ import { useSettingsStore } from "../../../stores/settings";
 import { useTaxonomyStore } from "../../../stores/taxonomy";
 import { useSearchStore } from "../../../stores/search";
 import { useNotesStore } from "../../../stores/notes";
+import { useUiStore } from "../../../stores/ui";
 import type { Folder, TimelineNoteItem, TimelineResult } from "../../../lib/commands.gen";
 
 const callMock = vi.fn();
@@ -577,7 +578,7 @@ describe("TimelineTab (static chronology)", () => {
 
     await waitFor(() => expect(getByTestId("timeline-create-pop")).toBeDefined());
     // Popover shows the inbox as the target, not a resolved folder name.
-    expect(getByTestId("timeline-create-pop").textContent).toContain("Inbox");
+    expect(getByTestId("timeline-create-pop").textContent).toContain("Unsorted");
     // Ghost/create still paint on the single row, LANE_TOP_PAD 64px — see layout.ts.
 
     const titleInput = getByTestId("timeline-create-title") as HTMLInputElement;
@@ -1300,5 +1301,289 @@ describe("spanLabel — item tooltip reads the item's own dates, not rounded axi
     expect(spanLabel(y.start, y.end, 1, "en")).toBe("1592");
     // A create ghost snapped to year boundaries [2026, 2028) covers 2026 and 2027.
     expect(spanLabel(2026, 2028, 1, "en")).toBe("2026 – 2027");
+  });
+});
+
+describe("TimelineTab W8 (Q12)", () => {
+  beforeEach(() => {
+    callMock.mockReset();
+    selectNoteMock.mockReset().mockResolvedValue(undefined);
+    loadTreeMock.mockReset().mockResolvedValue(undefined);
+    ensureInboxIdMock.mockReset().mockResolvedValue("inbox1");
+    useSettingsStore.setState({ activeWorkspaceId: "ws1", uiLang: "ko" });
+    useSearchStore.setState({
+      yearBounds: { min: 2020, max: 2030 },
+      yearFrom: 2020,
+      yearTo: 2030,
+      query: "",
+      searchResults: [],
+    });
+    useNotesStore.setState({
+      selectNote: selectNoteMock,
+      loadTree: loadTreeMock,
+      ensureInboxId: ensureInboxIdMock,
+      inboxId: "inbox1",
+      folders: [FOLDER_A, FOLDER_B],
+    } as never);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("머리줄 연·월·일은 공용 SegmentedControl 이고 미니맵에 오늘 표시가 선다", async () => {
+    callMock.mockResolvedValue(
+      sampleResult({
+        from_year: 2020,
+        to_year: 2030,
+        items: [
+          {
+            note_id: "t1",
+            title: "오늘 근처",
+            kind: "point",
+            year: new Date().getFullYear(),
+            month: new Date().getMonth() + 1,
+            day: new Date().getDate(),
+            end_year: null,
+            end_month: null,
+            end_day: null,
+            folder_id: "fA",
+          },
+        ],
+        eras: [],
+        total_matched: 1,
+      }),
+    );
+    const ui = render(<TimelineTab />);
+    await frameItems(ui);
+    const scaleCtrl = ui.getByTestId("timeline-scale-control");
+    expect(scaleCtrl.getAttribute("role")).toBe("radiogroup");
+    expect(ui.getByTestId("timeline-scale-year").getAttribute("role")).toBe("radio");
+    expect(ui.getByTestId("timeline-scale-month").getAttribute("role")).toBe("radio");
+    expect(ui.getByTestId("timeline-scale-day").getAttribute("role")).toBe("radio");
+    expect(ui.getByTestId("timeline-brush-today")).toBeDefined();
+    expect(ui.getByTestId("timeline-today-line")).toBeDefined();
+    expect(ui.getByTestId("timeline-today-label").textContent).toBe("오늘");
+  });
+
+  it("하루 40개 몰린 날 + 다른 날 10개 → 버킷 없이 다른 날 10개와 몰린 날 +N 칩이 뜨고, 팝오버에서 노트를 연다", async () => {
+    const items: TimelineNoteItem[] = [];
+    for (let i = 0; i < 40; i++) {
+      items.push({
+        note_id: `crowd-${i}`,
+        title: `Crowd ${i}`,
+        kind: "point",
+        year: 2026,
+        month: 6,
+        day: 15,
+        end_year: null,
+        end_month: null,
+        end_day: null,
+        folder_id: "fA",
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      const m = i < 5 ? i + 1 : i + 3;
+      items.push({
+        note_id: `spread-${i}`,
+        title: `Spread ${i}`,
+        kind: "point",
+        year: 2026,
+        month: m,
+        day: 10,
+        end_year: null,
+        end_month: null,
+        end_day: null,
+        folder_id: "fB",
+      });
+    }
+    callMock.mockResolvedValue(
+      sampleResult({
+        from_year: 2026,
+        to_year: 2027,
+        items,
+        eras: [],
+        total_matched: 50,
+        capped: false,
+      }),
+    );
+    const ui = render(<TimelineTab />);
+    await frameItems(ui);
+    await waitFor(() => expect(ui.getAllByTestId("timeline-overflow-chip").length).toBe(1));
+    expect(ui.queryAllByTestId("timeline-bucket").length).toBe(0);
+    const shownIds = new Set(ui.getAllByTestId("timeline-item").map((el) => el.getAttribute("data-note-id")));
+    for (let i = 0; i < 10; i++) {
+      expect(shownIds.has(`spread-${i}`)).toBe(true);
+    }
+    fireEvent.click(ui.getByTestId("timeline-overflow-chip"));
+    await waitFor(() => expect(ui.getByTestId("timeline-overflow-pop")).toBeDefined());
+    const rows = ui.getAllByTestId("timeline-overflow-row");
+    expect(rows.length).toBeGreaterThan(20);
+    fireEvent.click(rows[0]!);
+    expect(selectNoteMock).toHaveBeenCalledTimes(1);
+    expect(ui.queryByTestId("timeline-overflow-pop")).toBeNull();
+  });
+
+  it("과밀/capped 버킷은 개수를 표시하고 누르면 그 구간으로 확대한다(top=64px 유지)", async () => {
+    callMock.mockResolvedValue(
+      sampleResult({
+        from_year: 1500,
+        to_year: 2020,
+        capped: true,
+        items: [],
+        total_matched: 3500,
+        year_buckets: [
+          { folder_id: "fA", year: 1592, count: 40 },
+          { folder_id: "fB", year: 1794, count: 12 },
+        ],
+        eras: [],
+      }),
+    );
+    const ui = render(<TimelineTab />);
+    await waitFor(() => expect(ui.getAllByTestId("timeline-bucket").length).toBe(2));
+    const first = ui.getAllByTestId("timeline-bucket")[0]!;
+    expect(first.tagName).toBe("BUTTON");
+    expect(first.style.top).toBe("64px");
+    expect(first.textContent).toBe("40");
+    fireEvent.click(first);
+    await waitFor(() => {
+      expect(ui.getByTestId("timeline-brush").getAttribute("aria-valuetext")).toContain("1592");
+    });
+  });
+
+  it("마우스 안내선은 옅은 선 + 눈금 줄 배지(timeline-hover-label)를 표시한다", async () => {
+    callMock.mockResolvedValue(sampleResult({ from_year: 2025, to_year: 2027, eras: [] }));
+    const ui = render(<TimelineTab />);
+    await frameItems(ui);
+    const canvas = ui.getByTestId("timeline-canvas");
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, top: 0, left: 0, bottom: 400, right: 800, width: 800, height: 400,
+      toJSON: () => ({}),
+    } as DOMRect);
+    fireEvent.mouseMove(canvas, { clientX: 400 });
+    await waitFor(() => expect(ui.getByTestId("timeline-hover-guide")).toBeDefined());
+    expect(ui.getByTestId("timeline-hover-label").textContent).toMatch(/\d/);
+  });
+
+  it("선택된 단일 날짜 노트에서 Delete → '연도 {{year}}은 남아요.' 확인 뒤 월·일을 비운다", async () => {
+    const singleDateRow = {
+      id: "d1",
+      note_id: "n-single",
+      year: 2026,
+      month: 6,
+      day: 15,
+      end_year: null,
+      end_month: null,
+      end_day: null,
+      start_time: null,
+      end_time: null,
+      remind: false,
+      remind_offset_min: null,
+      rrule: null,
+      label: null,
+      position: 0,
+    };
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "dashboard_timeline") {
+        return sampleResult({
+          from_year: 2025,
+          to_year: 2027,
+          items: [
+            {
+              note_id: "n-single",
+              title: "단일 일정",
+              kind: "point",
+              year: 2026,
+              month: 6,
+              day: 15,
+              end_year: null,
+              end_month: null,
+              end_day: null,
+              folder_id: "fA",
+            },
+          ],
+          eras: [],
+          total_matched: 1,
+        });
+      }
+      if (cmd === "note_dates_list") return { dates: [singleDateRow] };
+      if (cmd === "note_date_update") return { date: singleDateRow };
+      return {};
+    });
+
+    const ui = render(<TimelineTab />);
+    await frameItems(ui);
+    const item = await waitFor(() => ui.getByTestId("timeline-item"));
+    fireEvent.click(item);
+    fireEvent.keyDown(item, { key: "Delete" });
+
+    await waitFor(() => expect(ui.getByText(/연도 2026은 남아요/)).toBeDefined());
+    fireEvent.click(ui.getByRole("button", { name: "삭제" }));
+
+    await waitFor(() => {
+      expect(callMock).toHaveBeenCalledWith(
+        "note_date_update",
+        expect.objectContaining({ id: "d1", year: 2026, month: null, day: null }),
+      );
+    });
+  });
+
+  it("다중 날짜 노트의 Delete 는 다음 행 승격 뒤 대표 행을 제거한다", async () => {
+    const rows = [
+      { id: "d-primary", note_id: "n-multi", year: 2026, month: 6, day: 15, end_year: null, end_month: null, end_day: null, start_time: null, end_time: null, remind: false, remind_offset_min: null, rrule: null, label: null, position: 0 },
+      { id: "d-second", note_id: "n-multi", year: 2026, month: 7, day: 1, end_year: null, end_month: null, end_day: null, start_time: null, end_time: null, remind: false, remind_offset_min: null, rrule: null, label: null, position: 1 },
+    ];
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "dashboard_timeline") {
+        return sampleResult({
+          from_year: 2025,
+          to_year: 2027,
+          items: [
+            {
+              note_id: "n-multi",
+              title: "복수 일정",
+              kind: "point",
+              year: 2026,
+              month: 6,
+              day: 15,
+              end_year: null,
+              end_month: null,
+              end_day: null,
+              folder_id: "fA",
+            },
+          ],
+          eras: [],
+          total_matched: 1,
+        });
+      }
+      if (cmd === "note_dates_list") return { dates: rows };
+      return {};
+    });
+
+    const ui = render(<TimelineTab />);
+    await frameItems(ui);
+    const item = await waitFor(() => ui.getByTestId("timeline-item"));
+    fireEvent.click(item);
+
+    // 숨은 탭으로 마운트돼 있거나 캔버스 밖(사이드바·달력 칩)에서 누른 Delete 는 이 선택을 건드리지 않는다.
+    useUiStore.setState({ homeInnerTab: "calendar" });
+    fireEvent.keyDown(window, { key: "Delete" });
+    useUiStore.setState({ homeInnerTab: "timeline" });
+    const outside = document.body.appendChild(document.createElement("button"));
+    fireEvent.keyDown(outside, { key: "Delete" });
+    outside.remove();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(callMock).not.toHaveBeenCalledWith("note_dates_list", expect.anything());
+
+    fireEvent.keyDown(window, { key: "Delete" });
+
+    await waitFor(() => expect(ui.getByRole("button", { name: "삭제" })).toBeDefined());
+    expect(ui.queryByText(/연도 2026은 남아요/)).toBeNull();
+    fireEvent.click(ui.getByRole("button", { name: "삭제" }));
+
+    await waitFor(() => {
+      expect(callMock).toHaveBeenCalledWith("note_date_make_primary", { id: "d-second" });
+      expect(callMock).toHaveBeenCalledWith("note_date_remove", { id: "d-primary" });
+    });
   });
 });

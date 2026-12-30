@@ -277,6 +277,13 @@ BriseImage/Table 등, 프리뷰 패널의 `SectionPreview.tsx`와 공유하는 �
 호출하는 것이 자동 저장 경로다. `flushRef.current()`가 섹션 전환/노트 전환/창 close 시 이 디바운스를
 즉시 flush한다.
 
+**노트마다 마지막 섹션 기억(2026-12-19 W2)**: `src/lib/lastSection.ts`가 `noteId → sectionId`를
+기기 로컬 `localStorage`(`brise.lastSection`)에 최근 500개까지 보관한다(동기화·내보내기 대상 아님).
+- 쓰기: `EditorPanel`·`useMobileSectionView`의 `useSectionEditor` `onSet` 한 길에서 기록(분리 창·분리된 섹션·초안 제외).
+- 읽기: 노트 로드 effect · `resolveActiveSection` · `SectionTabBar` · `useMobileBodyEditor` · `MobileNote`가
+  `pickInitialSection`으로 복원하고, 해당 섹션이 없거나 분리돼 있으면 맨 뒤 섹션으로 폴백한다.
+  검색·각주·포인트 같은 명시적 섹션 이동(`navigateToSection`의 단기 대기 대상)이 항상 우선한다.
+
 **섹션/노트 전환**은 `switchSection`(섹션 탭 클릭)과 "노트가 바뀌면" `useEffect`(활성 노트 자체가
 바뀔 때)로 나뉜다 — 둘 다 `bodyCacheRef`(섹션별 최신 편집 캐시, store가 타이핑 중 `activeNote`를
 갱신하지 않아 필요)에서 복원한 본문을 `editor.commands.setContent(body, MARKDOWN_SET_CONTENT_OPTIONS)`
@@ -340,7 +347,7 @@ ON = 이 변경 전까지의 동작 그대로): 저장은 `date_nudge_enabled`/`
   위키링크(`note://`)는 이 프리퍼런스와 무관하게 이미 맨 클릭으로 이동한다(변경 없음). **모바일은
   대상 밖** — `mobile/MobileNote.tsx`는 오늘도 http(s) 링크를 탭으로 여는 경로 자체가 없다
   (위키링크 탭만 지원); 이 실험은 그 간극을 메우지 않는다.
-- **`editorWordCount`**(기본 **true**) — 에디터 상태줄(`.section-statusbar`)의 글자 수·단어 수
+- **`editorWordCount`**(기본 **true**) — 본문 우하단 ? 패널(`editor/EditorCornerTools`, 2026-11-25 상태줄 폐지)의 글자 수·단어 수
   표시. 이 표시는 설정이 생기기 **전부터 늘 보이던 것**이라, 이 키는 새로 켜는 옵트인이 아니라
   "끌 수 있게" 하는 스위치다(그래서 기본 true — false 였다면 키를 만든 것만으로 기존 화면에서
   사라진다). 같은 자리의 **한 값**이다: 켜져 있으면 `components/editor/WordCountBar.tsx` 가 상태줄
@@ -351,6 +358,28 @@ ON = 이 변경 전까지의 동작 그대로): 저장은 `date_nudge_enabled`/`
   지금은 순수 함수 `wordCount.ts`(`Intl.Segmenter` 그레이프임/단어 경계, 없으면 코드포인트/공백
   폴백)를 update/selectionUpdate 250ms 디바운스로만 부른다. 범위는 현재 연 섹션의 문서뿐(노트
   전체 아님), **데스크톱 전용**. 설정을 없애게 되면 조건만 지우고 `WordCountBar` 는 남긴다.
+- **에디터 떠 있는 도구 & 헤더 접힘 가드(2026-12-19 W1)** — 하단 도크(`.editor-dock`) · 우하단 도구(`.editor-corner`) ·
+  우상단 배율 칩(`.zoom-hint`, 시트는 수식줄·열 머리 아래 격자 칸 기준)은 공용 표면 `.float-tool`
+  (flat 불투명, acrylic 88%, 감소 투명도 OS 설정 시 불투명)과 `--dock-gap`·`--ctrl-h-sm` 버튼을 공유한다.
+  `CheatsheetPopover` 는 `popoverRoot` 포털로 도크/코너 위 8px·우측 정렬(설명 왼쪽 · 키 오른쪽, 호버 브리지)로 뜬다.
+  스크롤 헤더 접힘(`useDockScrollHide.ts::syncChromeCollapse`)은 `TitleBar` 의 실제 축소 높이를 재어
+  접은 뒤에도 `CHROME_COLLAPSE_PX`(24px) 넘게 스크롤이 남을 때만 접어 짧은 넘침에서의 접힘 반복을 막는다.
+- **이미지 나란히 배치 · 세로 알약 크기 손잡이(2026-12-19 W3)** — 백분율 `width`/`maxWidth` 를 문단의 직계
+  `.brise-image-node` 로 옮기고 `box-sizing: border-box` 안쪽 패딩(`var(--space-1) var(--space-2) var(--space-1) 0`)을 써서
+  큰 원본(예: 1600px) 두세 장도 40%+40%·50%+50%·33%×3 비율대로 한 줄에 선다.
+  `imageExtension.ts` 의 `renderHTML` 도 `display: inline-block; box-sizing: border-box; padding: 4px 6px 4px 0;` 를 내보내
+  미리보기(`MarkdownBody`)·HTML 내보내기에서도 나란히 서며, 손잡이는 우측 중앙의 세로 4×28px `--accent` 알약
+  (`.brise-image-resize-handle::after`, 16×44px 히트 영역)이다.
+  여러 장을 한 번에 파일 드롭(`useEditorFileDrop.ts` + `insertImagesAtPos`)·붙여넣기(`insertImagesAtRange`)하면 한 문단에
+  들어가고, 기존 이미지 옆 블록 경계에 떨어지면 옆 문단 안으로 맞춘다(`resolveInlineImagePos`).
+- **유튜브 · 깃허브 링크 카드(2026-12-19 W4, Q6)** — 데스크톱 라이브 에디터(`components/editor/linkCard.ts`,
+  `EditorPanel.tsx` 전용)에서 문단에 링크 하나만 있고 유튜브 영상(`/watch` · `youtu.be` · `/shorts`)이나
+  깃허브 저장소·이슈·PR 이면 ProseMirror 장식(`Decoration.widget` + 원문 숨김)으로 썸네일 · 제목(2줄) · 사이트명을
+  그린다. 저장 본문(`body_md`)과 내보내기는 일반 링크 그대로이며, 커서가 해당 문단에 들어오면 원문 링크를 보이고,
+  클릭 열기는 `Ctrl/Cmd+클릭` 및 `linkOpenOnClick` 정책(`linkClickPolicy.ts`)을 따른다. 백엔드
+  `link_card_resolve`(`repo/link_card.rs`)가 허용 호스트 · `web_reader::guard_public_host`(리다이렉트 포함) ·
+  크기·시간 상한을 강제하고 `link_previews/`(Tauri asset scope 안, CSP 변경 없음)에 결과와 썸네일을 보관한다.
+  오프라인·404·비공개는 오류 토스트 없이 일반 링크로 남기며 실패는 24시간 동안 재시도하지 않고 `reportFallback` 에만 남긴다.
 - **`editorWidth`**(`"narrow" | "normal" | "wide"`, 기본 `"normal"`) — 본문 최대 폭.
   narrow≈640px, normal=기존 800px(값 변경 없음), wide≈1000px(`tokens.css`의
   `.editor-width-narrow`/`.editor-width-wide`, `.editor-desktop`과 결합해서만 적용 — 모바일
@@ -365,6 +394,28 @@ ON = 이 변경 전까지의 동작 그대로): 저장은 `date_nudge_enabled`/`
   과 같은 원칙). 설정 화면의 힌트도 그렇게 말한다(첫 판은 "가운데 정렬되는 최대 폭"이라고 적혀
   있어 640px 에서 버그처럼 읽혔다 — 문구를 고쳤다). 가운데 정렬을 원하면 W24 결정을 뒤집는 일이라
   오너가 따로 정한다.
+
+#### 살아 있는 보기 — ```` ```brise-view ```` (2026-11-25, chat-answer-ui W10)
+
+본문의 코드 펜스 하나가 **조건**이고, 값은 저장하지 않는다. 노트 본문·섹션 미리보기·폰 본문에서 카드로 그려지고 나머지(챗 답·사료·이전 버전 앱)에서는
+그냥 코드 블록이다. 파서·다시 읽기·내보내기 글은 `src-tauri/src/repo/live_view.rs` 한 곳, 그리기는 `components/editor/codeBlockView.ts` + `LiveViewCard.tsx`.
+
+```
+title: 진행 중인 여행 노트
+view: notes
+tags: 여행, 제주
+status: in_progress
+folder: 업무 (70b9fd89-2482-4a26-ad7b-1375b0895d2b)
+```
+
+| view | 칸 |
+|---|---|
+| `notes` | `tags`(쉼표, 하나라도 맞으면) · `status`(내장 키 또는 `이름 (id)`) · `folder: 이름 (id)`(최대 5줄) · `favorite: yes` · `year: 2024` / `2020~2024` / `~1900` · `limit: 1~50` |
+| `schedule` | `range: today` · `this week`(설정의 주 시작 요일) · `next 14 days` · `2026-11-01~2026-11-30`(366일까지) |
+| `board` · `tags` · `habits` · `routines` | 없음 |
+
+`title` 은 어느 보기에나 적을 수 있다(없으면 화면이 이름을 붙인다). 모르는 칸·빈 값·두 번 적은 칸·2,000바이트 초과는 형식이 아니다 → 코드 블록 그대로.
+없는 폴더·태그·상태는 조건에서 빼지 않고 "찾지 못했어요"라고 말한다. 길별 동작표는 `docs/PLAN-2026-11-24-chat-answer-ui.md` W10.
 
 ### 2.4 스토어의 캐럿 보존 — `src/stores/notesActive.ts::updateSectionBody`
 
@@ -409,10 +460,16 @@ reloadActive: async () => {
 ### 2.5 프리뷰(좌측 패널) — `src/components/preview/`
 
 `previewItem`(`src/stores/ui.ts`)으로 선택된 대상을 좌측 프리뷰 패널이 렌더한다.
+**패널 열기(2026-12-19 W2)**: `setPreviewItem`이 `item !== null`이면 `previewCollapsed: false`와 `focusMode: false`를
+함께 적용한다(같은 항목을 다시 요청해도 펼침). 단, 탭 전환을 뒤따르는 배경 이동(`followPreviewToNote`)만
+`{ expand: false }`를 넘겨 접힌 패널을 유지한다.
+
 `src/components/preview/` 아래에 대상별 컴포넌트가 나뉜다: `SectionPreview.tsx`(섹션 본문 —
 text는 TipTap read view, diagram은 v2 정적 SVG(`diagram/staticSvg.tsx`), sheet는 `SheetPreview`), `SourcePreview.tsx`(원문
 사료), `ImagePreview.tsx`/`DocPreview.tsx`/`LinkReaderPreview.tsx`/`FootnotePreview.tsx`(첨부 종류별),
 `InternalNotePreview.tsx`/`NotePreview.tsx`(내부 링크·직접 메모), `RegionPreview.tsx`(지역).
+`SectionPreview.tsx` 머리줄은 `sectionTabVisual.tsx`로 `SectionTabBar`와 같은 탭 모양·종류 아이콘·높이(`--row-tabs`)·강조 밑줄을 공유하며,
+섹션 이름이 유형 기본명과 같으면 `"{{유형}} · {{n}}번째 섹션"`으로 구분하고 우측 이동 버튼은 아이콘만 둔다.
 
 `SectionPreview.tsx`도 `useEditor`를 쓰며 deps 배열에 `sectionData.id`가 있어 섹션이 바뀔 때마다
 TipTap 인스턴스를 재생성(destroy)한다 — 비동기 콜백 뒤 `editor.commands.*`를 호출하기 전에는

@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n/t";
-import { useDismiss, useMenuPos } from "../../lib/ui";
+import { useDismiss, useMenuPos, popoverRoot } from "../../lib/ui";
 import { useNotesStore } from "../../stores/notes";
 import { useNoteRegions } from "../../lib/noteMeta";
 import { dedupeWaypoints, type PrimaryRegion } from "../attachments/regionDisplay";
@@ -208,7 +208,7 @@ export function RegionMetaBadge({
                 로딩을 기다릴 이유가 없다. */}
             <RegionDetectedSection noteId={noteId} primary={primary} />
           </div>,
-          document.body,
+          popoverRoot(btnRef.current),
         )}
     </>
   );

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub mod call_log;
+pub mod budget;
 pub mod gate;
+pub mod gateway;
 mod history;
 mod oauth;
 pub mod plan;
@@ -31,7 +33,9 @@ pub use prompts::{compose_organize_system_prompt, extract_json, merge_organize_g
 // 취소 판정 문자열(W5, PLAN-2026-09-05 §3 C-5 2단계) — 같은 자세로 재수출.
 pub use transport::{AUDIO_UNSUPPORTED_PROVIDER, CALL_CANCELLED, DEADLINE_EXCEEDED};
 
-pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.1";
+/// 모델 칸이 비었을 때. gemma4:e2b — 2026-11-14 다듬기 실측(생각 끔·스키마 format)에서 오류 0·받음 최다·
+/// p95 9초. 설정의 권장 목록(AiProviderSection OLLAMA_RECOMMENDED)과 맞춘다.
+pub const DEFAULT_OLLAMA_MODEL: &str = "gemma4:e2b";
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-haiku-4-5-20251001";
 // 오너 고정(2026-08-05): 기본 gemini-3.1-flash-lite, 실패 시 gemma-4-31b 로 1회 폴백.
@@ -193,12 +197,25 @@ pub struct AiCreds {
     pub api_key: Option<String>,
     pub model: Option<String>,
     pub ai_enabled: bool,
+    /// 해석된 프로필 id(PLAN-2026-11-20 W2) — 모르는 id 는 기본으로 폴백한 **뒤**의 id, 기본 지정이 가리키는 곳이 없으면 "main".
+    /// 호출 기록(`call_log`)·프로필 사용량 표·하루 한도가 이 id 로 센다.
+    pub profile_id: String,
+    /// 이 프로필의 대체 모델 — 메인 = `ai_model_fallback`, 추가 = 항목의 `model_fallback`. 메인 값을 다른 프로필이 물려받지 않는다
+    /// (예전 전역 한 값이 Ollama 프로필에 제미니 모델 이름으로 재시도하게 했다). None = 설정 안 함(제미니는 전송기가 기본 폴백).
+    pub model_fallback: Option<String>,
+    /// 이 프로필의 하루 호출 한도 — 메인 = `ai_main_daily_call_cap`, 추가 = 항목의 `daily_call_cap`. 0 = 없음.
+    pub daily_call_cap: i64,
 }
 
 /// settings에서 AI 자격증명을 읽는다. 키가 없으면 provider는 "ollama"로 폴백 — 문자 올 때마다
 /// 도는 가계부 파싱이나 하루 한 번 도는 collect 요약처럼, 사용자 확인 없이 자동으로 도는
 /// 백그라운드 호출은 로컬 모델이 기본이어야 한다는 원칙(§privacy_gate_ok와 동일 전제).
 pub fn read_ai_creds(conn: &rusqlite::Connection) -> AiCreds {
+    read_ai_creds_for_conn(conn, "")
+}
+
+/// `read_ai_creds` 의 서비스별 판 — `service_key`(`collect_ai_profile` 등)가 고른 프로필로 푼다. 빈 키 = 기본 프로필.
+pub fn read_ai_creds_for_conn(conn: &rusqlite::Connection, service_key: &str) -> AiCreds {
     // 설정 조회 오류는 여기서 삼킨다(기본값 = provider "ollama", ai_enabled false). 오류를
     // 전파하고 싶은 호출자는 직접 get_all 한 뒤 read_ai_creds_from 을 부른다. U8(AUDIT-2026-09-26
     // -fallback-observability.md) — 이 폴백 자체는 그대로 두되(문자 올 때마다 도는 배경 호출이
@@ -207,7 +224,13 @@ pub fn read_ai_creds(conn: &rusqlite::Connection) -> AiCreds {
         crate::diag::warn("ai", "creds_read_failed", format!("{e}"));
         Default::default()
     });
-    read_ai_creds_from(&settings)
+    read_ai_creds_for(&settings, service_key)
+}
+
+/// 서비스(챗·펫·수집 요약)가 설정 키(`chat_ai_profile` 등, 문자열 프로필 id)로 프로필을 고른다. 키가 없거나 비면 기본 프로필.
+pub fn read_ai_creds_for(settings: &std::collections::BTreeMap<String, serde_json::Value>, service_key: &str) -> AiCreds {
+    let id = settings.get(service_key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    resolve_ai_creds(settings, id)
 }
 
 /// 이미 읽어 온 설정 맵에서 AI 자격증명을 뽑는다 — settings 접근이 없는 순수 함수.
@@ -215,19 +238,74 @@ pub fn read_ai_creds(conn: &rusqlite::Connection) -> AiCreds {
 /// 커맨드들(collect_source_add_nl · pet · suggestions)이 이 한 곳을 공유한다.
 /// 공백뿐인 값은 전부 "미지정"으로 본다 — provider 도 마찬가지라 `"  "` 는 ollama 로 떨어진다.
 pub fn read_ai_creds_from(settings: &std::collections::BTreeMap<String, serde_json::Value>) -> AiCreds {
-    let str_of = |k: &str| {
-        settings
-            .get(k)
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-    };
-    AiCreds {
+    resolve_ai_creds(settings, None)
+}
+
+/// AI 프로필 id — 기존 단일 키(ai_provider/endpoint/api_key/model)가 곧 이 프로필이다(PLAN-2026-11-11 W1).
+pub const MAIN_AI_PROFILE: &str = "main";
+
+/// 그 id 의 프로필이 설정에 있는가 — "main" 이거나 `ai_profiles[].id` 중 하나(G4: 없는 id 는 관문이 거절).
+pub fn profile_exists(settings: &std::collections::BTreeMap<String, serde_json::Value>, id: &str) -> bool {
+    id == MAIN_AI_PROFILE || settings.get("ai_profiles").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|p| p.get("id").and_then(|v| v.as_str()) == Some(id)))
+}
+
+/// 프로필을 골라 자격증명으로 푼다. `profile_id` None = 기본 프로필(`ai_default_profile`, 없으면 "main").
+/// 모르는 id(지워졌거나 다른 기기에서 온 값)는 기본 프로필로 폴백하고 diag 에 남긴다 — id 만 남기고
+/// 키·엔드포인트는 메시지에 넣지 않는다. 기본 지정 자체가 가리키는 곳이 없으면 "main" 이다.
+/// `ai_enabled` 는 프로필과 무관한 전역 스위치라 그대로 읽는다.
+pub fn resolve_ai_creds(
+    settings: &std::collections::BTreeMap<String, serde_json::Value>,
+    profile_id: Option<&str>,
+) -> AiCreds {
+    let blank = |s: Option<&str>| s.filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let str_of = |k: &str| blank(settings.get(k).and_then(|v| v.as_str()));
+    let ai_enabled = settings.get("ai_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let cap_of = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+    let from_main = || AiCreds {
         provider: str_of("ai_provider").unwrap_or_else(|| "ollama".to_string()),
         endpoint: str_of("ai_endpoint"),
         api_key: str_of("ai_api_key"),
         model: str_of("ai_model"),
-        ai_enabled: settings.get("ai_enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+        ai_enabled,
+        profile_id: MAIN_AI_PROFILE.to_string(),
+        model_fallback: str_of("ai_model_fallback"),
+        daily_call_cap: cap_of(settings.get("ai_main_daily_call_cap")),
+    };
+    let extras = settings.get("ai_profiles").and_then(|v| v.as_array());
+    let find = |id: &str| extras.and_then(|a| a.iter().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id)));
+    let from_extra = |p: &serde_json::Value| {
+        let f = |k: &str| blank(p.get(k).and_then(|v| v.as_str()));
+        AiCreds {
+            provider: f("provider").unwrap_or_else(|| "ollama".to_string()),
+            endpoint: f("endpoint"),
+            api_key: f("api_key"),
+            model: f("model"),
+            ai_enabled,
+            profile_id: p.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            model_fallback: f("model_fallback"),
+            daily_call_cap: cap_of(p.get("daily_call_cap")),
+        }
+    };
+    let default_id = str_of("ai_default_profile").unwrap_or_else(|| MAIN_AI_PROFILE.to_string());
+    let resolve_default = || match find(&default_id) {
+        Some(p) if default_id != MAIN_AI_PROFILE => from_extra(p),
+        _ => from_main(),
+    };
+    match profile_id {
+        None => resolve_default(),
+        Some(MAIN_AI_PROFILE) => from_main(),
+        Some(id) => match find(id) {
+            Some(p) => from_extra(p),
+            None => {
+                // 워커 틱·트레이 재구성이 같은 모르는 id 를 계속 풀므로 id 마다 한 번만 남긴다.
+                // ponytail: 프로세스 수명 동안만 — 재시작하면 한 번 더 남는다(`automation::note_schedule_error` 와 같은 천장).
+                static WARNED: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+                if WARNED.get_or_init(Default::default).lock().insert(id.to_string()) {
+                    crate::diag::warn("ai", "profile_missing", format!("profile id {id:?} not found; using default"));
+                }
+                resolve_default()
+            }
+        },
     }
 }
 
@@ -357,6 +435,71 @@ mod read_ai_creds_tests {
         assert_eq!(creds.model.as_deref(), Some("gpt-4o-mini"));
         assert!(creds.ai_enabled);
     }
+    // --- resolve_ai_creds: AI 프로필(W1)
+
+    fn profile(id: &str, provider: &str, key: &str, model: &str) -> serde_json::Value {
+        serde_json::json!({ "id": id, "name": id, "provider": provider, "endpoint": "", "api_key": key, "model": model })
+    }
+
+    fn profiled() -> std::collections::BTreeMap<String, serde_json::Value> {
+        map_of(&[
+            ("ai_enabled", serde_json::json!(true)),
+            ("ai_provider", serde_json::json!("ollama")),
+            ("ai_model", serde_json::json!("local-m")),
+            ("ai_profiles", serde_json::json!([profile("work", "openai", "sk-work", "gpt-4o")])),
+        ])
+    }
+
+    #[test]
+    fn profile_none_uses_main_when_no_default_is_set() {
+        let c = resolve_ai_creds(&profiled(), None);
+        assert_eq!((c.provider.as_str(), c.model.as_deref()), ("ollama", Some("local-m")));
+        assert!(c.ai_enabled);
+    }
+
+    #[test]
+    fn profile_explicit_id_resolves_extra_and_main() {
+        let s = profiled();
+        let c = resolve_ai_creds(&s, Some("work"));
+        assert_eq!((c.provider.as_str(), c.api_key.as_deref(), c.model.as_deref()), ("openai", Some("sk-work"), Some("gpt-4o")));
+        assert!(c.ai_enabled, "ai_enabled 는 프로필과 무관하게 전역");
+        assert_eq!(resolve_ai_creds(&s, Some("main")).provider, "ollama");
+    }
+
+    #[test]
+    fn profile_default_switch_changes_what_every_legacy_caller_sees() {
+        let mut s = profiled();
+        s.insert("ai_default_profile".into(), serde_json::json!("work"));
+        // read_ai_creds_from 은 None 판이라 기존 호출자 전부가 새 기본을 따른다.
+        let c = read_ai_creds_from(&s);
+        assert_eq!((c.provider.as_str(), c.api_key.as_deref()), ("openai", Some("sk-work")));
+        // 명시적으로 main 을 달라는 호출은 여전히 main.
+        assert_eq!(resolve_ai_creds(&s, Some("main")).provider, "ollama");
+    }
+
+    #[test]
+    fn service_key_picks_a_profile_and_blank_means_default() {
+        let mut s = profiled();
+        assert_eq!(read_ai_creds_for(&s, "chat_ai_profile").provider, "ollama", "키 없음 = 기본");
+        s.insert("chat_ai_profile".into(), serde_json::json!("work"));
+        s.insert("pet_ai_profile".into(), serde_json::json!("  "));
+        assert_eq!(read_ai_creds_for(&s, "chat_ai_profile").provider, "openai");
+        assert_eq!(read_ai_creds_for(&s, "pet_ai_profile").provider, "ollama", "공백 = 기본");
+        assert_eq!(read_ai_creds_for(&s, "collect_ai_profile").provider, "ollama");
+    }
+
+    #[test]
+    fn profile_unknown_id_falls_back_to_default_and_reports_diag() {
+        let mut s = profiled();
+        s.insert("ai_default_profile".into(), serde_json::json!("work"));
+        let c = resolve_ai_creds(&s, Some("gone-9"));
+        assert_eq!(c.provider, "openai", "기본 프로필로 폴백");
+        let found = crate::diag::recent(500).into_iter().find(|e| e.feature == "ai" && e.code == "profile_missing");
+        assert!(found.is_some());
+        // 기본 지정이 가리키는 프로필이 없으면 main.
+        s.insert("ai_default_profile".into(), serde_json::json!("deleted"));
+        assert_eq!(resolve_ai_creds(&s, None).provider, "ollama");
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -422,7 +565,7 @@ pub struct ConnectionTest {
     pub models: Option<Vec<String>>,
 }
 
-/// `ai_model_fallback` 설정값(커맨드 계층이 commands::ai::fallback_model_setting 에서 읽어 넘긴다)을
+/// 프로필의 대체 모델(관문 `Admitted` 가 해석된 프로필에서 싣는다)을
 /// 실어 실전송한다. None = 폴백 미설정(gemini 는 그래도 transport::resolve_fallback_model 이
 pub async fn propose_with_transport<T: TextTransport>(
     provider: Provider,
@@ -508,60 +651,6 @@ pub async fn parse_ledger_text_with_transport<T: TextTransport>(
     extract_json(&raw)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn propose_inner(
-    provider: Provider,
-    endpoint: String,
-    api_key: Option<String>,
-    model_opt: Option<String>,
-    body_md: String,
-    candidate_folders: Vec<String>,
-    candidate_tags: Vec<String>,
-    custom_guidance: Option<String>,
-    fallback_model: Option<String>,
-) -> AppResult<AiProposal> {
-    let transport = RealTextTransport::new(fallback_model);
-    propose_with_transport(
-        provider,
-        endpoint,
-        api_key,
-        model_opt,
-        body_md,
-        candidate_folders,
-        candidate_tags,
-        custom_guidance,
-        &transport,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn propose(
-    provider: Provider,
-    endpoint: String,
-    api_key: Option<String>,
-    model_opt: Option<String>,
-    body_md: String,
-    candidate_folders: Vec<String>,
-    candidate_tags: Vec<String>,
-    custom_guidance: Option<String>,
-) -> AppResult<AiProposal> {
-    // 이 얇은 래퍼는 설정을 읽지 않는다 — 폴백 모델을 실어 보내는 경로는
-    // commands::ai(ai_organize_note)가 소유한다.
-    propose_inner(
-        provider,
-        endpoint,
-        api_key,
-        model_opt,
-        body_md,
-        candidate_folders,
-        candidate_tags,
-        custom_guidance,
-        None,
-    )
-    .await
-}
-
 // ── 번역 (에디터 툴바 토글, 마이크 아이콘 옆) ──────────────────────────────────────────
 // ai_organize_note 와 같은 프로바이더 세트를 재사용하지만 응답을 JSON 이 아닌 평문으로
 // 받는다는 점이 달라 별도 트레잇(TranslateTransport)으로 분리했다 — HttpTransport 를 억지로
@@ -583,12 +672,13 @@ pub trait TranslateTransport: Send + Sync {
 }
 
 pub struct RealTranslateTransport {
+    profile_id: Option<String>,
     fallback_model: Option<String>,
 }
 
 impl RealTranslateTransport {
-    pub fn new(fallback_model: Option<String>) -> Self {
-        Self { fallback_model }
+    pub(in crate::repo::ai) fn new(profile_id: Option<String>, fallback_model: Option<String>) -> Self {
+        Self { profile_id, fallback_model }
     }
 }
 
@@ -618,6 +708,7 @@ impl TranslateTransport for RealTranslateTransport {
         );
 
         transport::logged_call(
+            self.profile_id.clone(),
             None,
             &provider,
             model_opt,
@@ -648,8 +739,7 @@ pub async fn translate_inner<T: TranslateTransport>(
     ai_enabled: bool,
     transport: &T,
 ) -> AppResult<String> {
-    let is_local = matches!(provider, Provider::Ollama) && is_loopback_endpoint(&endpoint);
-    if !is_local && !ai_enabled {
+    if !privacy_gate_ok(&provider, &endpoint, ai_enabled) {
         return Err(AppError::Validation(
             "cloud translation requires ai_enabled (Settings > AI)".to_string(),
         ));
@@ -690,7 +780,30 @@ pub const AI_GENERATE_INPUT_CHAR_CAP: usize = 32_000;
 /// 2026-09-05). 펜스를 벗긴 뒤 첫 `{`~마지막 `}` 구간만 잘라 파싱한다 — `extract_json`
 /// (organize/ledger 경로)보다 한 단계 더 관대한 버전으로, 대상이 항상 JSON *객체* 하나뿐이라
 /// (배열이나 스칼라 없음) `Value`만 반환한다.
-fn parse_json_object_lenient(text: &str) -> AppResult<serde_json::Value> {
+pub(crate) fn parse_json_object_lenient(text: &str) -> AppResult<serde_json::Value> {
+    let Some(slice) = json_object_slice(text) else {
+        return Err(AppError::Io(format!("no JSON object found in AI response: {}", strip_code_fence(text))));
+    };
+    serde_json::from_str(slice).map_err(|e| AppError::Io(format!("failed to parse JSON object from AI response: {e}")))
+}
+
+// ── 모델 응답 JSON 꺼내기 — 한 핵(W7, PLAN-2026-11-14) ────────────────────────────────────────────────
+// 옛 헬퍼 셋(`prompts::extract_json<T>`·`parse_json_object_lenient`·`automation::run::lenient_json`)은 같은 일을 세 번 썼다:
+// 첫 `{` ~ 마지막 `}` 를 잘라 파싱. 남은 차이는 표면뿐이고 그대로 둔다(특성 테스트 `json_helpers_corpus` 가 고정):
+//  - 오류 모양(의도): extract_json = `Validation`(organize 제안 — 사용자 표면) / parse_json_object_lenient = `Io`(자동화 제안) /
+//    lenient_json = `None`(분류 실패 코드는 호출부가 붙인다).
+//  - `{` 가 없을 때 extract_json 만 펜스를 벗긴 전체를 파싱한다(배열·스칼라도 통과) — **우연**(구조체 응답만 받는다). 바꿀 이유가
+//    없어 보존했다. 펜스 벗기기는 그 경우와 오류 메시지에만 의미가 있다(펜스는 중괄호 밖이라 자르기에는 영향이 없다).
+
+/// 응답에서 첫 `{` ~ 마지막 `}` 조각. 없거나 순서가 뒤집혔으면 None.
+pub(crate) fn json_object_slice(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    let (a, b) = (t.find('{')?, t.rfind('}')?);
+    (a <= b).then(|| &t[a..=b])
+}
+
+/// 앞뒤 마크다운 코드 펜스(```json / ```)를 벗긴다.
+pub(crate) fn strip_code_fence(text: &str) -> &str {
     let mut s = text.trim();
     if let Some(rest) = s.strip_prefix("```json") {
         s = rest;
@@ -700,14 +813,12 @@ fn parse_json_object_lenient(text: &str) -> AppResult<serde_json::Value> {
     if let Some(rest) = s.strip_suffix("```") {
         s = rest;
     }
-    s = s.trim();
-    let (Some(start), Some(end)) = (s.find('{'), s.rfind('}')) else {
-        return Err(AppError::Io(format!("no JSON object found in AI response: {s}")));
-    };
-    if end < start {
-        return Err(AppError::Io(format!("no JSON object found in AI response: {s}")));
-    }
-    serde_json::from_str(&s[start..=end]).map_err(|e| AppError::Io(format!("failed to parse JSON object from AI response: {e}")))
+    s.trim()
+}
+
+/// 관대한 JSON 객체 — 파싱 못 하면 None(분류·역할·NL 액션의 실패 코드는 호출부가 정한다).
+pub(crate) fn lenient_json(raw: &str) -> Option<serde_json::Value> {
+    json_object_slice(raw).and_then(|s| serde_json::from_str(s).ok())
 }
 
 #[allow(async_fn_in_trait)]
@@ -813,6 +924,8 @@ fn provider_log_label(p: &Provider) -> String {
 }
 
 pub struct RealTextTransport {
+    /// 관문이 해석한 프로필 id — 호출 기록·프로필 사용량 표가 센다(None = 프로필 없는 호출).
+    profile_id: Option<String>,
     fallback_model: Option<String>,
     // 명시 설정 없으면 send_text/send_json이 transport::TEXT_OPERATION_DEADLINE(45초, 사용자 대면
     // 예산)을 쓴다 — background()가 이걸 120초로 덮어써 백그라운드 후처리(summary)에 맞춘다.
@@ -820,22 +933,16 @@ pub struct RealTextTransport {
 }
 
 impl RealTextTransport {
-    pub fn new(fallback_model: Option<String>) -> Self {
-        Self { fallback_model, deadline: None }
+    pub(in crate::repo::ai) fn new(profile_id: Option<String>, fallback_model: Option<String>) -> Self {
+        Self { profile_id, fallback_model, deadline: None }
     }
 
     /// 이 인스턴스의 send_text/send_json 호출에 적용할 전체 예산(재시도+폴백 포함)을 덮어쓴다.
-    pub fn with_deadline(mut self, d: Duration) -> Self {
+    pub(in crate::repo::ai) fn with_deadline(mut self, d: Duration) -> Self {
         self.deadline = Some(d);
         self
     }
 
-    /// 백그라운드 후처리(collect::summary) 전용 생성자 — 45초 사용자 대면 예산 대신 120초
-    /// (Ollama 콜드 스타트·큰 Gemma 프롬프트가 45초를 넘기는 실측, PLAN-2026-09-04-local-import
-    /// §2.4).
-    pub fn background() -> Self {
-        Self::new(None).with_deadline(transport::BACKGROUND_OPERATION_DEADLINE)
-    }
 
     /// 실제로 적용될 예산 — with_deadline으로 설정 안 했으면 TEXT_OPERATION_DEADLINE.
     pub(crate) fn deadline(&self) -> Duration {
@@ -858,7 +965,10 @@ impl TextTransport for RealTextTransport {
         system_prompt: String,
         user_text: String,
     ) -> AppResult<String> {
-        let client = transport::build_client(30)?;
+        // 페이지 경로(큰 출력)만 HTTP 타임아웃·작업 예산을 늘린다.
+        let long = transport::long_output();
+        let client = transport::build_client(if long { transport::PAGE_CLIENT_TIMEOUT_SECS } else { 30 })?;
+        let deadline = if long { self.deadline().max(transport::PAGE_OPERATION_DEADLINE) } else { self.deadline() };
         let (client, provider_ref, endpoint, key, sys, text) = (
             &client,
             &provider,
@@ -869,11 +979,12 @@ impl TextTransport for RealTextTransport {
         );
 
         transport::logged_call(
+            self.profile_id.clone(),
             None,
             &provider,
             model_opt,
             self.fallback_model.clone(),
-            self.deadline(),
+            deadline,
             text,
             move |model| async move {
                 transport::provider_send_text(client, provider_ref, endpoint, key, &model, sys, text).await
@@ -904,33 +1015,38 @@ impl TextTransport for RealTextTransport {
             ),
         };
         let client = transport::build_client(30)?;
-        let (client, provider_ref, endpoint, key, sys, text, schema_ref) = (
-            &client,
-            &provider,
-            endpoint.as_str(),
-            api_key.as_deref().unwrap_or(""),
-            sys_with_schema.as_str(),
-            user_text.as_str(),
-            &schema,
-        );
-
         // D7(AUDIT-2026-09-26-fallback-observability.md) — 예전엔 해석이 logged_call 밖(아래
         // 마지막 줄)에서만 돌아, 해석 실패도 call_log 엔 "ok" 로 남았다. logged_call_validated 가
         // 재시도/폴백이 끝난 뒤 한 번 검증해 실패를 "error" 로 기록한다 — 재시도 정책은 그대로
         // (클로저 안에서 Io 로 올리면 5초 재시도·폴백까지 붙는다, transport.rs 주석).
-        let raw = transport::logged_call_validated(
-            None,
-            &provider,
-            model_opt,
-            self.fallback_model.clone(),
-            self.deadline(),
-            text,
-            move |model| async move {
-                transport::provider_send_json(client, provider_ref, endpoint, key, &model, sys, text, schema_ref).await
-            },
-            |raw| parse_json_object_lenient(raw).map(|_| ()),
-        )
-        .await?;
+        let call = |sys: &str, schema_ref: &serde_json::Value| {
+            let (client, provider_ref, endpoint, key, text) =
+                (&client, &provider, endpoint.as_str(), api_key.as_deref().unwrap_or(""), user_text.as_str());
+            let (sys, schema_ref) = (sys.to_string(), schema_ref.clone());
+            transport::logged_call_validated(
+                self.profile_id.clone(),
+                None,
+                &provider,
+                model_opt.clone(),
+                self.fallback_model.clone(),
+                self.deadline(),
+                text,
+                move |model| {
+                    let (sys, schema_ref) = (sys.clone(), schema_ref.clone());
+                    async move { transport::provider_send_json(client, provider_ref, endpoint, key, &model, &sys, text, &schema_ref).await }
+                },
+                |raw| parse_json_object_lenient(raw).map(|_| ()),
+            )
+        };
+        let raw = match call(&sys_with_schema, &schema).await {
+            // 옛 Ollama 는 스키마 format 을 4xx 로 거부한다 — send_text_schema 와 같은 강등: JSON 모드 + 스키마를 프롬프트로.
+            Err(AppError::Validation(msg)) if matches!(provider, Provider::Ollama) && transport::is_schema_format_rejected(&msg) => {
+                crate::diag::warn("ai", "ollama_schema_format_failed", msg.chars().take(160).collect::<String>());
+                let sys = format!("{sys_with_schema}\n\nRespond with a single JSON object matching this schema and nothing else: {schema}");
+                call(&sys, &serde_json::Value::Null).await?
+            }
+            other => other?,
+        };
         // 위에서 검증을 통과한 문자열이라 여기서 실패하지 않는다 — 값을 뽑기 위한 두 번째 해석
         // (저비용, 기록 지점을 logged_call 하나로 모으는 편을 택했다).
         parse_json_object_lenient(&raw)
@@ -962,7 +1078,7 @@ impl TextTransport for RealTextTransport {
                 user_text.as_str(),
                 &schema,
             );
-            transport::logged_call(None, &provider, model_opt.clone(), self.fallback_model.clone(), self.deadline(), text, move |model| async move {
+            transport::logged_call(self.profile_id.clone(), None, &provider, model_opt.clone(), self.fallback_model.clone(), self.deadline(), text, move |model| async move {
                 transport::provider_send_schema_text(client, provider_ref, ep, key, &model, sys, text, schema_ref).await
             })
             .await
@@ -1013,6 +1129,7 @@ impl TextTransport for RealTextTransport {
             &tools,
         );
         let raw = transport::logged_call_validated(
+            self.profile_id.clone(),
             None,
             &provider,
             model_opt,
@@ -1039,6 +1156,8 @@ impl TextTransport for RealTextTransport {
 /// 다른 실 호출과 같은 `logged_call`(call_log 기록·[중단] 취소·재시도) — 폴백 모델은 쓰지 않는다
 /// (검색 도구를 받는 모델이 정해져 있어서).
 pub async fn native_web_search(
+    // G3: 관문 증표 — 판정 없이 자체 검색으로 질의를 보낼 수 없다(증표는 `gateway` 만 낸다).
+    _pass: &gateway::Admitted,
     provider: Provider,
     endpoint: String,
     api_key: Option<String>,
@@ -1047,7 +1166,7 @@ pub async fn native_web_search(
 ) -> AppResult<String> {
     let client = transport::build_client(30)?;
     let (client, provider_ref, ep, key, q) = (&client, &provider, endpoint.as_str(), api_key.as_deref().unwrap_or(""), query.as_str());
-    transport::logged_call(None, &provider, model_opt, None, transport::TEXT_OPERATION_DEADLINE, q, move |model| async move {
+    transport::logged_call(_pass.profile_id(), None, &provider, model_opt, None, transport::TEXT_OPERATION_DEADLINE, q, move |model| async move {
         transport::provider_native_search(client, provider_ref, ep, key, &model, q).await
     })
     .await
@@ -1057,7 +1176,7 @@ pub async fn native_web_search(
 /// 커맨드가 반복하는 게 오히려 어디서 게이트가 걸리는지 추적하기 쉽다는 이 파일의 기존 관례를
 /// 따른다). provider=ollama AND loopback이면 ai_enabled 없이도 허용, 그 외에는 필수.
 /// pub(crate): commands::ai::ai_organize_note_inner(P0-1 회귀 가드)가 translate/cleanup과
-/// 동일하게 이 판정을 직접 호출한다 — organize는 propose_inner에 ai_enabled를 흘려보내는
+/// 동일하게 이 판정을 직접 호출한다 — organize는 propose_with_transport에 ai_enabled를 흘려보내는
 /// translate_inner류 래핑 대신, commands 계층에서 곧장 게이트를 검사한다(§P0-1).
 pub(crate) fn privacy_gate_ok(provider: &Provider, endpoint: &str, ai_enabled: bool) -> bool {
     let is_local = matches!(provider, Provider::Ollama) && is_loopback_endpoint(endpoint);
@@ -1130,7 +1249,13 @@ pub async fn generate_from_prompt_inner<T: TextTransport>(
         )
     };
 
-    let generated = transport.send_text(provider, endpoint, api_key, model, prompts::generate_system_prompt(purpose.as_deref()), user_text).await?;
+    let sys = prompts::generate_system_prompt(purpose.as_deref());
+    // 페이지(HTML 계열 섹션) 생성·수정만 큰 출력 상한·긴 타임아웃(transport::PAGE_*) — 나머지 용도는 그대로.
+    let generated = if purpose.as_deref() == Some("page") {
+        transport::with_long_output(transport.send_text(provider, endpoint, api_key, model, sys, user_text)).await?
+    } else {
+        transport.send_text(provider, endpoint, api_key, model, sys, user_text).await?
+    };
     Ok(generated.trim().to_string())
 }
 
@@ -1157,12 +1282,13 @@ pub trait VisionTransport: Send + Sync {
 }
 
 pub struct RealVisionTransport {
+    profile_id: Option<String>,
     fallback_model: Option<String>,
 }
 
 impl RealVisionTransport {
-    pub fn new(fallback_model: Option<String>) -> Self {
-        Self { fallback_model }
+    pub(in crate::repo::ai) fn new(profile_id: Option<String>, fallback_model: Option<String>) -> Self {
+        Self { profile_id, fallback_model }
     }
 }
 
@@ -1197,6 +1323,7 @@ impl VisionTransport for RealVisionTransport {
         );
 
         transport::logged_call(
+            self.profile_id.clone(),
             Some("vision".to_string()),
             &provider,
             model_opt,
@@ -1280,7 +1407,16 @@ pub trait AudioTransport: Send + Sync {
     ) -> AppResult<String>;
 }
 
-pub struct RealAudioTransport;
+/// 생성은 관문 증표로만(`gateway::Admitted::audio`) — 필드 없는 unit struct 였을 땐 어디서나 만들 수 있었다.
+pub struct RealAudioTransport {
+    profile_id: Option<String>,
+}
+
+impl RealAudioTransport {
+    pub(in crate::repo::ai) fn new(profile_id: Option<String>) -> Self {
+        Self { profile_id }
+    }
+}
 
 impl AudioTransport for RealAudioTransport {
     /// send_vision 과 같은 transport::logged_call 을 지난다(재시도 1회·deadline·call_log·취소).
@@ -1314,6 +1450,7 @@ impl AudioTransport for RealAudioTransport {
         // `None` 은 Gemini 에서 기본 폴백(Gemma)으로 풀린다 — 그래서 "폴백 없음"을 명시적으로 만든다.
         let fallback = transport::no_fallback_arg(&provider, &model_opt);
         transport::logged_call(
+            self.profile_id.clone(),
             Some("audio_transcribe".to_string()),
             &provider,
             model_opt,
@@ -1409,9 +1546,13 @@ mod ai_path_invariants {
     /// contract that send_text/send_json read via `self.deadline()`.
     #[test]
     fn real_text_transport_deadline_defaults_and_overrides() {
-        assert_eq!(RealTextTransport::new(None).deadline(), transport::TEXT_OPERATION_DEADLINE);
-        assert_eq!(RealTextTransport::background().deadline(), transport::BACKGROUND_OPERATION_DEADLINE);
-        let custom = RealTextTransport::new(None).with_deadline(Duration::from_secs(7));
+        assert_eq!(RealTextTransport::new(None, None).deadline(), transport::TEXT_OPERATION_DEADLINE);
+        // 백그라운드 120초(Ollama 콜드 스타트·큰 프롬프트가 45초를 넘기는 실측, PLAN-2026-09-04-local-import §2.4)는 관문이 건다.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let pass = gateway::Gateway::check_privacy("test", &Provider::Ollama, "http://127.0.0.1:11434", false).unwrap();
+        assert_eq!(pass.text(&conn, gateway::Deadline::Background).deadline(), transport::BACKGROUND_OPERATION_DEADLINE);
+        assert_eq!(pass.text(&conn, gateway::Deadline::Interactive).deadline(), transport::TEXT_OPERATION_DEADLINE);
+        let custom = RealTextTransport::new(None, None).with_deadline(Duration::from_secs(7));
         assert_eq!(custom.deadline(), Duration::from_secs(7));
     }
 
@@ -1855,6 +1996,50 @@ mod ai_path_invariants {
             .await
             .unwrap();
         assert_eq!(out["ok"], true);
+    }
+
+    /// W7 특성 테스트 — 합치기 전 세 헬퍼의 결과를 입력 코퍼스로 고정했다(합친 뒤에도 같아야 한다).
+    /// 열: (입력, extract_json::<Value> 성공?, parse_json_object_lenient 성공?, lenient_json Some?). 차이는 `{` 없는 줄뿐 — mod.rs W7 주석.
+    #[test]
+    fn json_helpers_corpus() {
+        let corpus: &[(&str, bool, bool, bool)] = &[
+            (r#"{"a":1}"#, true, true, true),
+            ("```json
+{\"a\":1}
+```", true, true, true),
+            ("```
+{\"a\":1}
+```", true, true, true),
+            ("Sure! here:
+{\"a\":{\"b\":[1,2]}}
+thanks", true, true, true),
+            ("  
+ {\"a\":\"}\"} ", true, true, true),
+            ("[1,2]", true, false, false),            // `{` 없음 — extract_json 만 전체를 파싱(우연, 보존)
+            ("```json
+[1]
+```", true, false, false),
+            ("\"str\"", true, false, false),
+            ("no json here", false, false, false),
+            ("} {", false, false, false),           // 순서 뒤집힘
+            (r#"{"a":1} and {"b":2}"#, false, false, false), // 첫 { ~ 마지막 } 가 두 객체를 묶음 → 셋 다 실패(같은 규칙)
+            (r#"[{"a":1}]"#, true, true, true),     // 배열 안 객체 — 셋 다 그 객체를 꺼낸다
+            ("{broken", false, false, false),
+        ];
+        for &(input, ex, strict, lenient) in corpus {
+            assert_eq!(prompts::extract_json::<serde_json::Value>(input).is_ok(), ex, "extract_json {input:?}");
+            assert_eq!(parse_json_object_lenient(input).is_ok(), strict, "parse_json_object_lenient {input:?}");
+            assert_eq!(lenient_json(input).is_some(), lenient, "lenient_json {input:?}");
+            // 셋 다 성공하면 같은 값이다
+            if ex && strict && lenient {
+                let v = lenient_json(input).unwrap();
+                assert_eq!(prompts::extract_json::<serde_json::Value>(input).unwrap(), v);
+                assert_eq!(parse_json_object_lenient(input).unwrap(), v);
+            }
+        }
+        // 오류 모양은 의도된 표면 차이 — 보존
+        assert!(matches!(prompts::extract_json::<serde_json::Value>("nope"), Err(AppError::Validation(_))));
+        assert!(matches!(parse_json_object_lenient("```nope```"), Err(AppError::Io(m)) if m.ends_with(": nope")));
     }
 
     #[test]

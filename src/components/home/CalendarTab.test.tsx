@@ -5,7 +5,6 @@ import { useSettingsStore } from "../../stores/settings";
 import { useNotesStore } from "../../stores/notes";
 import { useSearchStore } from "../../stores/search";
 import { useAiStore } from "../../stores/ai";
-import { useUiStore } from "../../stores/ui";
 import {
   CalendarTab,
   parseCalendarScheduleProposal,
@@ -165,17 +164,19 @@ describe("CalendarTab grid (Wave 5)", () => {
     const { bumpNoteQueryVersion } = await import("../../lib/noteQuery");
     const calls = () => callMock.mock.calls.filter((c) => c[0] === "dashboard_calendar").length;
     const { rerender } = render(<CalendarTab active />);
+    // 격자와 우측 하루 타임라인(useDayItems)은 월 캐시를 나눠 처음엔 한 번 — 둘은 같은 규칙으로 얼고 같은 신호로 다시 읽는다(PLAN-2026-11-25 W4).
     await waitFor(() => expect(calls()).toBe(1));
     rerender(<CalendarTab active={false} />);
+    const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 300)))); // 노트 변경 신호는 250ms 로 합쳐 온다
     await act(async () => {
       bumpNoteQueryVersion();
       bumpNoteQueryVersion();
     });
-    await act(async () => {});
+    await settle();
     expect(calls()).toBe(1); // 숨은 채 두 번 바뀌었어도 재조회 0
     rerender(<CalendarTab active />);
-    await waitFor(() => expect(calls()).toBe(2)); // 보이는 순간 한 번
-    await act(async () => {});
+    await waitFor(() => expect(calls()).toBe(2)); // 보이는 순간 격자와 타임라인이 합쳐 한 번
+    await settle();
     expect(calls()).toBe(2);
     // 대조군: 보이는 동안의 변경은 예전처럼 즉시 다시 읽는다.
     await act(async () => {
@@ -202,7 +203,7 @@ describe("CalendarTab grid (Wave 5)", () => {
     expect(dueEl?.getAttribute("data-overdue")).toBeNull();
   });
 
-  it("today highlight follows uiStore.todayIso when HomeHeader's minute tick rolls the day (dashboard audit P2 #4)", async () => {
+  it("today highlight follows the app clock when the day rolls over (dashboard audit P2 #4)", async () => {
     render(<CalendarTab />);
     await waitFor(() => expect(screen.getAllByText("Point event").length).toBeGreaterThan(0));
 
@@ -212,7 +213,8 @@ describe("CalendarTab grid (Wave 5)", () => {
 
     const nextIso = addDaysIso(todayIso, 1)!;
     act(() => {
-      useUiStore.setState({ todayIso: nextIso });
+      vi.setSystemTime(new Date(now.getTime() + 86_400_000));
+      document.dispatchEvent(new Event("visibilitychange")); // 보이게 됨 = 시계가 즉시 한 번 갱신
     });
 
     expect(screen.getByTestId(`home-cal-day-${todayIso}`).getAttribute("data-today")).toBeNull();
@@ -303,6 +305,62 @@ describe("CalendarTab grid (Wave 5)", () => {
     // The underlying day cell must not also register the click as a day-select (span wins over
     // the cell's own pointerdown → detail-panel toggle).
     expect(cell.getAttribute("data-selected")).not.toBe("true");
+  });
+
+  // W2 (PLAN-2026-11-25): "+n" 은 예산 안의 버튼 — 누르면 그 날을 고르고, 이미 고른 날을 해제하지 않는다.
+  function mockBusyDay(n: number) {
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "dashboard_calendar") {
+        const result: CalendarResult = {
+          year: 2026,
+          month: 7,
+          items: Array.from({ length: n }, (_, i) =>
+            makeItem({ note_id: `b${i}`, kind: "event", title: `Busy ${i}`, span_start: "2026-07-20", span_end: "2026-07-20", day: 20 }),
+          ),
+        };
+        return result;
+      }
+      if (cmd === "note_record_histogram") return { counts: [] };
+      return {};
+    });
+  }
+
+  it('"+n" is a button inside the 3-line budget: selects the day, never deselects, no double fire from the cell keydown', async () => {
+    mockBusyDay(5);
+    render(<CalendarTab />);
+    const btn = await screen.findByTestId("home-cal-overflow-2026-07-20");
+    // 측정 불가(jsdom) → 기본 3줄: 칩 2개 + "+n"(숨은 3개).
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn.textContent).toBe("+3");
+    expect(btn.getAttribute("title")).toBe("Busy 2, Busy 3, Busy 4");
+    expect(screen.queryByTestId("home-cal-event-b2")).toBeNull();
+    const cell = screen.getByTestId("home-cal-day-2026-07-20");
+    expect(cell.getAttribute("data-selected")).toBeNull();
+    fireEvent.pointerDown(btn, { button: 0 });
+    fireEvent.click(btn);
+    expect(cell.getAttribute("data-selected")).toBe("true");
+    fireEvent.click(btn); // 이미 고른 날 — 해제하지 않는다
+    expect(cell.getAttribute("data-selected")).toBe("true");
+    // 키보드: 버튼의 keydown 이 셀로 올라가 onPick 을 한 번 더 부르지 않는다(셀 onKeyDown 은 토글이라 해제해 버린다).
+    fireEvent.keyDown(btn, { key: "Enter" });
+    expect(cell.getAttribute("data-selected")).toBe("true");
+  });
+
+  it("측정된 칸 높이가 줄 수를 정한다 — 높이 100px·줄 14px → 7줄이라 칩 9개는 6개 + \"+3\"", async () => {
+    const spy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const h = this.hasAttribute("data-cal-body") ? 100 : (this as HTMLElement).style?.visibility === "hidden" ? 14 : 0;
+      return { height: h, width: 0, top: 0, left: 0, right: 0, bottom: h, x: 0, y: 0, toJSON() {} } as DOMRect;
+    });
+    try {
+      mockBusyDay(9);
+      render(<CalendarTab />);
+      const btn = await screen.findByTestId("home-cal-overflow-2026-07-20");
+      expect(btn.textContent).toBe("+3");
+      expect(screen.getByTestId("home-cal-event-b5")).toBeTruthy();
+      expect(screen.queryByTestId("home-cal-event-b6")).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("a span crossing week rows shows its name once per row, not only on its start cell (2026-10-19)", async () => {
@@ -714,9 +772,9 @@ describe("CalendarTab grid (Wave 5)", () => {
     callMock.mockClear();
 
     fireEvent.click(screen.getByTestId("cal-view-year"));
-    // Continuous scroll keeps viewYear ± 1 alive: 3 years × 12 months, one query each.
+    // Continuous scroll keeps viewYear ± 1 alive: 3 years × 12 months, one query each — 방금 본 2026-07 은 월 캐시에서 온다.
     await waitFor(
-      () => expect(callMock.mock.calls.filter((c) => c[0] === "dashboard_calendar")).toHaveLength(36),
+      () => expect(callMock.mock.calls.filter((c) => c[0] === "dashboard_calendar")).toHaveLength(35),
       { timeout: 5000 },
     );
     const calls = callMock.mock.calls
@@ -724,7 +782,7 @@ describe("CalendarTab grid (Wave 5)", () => {
       .map((c) => c[1] as { year: number; month: number });
     expect(new Set(calls.map((c) => c.year))).toEqual(new Set([2025, 2026, 2027]));
     expect(calls.filter((c) => c.year === 2026).map((c) => c.month).sort((a, b) => a - b)).toEqual(
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12],
     );
     // Record axis asks for the whole window in one call.
     const hist = callMock.mock.calls.find((c) => c[0] === "note_record_histogram");

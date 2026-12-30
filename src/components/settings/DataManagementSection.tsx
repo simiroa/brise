@@ -357,6 +357,12 @@ export function DataManagementSection({ onClose }: DataManagementSectionProps) {
             ) : null
           }
         />
+        <p
+          data-testid="settings-transfer-scope-note"
+          style={{ fontSize: "var(--text-xs)", color: "var(--muted)", margin: 0 }}
+        >
+          {t("settings.transfer_bundle_scope_note")}
+        </p>
       </SettingsCard>
 
       {/* 1½. OKF 디스크 미러(지식 봉투 K5) — 노트북을 폴더로 계속 비춘다(한 방향), _inbox/ 는 놓기 폴더. */}

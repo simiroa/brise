@@ -9,11 +9,15 @@
 //   ir.rs     중간 표현(`Block` …)과 후처리(빈 문단 접기 · 제목 추정 · 표 열 배치 · 표 머리글)
 //   images.rs 문서 안 그림 저장소(압축 해제 상한 안에서 zip 엔트리를 그림으로)
 //   html.rs   Brise 계약 HTML 렌더 · 색/링크 안전
+//   html_import.rs .html/.htm 가져오기 — 본문은 그대로 두고 `<img src>` 값만 첨부(`att:<id>`)로 바꾼다
 //   hwpx.rs   HWPX(OWPML) 전용 — 스타일 표 · 구역 파서 · 패키지 읽기
 //   docx.rs   DOCX(WordprocessingML) 전용 — 스타일 상속 · 번호 매기기 · 필드 · 관계(rels) · 패키지 읽기
 // 파서의 계약: 파일 → `ir::Parsed`(DB 를 건드리지 않는다). 렌더는 `Parsed::render`, 그림 저장만 `import()` 가 DB 를 쓴다.
 pub mod docx;
+pub mod hwp_pages;
 mod html;
+mod html_import;
+pub use html_import::{fetch_remote_images_for_section, FetchRemoteImagesOutput};
 pub mod hwpx;
 mod images;
 mod ir;
@@ -49,9 +53,17 @@ pub struct DocImportDropped {
     pub count: u32,
 }
 
+/// 저장된 그림 하나 — html 의 `<img data-rel-path>` 와 첨부 id 의 짝(문서 섹션은 rel_path 가 아니라 `att:<id>` 로 그림을 가리킨다).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct DocImportImage {
+    pub rel_path: String,
+    pub attachment_id: String,
+}
+
 /// `doc_import_html` 출력(specs/commands/sections.yaml).
 #[derive(Serialize, Debug)]
 pub struct DocImportHtmlOutput {
+    pub images: Vec<DocImportImage>,
     pub name: String,
     pub html: String,
     pub image_count: usize,
@@ -110,6 +122,29 @@ fn save_images(
     Ok(saved)
 }
 
+/// 썸네일은 **가져오기가 끝난 뒤 백그라운드**에서 만든다 — 그림 150장의 디코드·리사이즈가 가져오기 시간의 대부분이었고(dev 실측 135초 → 25초에서 더 줄이는 길),
+/// 타일은 썸네일이 없으면 플레이스홀더를 그리다가 `attachment_thumbs` 가 나중에 채운다(post_add::ensure_thumb 주석). 세 스레드로 나눠 만든다.
+pub(crate) fn spawn_thumbs(data_dir: &Path, saved: &[Attachment]) {
+    if saved.is_empty() {
+        return;
+    }
+    let data_dir = data_dir.to_path_buf();
+    let atts: Vec<Attachment> = saved.to_vec();
+    std::thread::spawn(move || {
+        let n = atts.len().min(3);
+        std::thread::scope(|s| {
+            for k in 0..n {
+                let (atts, data_dir) = (&atts, &data_dir);
+                s.spawn(move || {
+                    for att in atts.iter().skip(k).step_by(n) {
+                        post_add::ensure_thumb(data_dir, att);
+                    }
+                });
+            }
+        });
+    });
+}
+
 /// 문서 파일 → 서식 있는 HTML. 섹션은 만들지 않는다(프런트가 `mdSerializeHtml` → `section_create_with_body`).
 /// 부작용은 본문 그림의 첨부 저장뿐이다.
 ///
@@ -123,6 +158,9 @@ pub fn import(db: &Mutex<Connection>, data_dir: &Path, note_id: &str, file_path:
         return Err(AppError::Validation(format!("cannot import a directory as a document: {file_path}")));
     }
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
+    if matches!(ext.as_str(), "html" | "htm") {
+        return import_html_file(db, data_dir, note_id, path);
+    }
     // 확장자 → 파서 선택. 새 형식은 여기에 한 줄을 더한다. 파서의 계약은 `fn(&Path) -> 중간 표현`(DB 를 건드리지 않는다).
     let parse_file: fn(&Path) -> AppResult<Parsed> = match ext.as_str() {
         "hwpx" => hwpx::parse_file,
@@ -134,20 +172,41 @@ pub fn import(db: &Mutex<Connection>, data_dir: &Path, note_id: &str, file_path:
 
     let parsed = parse_file(path)?;
     let saved = save_images(db, data_dir, note_id, &parsed.images)?;
-    for att in &saved {
-        post_add::ensure_thumb(data_dir, att);
-    }
+    spawn_thumbs(data_dir, &saved);
     let infos: Vec<SavedImage> = saved
         .iter()
         .map(|a| SavedImage { rel_path: a.rel_path.clone().unwrap_or_default(), name: a.name.clone() })
         .collect();
     let html = parsed.render(&infos);
     let attachment_ids: Vec<String> = saved.iter().map(|a| a.id.clone()).collect();
+    let images: Vec<DocImportImage> = saved
+        .iter()
+        .map(|a| DocImportImage { rel_path: a.rel_path.clone().unwrap_or_default(), attachment_id: a.id.clone() })
+        .collect();
     Ok(DocImportHtmlOutput {
+        images,
         name: path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string(),
         html,
         image_count: saved.len(),
         dropped: parsed.dropped,
+        attachment_ids,
+    })
+}
+
+/// .html/.htm — 중간 표현을 거치지 않는다. `html` 은 이미 **페이지 섹션 본문**(그림은 `att:<id>`)이라 프런트가 그대로 넣는다
+/// (docx·hwpx 의 `<img data-rel-path>` → `importedDocHtml` 길을 타지 않는다). `images` 는 비워 둔다(rel_path 짝이 없다).
+fn import_html_file(db: &Mutex<Connection>, data_dir: &Path, note_id: &str, path: &Path) -> AppResult<DocImportHtmlOutput> {
+    attachments::require_note(&db.lock(), note_id)?;
+    let scan = html_import::scan(path)?;
+    let saved = save_images(db, data_dir, note_id, &scan.images)?;
+    spawn_thumbs(data_dir, &saved);
+    let attachment_ids: Vec<String> = saved.iter().map(|a| a.id.clone()).collect();
+    Ok(DocImportHtmlOutput {
+        images: Vec::new(),
+        name: path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+        html: scan.apply(&attachment_ids),
+        image_count: saved.len(),
+        dropped: scan.dropped,
         attachment_ids,
     })
 }
@@ -162,6 +221,17 @@ mod tests {
     use super::hwpx::tests::{header_xml, hpf, hwpx, hwpx_with, picture_doc, picture_doc_named, png_bytes, tp};
     use super::*;
     use std::io::Write;
+
+    /// 백그라운드 썸네일을 기다린다(최대 10초).
+    pub(super) fn wait_until(cond: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if cond() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(cond(), "timed out waiting for background thumbnail");
+    }
 
     // ── 가져오기 진입점(DB · 첨부) ────────────────────────────────────────────
 
@@ -199,7 +269,7 @@ mod tests {
         // 디스크에 실제 파일, 썸네일, 그리고 html 이 그 rel_path 를 가리킨다.
         let on_disk = crate::db::attachments_dir(&env.data_dir).join(&rel);
         assert_eq!(std::fs::read(&on_disk).unwrap(), png_bytes());
-        assert!(crate::db::attachments_dir(&env.data_dir).join(attachments::thumb_rel_for(&rel)).is_file());
+        wait_until(|| crate::db::attachments_dir(&env.data_dir).join(attachments::thumb_rel_for(&rel)).is_file()); // 썸네일은 백그라운드
         assert!(out.html.contains(&format!("data-rel-path=\"{rel}\"")), "{}", out.html);
         assert!(out.html.contains(&format!("src=\"{rel}\"")), "{}", out.html);
         assert!(!out.html.contains("n/0-"), "{}", out.html);
@@ -319,7 +389,7 @@ mod tests {
         assert_eq!((att.name.as_str(), att.kind.as_str()), ("image1.png", "image"));
         let rel = att.rel_path.clone().expect("복사 첨부는 rel_path 가 있다");
         assert_eq!(std::fs::read(crate::db::attachments_dir(&env.data_dir).join(&rel)).unwrap(), png_bytes());
-        assert!(crate::db::attachments_dir(&env.data_dir).join(attachments::thumb_rel_for(&rel)).is_file());
+        wait_until(|| crate::db::attachments_dir(&env.data_dir).join(attachments::thumb_rel_for(&rel)).is_file()); // 썸네일은 백그라운드
         assert!(out.html.contains(&format!("data-rel-path=\"{rel}\"")), "{}", out.html);
         assert!(out.html.contains("style=\"width: 50%\""), "{}", out.html);
         assert!(out.dropped.is_empty());

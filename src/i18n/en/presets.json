@@ -1,5 +1,13 @@
 {
   "panel_title": "Presets",
+  "html_start_title": "What should we make?",
+  "html_start_ai": "Create with AI",
+  "html_example_report": "A one-page quarterly sales summary",
+  "html_example_todo": "This week's to-dos as nice cards",
+  "html_example_intro": "A one-page project introduction",
+  "html_paste_code": "Paste code",
+  "html_report_from_sheet": "One-page report from ‘{{name}}’",
+  "html_work_ai": "Ask AI to edit",
   "pane_assist": "Assist",
   "ai_action_title": "AI Action",
   "builtin_section": "Presets",
@@ -100,5 +108,10 @@
   "starter_schedule_row2": "14:00|Team meeting|Write-up|QA testing|Release prep|Wrap-up",
   "starter_tracker_head": "Task|Owner|Due|Status|Priority",
   "starter_tracker_row1": "Improve login screen|Alex|2026-09-10|In progress|High",
-  "starter_tracker_row2": "Back up data|Sam|2026-09-15|Waiting|Medium"
+  "starter_tracker_row2": "Back up data|Sam|2026-09-15|Waiting|Medium",
+  "sheet_phrases_name": "Brief phrases",
+  "sheet_phrases_verb": "Make a brief phrase table",
+  "starter_phrases_head": "Quote|Source",
+  "starter_phrases_row1": "A journey of a thousand miles begins with a single step.|Laozi",
+  "starter_phrases_row2": "Stay hungry, stay foolish.|Steve Jobs"
 }

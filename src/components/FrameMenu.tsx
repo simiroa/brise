@@ -4,7 +4,7 @@
  */
 import React, { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
-import { useFloatingPopover } from "../lib/ui";
+import { useFloatingPopover, popoverRoot } from "../lib/ui";
 import "./frameMenu.css";
 
 export function useFrameMenu() {
@@ -44,6 +44,6 @@ export function FrameMenuPop({
     >
       {children}
     </div>,
-    document.body,
+    popoverRoot(menu.anchorRef.current),
   );
 }

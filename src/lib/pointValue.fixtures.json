@@ -1,0 +1,109 @@
+{
+ "_": "포인트 값 풀이의 공용 표본 — pointValue.test.ts 와 repo/note_context.rs 가 같이 읽는다. missing = 위치 기록 없음.",
+ "cases": [
+  {
+   "name": "글: 평문",
+   "kind": "text",
+   "body": "앞 <span data-point=\"p1\">핵심 문장</span> 뒤",
+   "id": "p1",
+   "status": "ok",
+   "value": "핵심 문장"
+  },
+  {
+   "name": "글: 중첩 span·서식·형광펜",
+   "kind": "text",
+   "body": "<span data-point=\"p1\">==형광== <span style=\"color: red\">빨강</span> **굵게** 끝</span>",
+   "id": "p1",
+   "status": "ok",
+   "value": "형광 빨강 굵게 끝"
+  },
+  {
+   "name": "글: 이스케이프와 엔티티",
+   "kind": "text",
+   "body": "<span data-point=\"p1\">a\\*b &lt;c&gt; &amp;lt; &quot;d&quot;</span>",
+   "id": "p1",
+   "status": "ok",
+   "value": "ab <c> &lt; \"d\""
+  },
+  {
+   "name": "글: 코드 안의 닫는 태그",
+   "kind": "text",
+   "body": "<span data-point=\"p1\">`</span>` 뒤</span>",
+   "id": "p1",
+   "status": "ok",
+   "value": "뒤"
+  },
+  {
+   "name": "글: 닫히지 않은 span",
+   "kind": "text",
+   "body": "<span data-point=\"p1\">끝이 없다",
+   "id": "p1",
+   "status": "missing",
+   "value": ""
+  },
+  {
+   "name": "글: 없는 id",
+   "kind": "text",
+   "body": "<span data-point=\"p2\">x</span>",
+   "id": "p1",
+   "status": "missing",
+   "value": ""
+  },
+  {
+   "name": "글: id 의 & 는 이스케이프된 채",
+   "kind": "text",
+   "body": "<span data-point=\"a&amp;b\">값</span>",
+   "id": "a&b",
+   "status": "ok",
+   "value": "값"
+  },
+  {
+   "name": "시트: 값 있음",
+   "kind": "sheet",
+   "body": "{\"v\": 1, \"rows\": 3, \"cols\": [{\"name\": \"A\"}], \"cells\": {\"A1\": {\"raw\": \"합계\"}}, \"charts\": [], \"points\": [{\"id\": \"p1\", \"a1\": \"A1\", \"last\": \"합계\"}]}",
+   "id": "p1",
+   "status": "ok",
+   "value": "합계"
+  },
+  {
+   "name": "시트: 지워진 칸",
+   "kind": "sheet",
+   "body": "{\"v\": 1, \"rows\": 3, \"cols\": [{\"name\": \"A\"}], \"cells\": {}, \"charts\": [], \"points\": [{\"id\": \"p1\", \"a1\": null, \"last\": \"1200\"}]}",
+   "id": "p1",
+   "status": "broken",
+   "value": "1200"
+  },
+  {
+   "name": "시트: 내용만 비운 칸",
+   "kind": "sheet",
+   "body": "{\"v\": 1, \"rows\": 3, \"cols\": [{\"name\": \"A\"}], \"cells\": {}, \"charts\": [], \"points\": [{\"id\": \"p1\", \"a1\": \"A1\", \"last\": \"1200\"}]}",
+   "id": "p1",
+   "status": "broken",
+   "value": "1200"
+  },
+  {
+   "name": "시트: 없는 id",
+   "kind": "sheet",
+   "body": "{\"v\": 1, \"rows\": 3, \"cols\": [{\"name\": \"A\"}], \"cells\": {}, \"charts\": [], \"points\": []}",
+   "id": "p1",
+   "status": "missing",
+   "value": ""
+  },
+  {
+   "name": "관계도: 노드 라벨",
+   "kind": "diagram",
+   "body": "{\"v\": 2, \"nodes\": [{\"id\": \"n1\", \"label\": \"출발\"}], \"edges\": [], \"points\": [{\"id\": \"p1\", \"node_id\": \"n1\", \"last\": \"옛\"}]}",
+   "id": "p1",
+   "status": "ok",
+   "value": "출발"
+  },
+  {
+   "name": "관계도: 지워진 노드",
+   "kind": "diagram",
+   "body": "{\"v\": 2, \"nodes\": [], \"edges\": [], \"points\": [{\"id\": \"p1\", \"node_id\": \"n1\", \"last\": \"출발\"}]}",
+   "id": "p1",
+   "status": "broken",
+   "value": "출발"
+  }
+ ]
+}

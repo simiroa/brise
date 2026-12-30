@@ -2,9 +2,14 @@ import React, { useEffect, useMemo, useRef } from "react";
 import { useNotesStore } from "../../stores/notes";
 import { useSearchStore, type YearFilterMode } from "../../stores/search";
 import { useSettingsStore, type RosterMode } from "../../stores/settings";
+import { noteDropTargetProps, registerNoteDragDwellHandler } from "../../lib/noteDrag";
 import { t } from "../../i18n/t";
 import { useYearBounds, IconModeTree, ROSTER_ICON, ROSTER_LABEL_KEY } from "./yearfilter/shared";
 import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
+import { preloadIntentProps } from "../../lib/lazyPreload";
+import { DayDetailBody } from "../../lazySurfaces";
+
+const calendarIntent = preloadIntentProps(DayDetailBody); // 사이드바 달력의 하루 본체는 지연 조각이다
 
 export function YearFilter() {
   // Scale quick-win (docs/SCALABILITY.md §Phase 0): read the store's maintained totalNotes
@@ -72,6 +77,19 @@ export function YearFilter() {
     }
   }, [filterMode, enabledModes, aiEnabled, setFilterMode]);
 
+  // 스프링 열기 — 챗의 노트 줄을 끈 채 보기 단추 위에 머물면 그 보기로 바뀐다(노트 목록의 폴더에 놓으려면 목록이 떠야 한다, chat-answer-ui W7).
+  // 끌기는 창 리스너라 챗이 사라져도 이어진다.
+  useEffect(
+    () =>
+      registerNoteDragDwellHandler((targetId) => {
+        // 챗에서 끌 때만 — 트리·갤러리에서 끌다 단추를 지나가며 자기 화면이 바뀌지 않게.
+        if (!targetId.startsWith("view:") || useSearchStore.getState().filterMode !== "chat") return;
+        const mode = targetId.slice("view:".length) as YearFilterMode;
+        if (allVisibleModes.includes(mode)) setFilterMode(mode);
+      }),
+    [allVisibleModes, setFilterMode],
+  );
+
   const seg = (
     mode: YearFilterMode,
     label: string,
@@ -85,11 +103,13 @@ export function YearFilter() {
         type="button"
         key={mode}
         onClick={() => setFilterMode(mode)}
+        {...(mode === "calendar" ? calendarIntent : undefined)}
         disabled={segDisabled}
         title={label}
         aria-label={label}
         aria-pressed={on}
         data-testid={`view-tab-${mode}`}
+        {...noteDropTargetProps(`view:${mode}`)}
         data-fh-item="true"
         data-active={on ? "true" : undefined}
         style={{

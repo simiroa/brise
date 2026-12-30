@@ -41,9 +41,8 @@
   "connect_desc": "While this PC is on, you can connect from your phone or another computer.",
   "connect_tailscale_title": "Connect from anywhere",
   "connect_tailscale_badge": "Tailscale recommended",
-  "connect_app_title": "Install the app",
-  "connect_app_badge": "Coming soon",
-  "connect_app_desc": "We're preparing a mobile app. Once it's ready, you'll be able to connect by scanning a QR code.",
+  "connect_app_title": "Phone app",
+  "connect_app_desc": "Scanning the QR opens a guide page. Install the app there and it connects right away. You can also open it in a browser without the app.",
   "connect_guidance_body": "Install Tailscale and sign in to access this PC's notes from your other devices on the same account.",
   "connect_pricing_note": "Free personal plan available",
   "connect_pricing_link": "See pricing",
@@ -95,7 +94,7 @@
   "connect_stop_btn": "Turn off",
   "connect_recheck_btn": "Check again",
   "connect_install_tailscale": "Install Tailscale",
-  "connect_loopback": "Tailscale is not running yet, so only this PC can open your notes for now. Install Tailscale, sign in, then press \"Check again\".",
+  "connect_loopback": "Tailscale is not running, so only this PC can open your notes. Install it, sign in, then press \"Check again\".",
   "connect_scan_steps": "Install Tailscale on your phone too and sign in with the same account, then scan the QR code on the left with the camera.",
   "notebook_name_ideas": "New Notes|Idea Garden|Tiny Universe|Second Brain|Thought Pantry|Daily Logbook|Pocket Atlas|Spark Drawer",
   "notebook_name_shuffle": "Suggest another name",
@@ -136,5 +135,7 @@
   "done_feature_collect_desc": "Gather photos and links into your notes",
   "done_feature_pet_title": "Pet",
   "done_feature_pet_desc": "Meet a little friend as you write",
-  "done_view_settings": "Open settings"
+  "done_view_settings": "Open settings",
+  "connect_web_desc": "Scan the QR, then tap “Open in browser” on the guide page that opens.",
+  "connect_qr_caption": "Scanning opens a guide page"
 }

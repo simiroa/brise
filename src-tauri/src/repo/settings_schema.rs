@@ -4,6 +4,70 @@
 use crate::error::{AppError, AppResult};
 
 /// 기본 설정 값 (JSON 인코딩). 키 목록 SSOT: db/schemas/settings.sql 주석.
+/// `filter_presets`(PLAN-2026-11-23-filter-axes W5): `[{id, name, axes}]`, 20개 이하, 이름 1~40자.
+/// axes 는 스토어의 FilterAxes + folderFilter — 아는 필드는 모양을 보고, 모르는 필드는 받는다(새 축이 생겨도
+/// 옛 빌드가 배치 전체를 거부하지 않게). 크기는 직렬화 32KB 로 묶는다.
+/// 낡은 값(지워진 태그·폴더)은 검사하지 않는다 — 아무것도 못 맞출 뿐이다(스토어 규약).
+fn valid_filter_presets(value: &serde_json::Value) -> bool {
+    fn str_list(v: Option<&serde_json::Value>) -> bool {
+        v.map_or(true, |v| {
+            v.as_array().is_some_and(|a| a.len() <= 200 && a.iter().all(|s| s.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 200)))
+        })
+    }
+    fn opt_str(v: Option<&serde_json::Value>) -> bool {
+        v.map_or(true, |v| v.is_null() || v.as_str().is_some_and(|s| s.len() <= 200))
+    }
+    fn region(v: Option<&serde_json::Value>) -> bool {
+        let Some(v) = v else { return true };
+        if v.is_null() {
+            return true;
+        }
+        let Some(o) = v.as_object() else { return false };
+        let exclude_ok = o.get("exclude").map_or(true, |e| e.is_boolean());
+        exclude_ok
+            && match o.get("kind").and_then(|k| k.as_str()) {
+                Some("none") => true,
+                Some("region") => o.get("name").and_then(|n| n.as_str()).is_some_and(|n| !n.is_empty() && n.len() <= 200),
+                _ => false,
+            }
+    }
+    fn date_range(v: Option<&serde_json::Value>) -> bool {
+        let Some(v) = v else { return true };
+        if v.is_null() {
+            return true;
+        }
+        if let Some(k) = v.as_str() {
+            return matches!(k, "last7" | "last30" | "thisYear");
+        }
+        let Some(o) = v.as_object() else { return false };
+        let day = |k: &str| o.get(k).map_or(true, |d| d.is_null() || d.as_str().is_some_and(|d| d.len() == 10));
+        day("from") && day("to")
+    }
+    let Some(arr) = value.as_array() else { return false };
+    if arr.len() > 20 || serde_json::to_string(value).map_or(true, |s| s.len() > 32 * 1024) {
+        return false;
+    }
+    arr.iter().all(|p| {
+        let Some(o) = p.as_object() else { return false };
+        let id_ok = o.get("id").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty() && s.len() <= 64);
+        let name_ok = o.get("name").and_then(|v| v.as_str()).is_some_and(|s| {
+            let n = s.trim().chars().count();
+            (1..=40).contains(&n)
+        });
+        let Some(a) = o.get("axes").and_then(|v| v.as_object()) else { return false };
+        id_ok
+            && name_ok
+            && str_list(a.get("selectedTags"))
+            && str_list(a.get("excludedTags"))
+            && str_list(a.get("statusFilter"))
+            && str_list(a.get("excludedStatuses"))
+            && a.get("tagMode").map_or(true, |m| matches!(m.as_str(), Some("and") | Some("or")))
+            && region(a.get("regionFilter"))
+            && date_range(a.get("dateRange"))
+            && opt_str(a.get("folderFilter"))
+    })
+}
+
 pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)> {
     vec![
         // E5-a: 신규 설치 기본값은 "시스템 따름". 기존 사용자는 이미 저장된 값이 있으므로
@@ -116,6 +180,8 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // calendar) 전부 활성으로 폴백한다(settings.ts::defaultFilterRoster). recent_color_hues
         // 와 같은 패턴(빈 배열 시드 + 프런트 폴백), 기본값을 두 곳에 중복 정의하지 않는다.
         ("filter_roster", "[]".to_string()),
+        // PLAN-2026-11-23-filter-axes W5 — 저장된 필터 조건. 빈 배열 시드(filter_roster 와 같은 패턴).
+        ("filter_presets", "[]".to_string()),
         // §2.6: 새 DB는 온보딩을 아직 안 거쳤으므로 false. 기존 사용자가 이 필드가 새로 생긴
         // 버전으로 업그레이드하는 경우도 settings 테이블에 값이 없으니 이 기본값(false)을 받는데,
         // 이미 앱을 쓰고 있던 사용자에게도 마법사가 뜨는 게 맞는지는 §2.6 구현 시점에 결정할 것 —
@@ -175,6 +241,16 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // 시간축 표현 범위 — 24시 아래에 이어 붙이는 익일 시간(0 = 당일만). 기본 3 = 익일 03시까지(새벽 일정이 잦은 오너 요청,
         // 2026-10-27). 대시보드·사이드바·브리핑의 TimeAxis 가 같은 값을 읽는다.
         ("calendar_axis_tail_hours", "3".to_string()),
+        // 근무 시간 보기 창(PLAN-2026-11-26-brief-quicknote-timeline D6~D9) — 시간축 [전체|근무] 토글의 "근무" 범위(시 단위)와
+        // 축을 열 때의 기본 범위. 보기 창일 뿐 축 좌표(0시 기준)는 그대로다. 끝 ≤ 시작이면 소비처가 시작+1 로 다룬다.
+        ("calendar_work_start_hour", "9".to_string()),
+        ("calendar_work_end_hour", "18".to_string()),
+        ("calendar_axis_default_range", "\"all\"".to_string()),
+        // 브리핑 빠른 노트 카드가 마지막에 고른 폴더(PLAN-2026-11-26 W3) — "" = 인박스. 폴더 id 는 노트북 것이라 노트북 키.
+        // 지워진 폴더면 pet_note_create 가 인박스로 폴백한다.
+        ("quick_note_folder_id", "\"\"".to_string()),
+        // 브리프 문구 소스(PLAN-2026-11-27 B3) — null = 아직 안 고름(옛 phrase_pack_id 를 읽는다).
+        ("phrase_sources", "null".to_string()),
         // PLAN-2026-09-15 R2 — "기준 지역 활용" 마스터 토글. 기본 ON("1"): 지금까지의 동작
         // (지도 기본 위치 → 날씨·현지시간·장소명·AI 컨텍스트)이 그대로 유지된다. 끄면 프런트의
         // 한 지점(useWeatherLocation / lib/weather.ts::savedWeatherLocation)이 위치를 안 돌려
@@ -310,16 +386,16 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // 브리핑 창(PLAN-2026-09-30-briefing §3). 전부 기기 전역(NOTEBOOK_KEYS 아님) — 하루 1회 자동 표시는
         // 앱 단위다. 화면 구성 키 5종(briefing_view/presets/layout/cards/options)은 브리핑 재작성으로
         // 은퇴했다(PLAN-2026-10-19-briefing-rewrite §9.1) — 아래 RETIRED_KEYS 참고.
-        // 세컨드 브레인(PLAN-2026-10-28-second-brain-M1 §2 W3). 기기 키 6종 — 워커 관문 `brain_enabled` 하나(기본 꺼짐),
-        // 정돈 주기(daily|weekly|monthly)+시각, 보고서 주기(weekly|monthly)+요일(0=월 … 6=일, 습관 weekday_mask 와 같은 ISO 순서),
-        // 하루 모델 호출 상한. 전부 NOTEBOOK_KEYS 밖이다 — "이 PC 에서만".
+        // 세컨드 브레인(PLAN-2026-10-28-second-brain-M1 §2 W3). 기기 키 — 워커 관문 `brain_enabled` 하나(기본 꺼짐), 하루 모델 호출 상한.
+        // 정돈·보고서 주기·시각(`brain_tidy_*`·`brain_report_*`)은 은퇴(GRILL-2026-11-11 7차 Z3 — 그룹 트리거가 소유, V127 이 옮겼다). 전부 NOTEBOOK_KEYS 밖 — "이 PC 에서만".
         ("brain_enabled", "false".to_string()),
-        ("brain_tidy_period", "\"daily\"".to_string()),
-        ("brain_tidy_at", "\"03:00\"".to_string()),
-        ("brain_report_period", "\"daily\"".to_string()), // twice_daily|daily|weekly|monthly — 기본 매일(GRILL-2026-10-30 Q3)
-        ("brain_report_day", "0".to_string()),
         ("brain_daily_call_cap", "200".to_string()),
-        ("brain_light_model", "\"\"".to_string()), // E2 가벼운 작업 모델(분류·판정류) — 비면 기본 모델
+        // 조용한 시간(X2) — 사용자 반복 액션의 시각 목록·간격 슬롯이 이 창을 피한다(`automation::due::repeat_latest_slot`). "" = 끔.
+        ("brain_quiet_hours", "\"23:00-07:00\"".to_string()),
+        // 승인 대기 모아 보기 시각(PLAN-2026-11-18-brain-methods M4) — 매일 이 시각에 대기가 있는 노트북마다 알림 하나. "" = 끔.
+        // 워터마크(`_mark`)는 기기-로컬 슬롯 시각("%Y-%m-%dT%H:%M:%S", 빈 값 = 아직 없음 — 첫 판정은 소급하지 않는다).
+        ("brain_review_digest_at", "\"09:00\"".to_string()),
+        ("brain_review_digest_mark", "\"\"".to_string()),
         // 노트북 키 2종 — 위키 폴더·목차 노트 id 포인터(빈 문자열 = 없음). 노트북과 함께 내보내지지만 가져오기는 비운다
         // (역할 칸이 W9 전까지 안 실려 가므로 — repo::automation::WIKI_POINTER_KEYS).
         ("wiki_folder_id", "\"\"".to_string()),
@@ -339,9 +415,12 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         ("briefing_notify", "\"window\"".to_string()),
         // W7: 브리핑이 마지막으로 "새 항목"을 보여 준 시각(RFC3339, 빈 값 = 없음 → 지금-24h).
         ("briefing_last_seen", "\"\"".to_string()),
-        // 브리핑 오른쪽 열 카드 가감(2026-11-04) — "다가오는 일정"·"검토할 수집분". 기본 켬.
-        ("briefing_show_upcoming", "true".to_string()),
-        ("briefing_show_collect_review", "true".to_string()),
+        // 다가오는 일정 범위(시간, 2026-11-27) — 24·72·168. 기본 24.
+        ("briefing_upcoming_hours", "24".to_string()),
+        // 브리프 블록 숨김(PLAN-2026-11-27-brief-blocks-table W1) — 숨긴 블록 id 배열. 기본 [] = 전부 켬.
+        ("briefing_hidden_blocks", "[]".to_string()),
+        // 앱 알림 "다음에 알림"(2026-11-27) — { 알림 key: 다시 보일 시각(ms) }. 기본 {} = 미룬 것 없음.
+        ("notice_snoozes", "{}".to_string()),
         // W18: pet_click_action 삭제 (클릭=채팅 고정). pet_dblclick_action 허용값 chat|new_note|off.
         ("pet_dblclick_action", "\"new_note\"".to_string()),
         // P3 수집 v2: 첨부 저장 모드 ("copy" | "link" | "reference")
@@ -357,6 +436,8 @@ pub fn default_settings(active_workspace_id: &str) -> Vec<(&'static str, String)
         // 챗봇 권한: 이전 대화 내용 및 사용자 파일/노트 참조 게이트 (기본 true)
         ("chat_read_history", "true".to_string()),
         ("chat_read_files", "true".to_string()),
+        // 챗 입력창 문장 제안(chat-answer-ui W11). 기본 true.
+        ("chat_ghost_suggest", "true".to_string()),
         // E4: 자동 업데이트 확인 킬스위치. 기본 true.
         ("update_check_auto", "true".to_string()),
         // 업데이트 직후 브리프에 "이번 버전에서 바뀐 것"을 보이기 위한 변경 로그 보관(JSON {"version","notes"}, 빈 값 = 없음).
@@ -400,7 +481,7 @@ pub const STATUS_COLORS: [&str; 6] = ["accent", "ok", "info", "warn", "danger", 
 ///
 /// ⚠️ 마이그레이션 V86 이 이 목록의 **그 시점 사본**으로 전역 값을 옮겼다. 목록에 키를 **더할** 때는
 /// 기존 전역 값이 노트북으로 넘어가지 않는다(새 마이그레이션이 필요하다) — 새로 만드는 키면 무관.
-pub const NOTEBOOK_KEYS: [&str; 54] = [
+pub const NOTEBOOK_KEYS: [&str; 60] = [
     // 모양 (= APPEARANCE_KEYS)
     "theme",
     "accent",
@@ -423,6 +504,11 @@ pub const NOTEBOOK_KEYS: [&str; 54] = [
     // 달력·지역
     "week_start",
     "calendar_axis_tail_hours",
+    "calendar_work_start_hour",
+    "calendar_work_end_hour",
+    "calendar_axis_default_range",
+    "quick_note_folder_id",
+    "phrase_sources",
     "holiday_region",
     "region_enabled",
     "region_nudge_enabled",
@@ -445,6 +531,8 @@ pub const NOTEBOOK_KEYS: [&str; 54] = [
     "new_note_date_precision",
     "new_note_section_name",
     "filter_roster",
+    // 프리셋은 그 노트북의 태그·폴더·상태를 가리킨다 — 노트북을 따라간다.
+    "filter_presets",
     "link_suggestions",
     "status_add_locked",
     "status_style",
@@ -490,6 +578,22 @@ const RETIRED_KEYS: &[&str] = &[
     "mica_alpha",             // sheet_alpha 로 리네임(2026-07-24)
     "chat_memory",            // 노트북 맥락(notebook_context, V108)으로 이관(2026-11-03, 장기 유지 L4)
     "board_card_thumb",       // 칸반 카드 커버 썸네일 삭제(2026-11-10, GRILL-2026-11-10-kanban-upgrade Q1)
+    "brain_tidy_period",      // 정돈·보고서 시각은 그룹 트리거가 소유(2026-11-12, GRILL-2026-11-11 7차 Z3 — V127 이 옮겼다)
+    "brain_tidy_at",          // 〃
+    "brain_report_period",    // 〃
+    "brain_report_day",       // 〃
+    "brain_light_model",      // 정돈 역할의 AI 프로필(config.profile_id)로 대체(2026-11-11, PLAN-2026-11-11 W2)
+    "link_suggestions_model", // 링크 제안은 수집 페이지의 "사용할 AI"(link_ai_profile)로 — 모델은 프로필 안에서만 산다(2026-11-21, PLAN-2026-11-20 W1)
+    "collect_detect_pending", // 수집 감지 배지 삭제(2026-11-27, AUDIT-2026-11-27 A8 — 부팅 감지는 10-28 에 이미 제거)
+    "collect_detect_seen",    // 〃
+    "briefing_show_upcoming", // briefing_hidden_blocks 로 이관(V133, 2026-11-27, AUDIT-2026-11-27 C3)
+    "briefing_show_collect_review", // 〃
+    "dictation_model",        // 받아쓰기 모델 설정 제거(QA2 A1)
+    "dictation_lang",         // 〃
+    "dictation_engine",       // 〃
+    "timeline_preset",        // E2(V68)에서 컬럼·설정 제거
+    "emoji_style",            // 이모지 스타일 선택 설정 제거(QA2 A1)
+    "header_unfinished_visible", // 헤더 미완료 표시 설정 제거(QA2 A1)
 ];
 
 pub fn is_retired_setting_key(key: &str) -> bool {
@@ -507,8 +611,24 @@ fn is_absolute_path_any_os(s: &str) -> bool {
         || std::path::Path::new(s).is_absolute()
 }
 
-/// 설정 키 검증 (settings_set). 알 수 없는 키/타입·범위 위반 시 VALIDATION.
-pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
+/// AI 프로필 id 모양 — 32자 이하 소문자·숫자·`_`·`-`.
+fn is_profile_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// 브리프에서 숨길 수 있는 블록 id — 프런트 `src/briefing/blocks.ts` BRIEF_BLOCKS 와 같은 목록.
+const BRIEF_BLOCK_IDS: &[&str] = &[
+    "hero_weather", "hero_phrase", "axis", "habits", "notices", "overdue", "upcoming", "collect_review", "proposals", "quick_note", "recent_notes",
+];
+
+enum SettingCheck {
+    Valid,
+    InvalidValue,
+    UnknownKey,
+}
+
+/// scripts/check-settings-keys.mjs 가 첫 `fn validate_setting` 부터 다음 `\n}` 까지 스캔하므로 이 함수가 먼저 온다.
+fn validate_setting_check(key: &str, value: &serde_json::Value) -> SettingCheck {
     let ok = match key {
         "theme" => matches!(value.as_str(), Some("dark") | Some("light") | Some("system")),
         "accent" => value.as_str().map(is_hex_color).unwrap_or(false),
@@ -628,15 +748,6 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
             .as_str()
             .map(|s| s.is_empty() || (s.len() <= 1024 && !s.contains('\0') && is_absolute_path_any_os(s)))
             .unwrap_or(false),
-        // PLAN-2026-09-04-local-import §3b — 첫 부팅 자동 감지 후보 개수(설정 > 수집 탭 레일
-        // 뱃지). 시드하지 않음(부재 = 0, 프런트 coerce가 fallback) — pet_pos_x 류 "기기 로컬,
-        // 저장된 적 없음이 정상"과 같은 부류. collect_detect_local 후보 중 source_id 없는 것의
-        // 개수, 0..=99.
-        "collect_detect_pending" => value.as_i64().map(|n| (0..=99).contains(&n)).unwrap_or(false),
-        // PLAN-2026-09-04-local-import §3b — 첫 실행 자동 감지를 이미 돌렸는지(수집 페이지를
-        // 한 번이라도 열면 true). 시드하지 않음(부재 = false) — 부팅 자동 감지는 2026-10-28 제거됨
-        // (수집은 사용자가 열기 전까지 아무것도 훑지 않는다) — 호환용 키.
-        "collect_detect_seen" => value.is_boolean(),
         // PLAN-2026-08-30 §4 W7 — FeatureBriefModal "본 브리핑" id 배열(+ 소급 시딩 sentinel).
         // ai_action_presets 와 같은 "배열이면 각 원소를 검사, 하나라도 어긋나면 전체 거부" 모양이되,
         // 원소가 객체가 아니라 문자열이라 search_recent/recent_closed_tabs 의 문자열-배열 검증
@@ -649,6 +760,23 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                     && arr.iter().all(|v| {
                         v.as_str()
                             .map(|s| !s.is_empty() && s.len() <= 64)
+                            .unwrap_or(false)
+                    })
+            })
+            .unwrap_or(false),
+        // 액션 모달 양식 탭의 "내 프리셋" — [{id, name, json}], json = 액션 내보내기 글 그대로(문자열). 앱 전역, 시드 없음(부재 = 빈 목록).
+        // 개수 ≤50, name ≤100자, json ≤512KB(지침 노트 본문 포함 가능). 내용 검증은 가져올 때 `automation_group_import` 가 한다.
+        "brain_form_presets" => value
+            .as_array()
+            .map(|arr| {
+                arr.len() <= 50
+                    && arr.iter().all(|e| {
+                        e.as_object()
+                            .map(|o| {
+                                o.get("id").and_then(serde_json::Value::as_str).map(|s| !s.is_empty() && s.len() <= 64).unwrap_or(false)
+                                    && o.get("name").and_then(serde_json::Value::as_str).map(|s| !s.trim().is_empty() && s.chars().count() <= 100).unwrap_or(false)
+                                    && o.get("json").and_then(serde_json::Value::as_str).map(|s| s.len() <= 512 * 1024).unwrap_or(false)
+                            })
                             .unwrap_or(false)
                     })
             })
@@ -678,6 +806,33 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                     })
             })
             .unwrap_or(false),
+        // AI 프로필(PLAN-2026-11-11 W1) — id "main" 은 ai_provider/endpoint/api_key/model 단일 키 자체라 여기엔
+        // 추가 프로필만 둔다(예약어라 거부). 키가 들어 있어 ai_api_key 와 같은 비밀(export·원격 차단).
+        "ai_profiles" => value
+            .as_array()
+            .map(|arr| {
+                let mut seen = std::collections::HashSet::new();
+                arr.len() <= 16
+                    && arr.iter().all(|p| {
+                        p.as_object().map_or(false, |o| {
+                            let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+                            // 필수 6칸 + 선택 2칸(PLAN-2026-11-20 W2: model_fallback 문자열 ≤4096 · daily_call_cap 정수 ≥0, 0 = 없음).
+                            // 모르는 칸은 여전히 거부 — 칸 이름 목록과 길이를 함께 본다.
+                            let optional_ok = o.get("model_fallback").map_or(true, |v| v.as_str().map_or(false, |f| f.len() <= 4096))
+                                && o.get("daily_call_cap").map_or(true, |v| v.as_i64().map_or(false, |n| n >= 0));
+                            o.keys().all(|k| matches!(k.as_str(), "id" | "name" | "provider" | "endpoint" | "api_key" | "model" | "model_fallback" | "daily_call_cap"))
+                                && optional_ok
+                                && s("id").map_or(false, |id| id != "main" && is_profile_id(id) && seen.insert(id.to_string()))
+                                && s("name").map_or(false, |n| !n.trim().is_empty() && n.len() <= 64)
+                                && ["provider", "endpoint", "api_key", "model"]
+                                    .iter()
+                                    .all(|k| s(k).map_or(false, |v| v.len() <= 4096))
+                        })
+                    })
+            })
+            .unwrap_or(false),
+        // 기본 프로필 id — "main" 또는 ai_profiles 의 id. 존재 여부는 여기서 안 본다(해석기가 폴백 + diag).
+        "ai_default_profile" => value.as_str().map_or(false, is_profile_id),
         // W7 웹 검색 — auto(프로바이더 자체 검색 → 키 API) · off · 키 API 하나 고정.
         "web_search_provider" => matches!(value.as_str(), Some("auto" | "off" | "tavily" | "brave" | "naver")),
         // { tavily?, brave?, naver_id?, naver_secret? } — 문자열, 각 512자. 모르는 필드는 거부(키가 엉뚱한 칸에 숨지 않게).
@@ -693,7 +848,13 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         // ai_model_fallback: 기본 모델 호출이 재시도할 만한 실패(429/5xx/모델 없음)로 끝났을 때
         // 딱 한 번 갈아탈 모델 id. 형식 검증만 한다(ai_model 과 같은 이유 — 프로바이더가 최종 판정자).
         "ai_model" | "ai_model_fallback" => value.is_string(),
-        "brain_light_model" => value.as_str().is_some_and(|m| m.len() <= 128),
+        // 서비스별 AI 프로필 선택(PLAN-2026-11-11 W2) — 프로필 id, 빈 값 = 기본 프로필. 존재 여부는 여기서 안 본다(해석기가 폴백 + diag).
+        // link_ai_profile(PLAN-2026-11-20 W1) — 링크 제안 요약이 쓸 프로필(빈 값 = 기본). 옛 link_suggestions_model 을 대신한다.
+        "chat_ai_profile" | "pet_ai_profile" | "collect_ai_profile" | "link_ai_profile" => value.as_str().map_or(false, |s| s.is_empty() || is_profile_id(s)),
+        // 메인 프로필(ai_* 단일 키)의 화면 이름 — 빈 값 = i18n 기본 이름. 다른 프로필의 name 칸과 같은 상한.
+        "ai_main_profile_name" => value.as_str().map_or(false, |s| s.trim().len() <= 64),
+        // 메인 프로필의 하루 호출 한도(관문 `AiRefusal::ProfileCapReached`) — 0 = 없음. 추가 프로필은 ai_profiles[].daily_call_cap.
+        "ai_main_daily_call_cap" => value.as_i64().map_or(false, |n| n >= 0),
         // E4 판정 종류별 켜기 (kind 별 shadow 또는 on) — 없으면 전부 그림자. 켜는 건 사람의 승인, 앱은 제안만.
         "ai_judge_modes" => crate::repo::ai::judge::valid_modes(value),
         "ai_judge_baseline" => crate::repo::ai::judge::valid_baseline(value),
@@ -749,6 +910,10 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
             Some("") | Some("brief") | Some("board") | Some("calendar") | Some("timeline") | Some("map") | Some("graph")
         ),
         "calendar_axis_tail_hours" => value.as_i64().map(|n| (0..=12).contains(&n)).unwrap_or(false),
+        "calendar_work_start_hour" => value.as_i64().map(|n| (0..=23).contains(&n)).unwrap_or(false),
+        "calendar_work_end_hour" => value.as_i64().map(|n| (1..=24).contains(&n)).unwrap_or(false),
+        "calendar_axis_default_range" => matches!(value.as_str(), Some("all") | Some("work")),
+        "quick_note_folder_id" => value.as_str().map(|s| s.len() <= 64).unwrap_or(false),
         // 기준 지역 활용 마스터(PLAN-2026-09-15 R2). pet_enabled 와 같은
         // "0"/"1" 문자열 — boolean 이 아니다. default_settings 가 "1" 로 시드한다.
         "region_enabled" => matches!(value.as_str(), Some("0") | Some("1")),
@@ -890,6 +1055,7 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                 })
             })
             .unwrap_or(false),
+        "filter_presets" => valid_filter_presets(value),
         // W7 §7.3: 대시보드 탭 순서. 각 항목은 {id, enabled}; id 는 DashboardTabId 허용목록으로 제한.
         // default_settings() 에 시드하지 않는다("빈 배열 = 저장된 적 없음"이 유일한 SSOT).
         "dashboard_tabs" => value
@@ -936,6 +1102,12 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
             .unwrap_or(false),
         // Wave 8: header phrase pack selection. "off" hides the line; "bundled:*" / "user:*"
         // select a pack. Length cap only — unknown ids soft-hide on the frontend.
+        // 브리프 문구 소스 여럿(PLAN-2026-11-27 B3) — "bundled:*"·"user:*"·"note:<id>" 문자열 배열. 기본값 null = 아직 안 고름:
+        // 프런트가 옛 phrase_pack_id 를 한 개짜리 목록으로 읽는다(이관 없이). 빈 배열 = 문구 끔.
+        "phrase_sources" => value.is_null() || value
+            .as_array()
+            .map(|a| a.len() <= 32 && a.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256 && !s.contains("..") && !s.contains('/') && !s.contains('\\'))))
+            .unwrap_or(false),
         "phrase_pack_id" => value
             .as_str()
             .map(|s| !s.is_empty() && s.len() <= 256 && !s.contains("..") && !s.contains('/') && !s.contains('\\'))
@@ -1017,6 +1189,8 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                                 && obj.get("icon").map(|v| v.is_string()).unwrap_or(true)
                                 && obj.get("blank").map(|v| v.is_boolean()).unwrap_or(true)
                                 && obj.get("order").map(|v| v.as_i64().is_some()).unwrap_or(true)
+                                // AI 프로필(PLAN-2026-11-11 W2) — 이 프리셋이 실행될 때 쓸 프로필 id, optional(없음·빈 값 = 기본). 존재 여부는 해석기가 본다.
+                                && obj.get("profile_id").map(|v| v.as_str().is_some_and(|s| s.is_empty() || is_profile_id(s))).unwrap_or(true)
                                 && obj
                                     .get("targets")
                                     .map(|v| {
@@ -1166,10 +1340,6 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                 s.trim().chars().count() <= 40 && !s.contains('\n') && !s.contains('\r')
             })
             .unwrap_or(false),
-        // link_suggest 가 요약에 쓸 모델 오버라이드. 빈 문자열도 허용(소비처에서 NULL 동등 처리).
-        // 프로바이더 자체는 검증하지 않는다 — link_suggestions_active 게이트가 ai_enabled 를
-        // 보장하므로 별도 provider 검증은 중복.
-        "link_suggestions_model" => value.is_string(),
         // collect_excluded_domains — capture_visit_excluded_domains 와 같은 형식·캡(200개·253자).
         // visits·clip·link_paste 가 같은 리스트를 공유하기 위한 상위 호환 키. 기존
         // capture_visit_excluded_domains 값은 visits 가 새 키 우선으로 읽고 구 키를 폴백으로
@@ -1210,15 +1380,15 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         // 브리핑(PLAN-2026-09-30-briefing §3). 시각 형식 관문은 reminder_all_day_at 와 같은 parse_hhmm_min.
         "briefing_enabled" => value.is_boolean(),
         "brain_enabled" => value.is_boolean(),
-        "brain_tidy_period" => matches!(value.as_str(), Some("daily") | Some("weekly") | Some("monthly")),
-        "brain_tidy_at" => value
-            .as_str()
-            .map(|s| crate::repo::schedule::parse_hhmm_min(s).is_some())
-            .unwrap_or(false),
-        "brain_report_period" => matches!(value.as_str(), Some("twice_daily") | Some("daily") | Some("weekly") | Some("monthly")),
-        "brain_report_day" => value.as_i64().map(|n| (0..=6).contains(&n)).unwrap_or(false),
         // 하루 상한 — 0 은 "끔"과 헷갈리므로 1 부터. 위쪽은 사고(오타 한 자리 더)를 막는 천장이다.
-        "brain_daily_call_cap" => value.as_i64().map(|n| (1..=10_000).contains(&n)).unwrap_or(false),
+        "brain_daily_call_cap" => value.as_i64().map(|n| (0..=10_000).contains(&n)).unwrap_or(false),
+        // "HH:MM-HH:MM"(자정 넘김 허용) 또는 "" = 끔. 같은 두 시각은 뜻이 없어 거부.
+        "brain_quiet_hours" => value.as_str().map(|s| s.is_empty() || crate::automation::due::parse_quiet(s).is_some()).unwrap_or(false),
+        "brain_review_digest_at" => value.as_str().map(|s| s.is_empty() || crate::repo::schedule::parse_hhmm_min(s).is_some()).unwrap_or(false),
+        "brain_review_digest_mark" => value
+            .as_str()
+            .map(|s| s.is_empty() || chrono::NaiveDateTime::parse_from_str(s, crate::automation::due::SLOT_FMT).is_ok())
+            .unwrap_or(false),
         // 노트북 id 포인터 — 빈 문자열 = 없음. id 는 uuid(≤ 64자)라 길이만 막는다(존재 검증은 쓰는 쪽이 한다).
         "wiki_folder_id" | "wiki_index_note_id" | "brain_folder_id" => value.as_str().map(|s| s.len() <= 64 && !s.contains(' ')).unwrap_or(false),
         "briefing_when" => matches!(value.as_str(), Some("time") | Some("launch") | Some("manual")),
@@ -1227,7 +1397,14 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
             .map(|s| crate::repo::schedule::parse_hhmm_min(s).is_some())
             .unwrap_or(false),
         "briefing_evening_enabled" => value.is_boolean(),
-        "briefing_show_upcoming" | "briefing_show_collect_review" => value.is_boolean(),
+        "briefing_upcoming_hours" => matches!(value.as_u64(), Some(24) | Some(72) | Some(168)),
+        "notice_snoozes" => value.as_object().is_some_and(|m| {
+            m.len() <= 64 && m.iter().all(|(k, v)| !k.is_empty() && k.len() <= 80 && v.is_u64())
+        }),
+        "briefing_hidden_blocks" => value.as_array().is_some_and(|a| {
+            a.len() <= BRIEF_BLOCK_IDS.len()
+                && a.iter().all(|v| v.as_str().is_some_and(|s| BRIEF_BLOCK_IDS.contains(&s)))
+        }),
         "briefing_evening_time" => value
             .as_str()
             .map(|s| crate::repo::schedule::parse_hhmm_min(s).is_some())
@@ -1268,6 +1445,8 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
         "chat_write_enabled" => value.is_boolean(),
         // 챗봇 권한: 이전 대화 내용 및 사용자 파일/노트 참조 게이트.
         "chat_read_history" | "chat_read_files" => value.is_boolean(),
+        // 챗 입력창 문장 제안 — 이 기기에서만 읽는다(모델·네트워크 없음).
+        "chat_ghost_suggest" => value.is_boolean(),
         // E4: 자동 업데이트 확인 킬스위치.
         "update_check_auto" => value.is_boolean(),
         // 빈 문자열(없음) 또는 {"version": 비지 않은 문자열, "notes": ≤8000자 문자열} 을 담은 JSON 문자열.
@@ -1279,12 +1458,27 @@ pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
                             && v.get("notes").and_then(|x| x.as_str()).is_some_and(|x| x.chars().count() <= 8000)
                     }))
         }),
-        _ => return Err(AppError::Validation(format!("unknown setting key: {key}"))),
+        _ => return SettingCheck::UnknownKey,
     };
     if ok {
-        Ok(())
+        SettingCheck::Valid
     } else {
-        Err(AppError::Validation(format!("invalid value for {key}")))
+        SettingCheck::InvalidValue
+    }
+}
+
+/// 현재 허용 목록에 등록된 살아 있는 설정 키인가 — 번들 가져오기가 모르는 키만 건너뛰고
+/// 아는 키의 잘못된 값은 여전히 거부(fail-closed)할 때 쓴다.
+pub fn is_known_setting_key(key: &str) -> bool {
+    !matches!(validate_setting_check(key, &serde_json::Value::Null), SettingCheck::UnknownKey)
+}
+
+/// 설정 키 검증 (settings_set). 알 수 없는 키/타입·범위 위반 시 VALIDATION.
+pub fn validate_setting(key: &str, value: &serde_json::Value) -> AppResult<()> {
+    match validate_setting_check(key, value) {
+        SettingCheck::Valid => Ok(()),
+        SettingCheck::InvalidValue => Err(AppError::Validation(format!("invalid value for {key}"))),
+        SettingCheck::UnknownKey => Err(AppError::Validation(format!("unknown setting key: {key}"))),
     }
 }
 
@@ -1407,6 +1601,19 @@ mod tests {
     }
 
     // PLAN-2026-08-30 §4 W7 / 함정 #3: arm 없이는 저장이 조용히 실패한다 — 실제 DB 왕복까지 확인.
+    // 함정 #3: 액션 모달 양식 탭의 내 프리셋 — arm 없이는 저장이 조용히 실패한다.
+    #[test]
+    fn test_validate_setting_brain_form_presets() {
+        assert!(validate_setting("brain_form_presets", &json!([])).is_ok());
+        assert!(validate_setting("brain_form_presets", &json!([{"id": "a", "name": "주간", "json": "{\"v\":2}"}])).is_ok());
+        assert!(validate_setting("brain_form_presets", &json!([{"id": "", "name": "x", "json": "{}"}])).is_err());
+        assert!(validate_setting("brain_form_presets", &json!([{"id": "a", "name": " ", "json": "{}"}])).is_err());
+        assert!(validate_setting("brain_form_presets", &json!([{"id": "a", "name": "x", "json": 1}])).is_err());
+        assert!(validate_setting("brain_form_presets", &json!("x")).is_err());
+        let many: Vec<_> = (0..51).map(|i| json!({"id": format!("p{i}"), "name": "x", "json": "{}"})).collect();
+        assert!(validate_setting("brain_form_presets", &json!(many)).is_err());
+    }
+
     #[test]
     fn test_validate_setting_seen_feature_briefs() {
         assert!(validate_setting("seen_feature_briefs", &json!([])).is_ok());
@@ -1525,6 +1732,70 @@ mod tests {
         assert_eq!(after.get("soffice_path"), Some(&json!("C:/LibreOffice/program/soffice.exe")));
     }
 
+    /// 함정 3 — filter_presets(filter-axes W5)도 Rust 왕복으로 본다. 노트북 키라 활성 노트북 행으로 간다.
+    #[test]
+    fn test_filter_presets_round_trip_and_shape() {
+        let preset = json!({
+            "id": "p1",
+            "name": "진행 중 · 조선 제외",
+            "axes": {
+                "selectedTags": ["alpha"], "tagMode": "or", "excludedTags": ["beta"],
+                "regionFilter": { "kind": "region", "name": "Joseon", "exclude": true },
+                "statusFilter": ["in_progress"], "excludedStatuses": [],
+                "dateRange": { "from": "2026-11-01" }, "folderFilter": null
+            }
+        });
+        assert!(validate_setting("filter_presets", &json!([])).is_ok());
+        assert!(validate_setting("filter_presets", &json!([preset.clone()])).is_ok());
+        // 모르는 축은 받는다(새 빌드가 축을 더해도 옛 빌드가 배치를 거부하지 않게)
+        assert!(validate_setting("filter_presets", &json!([{ "id": "p", "name": "n", "axes": { "future": 1 } }])).is_ok());
+        let bad = [
+            json!({ "id": "p", "name": "", "axes": {} }),
+            json!({ "id": "p", "name": "가".repeat(41), "axes": {} }),
+            json!({ "id": "", "name": "n", "axes": {} }),
+            json!({ "id": "p", "name": "n" }),
+            json!({ "id": "p", "name": "n", "axes": { "tagMode": "xor" } }),
+            json!({ "id": "p", "name": "n", "axes": { "regionFilter": { "kind": "planet" } } }),
+            json!({ "id": "p", "name": "n", "axes": { "dateRange": "lastCentury" } }),
+            json!({ "id": "p", "name": "n", "axes": { "selectedTags": [1] } }),
+        ];
+        for b in bad {
+            assert!(validate_setting("filter_presets", &json!([b.clone()])).is_err(), "should reject {b}");
+        }
+        let many: Vec<_> = (0..21).map(|i| json!({ "id": format!("p{i}"), "name": "n", "axes": {} })).collect();
+        assert!(validate_setting("filter_presets", &json!(many)).is_err());
+        assert!(validate_setting("filter_presets", &json!("x")).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("filter_presets"), Some(&json!([])));
+        let mut entries = BTreeMap::new();
+        entries.insert("filter_presets".to_string(), json!([preset.clone()]));
+        crate::repo::settings::set(&mut conn, &entries).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("filter_presets"), Some(&json!([preset])));
+    }
+
+    /// 함정 3 — 새 키는 allowlist arm 이 없으면 저장이 조용히 실패한다. 프런트 목이 아니라 Rust 왕복으로 본다.
+    #[test]
+    fn test_brain_review_digest_keys_round_trip_through_settings_set() {
+        assert!(validate_setting("brain_review_digest_at", &json!("")).is_ok());
+        assert!(validate_setting("brain_review_digest_at", &json!("21:30")).is_ok());
+        assert!(validate_setting("brain_review_digest_at", &json!("25:00")).is_err());
+        assert!(validate_setting("brain_review_digest_mark", &json!("2026-11-18T09:00:00")).is_ok());
+        assert!(validate_setting("brain_review_digest_mark", &json!("어제")).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("brain_review_digest_at"), Some(&json!("09:00")));
+        let mut entries = BTreeMap::new();
+        entries.insert("brain_review_digest_at".to_string(), json!("07:00"));
+        entries.insert("brain_review_digest_mark".to_string(), json!("2026-11-18T07:00:00"));
+        crate::repo::settings::set(&mut conn, &entries).unwrap();
+        let after = crate::repo::settings::get_all(&conn).unwrap();
+        assert_eq!(after.get("brain_review_digest_at"), Some(&json!("07:00")));
+        assert_eq!(after.get("brain_review_digest_mark"), Some(&json!("2026-11-18T07:00:00")));
+    }
+
     #[test]
     fn test_ai_policy_level_round_trips_through_settings_set() {
         let dir = tempfile::tempdir().unwrap();
@@ -1611,46 +1882,24 @@ mod tests {
         assert_eq!(after.get("status_add_locked"), Some(&json!(true)));
     }
 
-    #[test]
-    fn test_collect_detect_pending_and_seen_round_trip() {
-        // PLAN-2026-09-04-local-import §3b — 새 키 2종, 둘 다 시드하지 않는다(부재가 정상 상태 —
-        // §2.4 docs/SETTINGS.md 의 "기기 로컬, 저장된 적 없음" 부류).
-        assert!(validate_setting("collect_detect_pending", &json!(0)).is_ok());
-        assert!(validate_setting("collect_detect_pending", &json!(99)).is_ok());
-        assert!(validate_setting("collect_detect_pending", &json!(100)).is_err());
-        assert!(validate_setting("collect_detect_pending", &json!(-1)).is_err());
-        assert!(validate_setting("collect_detect_pending", &json!("3")).is_err());
-        assert!(validate_setting("collect_detect_seen", &json!(true)).is_ok());
-        assert!(validate_setting("collect_detect_seen", &json!("1")).is_err());
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
-
-        // 시드하지 않으므로 새 DB 에서는 키 자체가 없다 — "0/false 로 저장돼 있음"과는 다르다.
-        let before = crate::repo::settings::get_all(&conn).unwrap();
-        assert_eq!(before.get("collect_detect_pending"), None);
-        assert_eq!(before.get("collect_detect_seen"), None);
-
-        let mut entries = BTreeMap::new();
-        entries.insert("collect_detect_pending".to_string(), json!(7));
-        entries.insert("collect_detect_seen".to_string(), json!(true));
-        crate::repo::settings::set(&mut conn, &entries).unwrap();
-
-        let after = crate::repo::settings::get_all(&conn).unwrap();
-        assert_eq!(
-            after.get("collect_detect_pending"),
-            Some(&json!(7)),
-            "허용 목록 arm 이 없으면 settings_set 전체가 거부되거나 값이 조용히 사라진다"
-        );
-        assert_eq!(after.get("collect_detect_seen"), Some(&json!(true)));
-    }
-
     // 없어진 키는 쓰기 arm 이 없어야 한다 — 살아 있는 키를 RETIRED_KEYS 에 넣으면 가져오기가 그 값을
     // 조용히 버린다.
     #[test]
     fn retired_keys_are_not_writable() {
         for k in RETIRED_KEYS {
             assert!(validate_setting(k, &json!("1")).is_err(), "{k} is retired but still validates");
+            assert!(!is_known_setting_key(k), "{k} is retired but still reported known");
+        }
+    }
+
+    #[test]
+    fn is_known_setting_key_distinguishes_live_unknown_and_retired_keys() {
+        assert!(is_known_setting_key("theme"));
+        assert!(is_known_setting_key("briefing_time"));
+        assert!(!is_known_setting_key("future_unknown_setting_xyz"));
+        for k in ["dictation_model", "dictation_lang", "dictation_engine", "timeline_preset", "emoji_style", "header_unfinished_visible"] {
+            assert!(is_retired_setting_key(k), "{k} must be in RETIRED_KEYS");
+            assert!(!is_known_setting_key(k), "{k} must not be known");
         }
     }
 
@@ -1769,7 +2018,7 @@ mod tests {
 
     #[test]
     fn chat_permissions_are_boolean_and_default_on() {
-        for key in ["chat_read_history", "chat_read_files"] {
+        for key in ["chat_read_history", "chat_read_files", "chat_ghost_suggest"] {
             assert!(validate_setting(key, &json!(true)).is_ok());
             assert!(validate_setting(key, &json!(false)).is_ok());
             assert!(validate_setting(key, &json!("true")).is_err());
@@ -1911,24 +2160,55 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_setting_briefing_card_toggles_round_trip() {
+    fn test_validate_setting_notice_snoozes_round_trip() {
+        assert!(validate_setting("notice_snoozes", &json!({})).is_ok());
+        assert!(validate_setting("notice_snoozes", &json!({ "update:0.6.1": 1_790_000_000_000u64 })).is_ok());
+        assert!(validate_setting("notice_snoozes", &json!({ "x": "soon" })).is_err());
+        assert!(validate_setting("notice_snoozes", &json!([])).is_err());
+        assert!(!is_notebook_setting_key("notice_snoozes"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("notice_snoozes"), Some(&json!({})));
+        let mut e = std::collections::BTreeMap::new();
+        e.insert("notice_snoozes".to_string(), json!({ "backup-nudge": 5u64 }));
+        crate::repo::settings::set(&mut conn, &e).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("notice_snoozes"), Some(&json!({ "backup-nudge": 5 })));
+    }
+
+    #[test]
+    fn test_validate_setting_briefing_hidden_blocks_round_trip() {
+        assert!(validate_setting("briefing_hidden_blocks", &json!([])).is_ok());
+        assert!(validate_setting("briefing_hidden_blocks", &json!(["hero_weather", "axis"])).is_ok());
+        assert!(validate_setting("briefing_hidden_blocks", &json!(["nope"])).is_err());
+        assert!(validate_setting("briefing_hidden_blocks", &json!("axis")).is_err());
+        assert!(!is_notebook_setting_key("briefing_hidden_blocks"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("briefing_hidden_blocks"), Some(&json!([])));
+        let mut e = std::collections::BTreeMap::new();
+        e.insert("briefing_hidden_blocks".to_string(), json!(["habits"]));
+        crate::repo::settings::set(&mut conn, &e).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("briefing_hidden_blocks"), Some(&json!(["habits"])));
+    }
+
+    #[test]
+    fn test_validate_setting_briefing_upcoming_hours_round_trip_and_retired_toggles() {
+        // 옛 켜기 키는 은퇴(V133 이 숨김 배열로 옮겼다) — 쓰기는 거부, 가져오기는 건너뛴다.
         for k in ["briefing_show_upcoming", "briefing_show_collect_review"] {
-            assert!(validate_setting(k, &json!(false)).is_ok(), "{k}");
-            assert!(validate_setting(k, &json!("false")).is_err(), "{k}");
-            assert!(!is_notebook_setting_key(k), "{k}"); // 앱 단위 키
+            assert!(validate_setting(k, &json!(false)).is_err(), "{k}");
+            assert!(is_retired_setting_key(k), "{k}");
         }
-        // 왕복: 기본 켬이 시드되고, 끄면 저장·재독이 된다(allowlist arm 누락 = 조용한 저장 실패 방지).
+        assert!(validate_setting("briefing_hidden_blocks", &json!(["upcoming", "collect_review"])).is_ok());
         let dir = tempfile::tempdir().unwrap();
         let mut conn = crate::db::bootstrap(dir.path()).unwrap();
         let all = crate::repo::settings::get_all(&conn).unwrap();
-        assert_eq!(all.get("briefing_show_upcoming"), Some(&json!(true)));
-        assert_eq!(all.get("briefing_show_collect_review"), Some(&json!(true)));
-        for k in ["briefing_show_upcoming", "briefing_show_collect_review"] {
-            let mut e = std::collections::BTreeMap::new();
-            e.insert(k.to_string(), json!(false));
-            crate::repo::settings::set(&mut conn, &e).unwrap();
-            assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get(k), Some(&json!(false)), "{k}");
-        }
+        assert_eq!(all.get("briefing_upcoming_hours"), Some(&json!(24)));
+        assert!(validate_setting("briefing_upcoming_hours", &json!(48)).is_err());
+        assert!(!is_notebook_setting_key("briefing_upcoming_hours"));
+        let mut e = std::collections::BTreeMap::new();
+        e.insert("briefing_upcoming_hours".to_string(), json!(168));
+        crate::repo::settings::set(&mut conn, &e).unwrap();
+        assert_eq!(crate::repo::settings::get_all(&conn).unwrap().get("briefing_upcoming_hours"), Some(&json!(168)));
     }
 
     #[test]
@@ -2077,6 +2357,36 @@ mod tests {
         );
     }
 
+    // 서비스별 AI 프로필 선택(PLAN-2026-11-11 W2) — 키 3종 + 프리셋 `profile_id`. arm 이 없으면 저장이 조용히 실패한다(함정 3) → 왕복으로 확인.
+    #[test]
+    fn test_service_ai_profile_keys_and_preset_profile_round_trip() {
+        use std::collections::BTreeMap;
+        for k in ["chat_ai_profile", "pet_ai_profile", "collect_ai_profile"] {
+            assert!(validate_setting(k, &json!("")).is_ok(), "{k}: 빈 값 = 기본");
+            assert!(validate_setting(k, &json!("p-abc123")).is_ok(), "{k}");
+            assert!(validate_setting(k, &json!("main")).is_ok(), "{k}");
+            assert!(validate_setting(k, &json!("Bad Id!")).is_err(), "{k}");
+            assert!(validate_setting(k, &json!(5)).is_err(), "{k}");
+        }
+        let preset = |p: serde_json::Value| json!([{"id": "a", "name": "x", "prompt": "y", "kind": "text", "isBuiltin": false, "hidden": false, "profile_id": p}]);
+        assert!(validate_setting("ai_action_presets", &preset(json!("p-abc123"))).is_ok());
+        assert!(validate_setting("ai_action_presets", &preset(json!(""))).is_ok());
+        assert!(validate_setting("ai_action_presets", &preset(json!(5))).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        let mut entries = BTreeMap::new();
+        entries.insert("chat_ai_profile".to_string(), json!("p-chat01"));
+        entries.insert("pet_ai_profile".to_string(), json!(""));
+        entries.insert("collect_ai_profile".to_string(), json!("p-col002"));
+        entries.insert("ai_action_presets".to_string(), preset(json!("p-chat01")));
+        crate::repo::settings::set(&mut conn, &entries).unwrap();
+        let after = crate::repo::settings::get_all(&conn).unwrap();
+        for (k, v) in &entries {
+            assert_eq!(after.get(k), Some(v), "왕복 {k}");
+        }
+    }
+
     // 프리셋은 예약을 갖지 않는다(W5) — 옛 `schedule` 필드가 다시 들어오면(낡은 클라이언트·원격) 목록째 거부한다. 예약은 질문 답변 역할(automation_save, http:false)만 만든다.
     #[test]
     fn test_ai_action_presets_reject_the_retired_schedule_field() {
@@ -2150,6 +2460,39 @@ mod tests {
         crate::repo::settings::set(&mut conn, &entries).unwrap();
         let after = crate::repo::settings::get_all(&conn).unwrap();
         assert_eq!(after.get("ai_provider_creds"), Some(&creds));
+    }
+
+    #[test]
+    fn ai_profiles_validate_and_round_trip_as_app_global_secrets() {
+        let p = |id: &str| json!({ "id": id, "name": "회사", "provider": "openai", "endpoint": "", "api_key": "sk-x", "model": "gpt-4o" });
+        assert!(validate_setting("ai_profiles", &json!([])).is_ok());
+        assert!(validate_setting("ai_profiles", &json!([p("work"), p("local-1")])).is_ok());
+        assert!(validate_setting("ai_profiles", &json!([p("main")])).is_err(), "main 은 예약");
+        assert!(validate_setting("ai_profiles", &json!([p("Work")])).is_err());
+        assert!(validate_setting("ai_profiles", &json!([p("a"), p("a")])).is_err(), "중복 id");
+        assert!(validate_setting("ai_profiles", &json!({})).is_err());
+        assert!(validate_setting("ai_profiles", &json!([{ "id": "a", "name": "x" }])).is_err());
+        let mut bad = p("a");
+        bad["name"] = json!("  ");
+        assert!(validate_setting("ai_profiles", &json!([bad])).is_err());
+        assert!(validate_setting("ai_default_profile", &json!("main")).is_ok());
+        assert!(validate_setting("ai_default_profile", &json!("work")).is_ok());
+        assert!(validate_setting("ai_default_profile", &json!("")).is_err());
+        assert!(validate_setting("ai_default_profile", &json!(1)).is_err());
+        assert!(!is_notebook_setting_key("ai_profiles"));
+        assert!(crate::repo::transfer::export::is_secret_setting_key("ai_profiles"));
+        assert!(crate::repo::transfer::export::is_secret_setting_key("ai_default_profile"));
+
+        let profiles = json!([p("work")]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        let mut entries = BTreeMap::new();
+        entries.insert("ai_profiles".to_string(), profiles.clone());
+        entries.insert("ai_default_profile".to_string(), json!("work"));
+        crate::repo::settings::set(&mut conn, &entries).unwrap();
+        let after = crate::repo::settings::get_all(&conn).unwrap();
+        assert_eq!(after.get("ai_profiles"), Some(&profiles));
+        assert_eq!(after.get("ai_default_profile"), Some(&json!("work")));
     }
 
     #[test]
@@ -2479,6 +2822,44 @@ mod tests {
         assert!(validate_setting("calendar_axis_tail_hours", &json!(-1)).is_err());
         assert!(validate_setting("calendar_axis_tail_hours", &json!("3")).is_err());
         assert!(validate_setting("calendar_axis_tail_hours", &json!(true)).is_err());
+    }
+
+    #[test]
+    fn test_validate_setting_calendar_work_range() {
+        assert!(validate_setting("calendar_work_start_hour", &json!(0)).is_ok());
+        assert!(validate_setting("calendar_work_start_hour", &json!(23)).is_ok());
+        assert!(validate_setting("calendar_work_start_hour", &json!(24)).is_err());
+        assert!(validate_setting("calendar_work_end_hour", &json!(24)).is_ok());
+        assert!(validate_setting("calendar_work_end_hour", &json!(0)).is_err());
+        assert!(validate_setting("calendar_work_end_hour", &json!("18")).is_err());
+        assert!(validate_setting("calendar_axis_default_range", &json!("work")).is_ok());
+        assert!(validate_setting("calendar_axis_default_range", &json!("fit")).is_err());
+        assert!(validate_setting("quick_note_folder_id", &json!("")).is_ok());
+        assert!(validate_setting("quick_note_folder_id", &json!(3)).is_err());
+        assert!(validate_setting("phrase_sources", &json!([])).is_ok());
+        assert!(validate_setting("phrase_sources", &json!(null)).is_ok());
+        assert!(validate_setting("phrase_sources", &json!(["bundled:knowledge", "note:abc"])).is_ok());
+        assert!(validate_setting("phrase_sources", &json!(["../x"])).is_err());
+        assert!(validate_setting("phrase_sources", &json!("note:abc")).is_err());
+    }
+
+    #[test]
+    fn test_calendar_work_range_persists_through_repo_settings_round_trip() {
+        use std::collections::BTreeMap;
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        let before = crate::repo::settings::get_all(&conn).unwrap();
+        assert_eq!(before.get("calendar_work_start_hour"), Some(&json!(9)));
+        assert_eq!(before.get("calendar_axis_default_range"), Some(&json!("all")));
+        let mut entries = BTreeMap::new();
+        entries.insert("calendar_work_start_hour".to_string(), json!(8));
+        entries.insert("calendar_work_end_hour".to_string(), json!(20));
+        entries.insert("calendar_axis_default_range".to_string(), json!("work"));
+        crate::repo::settings::set(&mut conn, &entries).unwrap();
+        let after = crate::repo::settings::get_all(&conn).unwrap();
+        assert_eq!(after.get("calendar_work_start_hour"), Some(&json!(8)));
+        assert_eq!(after.get("calendar_work_end_hour"), Some(&json!(20)));
+        assert_eq!(after.get("calendar_axis_default_range"), Some(&json!("work")));
     }
 
     #[test]
@@ -3337,15 +3718,61 @@ mod tests {
     }
 
     #[test]
-    fn test_link_suggestions_model_accepts_string_and_empty() {
-        // 빈 문자열은 NULL 동등(소비처 trim 후 폴백) — 거부하지 않는다. 다른 형식(숫자·배열·객체·
-        // null)은 VALIDATION. ai_provider 처럼 enum 검증은 하지 않는다 — 프로바이더 자체는
-        // link_suggestions_active 게이트가 검증한다.
-        assert!(validate_setting("link_suggestions_model", &json!("gemini-1.5-flash")).is_ok());
-        assert!(validate_setting("link_suggestions_model", &json!("")).is_ok());
-        assert!(validate_setting("link_suggestions_model", &json!(null)).is_err());
-        assert!(validate_setting("link_suggestions_model", &json!(42)).is_err());
-        assert!(validate_setting("link_suggestions_model", &json!(["llama3.2"])).is_err());
+    fn test_link_suggestions_model_is_retired() {
+        // PLAN-2026-11-20 W1: 링크 제안 모델 칸은 link_ai_profile(프로필 선택)로 — 저장은 거부, 가져오기는 조용히 건너뛴다.
+        assert!(validate_setting("link_suggestions_model", &json!("gemini-1.5-flash")).is_err());
+        assert!(is_retired_setting_key("link_suggestions_model"));
+    }
+
+    // PLAN-2026-11-20 W1·W2 — 새 설정 키(함정 3: arm 이 없으면 저장이 조용히 실패한다)는 repo::settings 왕복으로 확인한다.
+    #[test]
+    fn test_ai_profiles_first_keys_round_trip() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&mut conn).unwrap();
+        let extra = json!([{
+            "id": "local", "name": "로컬", "provider": "ollama", "endpoint": "", "api_key": "", "model": "llama3.2",
+            "model_fallback": "qwen3", "daily_call_cap": 30
+        }]);
+        let entries: std::collections::BTreeMap<String, serde_json::Value> = [
+            ("ai_main_profile_name", json!("업무")),
+            ("ai_main_daily_call_cap", json!(50)),
+            ("link_ai_profile", json!("local")),
+            ("ai_profiles", extra.clone()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        crate::repo::settings::set(&mut conn, &entries).unwrap();
+        let back = crate::repo::settings::get_all(&conn).unwrap();
+        for (k, v) in &entries {
+            assert_eq!(back.get(k), Some(v), "{k} 왕복");
+        }
+        // 선택 칸이 없는 옛 모양도 그대로 받는다.
+        assert!(validate_setting("ai_profiles", &json!([{ "id": "a", "name": "A", "provider": "openai", "endpoint": "", "api_key": "", "model": "" }])).is_ok());
+    }
+
+    #[test]
+    fn test_ai_profiles_first_keys_reject_bad_shapes() {
+        assert!(validate_setting("ai_main_profile_name", &json!("")).is_ok(), "빈 값 = i18n 기본 이름");
+        assert!(validate_setting("ai_main_profile_name", &json!("가".repeat(30))).is_err(), "바이트 64 초과");
+        assert!(validate_setting("ai_main_profile_name", &json!(3)).is_err());
+        assert!(validate_setting("ai_main_daily_call_cap", &json!(0)).is_ok(), "0 = 없음");
+        assert!(validate_setting("ai_main_daily_call_cap", &json!(-1)).is_err());
+        assert!(validate_setting("ai_main_daily_call_cap", &json!("5")).is_err());
+        assert!(validate_setting("link_ai_profile", &json!("")).is_ok());
+        assert!(validate_setting("link_ai_profile", &json!(7)).is_err());
+        let item = |extra: serde_json::Value| {
+            let mut o = json!({ "id": "a", "name": "A", "provider": "openai", "endpoint": "", "api_key": "", "model": "" });
+            o.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            json!([o])
+        };
+        assert!(validate_setting("ai_profiles", &item(json!({ "daily_call_cap": -1 }))).is_err());
+        assert!(validate_setting("ai_profiles", &item(json!({ "daily_call_cap": "3" }))).is_err());
+        assert!(validate_setting("ai_profiles", &item(json!({ "model_fallback": 1 }))).is_err());
+        assert!(validate_setting("ai_profiles", &item(json!({ "model_fallback": "x".repeat(4097) }))).is_err());
+        assert!(validate_setting("ai_profiles", &item(json!({ "surprise": "" }))).is_err(), "모르는 칸은 여전히 거부");
+        // 필수 칸이 빠지면 거부(예전 len()==6 이 막던 것).
+        assert!(validate_setting("ai_profiles", &json!([{ "id": "a", "name": "A", "provider": "openai", "endpoint": "", "api_key": "" }])).is_err());
     }
 
     #[test]

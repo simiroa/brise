@@ -30,6 +30,41 @@ pub fn note_create(
     Ok(detail)
 }
 
+/// 폰 대기열 올리기(PLAN-2026-11-28 W2) — 폰이 만든 id 로 멱등하게 노트를 만든다. 같은 id 로 다시 와도 노트는 하나다.
+/// async: 동기 커맨드는 메인 스레드에서 돈다(check:sync-commands) — 셸이 백그라운드에서 연달아 부르는 경로라 메인 스레드를 안 잡는다.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn note_create_queued(
+    state: State<'_, AppState>,
+    id: String,
+    workspace_id: Option<String>,
+    folder_id: Option<String>,
+    title: Option<String>,
+    created_at: Option<String>,
+    body_md: Option<String>,
+    sections: Option<Vec<QueuedSectionInput>>,
+    year: Option<i64>,
+    month: Option<i64>,
+    day: Option<i64>,
+) -> Result<NoteCreateQueuedOutput, AppError> {
+    let mut conn = state.db.lock();
+    let (note_id, created) =
+        notes::create_queued(&mut conn, &id, workspace_id.as_deref(), folder_id.as_deref(), title, created_at, body_md, sections, year, month, day)?;
+    drop(conn);
+    if created {
+        crate::events::publish(Some(&note_id), true);
+    }
+    Ok(NoteCreateQueuedOutput { note_id, created })
+}
+
+/// note_create_queued 의 섹션 입력 — repo 의 같은 모양(kind·title?·body).
+pub type QueuedSectionInput = crate::repo::notes::QueuedSection;
+
+#[derive(Debug, serde::Serialize)]
+pub struct NoteCreateQueuedOutput {
+    pub note_id: String,
+    pub created: bool,
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn note_get(state: State<AppState>, id: String) -> Result<NoteDetail, AppError> {
     let conn = state.db.lock();
@@ -90,9 +125,9 @@ pub fn note_restore(state: State<AppState>, id: String) -> Result<Okay, AppError
 /// 완전 삭제(휴지통 비우기) — 구 note_delete 의 하드 삭제 로직(CASCADE + FTS + internal-link
 /// 정리 + 첨부 디렉토리 삭제)을 그대로 수행한다.
 #[tauri::command(rename_all = "snake_case")]
-pub fn note_purge(state: State<AppState>, id: String) -> Result<Deleted, AppError> {
+pub fn note_purge(state: State<AppState>, id: String, trash_workspace_id: Option<String>) -> Result<Deleted, AppError> {
     let mut conn = state.db.lock();
-    let deleted = notes::purge(&mut conn, &state.data_dir, &id)?;
+    let deleted = notes::purge_scoped(&mut conn, &state.data_dir, &id, trash_workspace_id.as_deref())?;
     crate::events::publish(Some(&id), false);
     Ok(Deleted { deleted })
 }
@@ -176,8 +211,10 @@ pub fn note_query(
     include_archived: Option<bool>,
     tags: Option<Vec<String>>,
     tag_mode: Option<String>,
+    exclude_tags: Option<Vec<String>>,
     region: Option<NoteQueryRegionArg>,
     statuses: Option<Vec<String>>,
+    exclude_statuses: Option<Vec<String>>,
     // Coordinate axis: omit = Any. {kind:"has"} | {kind:"none"} | {kind:"bbox", ...}
     coords: Option<NoteQueryCoordsArg>,
     query: Option<String>,
@@ -196,8 +233,10 @@ pub fn note_query(
     };
     let region = match region {
         None => RegionFilterSpec::Any,
-        Some(NoteQueryRegionArg::None) => RegionFilterSpec::None,
-        Some(NoteQueryRegionArg::Region { name }) => RegionFilterSpec::Eq(name),
+        Some(NoteQueryRegionArg::None { exclude: false }) => RegionFilterSpec::None,
+        Some(NoteQueryRegionArg::None { exclude: true }) => RegionFilterSpec::HasAny,
+        Some(NoteQueryRegionArg::Region { name, exclude: false }) => RegionFilterSpec::Eq(name),
+        Some(NoteQueryRegionArg::Region { name, exclude: true }) => RegionFilterSpec::NotEq(name),
     };
     let coords = match coords {
         None => CoordsFilterSpec::Any,
@@ -241,8 +280,10 @@ pub fn note_query(
         include_archived: include_archived.unwrap_or(false),
         tags: tags.unwrap_or_default(),
         tag_mode,
+        exclude_tags: exclude_tags.unwrap_or_default(),
         region,
         statuses: statuses.unwrap_or_default(),
+        exclude_statuses: exclude_statuses.unwrap_or_default(),
         coords,
         query,
         sort,
@@ -329,11 +370,19 @@ pub struct RecordHistogramOutput {
 }
 
 /// IPC shape for the region axis — omit the whole arg for "no region filter".
+/// `exclude: true` inverts it (filter-axes W1): none → has some region, region → not that region.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NoteQueryRegionArg {
-    None,
-    Region { name: String },
+    None {
+        #[serde(default)]
+        exclude: bool,
+    },
+    Region {
+        name: String,
+        #[serde(default)]
+        exclude: bool,
+    },
 }
 
 /// IPC shape for the coordinate axis — omit for no filter.
@@ -348,6 +397,15 @@ pub enum NoteQueryCoordsArg {
         min_lng: f64,
         max_lng: f64,
     },
+}
+
+/// 열람 기록(E1) — 편집기가 3초 넘게 띄운 노트. 없는 노트면 그대로 ok(지워진 직후 늦게 온 호출). updated_at·이벤트 없음(목록이 다시 그려질 일이 아니다).
+// sync-ok: 노트 한 행 UPDATE
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_mark_opened(state: State<AppState>, id: String) -> Result<Okay, AppError> {
+    let conn = state.db.lock();
+    notes::mark_opened(&conn, &id, &crate::util::now_iso())?;
+    Ok(Okay { ok: true })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -448,8 +506,8 @@ pub fn note_related(
     limit: Option<i64>,
 ) -> Result<RelatedResult, AppError> {
     let conn = state.db.lock();
-    let notes = notes::related(&conn, &id, limit.unwrap_or(5))?;
-    Ok(RelatedResult { notes })
+    let (notes, reasons) = notes::related_with_reasons(&conn, &id, limit.unwrap_or(5))?;
+    Ok(RelatedResult { notes, reasons })
 }
 
 /// By-id batch lookup — Wave A-4 replacement for resident-corpus `noteIndex.get`.
@@ -852,6 +910,27 @@ pub fn note_knowledge_get(state: State<AppState>, note_id: String) -> Result<cra
     crate::repo::knowledge::get(&conn, &note_id)
 }
 
+// sync-ok: 노트 하나의 읽기 전용 조립(봉투·출처 수·이력 30줄)
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_context_get(state: State<AppState>, note_id: String) -> Result<crate::repo::note_context::NoteContext, AppError> {
+    let conn = state.db.lock();
+    crate::repo::note_context::get(&conn, &note_id)
+}
+
+// sync-ok: 읽기 전용 한 줄 조립
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_ai_brief(state: State<AppState>, note_id: String) -> Result<Option<String>, AppError> {
+    let conn = state.db.lock();
+    Ok(crate::repo::note_context::ai_brief(&conn, &note_id, chrono::Utc::now()))
+}
+
+// sync-ok: 읽기 전용 한 줄 조립
+#[tauri::command(rename_all = "snake_case")]
+pub fn note_ai_points(state: State<AppState>, note_id: String) -> Result<Option<String>, AppError> {
+    let conn = state.db.lock();
+    Ok(crate::repo::note_context::ai_points(&conn, &note_id))
+}
+
 // sync-ok: 노트 하나의 확인 행 하나 쓰기
 #[tauri::command(rename_all = "snake_case")]
 pub fn note_verify(state: State<AppState>, note_id: String, verified: bool) -> Result<crate::repo::knowledge::NoteKnowledge, AppError> {
@@ -1056,4 +1135,25 @@ pub fn note_date_make_primary(state: State<AppState>, id: String) -> Result<Okay
     drop(conn);
     crate::events::publish(Some(&note_id), false);
     Ok(Okay { ok: true })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NoteQueryRegionArg;
+
+    /// filter-axes W1: `exclude` is optional — region JSON written before it existed still parses.
+    #[test]
+    fn region_arg_exclude_defaults_to_false() {
+        let parse = |s: &str| serde_json::from_str::<NoteQueryRegionArg>(s).unwrap();
+        assert!(matches!(parse(r#"{"kind":"none"}"#), NoteQueryRegionArg::None { exclude: false }));
+        assert!(matches!(parse(r#"{"kind":"none","exclude":true}"#), NoteQueryRegionArg::None { exclude: true }));
+        assert!(matches!(
+            parse(r#"{"kind":"region","name":"Joseon"}"#),
+            NoteQueryRegionArg::Region { exclude: false, .. }
+        ));
+        assert!(matches!(
+            parse(r#"{"kind":"region","name":"Joseon","exclude":true}"#),
+            NoteQueryRegionArg::Region { exclude: true, .. }
+        ));
+    }
 }

@@ -1,0 +1,19 @@
+/* 포인트 한 줄 — 어시스트 목록과 첨부 바 "포인트" 미리보기가 같이 쓴다. */
+.point-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2xs); }
+.point-row { display: flex; align-items: center; border-radius: var(--radius-sm); }
+.point-row:hover { background: var(--hover); }
+.point-row__open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer; }
+.point-row__open:disabled { color: var(--faint); cursor: default; }
+.point-row__open:focus-visible, .point-row__x:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+.point-row[data-current] { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.point-row[data-current] .point-row__name { font-weight: 600; }
+.point-row:hover .point-row__x, .point-row:focus-within .point-row__x { opacity: 1; }
+.point-row__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.point-row__sec { margin-left: auto; flex: none; color: var(--faint); font-size: var(--text-xs); }
+.point-row__x { flex: none; width: var(--ctrl-h-sm); height: var(--ctrl-h-sm); border: 0; background: transparent; color: var(--faint); cursor: pointer; opacity: 0; }
+.point-row:hover .point-row__x, .point-row__x:focus-visible { opacity: 1; }
+.point-row__val { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-xs); }
+.point-row[data-broken] .point-row__val { color: var(--danger); }
+.point-row__pin { flex: none; border: 0; background: transparent; color: var(--accent-ink); font: inherit; font-size: var(--text-xs); cursor: pointer; opacity: 0; padding: var(--space-1) var(--space-2); }
+.point-row:hover .point-row__pin, .point-row__pin:focus-visible { opacity: 1; }
+.point-row__pin:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }

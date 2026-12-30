@@ -34,12 +34,9 @@ export const TaskListDashInputRule = Extension.create({
           const paragraphDepth = $from.depth;
           // Need at least listItem + bulletList ancestors above the paragraph.
           if (paragraphDepth < 2) return null;
-          // The handler runs BEFORE the triggering character (the trailing space) is actually
-          // inserted into the doc — match[0] ("[ ] ") includes it, $from.parent.textContent
-          // doesn't yet. Drop the last char to compare apples to apples. This also guards the
-          // (rarer) case of trailing text after the cursor in the same paragraph — if there is
-          // any, the two won't match and the rule correctly bails.
-          if ($from.parent.textContent !== match[0].slice(0, -1)) return null;
+          // Tiptap 3.35 includes the triggering space in the rule transaction.
+          // Only replace the block if the marker occupies the entire paragraph.
+          if ($from.parent.textContent !== match[0]) return null;
           const listItemDepth = paragraphDepth - 1;
           const bulletListDepth = paragraphDepth - 2;
           if ($from.node(listItemDepth).type.name !== "listItem") return null;

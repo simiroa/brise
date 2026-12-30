@@ -23,7 +23,7 @@ export function monthsOfDays(days: string[]): { y: number; m: number }[] {
 }
 
 /** days 에 대한 날짜별 일정. 반복 일정·월 조회 중 한쪽만 실패하면 다른 쪽은 보여 주고 폴백을 남긴다(둘 다 실패 = error). */
-export function useMonthCalendar(days: string[]): {
+export function useMonthCalendar(days: string[], enabled = true): {
   status: LoadStatus;
   byDay: Record<string, DayEntry[]>;
   holidays: Record<string, string>;
@@ -42,7 +42,7 @@ export function useMonthCalendar(days: string[]): {
   const fresh = useRef(false); // reload 뒤 다음 로드 한 번만 캐시를 우회
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || !enabled) return;
     let cancelled = false;
     // 월이 바뀐 로드만 loading — 포커스·reload 재조회는 격자를 그대로 두고 갱신한다(깜빡임 방지).
     const keyChanged = lastKey.current !== key;
@@ -66,7 +66,7 @@ export function useMonthCalendar(days: string[]): {
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, key, tick]);
+  }, [workspaceId, key, tick, enabled]);
 
   // 설정 창에서 반복 일정을 고치고 돌아오면(포커스) 반복 일정 캐시는 scheduleCache 가 이미 비웠다 — 다시 읽기만 하면 된다.
   useEffect(() => {
@@ -88,10 +88,10 @@ export function useMonthCalendar(days: string[]): {
     for (const d of key.split(",").filter(Boolean)) {
       const name = holidaysForYear(holidayRegion, Number(d.slice(0, 4))).get(d);
       if (name) holidays[d] = name;
-      byDay[d] = state.status === "ready" ? buildDayEntries(d, state.routines, state.items, name !== undefined) : [];
+      byDay[d] = enabled && state.status === "ready" ? buildDayEntries(d, state.routines, state.items, name !== undefined) : [];
     }
     return { byDay, holidays };
-  }, [key, holidayRegion, state]);
+  }, [key, holidayRegion, state, enabled]);
 
   return { status: state.status, byDay, holidays, reload };
 }

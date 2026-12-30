@@ -19,12 +19,14 @@ vi.mock("../lib/invoke", () => ({
 // exportNote/deleteNote는 이 흐름과 무관 — 존재만 하면 된다. importFilesAsSections/attachFile은
 // 라우팅 검증의 핵심이라 스파이로 남긴다.
 const importFilesAsSectionsMock = vi.fn(async (..._args: unknown[]) => [] as unknown[]);
+const noticeHwpMock = vi.fn();
 const attachFileMock = vi.fn(async (..._args: unknown[]) => undefined);
 vi.mock("../lib/noteActions", () => ({
   exportNote: vi.fn(async () => {}),
   deleteNote: vi.fn(async () => {}),
   importFilesAsSections: (...args: unknown[]) => importFilesAsSectionsMock(...args),
   attachFile: (...args: unknown[]) => attachFileMock(...args),
+  noticeHwpAttachOnly: (...args: unknown[]) => noticeHwpMock(...args),
 }));
 
 const openDialogMock = vi.fn();
@@ -40,6 +42,7 @@ vi.mock("./map/RegionPickerDialog", () => ({
 }));
 
 import { TitleBar } from "./TitleBar";
+import { ImportOptionsHost } from "./ImportOptionsModal";
 import { useNotesStore } from "../stores/notes";
 import { useUiStore } from "../stores/ui";
 import { useTaxonomyStore } from "../stores/taxonomy";
@@ -132,33 +135,28 @@ describe("TitleBar 가져오기 — 문서류/비문서 라우팅 (PLAN 가져�
 
   it("(a) 문서류만 선택하면 선택 다이얼로그가 뜨고, '섹션으로 가져오기'는 importFilesAsSections로만 간다", async () => {
     openDialogMock.mockResolvedValue(["C:/docs/report.pdf", "C:/docs/notes.docx"]);
-    render(<TitleBar />);
+    render(<><TitleBar /><ImportOptionsHost /></>);
     openMoreMenu();
     clickImport();
 
-    await screen.findByText("Choose how to import");
-    // 비문서 파일이 없으니 "섞임" 안내 문구는 없다.
-    expect(screen.queryByText("Non-document files (images, etc.) are added as attachments either way.")).toBeNull();
-
-    fireEvent.click(screen.getByText("Import as sections"));
+    await screen.findByText("How to import");
+    fireEvent.click(screen.getByTestId("import-opts-go"));
 
     await waitFor(() => {
-      expect(importFilesAsSectionsMock).toHaveBeenCalledWith("n1", [
-        "C:/docs/report.pdf",
-        "C:/docs/notes.docx",
-      ]);
+      expect(importFilesAsSectionsMock).toHaveBeenCalledWith("n1", ["C:/docs/report.pdf", "C:/docs/notes.docx"]);
     });
     expect(attachFileMock).not.toHaveBeenCalled();
   });
 
   it("(a) 문서류만 선택하고 '첨부로만 추가'를 고르면 attachFile로만 간다(섹션 가져오기 없음)", async () => {
     openDialogMock.mockResolvedValue(["C:/docs/report.pdf", "C:/docs/notes.docx"]);
-    render(<TitleBar />);
+    render(<><TitleBar /><ImportOptionsHost /></>);
     openMoreMenu();
     clickImport();
 
-    await screen.findByText("Choose how to import");
-    fireEvent.click(screen.getByText("Add as attachments only"));
+    await screen.findByText("How to import");
+    fireEvent.click(screen.getByTestId("import-opts-target-attach"));
+    fireEvent.click(screen.getByTestId("import-opts-go"));
 
     await waitFor(() => {
       expect(attachFileMock).toHaveBeenCalledTimes(2);
@@ -167,9 +165,23 @@ describe("TitleBar 가져오기 — 문서류/비문서 라우팅 (PLAN 가져�
     expect(importFilesAsSectionsMock).not.toHaveBeenCalled();
   });
 
+  it("(d) .hwp 는 섹션 가져오기 대상이 아니다 — 모달 없이 첨부로만 가고 안내 한 줄을 부른다", async () => {
+    openDialogMock.mockResolvedValue(["C:/docs/form.hwp"]);
+    render(<><TitleBar /><ImportOptionsHost /></>);
+    openMoreMenu();
+    clickImport();
+
+    await waitFor(() => {
+      expect(attachFileMock).toHaveBeenCalledTimes(1);
+    });
+    expect(attachFileMock.mock.calls[0][1]).toBe("C:/docs/form.hwp");
+    expect(noticeHwpMock).toHaveBeenCalledWith(["C:/docs/form.hwp"]);
+    expect(importFilesAsSectionsMock).not.toHaveBeenCalled();
+  });
+
   it("(b) 이미지 등 비문서 파일만 선택하면 다이얼로그 없이 바로 첨부로 간다", async () => {
     openDialogMock.mockResolvedValue(["C:/pics/photo.png", "C:/pics/pic.jpg"]);
-    render(<TitleBar />);
+    render(<><TitleBar /><ImportOptionsHost /></>);
     openMoreMenu();
     clickImport();
 
@@ -178,20 +190,17 @@ describe("TitleBar 가져오기 — 문서류/비문서 라우팅 (PLAN 가져�
     });
     expect(attachFileMock.mock.calls.map((c) => c[1])).toEqual(["C:/pics/photo.png", "C:/pics/pic.jpg"]);
     expect(importFilesAsSectionsMock).not.toHaveBeenCalled();
-    expect(screen.queryByText("Choose how to import")).toBeNull();
+    expect(screen.queryByText("How to import")).toBeNull();
   });
 
   it("(c) 문서류+이미지 혼합 — '섹션으로'는 문서류만 섹션으로, 이미지는 항상 첨부로 간다", async () => {
     openDialogMock.mockResolvedValue(["C:/docs/report.pdf", "C:/pics/photo.png"]);
-    render(<TitleBar />);
+    render(<><TitleBar /><ImportOptionsHost /></>);
     openMoreMenu();
     clickImport();
 
-    await screen.findByText("Choose how to import");
-    // 비문서 파일이 섞여 있으니 안내 문구가 보인다.
-    expect(screen.getByText("Non-document files (images, etc.) are added as attachments either way.")).toBeTruthy();
-
-    fireEvent.click(screen.getByText("Import as sections"));
+    await screen.findByText("How to import");
+    fireEvent.click(screen.getByTestId("import-opts-go"));
 
     await waitFor(() => {
       expect(importFilesAsSectionsMock).toHaveBeenCalledWith("n1", ["C:/docs/report.pdf"]);
@@ -204,12 +213,13 @@ describe("TitleBar 가져오기 — 문서류/비문서 라우팅 (PLAN 가져�
 
   it("(c) 문서류+이미지 혼합 — '첨부로만 추가'는 문서류/이미지 전부 attachFile로 간다", async () => {
     openDialogMock.mockResolvedValue(["C:/docs/report.pdf", "C:/pics/photo.png"]);
-    render(<TitleBar />);
+    render(<><TitleBar /><ImportOptionsHost /></>);
     openMoreMenu();
     clickImport();
 
-    await screen.findByText("Choose how to import");
-    fireEvent.click(screen.getByText("Add as attachments only"));
+    await screen.findByText("How to import");
+    fireEvent.click(screen.getByTestId("import-opts-target-attach"));
+    fireEvent.click(screen.getByTestId("import-opts-go"));
 
     await waitFor(() => {
       expect(attachFileMock).toHaveBeenCalledTimes(2);

@@ -3,7 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, emit } from "@tauri-apps/api/event";
 import { listenMany } from "../../lib/tauriListen";
 import { call, callSilent } from "../../lib/invoke";
-import type { PetNotificationsOutput, PetBubbleToggleOutput } from "../../lib/commands.gen";
+import type { PetBubbleToggleOutput } from "../../lib/commands.gen";
+import { listenNoticeMirror, type NoticeView } from "../../lib/frameNoticesMirror";
 import { PetSprite } from "./PetSprite";
 import { createPetBehavior, type PetSignalKind, type PetSnapshot } from "./petBehavior";
 import { usePetTheme } from "./usePetTheme";
@@ -33,8 +34,9 @@ applySavedAppearanceSeed();
  * 부를 수 있는 커맨드는 Rust 쪽 allowlist 로 제한된다(pet_window::PET_ALLOWED_COMMANDS).
  */
 
-/** 알림 폴링 주기 — 푸시 채널을 새로 만들지 않고 가벼운 쿼리 하나를 주기 호출한다. */
-const NOTIFY_POLL_MS = 5 * 60 * 1000;
+/** 말풍선으로 말하는 앱 알림 종류 — 일정(reminder)은 Rust 틱이 직접 말풍선을 띄우고, 제안(suggestion)은 배지가 맡고, 진행(progress)은
+ *  알릴 거리가 아니다. */
+const SPOKEN_KINDS = new Set<NoticeView["kind"]>(["backup", "update", "storage", "diag"]);
 // 포인터가 이만큼 움직이면 클릭이 아니라 드래그로 본다 — 앱 전역 한 값(lib/pointerContract.ts,
 // W7-2 통합)을 쓰고 자체 상수를 만들지 않는다.
 /** 드래그가 멈춘 뒤 위치를 저장하기까지 기다리는 시간. */
@@ -180,34 +182,26 @@ export function PetApp() {
     };
   }, [send]);
 
-  // ── 알림 폴링 (AI 호출 0, 오프라인 동작) ─────────────────────────────────
-  useEffect(() => {
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const res = await call<PetNotificationsOutput>("pet_notifications", {});
-        if (cancelled) return;
-        // 같은 알림으로 5분마다 조르지 않는다. ponytail: 세션 메모리 — 창을 다시 켜면 한 번 더
-        // 말한다. 영구 dismiss 가 필요해지면 settings 키가 업그레이드 경로.
-        const fresh = res.items.find((n) => !seenNotices.current.has(n.kind + (n.note_id ?? "")));
-        if (!fresh) return;
-        seenNotices.current.add(fresh.kind + (fresh.note_id ?? ""));
-        const shown = await call<{ shown: boolean }>("pet_bubble_notice", {
-          text: fresh.text,
-          note_id: fresh.note_id ?? null,
-        });
-        if (shown.shown) send("attention");
-      } catch {
-        /* call() 이 처리 — 알림은 실패해도 조용히 넘어간다 */
-      }
-    };
-    void poll();
-    const id = setInterval(() => void poll(), NOTIFY_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [send]);
+  // ── 앱 알림 말풍선 — 본 창 알림 목록의 거울(lib/frameNoticesMirror.ts). 펫이 따로 판정하지 않는다: 본 창에서 닫거나 미룬 알림은
+  // 목록에 없으니 말하지 않는다. ───────────────────────────────────────────
+  useEffect(
+    () =>
+      listenNoticeMirror((notices) => {
+        const fresh = notices.filter((n) => SPOKEN_KINDS.has(n.kind) && !seenNotices.current.has(n.key));
+        const top = fresh[0];
+        if (!top) return;
+        // 같은 알림으로 다시 조르지 않는다(맨 위 하나만 말하고 지금 목록은 본 것으로). ponytail: 세션 메모리 — 창을 다시 켜면 한 번 더 말한다.
+        for (const n of fresh) seenNotices.current.add(n.key);
+        const retry = () => fresh.forEach((n) => seenNotices.current.delete(n.key));
+        callSilent<{ shown: boolean }>("pet_bubble_notice", { text: top.title ? `${top.title}\n${top.text}` : top.text, note_id: null })
+          .then((r) => {
+            if (r.shown) send("attention");
+            else retry(); // 채팅이 열려 있다 — 다음 목록 갱신 때 다시
+          })
+          .catch(retry);
+      }),
+    [send],
+  );
 
   // 신규 다리 채널: 클립보드/스크린샷 브리지(petClipboardBridge.ts, petScreenshotBridge.ts)가
   // 결과 신호를 여기로 쏜다 — 알 수 없는 kind는 무시(브리지 쪽 오타/버전 스큐 방어).

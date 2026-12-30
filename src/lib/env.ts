@@ -71,7 +71,7 @@ export const CLIENT_ID: string =
  * layout; nothing here targets tablet — D2, WORKORDER-2026-09-02-mobile-rework.md).
  *
  * Moved here from mobile/MobileApp.tsx (W2b, mobile rework integration wave) so lib/-level code
- * (stores/notesTree.ts::loadTree) can call `isBrowser() && isMobileViewport()` without a
+ * (stores/notesTree.ts::loadTree) can use `isPhoneApp()` (below) without a
  * lib/ -> mobile/ import edge — it's an environment discriminator, same family as isTauri/isBrowser.
  */
 export function isMobileViewport(): boolean {
@@ -80,4 +80,12 @@ export function isMobileViewport(): boolean {
   // (initBrowserToken이 token은 URL에서 지우지만 mobile 파라미터는 남겨둔다).
   if (new URLSearchParams(window.location.search).has("mobile")) return true;
   return window.matchMedia("(max-width: 767px)").matches;
+}
+
+let phoneApp: boolean | undefined;
+
+/** 이 페이지가 폰 앱(브라우저 모드 + 좁은 화면)인가. 첫 판정(main.tsx 부팅)을 그대로 쓴다 —
+ *  창을 좁혔다 넓혀도 마운트된 화면 트리와 어긋나지 않는다. */
+export function isPhoneApp(): boolean {
+  return (phoneApp ??= isBrowser() && isMobileViewport());
 }

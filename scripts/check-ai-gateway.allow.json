@@ -1,0 +1,58 @@
+{
+  "automation/nl_actions.rs": {
+    "check-privacy": 1,
+    "budget-cap": 2
+  },
+  "automation/roles.rs": {
+    "check-privacy": 1,
+    "budget-cap": 3
+  },
+  "automation/run.rs": {
+    "prompt-block": 1,
+    "check-privacy": 2,
+    "budget-cap": 2
+  },
+  "automation/wiki.rs": {
+    "prompt-block": 1
+  },
+  "collect/summary.rs": {
+    "read-ai-creds": 2,
+    "budget-cap": 2
+  },
+  "commands/ai.rs": {
+    "check-privacy": 1,
+    "read-ai-creds": 1
+  },
+  "commands/audio_transcribe.rs": {
+    "read-ai-creds": 2
+  },
+  "commands/collect.rs": {
+    "check-privacy": 1,
+    "read-ai-creds": 1
+  },
+  "commands/pet.rs": {
+    "prompt-block": 1,
+    "read-ai-creds": 2
+  },
+  "repo/automation/brain.rs": {
+    "budget-cap": 2
+  },
+  "repo/knowledge.rs": {
+    "read-ai-creds": 1
+  },
+  "repo/settings_schema.rs": {
+    "call-cap-read": 2
+  },
+  "repo/transfer/export.rs": {
+    "call-cap-read": 1
+  },
+  "repo/web_search.rs": {
+    "native-web-search": 1
+  },
+  "sync_server/handlers/remote_policy.rs": {
+    "call-cap-read": 1
+  },
+  "sync_server/ingest.rs": {
+    "read-ai-creds": 1
+  }
+}

@@ -2,7 +2,7 @@
 use super::AppState;
 use crate::error::AppError;
 use crate::models::RecentCollected;
-use crate::repo::briefing::{self, BlockCreated, NoteQuote, RecentWorkNote};
+use crate::repo::briefing::{self, BlockCreated, NoteQuote, RecentWorkNote, ResumeRow};
 use crate::repo::folders;
 use serde::Serialize;
 use tauri::State;
@@ -42,6 +42,23 @@ pub fn briefing_recent_notes(
     };
     let items = briefing::recent_notes(&conn, &ws, limit.unwrap_or(5))?;
     Ok(BriefingRecentNotesOutput { items })
+}
+
+#[derive(Serialize)]
+pub struct BriefingResumeOutput {
+    pub rows: Vec<ResumeRow>,
+}
+
+/// 브리핑 "이어서 보기" — 고른 폴더(+하위)의 마지막 작업/최근 변경·확정한 결정·남은 일 최대 3줄(repo::briefing::resume).
+// sync-ok: 읽기 전용 — 활동 1행 + 결정 1건 + 최근 수정 50개 노트의 체크 섹션만(RESUME_SCAN_NOTES 천장).
+#[tauri::command(rename_all = "snake_case")]
+pub fn briefing_resume(state: State<AppState>, workspace_id: Option<String>, folder_id: String) -> Result<BriefingResumeOutput, AppError> {
+    let conn = state.db.lock();
+    let ws = match workspace_id {
+        Some(w) => w,
+        None => folders::active_workspace_id(&conn)?,
+    };
+    Ok(BriefingResumeOutput { rows: briefing::resume(&conn, &ws, &folder_id)? })
 }
 
 /// 시간축에서 끌어 만든 일정 하나 = 받은편지함 노트 하나(PLAN-2026-10-19-briefing-rewrite §4.1). 검증·받은편지함·

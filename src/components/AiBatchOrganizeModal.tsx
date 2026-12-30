@@ -54,6 +54,7 @@ const FAIL_REASON_KEYS: Record<AiErrorKind, string> = {
   deadline: "settings.migration_ai_fail_reason_deadline",
   cancelled: "settings.migration_ai_fail_reason_cancelled",
   input_too_long: "settings.migration_ai_fail_reason_input_too_long",
+  profile_cap: "settings.migration_ai_fail_reason_profile_cap",
   unknown: "settings.migration_ai_fail_reason_unknown",
 };
 

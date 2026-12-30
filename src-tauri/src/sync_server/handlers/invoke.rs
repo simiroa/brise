@@ -4,7 +4,8 @@
 // 이 파일은 그것들을 올바른 순서로 엮는다.
 use super::auth::{authorized, unauthorized, TokenQuery};
 use super::remote_policy::{
-    client_id, is_ai_command, is_remote_blocked_settings_key, strip_remote_ai_overrides, strip_secret_settings_from_response,
+    client_id, is_ai_command, is_remote_blocked_settings_key, remote_chat_plan_apply_error, strip_remote_ai_overrides,
+    strip_secret_settings_from_response,
 };
 use super::responses::{command_error_response, error_response};
 use super::ServerState;
@@ -65,6 +66,9 @@ pub(super) async fn invoke(
                 ),
             );
         }
+    }
+    if let Some(msg) = remote_chat_plan_apply_error(&body.cmd, &body.args) {
+        return error_response(StatusCode::BAD_REQUEST, msg);
     }
     // ai_* 커맨드 보수적 rate limit — 원격 invoke 경로만(로컬 Tauri IPC는 이 핸들러 자체를 타지
     // 않는다). 이상 패턴 감지용 — 사람이 정상 사용하는 한 도달 불가한 상한이라 429 자체가

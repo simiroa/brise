@@ -28,9 +28,7 @@ import { useNotesStore } from "../stores/notes";
 import { useSettingsStore } from "../stores/settings";
 import { useAiStore } from "../stores/ai";
 import { usePresetsStore } from "../stores/presets";
-import { serializeSheet } from "../lib/sheet/types";
 import { MobileNote, type MobileNoteHandle } from "./MobileNote";
-import { MobileSheetEditor } from "./MobileSheetEditor";
 
 const liveEditor = (): Editor => (document.querySelector(".ProseMirror") as any).editor;
 const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -208,46 +206,5 @@ describe("P0-3 저장 실패 뒤 섹션 전환", () => {
     expect(sectionUpdates()).toEqual([expect.objectContaining({ id: "s2" })]);
     expect((sectionUpdates()[0] as any).body_md).toContain("edit");
     expect(ref.current!.hasUnsavedFailure()).toBe(false);
-  });
-});
-
-describe("M-11 시트 저장 실패", () => {
-  const sheetBody = serializeSheet({
-    v: 1,
-    rows: 3,
-    cols: [{ w: 90, fmt: "checkbox" }],
-    cells: { A1: { raw: "TRUE" } },
-    charts: [],
-  });
-  const section = { id: "sheet-1", name: "Sheet", position: 0, kind: "sheet", body_md: sheetBody } as any;
-
-  it("일반 실패면 보낸 본문 표시를 되돌려 다음 flush 가 실제로 다시 보내고, 실패는 나가기 차단이 아는 곳에 남는다", async () => {
-    const { anySaveFailed } = await import("../lib/sectionSaveFailures");
-    const update = vi.fn(async () => {
-      useNotesStore.setState({ savedState: "failed" } as any); // 비초안 updateSectionBody 의 계약: reject 하지 않고 failed
-    });
-    useNotesStore.setState({
-      activeNote: noteDetail("note-1", [{ id: "sheet-1", body_md: sheetBody, kind: "sheet" }]),
-      activeDraft: false,
-      savedState: "saved",
-      saveConflict: null,
-      updateSectionBody: update,
-    } as any);
-    const { container } = render(<MobileSheetEditor section={section} />);
-    fireEvent.click(container.querySelector("td svg.lucide-square-check-big")!.closest("td")!); // 체크박스 토글 = 즉시 편집
-    await act(async () => {
-      await flushAll();
-    });
-    expect(update).toHaveBeenCalledTimes(1);
-    expect(anySaveFailed(["sheet-1"])).toBe(true);
-
-    update.mockImplementation(async () => {
-      useNotesStore.setState({ savedState: "saved" } as any);
-    });
-    await act(async () => {
-      await flushAll(); // 다시 시도 — 예전엔 sentRef 가 이미 앞당겨져 있어 아무것도 안 보내고 "저장됨" 이 됐다
-    });
-    expect(update).toHaveBeenCalledTimes(2);
-    expect(anySaveFailed(["sheet-1"])).toBe(false);
   });
 });

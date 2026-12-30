@@ -13,7 +13,7 @@ commands:
     notes: repo::habits::list
 
   habit_create:
-    http: false
+    http: true   # PLAN-2026-12-02-body-first-for-mobile B1 — 폰 습관 만들기(오너 2026-12-01 A11).
     input:
       workspace_id: "uuid|omit=active"
       title: string
@@ -23,33 +23,33 @@ commands:
       time_of_day: "string|omit=any"   # 'any'|'morning'|'evening'
       target_per_week: "integer?"   # 주 N회 목표(1..7, ≤ 마스크 요일 수) — null=요일 지정만(GRILL-2026-11-03 H4)
       target_per_month: "integer?"   # 월 N회 목표(1..31) — target_per_week 와 함께 줄 수 없다(F4)
-      remind_at: "string?"   # 알림 시각 'HH:MM'(로컬) — null=알림 없음(F8). 오늘 해야 하는데 안 했을 때만 일정 알림 틱이 보낸다
       ends_on: "string?"   # 기한 로컬일 'YYYY-MM-DD'(그날 포함) — null=무기한
+      remind_at: "string?"   # 알림 시각 'HH:MM'(로컬) — null=알림 없음(F8). 오늘 해야 하는데 안 했을 때만 일정 알림 틱이 보낸다
       kind: "string|omit=habit"   # 'habit' | 'dday'(제목 + 목표일 ends_on 필수·오늘 이후, 체크 없음·마스크 127·주/월 목표 없음)
       count_target: "integer?"   # 횟수형(하루 N회 이상/이하) 목표 1..99 — count_dir 와 함께만. 주/월 목표·dday 와 못 섞는다
       count_dir: "string?"   # 'min'(이상) | 'max'(이하)
       count_unit: "string?"   # 단위 글자(잔·번·분 …) ≤8자, 비어도 된다
       count_period: "string?"   # week|month — 기간 상한형(주 N회 이하·월 N회 이하): count_target 이 그 기간 합계의 상한, count_dir=max 와 함께만. 매 발생을 날짜별 count 로 쌓고 합계 <= N 이면 지킴(초과하는 순간 못 지킴)
-      starts_on: "string?"   # 유효 시작일 'YYYY-MM-DD'(그날 포함) — null=만든 날(기존 동작). 이 날 이전은 체크·집계에 안 든다. 종료일(ends_on)보다 늦을 수 없다. D-day 도 받는다(선택 — 카드 진행 띠의 시작 기준, 없으면 만든 날; PLAN-2026-11-08-brief-tab D7)
       remind_days_before: "string?"   # D-day 알림 며칠 전 CSV "2,1,0"(0=당일), null=당일만. D-day 에서만
+      starts_on: "string?"   # 유효 시작일 'YYYY-MM-DD'(그날 포함) — null=만든 날(기존 동작). 이 날 이전은 체크·집계에 안 든다. 종료일(ends_on)보다 늦을 수 없다. D-day 도 받는다(선택 — 카드 진행 띠의 시작 기준, 없으면 만든 날; PLAN-2026-11-08-brief-tab D7)
     output: Habit
     errors: [VALIDATION]   # 빈 제목, weekday_mask 범위 밖, target_per_week 범위 밖·마스크 요일 수 초과, ends_on 형식
     notes: position = 이 노트북 기존 습관 중 MAX+1(맨 뒤 append).
 
   habit_update:
-    http: false
+    http: true   # PLAN-2026-12-02 B1 — 폰 습관 고치기·보관/되살리기(오너 2026-12-02 Q2: archived 도 연다). delete·reorder·checks_clear 는 PC 만.
     input:
       id: uuid
       title: "string|omit"
       icon: "string?"      # 항상 통째 교체(null=지움) — Tauri 는 생략/null 을 구분하지 못한다(timeline_routine_update 의 color_hue 와 같은 자세).
       hue: "integer?"
       weekday_mask: "integer(1..127)|omit"
-      time_of_day: "string|omit"   # 'any'|'morning'|'evening' — 생략=유지
       archived: "boolean|omit"   # true=보관(목록·집계에서 빠짐, 체크 이력 보존), false=복원
+      time_of_day: "string|omit"   # 'any'|'morning'|'evening' — 생략=유지
       target_per_week: "integer?"   # icon/hue 처럼 항상 통째 교체(null=지움)
       target_per_month: "integer?"   # 같은 자세 — 주·월 목표는 둘 중 하나만
-      remind_at: "string?"   # 같은 자세(통째 교체, null=알림 끔)
       ends_on: "string?"   # icon/hue 처럼 항상 통째 교체(null=무기한)
+      remind_at: "string?"   # 같은 자세(통째 교체, null=알림 끔)
       kind: "string|omit"   # 'habit' | 'dday' — 생략=유지
       count_target: "integer?"   # 항상 통째 교체(null=체크형으로) — count_dir·count_unit 도 같다
       count_dir: "string?"
@@ -62,6 +62,25 @@ commands:
     notes: |
       title·weekday_mask·archived 는 제공된 필드만 반영, icon/hue/target_per_week/ends_on 은 항상 보낸 값으로 교체 —
       부르는 쪽은 폼 전체를 보낸다. target_per_week 검증은 바뀐(또는 기존) weekday_mask 기준.
+
+  habit_list_archived:
+    http: true   # PLAN-2026-12-02 B2 — 보관함(설정 습관 표 아래 · 폰 보관함 페이지 §43). 읽기.
+    input:
+      workspace_id: "uuid|omit=active"
+    output:
+      habits: "Habit[]"   # 보관된 것만, archived_at desc(최근 보관 먼저)
+    notes: repo::habits::list_archived
+
+  habit_set_archived:
+    http: true   # PLAN-2026-12-02 B2 — 보관·되살리기(오너 2026-12-02 Q2: 폰도 허용). 기록은 지우지 않는다.
+    input:
+      id: uuid
+      archived: boolean
+    output: Habit
+    errors: [NOT_FOUND]
+    notes: |
+      repo::habits::set_archived — archived_at 만 바꾼다(이미 보관이면 처음 시각 유지). habit_update 는 아이콘·목표를 통째 교체해
+      보관 하나에도 폼 전체가 필요했다 — 그래서 따로 둔다. position 은 그대로라 되살리면 원래 자리로 돌아간다.
 
   habit_delete:
     http: false
@@ -86,7 +105,34 @@ commands:
       count: "integer?"   # 횟수형 — 그날 횟수 절대값 0..=999(0 = 비움). 주면 done 은 무시. 횟수형에 done=true 만 주면 VALIDATION(해제는 허용)
     output: { habit_id: uuid, day: string, done: boolean }
     errors: [NOT_FOUND, VALIDATION]   # 없는 습관, day 형식 오류, 횟수형 규칙 위반(미래·만든 날 전·기한 뒤의 늘리기)
+    agent:
+      kind: write
+      description: "특정 날짜의 습관 완료 상태를 체크하거나 해제한다(횟수형 습관은 count 로 절대 횟수를 기록)."
+      args:
+        habit_id: "habit_today 에서 얻은 습관 id"
+        day: "대상 날짜(YYYY-MM-DD, PC 로컬 날짜)"
+        done: "완료 여부(횟수형에서 count 를 주면 무시됨)"
+        count: "횟수형 습관의 그날 누적 횟수(0..999, 선택)"
     notes: 멱등 — done=true 를 두 번 보내도 행 하나(최초 done_at 유지), done=false 는 행 삭제.
+
+  habit_skip:
+    http: true   # PLAN-2026-12-02 B3 — 폰·PC "오늘 건너뛰기"(오너 2026-12-02 Q1: 별도 표, 오늘만). 쓰기.
+    input:
+      habit_id: uuid
+      day: string   # 'YYYY-MM-DD' — 건너뛰기는 부르는 기기의 오늘(PC 시계와 ±1일 — 여행 중 시간대 차이), 풀기는 아무 날
+      skipped: boolean
+    output: { habit_id: uuid, day: string, skipped: boolean }
+    errors: [NOT_FOUND, VALIDATION]   # 날마다 하는 습관이 아님(주·월 N회·기간 상한·D-day) · 오늘±1일이 아님 · 쉬는 요일 · 이미 체크함
+    agent:
+      kind: write
+      description: "매일 하는 습관의 오늘(±1일)을 연속 기록을 끊지 않고 건너뛰거나 건너뛰기를 해제한다."
+      args:
+        habit_id: "habit_today 에서 얻은 습관 id"
+        day: "대상 날짜(YYYY-MM-DD)"
+        skipped: "건너뛰기 설정(true) 또는 해제(false)"
+    notes: |
+      repo::habits::skip — habit_skips 표(v135). 건너뛴 날은 쉬는 요일과 같은 판정: 7일·평생 분모에서 빠지고 연속은 끊지도 더하지도 않으며
+      due_today=false(알림·n/m·넛지에서 빠짐). 그날 체크(횟수 > 0)를 쓰면 건너뜀은 지워진다. 풀기는 멱등. 기록 초기화(habit_checks_clear)는 건너뜀도 지운다.
 
   habit_checks_clear:
     http: false
@@ -165,7 +211,7 @@ commands:
 shared_types:
   Habit: "{ id: uuid, workspace_id: uuid, title: string, icon: string|null, hue: integer|null, weekday_mask: integer, position: integer, archived_at: timestamp|null, created_at: timestamp, time_of_day: string, target_per_week: integer|null, target_per_month: integer|null, ends_on: string|null, remind_at: string|null, kind: string, count_target: integer|null, count_dir: string|null, count_unit: string|null, count_period: string|null, remind_days_before: string|null, starts_on: string|null }"
   HabitDay: "{ day: string, scheduled: boolean, done: boolean, count: integer }"
-  HabitWeekRow: "{ habit: Habit, days: HabitDay[], done_count: integer, scheduled_count: integer, rate: number|null, streak: integer, lifetime_done: integer, lifetime_due: integer, lifetime_rate: number|null, goal_done: integer, due_today: boolean, goal_days: HabitDay[] }"
+  HabitWeekRow: "{ habit: Habit, days: HabitDay[], done_count: integer, scheduled_count: integer, rate: number|null, streak: integer, lifetime_done: integer, lifetime_due: integer, lifetime_rate: number|null, goal_done: integer, due_today: boolean, skipped_today: boolean, goal_days: HabitDay[] }"
   HabitWeek: "{ from: string, to: string, today: string, rows: HabitWeekRow[], done_count: integer, scheduled_count: integer, rate: number|null }"
   HabitTodayItem: "{ habit_id: uuid, title: string, icon: string|null, done: boolean, due_today: boolean, goal: string|null, goal_done: integer, streak: integer, lifetime_rate: number|null, remind_at: string|null, ends_on: string|null, count: integer|null, count_target: integer|null, count_dir: string|null, count_unit: string|null }"
   HabitHistoryDay: "{ day: string, scheduled: integer, done: integer, count: integer }"

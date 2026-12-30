@@ -41,3 +41,5 @@ CREATE TABLE habit_checks (
 --         ALTER TABLE habits ADD COLUMN remind_days_before TEXT NULL;  -- D-day 알림 며칠 전 CSV "2,1,0"(null = 당일만)
 --   v114: ALTER TABLE habits ADD COLUMN starts_on TEXT NULL;  -- 유효 시작일 'YYYY-MM-DD', NULL = 만든 날(기존 동작)
 --   v115: ALTER TABLE habits ADD COLUMN updated_at TEXT NULL; ALTER TABLE habit_checks ADD COLUMN updated_at TEXT NULL;  -- 동기화 준비(G1). 삭제·체크 해제는 repo/habits.rs 가 deleted_rows 에 묘비를 남긴다(docs/SYNC.md §10)
+--   v135: CREATE TABLE habit_skips(habit_id → habits CASCADE, day 'YYYY-MM-DD', created_at, updated_at, PK(habit_id, day));  -- "오늘 건너뛰기"(PLAN-2026-12-02 B3).
+--         건너뛴 날은 쉬는 요일처럼 할 일이 아니다 — 분모·연속·due_today 에서 빠진다. 날마다 하는 습관만, 이 기기의 오늘만. 체크를 쓰면 지워진다. 삭제는 묘비 "{habit_id}:{day}".

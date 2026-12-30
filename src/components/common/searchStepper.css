@@ -1,0 +1,8 @@
+/* 검색 결과 이동줄(SearchStepper) — 관계도·HTML 섹션 공용. */
+.search-stepper{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--muted);font-size:var(--text-xs)}
+.search-stepper__btn{
+  min-width:22px;height:22px;padding:0;border:1px solid transparent;border-radius:var(--radius-sm);
+  background:transparent;color:var(--text);cursor:pointer;font-size:var(--text-2xs);line-height:1;
+}
+.search-stepper__btn:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.search-stepper__btn:disabled{opacity:.4;cursor:default}

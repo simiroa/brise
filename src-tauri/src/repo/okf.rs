@@ -173,6 +173,184 @@ pub fn drop_note(conn: &mut Connection, ws: &str, client: &str, title: Option<&s
     Ok(id)
 }
 
+/// 바깥 에이전트가 앱 미실행 시 남기는 오프라인 대기열 디렉토리(`data_dir/agent-drop/*.json`).
+pub const OFFLINE_DROP_DIR: &str = "agent-drop";
+const OFFLINE_DROP_MAX_BYTES: u64 = 256 * 1024;
+const OFFLINE_DROP_MAX_FILES: usize = 100;
+const OFFLINE_DROP_MAX_FAILED: usize = 50;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OfflineDropSummary {
+    pub ingested: usize,
+    pub deferred: usize,
+    pub rejected: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct OfflineDropPayload {
+    client: String,
+    body: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+fn quarantine_drop_file(drop_dir: &std::path::Path, file_path: &std::path::Path, reason: &str) {
+    crate::diag::warn("okf", "offline_drop_rejected", reason.to_string());
+    let failed_dir = drop_dir.join("failed");
+    if std::fs::create_dir_all(&failed_dir).is_ok() {
+        // 실패 파일이 무한히 쌓이지 않게 상한 초과분은 삭제한다.
+        if let Ok(rd) = std::fs::read_dir(&failed_dir) {
+            let count = rd.filter_map(Result::ok).count();
+            if count >= OFFLINE_DROP_MAX_FAILED {
+                let _ = std::fs::remove_file(file_path);
+                return;
+            }
+        }
+        if let Some(name) = file_path.file_name() {
+            if std::fs::rename(file_path, failed_dir.join(name)).is_ok() {
+                return;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(file_path);
+}
+
+/// 흡수 중 표시 — 노트를 만들기 **전에** `x.json` 을 이 이름으로 바꾼다. 이름을 못 바꾸면(잠김·권한) 노트도 만들지 않으므로
+/// 파일이 안 지워지는 환경에서 같은 메모가 흡수마다 늘지 않는다.
+const CLAIM_SUFFIX: &str = ".ingesting";
+
+/// 지난번에 흡수 중 이름으로 남은 파일 — 노트가 이미 있으면 지우기만 다시 하고, 없으면(노트를 만들기 전에 죽음) 대기열로 되돌린다.
+fn recover_claims(conn: &Connection, claims: &[std::path::PathBuf]) {
+    for path in claims {
+        let payload = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<OfflineDropPayload>(&s).ok());
+        let landed = payload.is_some_and(|p| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM note_knowledge k JOIN sections s ON s.note_id=k.note_id WHERE k.generated_by=?1 AND s.body_md=?2)",
+                params![format!("agent:{}", p.client), p.body.trim()],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(true) // 확인할 수 없으면 되돌리지 않는다 — 다음 부팅에 다시 본다(중복보다 지연)
+        });
+        let done = if landed { std::fs::remove_file(path) } else { std::fs::rename(path, path.with_extension("")) };
+        if let Err(e) = done {
+            crate::diag::warn("okf", "offline_drop_cleanup_failed", format!("{e}"));
+        }
+    }
+}
+
+/// 앱이 꺼져 있던 동안 바깥 에이전트가 `data_dir/agent-drop/*.json` 에 남긴 메모를 부팅 시 흡수한다.
+/// 기존 `drop_note` 관문을 그대로 타므로 에이전트 이름 검증·일일 50건 상한·오염 표식(`collected`)·FTS 색인이 100% 동일하다.
+pub fn ingest_offline_drops(conn: &mut Connection, data_dir: &std::path::Path) -> OfflineDropSummary {
+    let mut summary = OfflineDropSummary::default();
+    let drop_dir = data_dir.join(OFFLINE_DROP_DIR);
+    let list = |ext: &str| -> Vec<std::path::PathBuf> {
+        let Ok(rd) = std::fs::read_dir(&drop_dir) else { return vec![] };
+        let mut v: Vec<_> = rd
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(ext) && std::fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false))
+            .collect();
+        v.sort();
+        v
+    };
+    recover_claims(conn, &list(&CLAIM_SUFFIX[1..]));
+    let files = list("json");
+    if files.is_empty() {
+        return summary;
+    }
+
+    let ws = match crate::repo::folders::active_workspace_id(conn) {
+        Ok(w) => w,
+        Err(e) => {
+            crate::diag::warn("okf", "offline_drop_no_workspace", format!("{e}"));
+            summary.deferred = files.len();
+            return summary;
+        }
+    };
+
+    let now = crate::util::now_iso();
+    // 오늘 몫을 다 쓴 에이전트 — 그 파일은 남겨 두고 한 번에 처리할 몫(OFFLINE_DROP_MAX_FILES)에도 세지 않는다(남의 메모를 막지 않게).
+    let mut capped: std::collections::HashSet<String> = Default::default();
+    // ponytail: 밀린 파일도 부팅마다 한 번씩 읽는다(에이전트 이름이 파일 안에 있다). 수천 개로 불면 파일 이름에 에이전트를 넣는다.
+    for path in files {
+        if summary.ingested + summary.rejected >= OFFLINE_DROP_MAX_FILES {
+            break;
+        }
+        let len = match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() => m.len(),
+            _ => continue,
+        };
+        if len > OFFLINE_DROP_MAX_BYTES {
+            quarantine_drop_file(&drop_dir, &path, "payload exceeds max size");
+            summary.rejected += 1;
+            continue;
+        }
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() != std::io::ErrorKind::InvalidData => {
+                // 잠김 등 일시 오류 — 버리지 않고 다음에 다시.
+                crate::diag::warn("okf", "offline_drop_transient", format!("{e}"));
+                summary.deferred += 1;
+                continue;
+            }
+            Err(_) => {
+                quarantine_drop_file(&drop_dir, &path, "invalid utf-8");
+                summary.rejected += 1;
+                continue;
+            }
+        };
+        let payload: OfflineDropPayload = match serde_json::from_str(&raw) {
+            Ok(p) => p,
+            Err(_) => {
+                quarantine_drop_file(&drop_dir, &path, "malformed json");
+                summary.rejected += 1;
+                continue;
+            }
+        };
+        if capped.contains(&payload.client) {
+            summary.deferred += 1;
+            continue;
+        }
+        let mut claim = path.clone().into_os_string();
+        claim.push(CLAIM_SUFFIX);
+        let claim = std::path::PathBuf::from(claim);
+        if let Err(e) = std::fs::rename(&path, &claim) {
+            crate::diag::warn("okf", "offline_drop_claim_failed", format!("{e}"));
+            summary.deferred += 1;
+            continue;
+        }
+        let res = drop_note(conn, &ws, &payload.client, payload.title.as_deref(), &payload.body, &now);
+        if res.is_ok() {
+            if let Err(e) = std::fs::remove_file(&claim) {
+                crate::diag::warn("okf", "offline_drop_cleanup_failed", format!("{e}"));
+            }
+            summary.ingested += 1;
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&claim, &path) {
+            crate::diag::warn("okf", "offline_drop_cleanup_failed", format!("{e}")); // 다음 부팅의 recover_claims 가 되돌린다
+        }
+        match res {
+            Err(AppError::Validation(msg)) if msg.contains("daily drop limit reached") => {
+                crate::diag::warn("okf", "offline_drop_deferred_cap", msg);
+                capped.insert(payload.client);
+                summary.deferred += 1;
+            }
+            Err(AppError::Validation(msg)) => {
+                quarantine_drop_file(&drop_dir, &path, &msg);
+                summary.rejected += 1;
+            }
+            Err(e) => {
+                crate::diag::warn("okf", "offline_drop_transient", format!("{e}"));
+                summary.deferred += 1;
+            }
+            Ok(_) => {}
+        }
+    }
+
+    summary
+}
+
 /// 보고서용 — 오늘 에이전트별 drop 건수(R7 "보고서에 에이전트별 건수").
 pub fn drops_by_agent(conn: &Connection, ws: &str, since: &str) -> AppResult<Vec<(String, i64)>> {
     let mut stmt = conn
@@ -234,5 +412,101 @@ mod tests {
         assert!(get(&conn, &other, &a).is_err(), "다른 노트북 내용 0");
         let lg = log(&conn, &ws, "2000-01-01T00:00:00Z", None).unwrap();
         assert!(lg.contains("공개 노트") && !lg.contains("비밀 노트"), "{lg}");
+    }
+
+    #[test]
+    fn offline_drops_ingest_in_order_quarantine_bad_and_defer_over_cap() {
+        let (mut conn, ws) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let drop_dir = dir.path().join(OFFLINE_DROP_DIR);
+        std::fs::create_dir_all(&drop_dir).unwrap();
+
+        // 유효 파일 2개 + .tmp 무시 + 깨진 JSON 1개 + 잘못된 client 1개
+        std::fs::write(drop_dir.join("001.json"), r#"{"v":1,"client":"antigravity","title":"첫 메모","body":"오프라인 내용 1"}"#).unwrap();
+        std::fs::write(drop_dir.join("002.json.tmp"), r#"{"client":"antigravity","body":"쓰는 중"}"#).unwrap();
+        std::fs::write(drop_dir.join("003.json"), "{broken json").unwrap();
+        std::fs::write(drop_dir.join("004.json"), r#"{"v":1,"client":"bad name!","body":"거절 대상"}"#).unwrap();
+        std::fs::write(drop_dir.join("005.json"), r#"{"v":1,"client":"claude-code","body":"오프라인 내용 2"}"#).unwrap();
+
+        let s = ingest_offline_drops(&mut conn, dir.path());
+        assert_eq!(s, OfflineDropSummary { ingested: 2, deferred: 0, rejected: 2 });
+        assert!(!drop_dir.join("001.json").exists());
+        assert!(drop_dir.join("002.json.tmp").exists(), ".tmp 는 건드리지 않는다");
+        assert!(drop_dir.join("failed").join("003.json").exists());
+        assert!(drop_dir.join("failed").join("004.json").exists());
+        assert!(!drop_dir.join("005.json").exists());
+
+        let agents: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT generated_by FROM note_knowledge WHERE generated_by LIKE 'agent:%' ORDER BY generated_by").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(agents, vec!["agent:antigravity", "agent:claude-code"]);
+
+        // 일일 상한(50)에 도달한 에이전트의 파일은 버리지 않고 다음 날을 위해 남겨 둔다.
+        let now = crate::util::now_iso();
+        for i in 1..DROP_DAILY_CAP {
+            drop_note(&mut conn, &ws, "antigravity", None, &format!("cap {i}"), &now).unwrap();
+        }
+        std::fs::write(drop_dir.join("006.json"), r#"{"v":1,"client":"antigravity","body":"51번째 대기"}"#).unwrap();
+        let s2 = ingest_offline_drops(&mut conn, dir.path());
+        assert_eq!(s2, OfflineDropSummary { ingested: 0, deferred: 1, rejected: 0 });
+        assert!(drop_dir.join("006.json").exists(), "상한 초과는 삭제·격리하지 않고 보류한다");
+    }
+
+    /// 상한을 넘긴 에이전트의 밀린 파일이 100개를 넘어도 뒤에 있는 다른 에이전트의 메모는 바로 들어온다.
+    #[test]
+    fn a_backlogged_agent_does_not_block_the_others() {
+        let (mut conn, _) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let drop_dir = dir.path().join(OFFLINE_DROP_DIR);
+        std::fs::create_dir_all(&drop_dir).unwrap();
+        for i in 0..(DROP_DAILY_CAP as usize + OFFLINE_DROP_MAX_FILES + 5) {
+            std::fs::write(drop_dir.join(format!("a{i:04}.json")), format!(r#"{{"client":"noisy","body":"메모 {i}"}}"#)).unwrap();
+        }
+        std::fs::write(drop_dir.join("z.json"), r#"{"client":"quiet","body":"조용한 메모"}"#).unwrap();
+        let s = ingest_offline_drops(&mut conn, dir.path());
+        assert_eq!(s, OfflineDropSummary { ingested: DROP_DAILY_CAP as usize + 1, deferred: OFFLINE_DROP_MAX_FILES + 5, rejected: 0 });
+        assert!(!drop_dir.join("z.json").exists());
+    }
+
+    fn agent_notes(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM note_knowledge WHERE generated_by LIKE 'agent:%'", [], |r| r.get(0)).unwrap()
+    }
+
+    /// 흡수 뒤 지우기에 실패해 남은 파일은 다시 노트가 되지 않고, 노트를 만들기 전에 죽은 파일은 되살아난다.
+    #[test]
+    fn leftover_claims_are_cleaned_or_restored_without_duplicates() {
+        let (mut conn, ws) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let drop_dir = dir.path().join(OFFLINE_DROP_DIR);
+        std::fs::create_dir_all(&drop_dir).unwrap();
+        drop_note(&mut conn, &ws, "bot", None, "이미 들어온 글", &crate::util::now_iso()).unwrap();
+        std::fs::write(drop_dir.join("1.json.ingesting"), r#"{"client":"bot","body":"이미 들어온 글\n"}"#).unwrap();
+        std::fs::write(drop_dir.join("2.json.ingesting"), r#"{"client":"bot","body":"아직 안 들어온 글"}"#).unwrap();
+        assert_eq!(ingest_offline_drops(&mut conn, dir.path()).ingested, 1);
+        assert_eq!(ingest_offline_drops(&mut conn, dir.path()), OfflineDropSummary::default());
+        assert_eq!(agent_notes(&conn), 2);
+        assert_eq!(std::fs::read_dir(&drop_dir).unwrap().count(), 0);
+    }
+
+    /// 다른 프로그램이 파일을 붙잡아 지울 수 없는 동안에는 노트를 만들지 않고, 풀리면 한 번만 만든다.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_removed_never_multiplies() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (mut conn, _) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let drop_dir = dir.path().join(OFFLINE_DROP_DIR);
+        std::fs::create_dir_all(&drop_dir).unwrap();
+        let p = drop_dir.join("1.json");
+        std::fs::write(&p, r#"{"client":"bot","body":"잠긴 메모"}"#).unwrap();
+        let hold = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&p).unwrap(); // 읽기만 공유 — 이름 바꾸기·삭제 불가
+        for _ in 0..3 {
+            assert_eq!(ingest_offline_drops(&mut conn, dir.path()), OfflineDropSummary { ingested: 0, deferred: 1, rejected: 0 });
+        }
+        assert_eq!(agent_notes(&conn), 0);
+        drop(hold);
+        assert_eq!(ingest_offline_drops(&mut conn, dir.path()).ingested, 1);
+        assert_eq!(agent_notes(&conn), 1);
     }
 }

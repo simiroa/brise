@@ -5,6 +5,13 @@ commands:
     input:  { note_id: uuid, name: string, body: string }
     output: Source
     errors: [NOT_FOUND, VALIDATION]
+    agent:
+      kind: write
+      description: "노트에 읽기 전용 원문 출처(사료·발췌 텍스트)를 추가한다."
+      args:
+        note_id: "출처를 붙일 노트 id"
+        name: "출처 이름/제목"
+        body: "원문 텍스트 본문"
 
   source_add_file:                # 파일에서 가져오기 (.txt/.md/.pdf/.docx/.hwpx/.pptx — Wave 4 추출: service/extraction.yaml)
     http: false   # file_path는 로컬 파일 다이얼로그가 고른 경로 — 원격 클라이언트엔 의미 없음

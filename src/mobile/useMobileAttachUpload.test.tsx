@@ -40,6 +40,7 @@ const rec = (durationMs: number) => ({
 beforeEach(() => {
   resetVoiceDurations();
   upload.mockReset();
+  h.ensureMaterialized.mockReset().mockResolvedValue("n1");
   h.setState.mockReset();
   h.state.activeNote = { note: { id: "n1" }, attachments: [] };
 });
@@ -159,5 +160,98 @@ describe("useMobileAttachUpload — failure notice (X-8)", () => {
     setRecorderSheetOpen(false);
     await act(async () => { await result.current.onVoiceFinished(rec(1_000)); });
     expect(emitNotice).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useMobileAttachUpload — image auto-insert callback", () => {
+  it("invokes onImageUploaded with the uploaded image attachment for inline body insertion", async () => {
+    const imgRow = { id: "img1", name: "photo.jpg", kind: "image", rel_path: "n1/img1.jpg", url: null, size_bytes: 120, position: 0 };
+    upload.mockResolvedValueOnce(imgRow as never);
+    const onImageUploaded = vi.fn();
+    const { result } = renderHook(() => useMobileAttachUpload({ onAudioUploaded: vi.fn(), onImageUploaded }));
+
+    await act(async () => {
+      result.current.onFilesPicked("photo", [new File(["img"], "photo.jpg", { type: "image/jpeg" })] as unknown as FileList);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(onImageUploaded).toHaveBeenCalledWith(expect.objectContaining({ id: "img1", rel_path: "n1/img1.jpg" }), "n1"));
+  });
+
+  it("initial upload ensureMaterialized failure falls back to queueDraft without duplicate retry", async () => {
+    h.ensureMaterialized.mockRejectedValueOnce(new Error("offline"));
+    let active = false;
+    const queueDraft = {
+      isActive: () => active,
+      canFallbackToQueue: () => true,
+      activateFromCurrentDraft: vi.fn(() => { active = true; }),
+      addAttachment: vi.fn(async () => ({ ok: true as const, attId: "q-att-1" })),
+      removeAttachment: vi.fn(async () => true),
+      initialAtts: [],
+      setAttCount: vi.fn(),
+    };
+    const { result } = renderHook(() => useMobileAttachUpload({ onAudioUploaded: vi.fn(), queueDraft }));
+    await act(async () => {
+      result.current.onFilesPicked("photo", [new File(["img"], "offline.jpg", { type: "image/jpeg" })] as unknown as FileList);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(queueDraft.addAttachment).toHaveBeenCalledTimes(1));
+    expect(h.ensureMaterialized).toHaveBeenCalledTimes(1);
+    expect(queueDraft.activateFromCurrentDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("snapshots an extensionless photo into a named File with .jpg extension and triggers onImageUploaded", async () => {
+    const imgRow = { id: "img2", name: "1000012345.jpg", kind: "image", rel_path: "n1/img2.jpg", url: null, size_bytes: 3, position: 0 };
+    upload.mockResolvedValueOnce(imgRow as never);
+    const onImageUploaded = vi.fn();
+    const { result } = renderHook(() => useMobileAttachUpload({ onAudioUploaded: vi.fn(), onImageUploaded }));
+
+    await act(async () => {
+      result.current.onFilesPicked("photo", [new File(["img"], "1000012345", { type: "image/jpeg" })] as unknown as FileList);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(onImageUploaded).toHaveBeenCalledWith(expect.objectContaining({ id: "img2" }), "n1"));
+    const passedFile = upload.mock.calls[0][1];
+    expect(passedFile.name).toBe("1000012345.jpg");
+  });
+
+  it("serializes retryUpload so rapid double-taps only re-upload once", async () => {
+    upload.mockRejectedValueOnce(new Error("net")).mockResolvedValueOnce(audioRow("att-retry") as never);
+    const { result } = renderHook(() => useMobileAttachUpload({ onAudioUploaded: vi.fn() }));
+    await act(async () => {
+      result.current.onFilesPicked("audio", [new File(["a"], "a.m4a", { type: "audio/mp4" })] as unknown as FileList);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(result.current.pending[0]?.status).toBe("error"));
+    const key = result.current.pending[0].key;
+    upload.mockClear();
+    await act(async () => {
+      result.current.retryUpload(key);
+      result.current.retryUpload(key);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(result.current.pending).toHaveLength(0));
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useMobileAttachUpload — 업로드 줄", () => {
+  it("한 번의 거부가 뒤 업로드를 막지 않는다(호출자는 그 거부를 받는다)", async () => {
+    const queueDraft = {
+      isActive: () => true,
+      canFallbackToQueue: () => true,
+      activateFromCurrentDraft: vi.fn(),
+      addAttachment: vi.fn().mockRejectedValueOnce(new Error("bridge")).mockResolvedValue({ ok: true, attId: "q2" }),
+      removeAttachment: vi.fn(),
+      initialAtts: [],
+      setAttCount: vi.fn(),
+    };
+    const { result } = renderHook(() => useMobileAttachUpload({ onAudioUploaded: vi.fn(), queueDraft: queueDraft as never }));
+    await act(async () => {
+      await expect(result.current.onVoiceFinished(rec(1_000))).rejects.toThrow("bridge");
+    });
+    await act(async () => {
+      await expect(result.current.onVoiceFinished(rec(1_000))).resolves.toBe(true);
+    });
+    expect(queueDraft.addAttachment).toHaveBeenCalledTimes(2);
   });
 });

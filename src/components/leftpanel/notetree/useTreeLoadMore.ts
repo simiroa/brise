@@ -1,17 +1,13 @@
 import { useCallback, useRef } from "react";
 import type { NoteSummary } from "../../../lib/commands.gen";
 import { useNotesStore } from "../../../stores/notes";
-import type { DateRangeKey, RegionFilter } from "../../../stores/search";
+import type { FilterAxes } from "../../../stores/search";
 import { createOffsetTracker, FAVORITES_OFFSET_KEY, type OffsetTracker } from "./windowLoad";
 import type { TreeRow } from "./rows";
 
 export interface TreeLoadMoreInput {
   searchActive: boolean;
-  selectedTags: string[];
-  tagMode: "or" | "and";
-  regionFilter: RegionFilter | null;
-  statusFilter: string[];
-  dateRange: DateRangeKey | null;
+  axes: FilterAxes;
   favoritesOpen: boolean;
   favoriteNotes: NoteSummary[];
   favoritesTotal: number;
@@ -19,16 +15,13 @@ export interface TreeLoadMoreInput {
   setFavoritesTotal: React.Dispatch<React.SetStateAction<number>>;
   favoritesOffsets: OffsetTracker;
   inboxId: string | null;
+  wikiFolderId?: string | null;
 }
 
 export function useTreeLoadMore(input: TreeLoadMoreInput) {
   const {
     searchActive,
-    selectedTags,
-    tagMode,
-    regionFilter,
-    statusFilter,
-    dateRange,
+    axes,
     favoritesOpen,
     favoriteNotes,
     favoritesTotal,
@@ -36,28 +29,13 @@ export function useTreeLoadMore(input: TreeLoadMoreInput) {
     setFavoritesTotal,
     favoritesOffsets,
     inboxId,
+    wikiFolderId = null,
   } = input;
 
   const folderOffsets = useRef(createOffsetTracker()).current;
 
-  const axesRef = useRef({
-    selectedTags,
-    tagMode,
-    regionFilter,
-    statusFilter,
-    dateRange,
-    searchActive,
-    favoritesOpen,
-  });
-  axesRef.current = {
-    selectedTags,
-    tagMode,
-    regionFilter,
-    statusFilter,
-    dateRange,
-    searchActive,
-    favoritesOpen,
-  };
+  const axesRef = useRef({ axes, searchActive, favoritesOpen });
+  axesRef.current = { axes, searchActive, favoritesOpen };
 
   const favoriteNotesRef = useRef(favoriteNotes);
   favoriteNotesRef.current = favoriteNotes;
@@ -73,22 +51,12 @@ export function useTreeLoadMore(input: TreeLoadMoreInput) {
       if (total > 0 && loaded >= total) return;
       const offset = loaded;
       if (!folderOffsets.claim(folderId, offset)) return;
-      const {
-        selectedTags: tags,
-        tagMode: mode,
-        regionFilter: region,
-        statusFilter: statuses,
-        dateRange: range,
-      } = axesRef.current;
+      const axesNow = axesRef.current.axes;
       try {
         const { noteQuery, TREE_NOTE_WINDOW } = await import("../../../lib/noteQuery");
         const r = await noteQuery({
+          ...axesNow,
           folderIds: [folderId],
-          selectedTags: tags,
-          tagMode: mode,
-          regionFilter: region ?? undefined,
-          statusFilter: statuses,
-          dateRange: range,
           sort: "year_asc",
           offset,
           limit: TREE_NOTE_WINDOW,
@@ -109,22 +77,12 @@ export function useTreeLoadMore(input: TreeLoadMoreInput) {
     if (total > 0 && loaded >= total) return;
     const offset = loaded;
     if (!favoritesOffsets.claim(FAVORITES_OFFSET_KEY, offset)) return;
-    const {
-      selectedTags: tags,
-      tagMode: mode,
-      regionFilter: region,
-      statusFilter: statuses,
-      dateRange: range,
-    } = axesRef.current;
+    const axesNow = axesRef.current.axes;
     try {
       const { noteQuery, TREE_FAVORITES_WINDOW } = await import("../../../lib/noteQuery");
       const r = await noteQuery({
+        ...axesNow,
         favoritesOnly: true,
-        selectedTags: tags,
-        tagMode: mode,
-        regionFilter: region ?? undefined,
-        statusFilter: statuses,
-        dateRange: range,
         sort: "year_asc",
         offset,
         limit: TREE_FAVORITES_WINDOW,
@@ -142,6 +100,8 @@ export function useTreeLoadMore(input: TreeLoadMoreInput) {
 
   const inboxIdRef = useRef(inboxId);
   inboxIdRef.current = inboxId;
+  const wikiFolderIdRef = useRef(wikiFolderId);
+  wikiFolderIdRef.current = wikiFolderId;
 
   const createOnRowsRendered = useCallback(
     (rowsRef: React.RefObject<TreeRow[]>) =>
@@ -166,7 +126,11 @@ export function useTreeLoadMore(input: TreeLoadMoreInput) {
             section = { kind: "folder", id: inboxIdRef.current };
             break;
           }
-          if (row.kind === "divider" || row.kind === "trash") break;
+          if (row.kind === "wiki_hdr" && wikiFolderIdRef.current) {
+            section = { kind: "folder", id: wikiFolderIdRef.current };
+            break;
+          }
+          if (row.kind === "recent_hdr" || row.kind === "section_hdr" || row.kind === "divider" || row.kind === "archive" || row.kind === "trash") break;
         }
         if (!section) return;
         if (section.kind === "fav") {

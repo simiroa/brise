@@ -167,3 +167,5 @@ CREATE TABLE note_tags (
 -- 상태 전이 시각 (migration v116, GRILL-2026-11-10 Q5): ALTER TABLE notes ADD COLUMN status_at TEXT NULL — 앱 코드가 아니라
 --   트리거 trg_notes_status_at_upd(status 가 바뀌고 쓰는 쪽이 status_at 을 안 줬을 때 지금)·trg_notes_status_at_ins(상태를 든 채
 --   만들어졌는데 비었으면 updated_at)가 채운다. 번들(NoteRow)에 실려 가져오기는 값을 그대로 쓴다(재도장 없음).
+-- 열람 기록 (migration v126, GRILL E1): ALTER TABLE notes ADD COLUMN last_opened_at TEXT NULL — 편집기에서 3초 넘게 띄운 마지막 시각(note_mark_opened,
+--   최댓값으로만 쓴다 · updated_at 안 건드림). 번들·내보내기에 싣지 않는다(사생활). 표 SSOT = automation_rules_opened.sql.

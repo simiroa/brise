@@ -102,6 +102,16 @@ pub struct HabitRows {
     pub habits: Vec<crate::models::Habit>,
     #[serde(default)]
     pub checks: Vec<HabitCheckRow>,
+    /// 건너뛴 날(B3, habit_skips) — 안 실으면 노트북을 옮길 때 연속이 끊긴다. 이전 번들은 비어 있다.
+    #[serde(default)]
+    pub skips: Vec<HabitSkipRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HabitSkipRow {
+    pub habit_id: String,
+    pub day: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -472,6 +482,9 @@ impl SourceRow {
         })
     }
 }
+/// `AttachmentRow::from_row` 와 `import::insert_attachment` 가 공유하는 열 목록 — `note_cols` 와 같은 규칙.
+pub const ATTACHMENT_COLS: &str = "id, note_id, name, kind, rel_path, url, size_bytes, position, created_at, transcript, transcript_inserted, content_hash";
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub id: String,
@@ -483,10 +496,16 @@ pub struct AttachmentRow {
     pub size_bytes: Option<i64>,
     pub position: i64,
     pub created_at: String,
+    /// 오디오 전사 원문(V93) · 본문 삽입 여부 · 파일 내용 해시(V24) — 옛 번들엔 없는 칸이라 default.
+    #[serde(default)]
+    pub transcript: Option<String>,
+    #[serde(default)]
+    pub transcript_inserted: i64,
+    #[serde(default)]
+    pub content_hash: Option<String>,
 }
 impl AttachmentRow {
-    /// SELECT id, note_id, name, kind, rel_path, url, size_bytes, position, created_at
-    /// FROM attachments [...] (WHERE 절 필터는 호출부마다 다름, 컬럼 순서는 동일)
+    /// SELECT {ATTACHMENT_COLS} FROM attachments [...] (WHERE 절 필터는 호출부마다 다름, 컬럼 순서는 동일)
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
@@ -498,6 +517,9 @@ impl AttachmentRow {
             size_bytes: r.get(6)?,
             position: r.get(7)?,
             created_at: r.get(8)?,
+            transcript: r.get(9)?,
+            transcript_inserted: r.get(10)?,
+            content_hash: r.get(11)?,
         })
     }
 }

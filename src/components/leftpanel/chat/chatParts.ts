@@ -3,6 +3,8 @@ import type { ChatHistoryItem } from "../../../plugins/pet/bridge/petChatHistory
 import type { ContextChip } from "../../../lib/chatContext";
 import type { ChatAttachPreview } from "../../../plugins/pet/bridge/petChatContext";
 import type { RunDraft, ScheduleDraft, ScheduleDone } from "../../../lib/chatSchedule";
+import type { ChatWritesApplied } from "../../../lib/chatWrites";
+import { turnNotes } from "./formats/turnContext";
 import { t } from "../../../i18n/t";
 
 /**
@@ -32,16 +34,20 @@ export type ChatPart =
   | { kind: "step"; steps: ChatStep[]; seconds: number }
   | { kind: "attachment"; attaches?: ChatAttachPreview[]; imagePreview?: string }
   | { kind: "text"; text: string }
-  | { kind: "evidence"; hits: PetSearchHit[]; variant: "search" | "evidence" }
+  /** folded = 주 결과 카드(비교·노트·보기·쓰기·만들기…)가 있는 답 — 근거는 맨 아래 한 줄로 접힌다. */
+  | { kind: "evidence"; hits: PetSearchHit[]; variant: "search" | "evidence"; folded?: boolean }
   | {
       kind: "plan";
       noteId?: string;
       noteTitle?: string;
-      section?: "insert" | "done";
+      /** lost = 본문이 저장되지 않은 만들기 제안(옛 답·8KB 초과) — 제목 줄만 보이고 넣을 수 없다. */
+      section?: "insert" | "done" | "lost";
       /** section="done" 일 때 만들어진 곳. */
       done?: { noteId: string; sectionId: string };
       planKind?: ChatHistoryItem["planKind"];
       planId?: string;
+      /** C3 — 바깥 글을 읽은 턴의 노트·섹션 칩. */
+      fromWeb?: boolean;
     }
   /** "수집 소스로 등록" 칩(add_collect_source) — 누르기 전엔 대상(친 글의 URL), 누른 뒤엔 결과 문구. */
   | { kind: "collect"; target?: string; result?: string }
@@ -62,7 +68,7 @@ export type ChatPart =
   /** 질문 답변(역할) 배달 카드(W8 · 역할 W5) — 결과 노트 열기 · 이어 묻기 / 실패 이유. */
   | { kind: "scheduled"; scheduled: NonNullable<ChatHistoryItem["scheduled"]> }
   /** 모델이 쌓은 쓰기 제안(W9) — 1건 = [적용] 칩, 2건 이상 = [쓰기 N건 검토] → 묶음 모달. stale = 저장 상한으로 args 가 잘려 적용 불가. */
-  | { kind: "writes"; writes: PlannedWrite[]; stale: boolean };
+  | { kind: "writes"; writes: PlannedWrite[]; stale: boolean; applied?: ChatWritesApplied };
 
 /** 일정 칩 동작 — SidebarChat.scheduleAt 이 받는다. */
 export type ScheduleAction = "create" | "as_event" | "undo";
@@ -82,12 +88,22 @@ export function chatParts(item: ChatItemWithParts, text: string): ChatPart[] {
   if (item.capability) out.push({ kind: "capability", capability: item.capability });
   if (item.staleKnowledge) out.push({ kind: "stale" });
   out.push(...extra.filter((p) => p.kind !== "step"));
-  if (item.hits?.length) {
-    out.push({ kind: "evidence", hits: item.hits, variant: item.action === "search" ? "search" : "evidence" });
-  }
+  // 보기에 이미 있는 노트는 근거에서 뺀다 — 같은 노트가 두 번 나오지 않게(W7).
+  const inViews = new Set(turnNotes(undefined, item.views).map((n) => n.id));
+  const hits = item.hits?.filter((h) => !inViews.has(h.note_id)) ?? [];
+  const section = item.sectionDone
+    ? "done"
+    : item.sectionBody && !item.sectionInserted
+      ? "insert"
+      : !item.sectionBody && !item.sectionInserted && item.action === "create_section" && item.sectionTitle
+        ? "lost"
+        : undefined;
+  const writes = item.plannedWrites ?? item.plannedStubs;
+  const search = item.action === "search";
+  const folded = !search && (!!section || !!item.views?.length || !!writes?.length || FORMAT_FENCE.test(item.text));
+  const evidence: ChatPart[] = hits.length ? [{ kind: "evidence", hits, variant: search ? "search" : "evidence", folded }] : [];
+  if (!folded) out.push(...evidence);
   if (item.views?.length) out.push({ kind: "view", views: item.views });
-  const section =
-    item.sectionDone ? "done" : item.sectionBody && !item.sectionInserted ? "insert" : undefined;
   const plan = !item.sectionBody && (item.planKind || item.planId);
   if (item.noteId || section || plan) {
     out.push({
@@ -98,18 +114,22 @@ export function chatParts(item: ChatItemWithParts, text: string): ChatPart[] {
       done: item.sectionDone,
       planKind: plan ? item.planKind : undefined,
       planId: plan ? item.planId : undefined,
+      fromWeb: item.fromWeb,
     });
   }
   if (item.scheduled) out.push({ kind: "scheduled", scheduled: item.scheduled });
   if (item.scheduleDraft) out.push({ kind: "schedule", draft: item.scheduleDraft, done: item.scheduleDone });
   if (item.runDraft) out.push({ kind: "run", draft: item.runDraft });
   if (item.memoryDraft?.length) out.push({ kind: "memory", texts: item.memoryDraft });
-  const writes = item.plannedWrites ?? item.plannedStubs;
-  if (writes?.length) out.push({ kind: "writes", writes, stale: !item.plannedWrites });
+  if (writes?.length) out.push({ kind: "writes", writes, stale: !item.plannedWrites, applied: item.writesApplied });
   if (item.collectResult) out.push({ kind: "collect", result: item.collectResult });
   else if (item.collectInput) out.push({ kind: "collect", target: collectChipTarget(item.collectInput) });
+  if (folded) out.push(...evidence);
   return out;
 }
+
+/** 답 본문에서 카드가 되는 것 — 양식 울타리(formats/parse.ts 의 이름들)·체크리스트·표. */
+const FORMAT_FENCE = /^```(?:compare|notes|diagram|places|dates)\b|^\s*[-*] \[[ xX]\] |^\|.*\|\s*$/m;
 
 /** 안내 문구는 코드 템플릿(Rust)이 아니라 현지화 사전에서 — 모르는 종류(키 없음)면 저장된 문구 그대로. */
 function capabilityText(kind: string, fallback: string): string {

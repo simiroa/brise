@@ -521,6 +521,8 @@ pub struct HabitWeekRow {
     pub goal_done: i64,
     /// 오늘 갚아야 하는가 — 오늘 체크할 수 있는 날이고, 주 N회면 이번 주 오늘 전 체크가 N 미만(오늘 체크로는 안 바뀐다).
     pub due_today: bool,
+    /// 기준일을 건너뛰었는가(habit_skips, B3) — 그날은 할 일이 아니라 due_today=false, 카드는 "건너뜀 · 풀기".
+    pub skipped_today: bool,
     /// 목표 습관의 이번 기간(주 7일 / 달 1일~말일) 전체 — 미래 날은 scheduled=false. 목표 없으면 빈 배열.
     pub goal_days: Vec<HabitDay>,
 }

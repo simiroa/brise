@@ -5,13 +5,13 @@ import { IconGrid } from "../IconPicker";
 import { FolderColorPresets } from "./FolderColorPresets";
 import { IconFolder } from "../icons";
 import { noteIconComp } from "../../lib/noteIcons";
-import { folderColorCss } from "../../lib/ui";
+import { folderColorCss, popoverRoot } from "../../lib/ui";
 import { useDismiss } from "../../lib/ui";
 import { beginLongPress, cancelLongPress, consumeLongPress } from "../../lib/longPress";
 import { t } from "../../i18n/t";
 import { BRAIN_ROLES, roleLabel } from "../../lib/brain";
 import type { Folder } from "../../lib/commands.gen";
-import { parentCandidates } from "../../lib/folderScope";
+import { folderDisplayName, parentCandidates } from "../../lib/folderScope";
 import { Select } from "../Select";
 
 const FOLDER_RULES_CAP = 4096;
@@ -187,6 +187,7 @@ export function NewFolderDialog({
           createPortal(
             <div
               ref={pickerRef}
+              data-float-layer=""
               // 표면은 `.overlay` 가 소유한다(다른 팝오버 — ContextMenu·NoteIconControl 과 같은
               // 규칙). 예전엔 정의된 적 없는 --bg-elev 를 인라인으로 칠하고 있어서 폴백인 --bg
               // (본문 캔버스 배경)가 그려졌고, 아크릴 프리셋에서 유리가 되지 못했다.
@@ -215,7 +216,7 @@ export function NewFolderDialog({
                 }}
               />
             </div>,
-            document.body
+            popoverRoot(iconBtnRef.current)
           )}
 
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
@@ -233,7 +234,7 @@ export function NewFolderDialog({
               onChange={setParentId}
               ariaLabel={t("tree.parent_folder")}
               testid="new-folder-parent"
-              options={[{ value: "", label: t("tree.parent_folder_none") }, ...parents.map((f) => ({ value: f.id, label: f.name }))]}
+              options={[{ value: "", label: t("tree.parent_folder_none") }, ...parents.map((f) => ({ value: f.id, label: folderDisplayName(f) }))]}
             />
           </div>
         )}

@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 import { useRef } from "react";
+import type { SectionKind } from "../../lib/sectionKind";
 import { SectionTabBar } from "./SectionTabBar";
 import { useSectionActions } from "./useSectionActions";
 import { useSettingsStore } from "../../stores/settings";
@@ -99,7 +100,7 @@ describe("SectionTabBar — AI new section (Wave 3B)", () => {
     name: string,
     body_md: string,
     targetNoteId: string,
-    kind?: "text" | "diagram" | "sheet",
+    kind?: SectionKind,
   ) => Promise<null>;
 
   beforeEach(() => {

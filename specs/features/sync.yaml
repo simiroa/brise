@@ -9,6 +9,7 @@ features:
         - src-tauri/tests/invariant_ipc.rs
         - src-tauri/src/sync_server/handlers.rs
         - src-tauri/src/sync_server/tests.rs
+        - src-tauri/src/sync_server/handlers/shell.rs
         - src-tauri/src/repo/transfer/export.rs
       vitest: src/components/settings/SyncSection.test.tsx
     cases:
@@ -46,6 +47,26 @@ features:
           blocked: "sync_enabled"
           secret: "ai_api_key"
         covered_by: remote_blocked_settings_keys_cover_sync_prefix_and_ai_provider_keys
+
+      - id: shell-apk-served-with-token
+        given:
+          path: /api/v1/shell/brise.apk
+          token: required
+        expect:
+          mime: "application/vnd.android.package-archive"
+          disposition: "attachment"
+          cache: "no-store"
+        covered_by: shell_serves_apk_bytes_headers_and_matching_sha256
+
+      - id: connect-page-public-and-tokenless
+        given:
+          path: /connect
+          token: not-required
+        expect:
+          cache: "no-store"
+          referrer: "no-referrer"
+          csp: "default-src 'none'"
+        covered_by: connect_page_is_public_static_and_never_echoes_the_token
 
       - id: ping-rejects-wrong-token
         given:

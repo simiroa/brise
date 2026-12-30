@@ -96,7 +96,7 @@ function loadSpecCommands() {
           else complexFields.push(fieldName); // 중첩 매핑 — omit 개념이 적용 안 됨, 건너뜀
         }
       }
-      commands[cmdName] = { file, fields, complexFields };
+      commands[cmdName] = { file, fields, complexFields, http: spec.http === true };
     }
   }
   return commands;
@@ -418,6 +418,7 @@ const informational = []; // (B) reverse — 절대 게이트 안 막음
 const unresolvedCommands = []; // 스펙엔 있는데 Rust fn 을 못 찾음
 const unmatchedFields = []; // fn 은 찾았는데 그 이름의 파라미터가 없음
 const complexFieldNotes = []; // input 필드가 문자열이 아닌 중첩 매핑이라 판정 불가
+const orderDrift = []; // http:true 인데 스펙 필드 순서 ≠ Rust 파라미터 순서
 
 for (const [cmdName, spec] of Object.entries(specCommands)) {
   if (spec.complexFields.length) {
@@ -429,6 +430,13 @@ for (const [cmdName, spec] of Object.entries(specCommands)) {
   if (!rustCmd) {
     unresolvedCommands.push(cmdName);
     continue;
+  }
+  // 순서 표류(PLAN-2026-12-02-body-first-for-mobile B1): dispatch.gen.rs 는 **스펙 순서대로 위치 인자**로 fn 을 부른다.
+  // 같은 타입 둘이 바뀌면(habit_create 의 ends_on↔remind_at) 컴파일이 통과하고 원격 호출에서 값만 조용히 뒤바뀐다.
+  if (spec.http) {
+    const rustOrder = Object.keys(rustCmd.params).filter((n) => n in spec.fields);
+    const specOrder = fieldNames.filter((n) => n in rustCmd.params);
+    if (rustOrder.join(",") !== specOrder.join(",")) orderDrift.push({ command: cmdName, spec: specOrder, rust: rustOrder, file: rustCmd.file });
   }
   for (const fieldName of fieldNames) {
     const rawType = spec.fields[fieldName];
@@ -540,6 +548,17 @@ if (unmatchedFields.length) {
       "dispatch 는 위치 인자로 호출하므로 이름 불일치는 인자 자리가 밀리는 실제 장애입니다:"
   );
   for (const f of unmatchedFields) console.log(`  - ${f.command}.${f.field} (${f.file})`);
+  failed = true;
+}
+if (orderDrift.length) {
+  console.log(
+    `
+(위반) http:true 커맨드의 스펙 input 순서가 Rust 파라미터 순서와 다름 (${orderDrift.length}건) — ` +
+      "dispatch.gen.rs 가 스펙 순서로 위치 인자를 넘기므로 같은 타입끼리 바뀌면 원격 호출에서 값이 뒤바뀝니다. 스펙 순서를 Rust 에 맞추세요:"
+  );
+  for (const d of orderDrift) console.log(`  - ${d.command} (${d.file})
+      spec: ${d.spec.join(", ")}
+      rust: ${d.rust.join(", ")}`);
   failed = true;
 }
 if (complexFieldNotes.length) {

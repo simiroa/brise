@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect, Suspense } from "react";
 import { useNotesStore } from "../stores/notes";
 import { useSettingsStore } from "../stores/settings";
 import { useUiStore } from "../stores/ui";
@@ -8,7 +8,8 @@ import { emitNotice, flushAll } from "../lib/invoke";
 import { showUndoToast } from "../lib/undo";
 import { useTrashStore } from "../stores/trash";
 import { getActiveSection, insertAiSection } from "../lib/aiSectionBridge";
-import { deleteNote, importFilesAsSections, attachFile } from "../lib/noteActions";
+import { deleteNote, importFilesAsSections, attachFile, noticeHwpAttachOnly } from "../lib/noteActions";
+import { askImportTarget } from "../lib/importOptions";
 import { openExportModal } from "../stores/exportModal";
 import { isBrowser } from "../lib/env";
 import { SECTION_IMPORT_EXTS, fileExt } from "../lib/fileKinds";
@@ -26,6 +27,7 @@ import {
   IconArrowRight,
 } from "./icons";
 import { t } from "../i18n/t";
+import "../styles/titleBar.css";
 import { PromptDialog } from "./PromptDialog";
 import { StatusControl } from "./titlebar/StatusControl";
 import { AiActionsMenu } from "./titlebar/AiActionsMenu";
@@ -40,21 +42,20 @@ import { runTranslateAction } from "../stores/runAiAction";
 import { FluidHoverHighlight, useFluidHover } from "./common/FluidHover";
 import { useWikiNoteRole } from "./editor/useWikiNoteRole";
 import { useNoteKnowledge } from "./editor/useNoteKnowledge";
-import { InternalNotePicker } from "./attachments/InternalNotePicker";
+import { NoteContextPanel } from "../lazySurfaces";
+import { preloadIntentProps } from "../lib/lazyPreload";
 import { storedTitleOrEmpty } from "../lib/noteTitle";
 
 type TbDialog =
   // "…" 메뉴 "가져오기" — SECTION_IMPORT_EXTS 파일이 하나 이상 섞여 있을 때만 뜬다(runImportSections
   // 참고). docPaths/otherPaths는 선택 시점의 스냅샷 — 선택 이후 노트가 바뀌어도 이 파일 목록 자체는
   // 그대로다(무엇을 가져올지는 파일 선택 시점에 고정).
-  | { kind: "importChoice"; docPaths: string[]; otherPaths: string[] }
   // attachFile(lib/noteActions.ts)이 sourceOriginalPolicy==="ask"일 때 되묻는 콜백 — 이 값을 담아
   // resolve하면 attachFile 내부의 await가 재개된다. useAttachmentActions.ts의 AttachmentsBar
   // 소유 ActionDialog와 같은 모양이지만 TitleBar는 그 컴포넌트를 쓰지 않으므로 자체 dialog에 넣는다.
   | { kind: "keepOriginal"; resolve: (keep: boolean) => void }
-  // 수명 바꾸기(지식 봉투 K1) — 초안·현재·지난 고르기, "지난"이면 이어서 대체한 노트 고르기(건너뛰면 대체 없음).
-  | { kind: "lifecycle" }
-  | { kind: "supersededBy" };
+  // 더보기 "노트 맥락" — 읽기 전용 데이터 패널(PLAN-2026-12-06-note-context). 수명·대체 고르기도 패널 안의 작은 한 줄.
+  | { kind: "noteContext" };
 
 function TagPanStrip({ children }: { children: React.ReactNode }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -166,6 +167,9 @@ export function TitleBar() {
   const toggleFavorite = useNotesStore((s) => s.toggleFavorite);
   const toggleContentLock = useNotesStore((s) => s.toggleContentLock);
   const focusMode = useUiStore((s) => s.focusMode);
+  // D7: 스크롤·캔버스 조작이 켜는 접힘 신호. boolean 선택자라 뒤집힐 때만 다시 그린다.
+  const collapsed = useUiStore((s) => s.editorChromeCollapsed);
+  const setCollapsed = useUiStore((s) => s.setEditorChromeCollapsed);
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
   const organizePending = useAiStore((s) => s.organizePending);
   const translateTargetLang = useAiStore((s) => s.translateTargetLang);
@@ -239,6 +243,22 @@ export function TitleBar() {
   useEffect(() => {
     void ensureAiReachable();
   }, [aiEnabled, ensureAiReachable]);
+
+  // D7: 노트를 바꾸면 펼친 상태로 시작.
+  const noteId = note?.id ?? null;
+  useEffect(() => {
+    setCollapsed(false);
+  }, [noteId, setCollapsed]);
+
+  // field-sizing 미지원 웹뷰(구형 WKWebView 등)용 자동 높이 — 지원하면 CSS 가 하므로 건드리지 않는다.
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const titleText = hasActiveNote ? storedTitleOrEmpty(note?.title) : (draftTitleBuffer ?? "");
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (!el || (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content"))) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [titleText, collapsed]);
 
   const isFav = note?.is_favorite ?? false;
   // 더보기 메뉴 "내용잠금" — is_favorite와 같은 falsy-fallback 관례(용어집: "내용"=섹션/본문).
@@ -349,9 +369,19 @@ export function TitleBar() {
       if (docPaths.length === 0) {
         // 이미지 등 비문서 파일만 골랐다 — 선택할 게 없으니 다이얼로그 없이 바로 첨부로.
         await attachFilesToNote(noteId, otherPaths);
+        noticeHwpAttachOnly(otherPaths);
         return;
       }
-      setDialog({ kind: "importChoice", docPaths, otherPaths });
+      // 새 섹션으로 / 첨부로만 — 모달(ImportOptionsModal)로 묻는다.
+      const picked = await askImportTarget(docPaths);
+      if (!picked) return;
+      if (picked === "sections") {
+        await importFilesAsSections(noteId, docPaths);
+        await attachFilesToNote(noteId, otherPaths);
+      } else {
+        await attachFilesToNote(noteId, [...docPaths, ...otherPaths]);
+      }
+      noticeHwpAttachOnly(otherPaths);
     } catch (e: any) {
       // call()의 AppError는 이미 토스트됨 — 파일피커 자체 실패만 여기서 알린다(useAttachmentActions.addFile과 동일).
       if (!(e && typeof e === "object" && "code" in e)) {
@@ -396,136 +426,7 @@ export function TitleBar() {
     pointerEvents: hasActiveNote && !contentLocked ? "auto" : "none",
   };
 
-  return (
-    <div
-      style={{
-        // W24 위생: 포커스 센터링 식(900px/24px)은 --focus-inset 토큰으로 일원화(App.tsx와 공유).
-        padding: focusMode ? "12px var(--focus-inset) 4px" : "12px var(--content-inset) 4px",
-        flex: "none",
-      }}
-    >
-      {/* tokens.css는 공유 파일이라 수정 불가 — .attach/.attach-x는 :hover만 정의하므로
-          :focus-within/:focus-visible 노출은 이 파일 범위로 스코프한 순수 CSS로 보강한다
-          (onMouseEnter로 style을 직접 건드리지 않는다). */}
-
-      {/* W22-⑫①: 메타 칩(상태/지역/날짜/폴더/태그) 저대비화 — 상시 테두리를 지우고
-          hover/focus 에서만 드러낸다(W9 어시스트 리스트와 같은 톤: 평소 조용, 손 닿으면 반응).
-          .tag-btn 은 공유 규칙(tokens.css)이라 여기서 건드리지 않고, 두 클래스 결합으로
-          특이도를 높여 이 파일 범위에서만 override한다. 값 있음/없음은 각 컴포넌트가 이미
-          color로 구분하므로(예: StatusControl label muted↔text) border-style 구분은 버린다. */}
-      <style>{`
-        .tag-btn.tb-quiet-chip {
-          height: var(--tb-chip-h);
-          min-height: var(--tb-chip-h);
-          max-height: var(--tb-chip-h);
-          /* 칩 테두리는 항상 실선 — .tag-btn 기본이 1px dashed 라서 border-style 을 여기서 못 박지 않으면
-             양옆만 점선 세로줄로 보이는 사고가 난다(상하는 칩 높이에 묻힘). */
-          border: 1px solid color-mix(in srgb, var(--theme) 40%, transparent);
-          border-radius: var(--radius-sm);
-          background: transparent;
-          font-family: var(--font-body);
-          font-size: var(--text-xs);
-          font-weight: 400;
-          line-height: 1.3;
-          box-sizing: border-box;
-          transition: background var(--dur-fast), color var(--dur-fast);
-        }
-        /* 설정값이 없는 칩(상태·지역·태그 추가)은 선을 더 옅게 — 값 있는 칩과 구분. */
-        .tag-btn.tb-quiet-chip[data-empty] {
-          border-color: color-mix(in srgb, var(--theme) 16%, transparent);
-        }
-        .tag-btn.tb-quiet-chip:hover,
-        .tag-btn.tb-quiet-chip:focus-visible,
-        .tag-btn.tb-quiet-chip:focus-within,
-        .tag-btn.tb-quiet-chip[aria-expanded="true"] {
-          background: var(--line);
-          border-color: var(--accent);
-        }
-        .tag-btn.tb-quiet-chip:focus-visible {
-          outline: 2px solid var(--accent);
-          outline-offset: 1px;
-        }
-      `}</style>
-
-      {wiki.isIndex && (
-        <div
-          data-testid="wiki-index-band"
-          style={{ display: "flex", alignItems: "center", gap: "var(--space-2xs)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: "var(--space-2xs)" }}
-        >
-          <IconLock size={11} strokeWidth={1.8} /> {t("brain.index_band")}
-        </div>
-      )}
-
-      {note && <AiChangedBand noteId={note.id} />}
-
-      {kn?.superseded_by && (
-        // 대체된 노트 머리의 얇은 링크 줄 하나 — 문장 대신 배치(화살표 + 새 판 제목)로 읽힌다(K1, R7).
-        <button
-          type="button"
-          data-testid="superseded-link"
-          onClick={() => kn.superseded_by && void selectNote(kn.superseded_by)}
-          style={{ display: "flex", alignItems: "center", gap: "var(--space-2xs)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: "var(--space-2xs)", padding: 0, border: "none", background: "none", cursor: "pointer" }}
-        >
-          <IconArrowRight size={11} strokeWidth={1.8} /> {kn.superseded_by_title}
-        </button>
-      )}
-
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        {/* Note icon before the title — same control as the tree (long-press picker).
-            Interactive here so icon edit has one code path; long-press keeps title typing free. */}
-        {note && (
-          <span
-            style={{
-              flex: "none",
-              display: "inline-flex",
-              alignItems: "center",
-              // 내용잠금: 노트 아이콘도 메타데이터다 — 클릭해도 바뀌지 않게 포인터 이벤트를 끈다
-              // (실제 저장은 stores/notesActive.ts::setIcon이 patchActiveNote를 지나며 이미
-              // 막는다 — 이건 UI 단 시각/조작 피드백).
-              ...(contentLocked ? { opacity: "var(--dim-disabled)", pointerEvents: "none" } : {}),
-            }}
-            data-testid="title-note-icon"
-          >
-            <NoteIconControl
-              noteId={note.id}
-              icon={note.icon}
-              size={22}
-              loadTree={loadTree}
-              selectNote={selectNote}
-              activeNoteId={note.id}
-            />
-          </span>
-        )}
-        <input
-          // 빈 상태(열린 노트 없음)에서도 그대로 눌러 쓸 수 있어야 "막 새 노트를 시작하는"
-          // 화면으로 읽힌다 — disabled + --faint 톤(비활성/플레이스홀더 느낌)을 걷어내고,
-          // 첫 keystroke는 handleTitleChange가 draft 노트를 만들며 받아낸다.
-          value={
-            hasActiveNote
-              ? storedTitleOrEmpty(note?.title)
-              : (draftTitleBuffer ?? "")
-          }
-          onChange={(e) => handleTitleChange(e.target.value)}
-          placeholder={t("note.untitled_note")}
-          readOnly={contentLocked}
-          title={contentLocked ? t("editor.content_locked_tooltip") : undefined}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            background: "transparent",
-            border: 0,
-            outline: "none",
-            color: "var(--text)",
-            fontFamily: "var(--font-editor)",
-            fontWeight: 600,
-            fontSize: "var(--text-title)",
-            // W24: 1.3(=35.1px) → 35px*fs 고정 — --row-header 산식의 스케일부(49px*fs)와
-            // 정확히 맞물리게 한다(0.1px 차이는 비가시, 대신 헤더 총높이가 토큰과 일치).
-            lineHeight: "calc(30px*var(--fs))",
-            padding: 0,
-            cursor: contentLocked ? "default" : undefined,
-          }}
-        />
+  const actions = (
         <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2xs)", flex: "none", ...rowDisabledStyle }}>
           {/* 내용잠금 상태 아이콘 — 즐겨찾기 바로 왼쪽, 더보기 메뉴를 열지 않아도 항상 보이고
               클릭 한 번으로 바로 해제된다(스펙: 더보기 메뉴를 거칠 필요 없음). rowDisabledStyle에
@@ -600,22 +501,70 @@ export function TitleBar() {
             <IconMore size={13} strokeWidth={2} />
           </button>
         </div>
-      </div>
+  );
+
+  return (
+    <div
+      className="tb-root"
+      data-collapsed={collapsed && !focusMode ? "true" : undefined}
+      style={{
+        // W24 위생: 포커스 센터링 식(900px/24px)은 --focus-inset 토큰으로 일원화(App.tsx와 공유).
+        // 비집중: 위 4px — 메타 줄(36px 안에 30px 칩, 위아래 3px)이 맨 위라, 칩 위 여백(4+3)이 칩과 제목 사이(3+2+제목 줄간격)와
+        // 맞도록(오너 2026-11-26 실기: 위가 넓어 보였다, 예전 12px). 집중 모드는 메타 줄이 없어 그대로.
+        padding: focusMode ? "12px var(--focus-inset) 4px" : "var(--space-1) var(--content-inset) 4px",
+        flex: "none",
+      }}
+    >
+      {/* tokens.css는 공유 파일이라 수정 불가 — .attach/.attach-x는 :hover만 정의하므로
+          :focus-within/:focus-visible 노출은 이 파일 범위로 스코프한 순수 CSS로 보강한다
+          (onMouseEnter로 style을 직접 건드리지 않는다). */}
+
+      {/* W22-⑫①: 메타 칩(상태/지역/날짜/폴더/태그) 저대비화 — 상시 테두리를 지우고
+          hover/focus 에서만 드러낸다(W9 어시스트 리스트와 같은 톤: 평소 조용, 손 닿으면 반응).
+          .tag-btn 은 공유 규칙(tokens.css)이라 여기서 건드리지 않고, 두 클래스 결합으로
+          특이도를 높여 이 파일 범위에서만 override한다. 값 있음/없음은 각 컴포넌트가 이미
+          color로 구분하므로(예: StatusControl label muted↔text) border-style 구분은 버린다. */}
+      <style>{`
+        .tag-btn.tb-quiet-chip {
+          height: var(--tb-chip-h);
+          min-height: var(--tb-chip-h);
+          max-height: var(--tb-chip-h);
+          /* 칩 테두리는 항상 실선 — .tag-btn 기본이 1px dashed 라서 border-style 을 여기서 못 박지 않으면
+             양옆만 점선 세로줄로 보이는 사고가 난다(상하는 칩 높이에 묻힘). */
+          border: 1px solid color-mix(in srgb, var(--theme) 40%, transparent);
+          border-radius: var(--radius-sm);
+          background: transparent;
+          font-family: var(--font-body);
+          font-size: var(--text-xs);
+          font-weight: 400;
+          line-height: 1.3;
+          box-sizing: border-box;
+          transition: background var(--dur-fast), color var(--dur-fast);
+        }
+        /* 설정값이 없는 칩(상태·지역·태그 추가)은 선을 더 옅게 — 값 있는 칩과 구분. */
+        .tag-btn.tb-quiet-chip[data-empty] {
+          border-color: color-mix(in srgb, var(--theme) 16%, transparent);
+        }
+        .tag-btn.tb-quiet-chip:hover,
+        .tag-btn.tb-quiet-chip:focus-visible,
+        .tag-btn.tb-quiet-chip:focus-within,
+        .tag-btn.tb-quiet-chip[aria-expanded="true"] {
+          background: var(--line);
+          border-color: var(--accent);
+        }
+        .tag-btn.tb-quiet-chip:focus-visible {
+          outline: 2px solid var(--accent);
+          outline-offset: 1px;
+        }
+      `}</style>
 
       {!focusMode && (
-        <div
-          title={contentLocked ? t("editor.content_locked_tooltip") : undefined}
-          style={{
-            height: "var(--row-title-3)",
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            marginTop: 6,
-            overflow: "hidden",
-            flexWrap: "nowrap",
-            ...metaRowDisabledStyle,
-          }}
-        >
+        <div className="tb-meta-wrap">
+          <div className="tb-meta">
+            <div
+              title={contentLocked ? t("editor.content_locked_tooltip") : undefined}
+              style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0, overflow: "hidden", flexWrap: "nowrap", ...metaRowDisabledStyle }}
+            >
           {/* Fixed group: FOLDER first (belonging), then STATUS, REGION, YEAR (+ related dates,
               merged into the one date chip — 2026-09-07 "관련 날짜도 지역처럼 하나로").
               FolderBadge hard-caps width in px so TagPanStrip keeps min room at --fs:1.35. */}
@@ -678,6 +627,95 @@ export function TitleBar() {
           <TagPanStrip>
             <TagEditor tag_names={note?.tag_names ?? []} setTags={setTags} isGlow={isTagsGlow} />
           </TagPanStrip>
+            </div>
+            {actions}
+          </div>
+        </div>
+      )}
+
+      {wiki.isIndex && (
+        <div
+          data-testid="wiki-index-band"
+          style={{ display: "flex", alignItems: "center", gap: "var(--space-2xs)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: "var(--space-2xs)" }}
+        >
+          <IconLock size={11} strokeWidth={1.8} /> {t("brain.index_band")}
+        </div>
+      )}
+
+      {note && <AiChangedBand noteId={note.id} />}
+
+      {kn?.superseded_by && (
+        // 대체된 노트 머리의 얇은 링크 줄 하나 — 문장 대신 배치(화살표 + 새 판 제목)로 읽힌다(K1, R7).
+        <button
+          type="button"
+          data-testid="superseded-link"
+          onClick={() => kn.superseded_by && void selectNote(kn.superseded_by)}
+          style={{ display: "flex", alignItems: "center", gap: "var(--space-2xs)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: "var(--space-2xs)", padding: 0, border: "none", background: "none", cursor: "pointer" }}
+        >
+          <IconArrowRight size={11} strokeWidth={1.8} /> {kn.superseded_by_title}
+        </button>
+      )}
+
+      {/* D1: 제목 줄 = 제목만(길면 줄바꿈). 접힘(D7)이면 한 줄 말줄임 — 누르면 다시 펼친다(편집 시작 아님).
+          집중 모드는 메타 줄이 없으므로 ☆/AI/⋯ 가 옛 자리(제목 오른쪽)에 남는다. */}
+      {collapsed && !focusMode ? (
+        <div
+          role="button"
+          tabIndex={0}
+          className="tb-title-collapsed"
+          data-testid="titlebar-title-collapsed"
+          onClick={() => setCollapsed(false)}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setCollapsed(false); } }}
+        >
+          {storedTitleOrEmpty(note?.title) || t("note.untitled_note")}
+        </div>
+      ) : (
+        <div className="tb-title-row">
+        {/* Note icon before the title — same control as the tree (long-press picker).
+            Interactive here so icon edit has one code path; long-press keeps title typing free. */}
+        {note && (
+          <span
+            style={{
+              flex: "none",
+              display: "inline-flex",
+              alignItems: "center",
+              // 내용잠금: 노트 아이콘도 메타데이터다 — 클릭해도 바뀌지 않게 포인터 이벤트를 끈다
+              // (실제 저장은 stores/notesActive.ts::setIcon이 patchActiveNote를 지나며 이미
+              // 막는다 — 이건 UI 단 시각/조작 피드백).
+              ...(contentLocked ? { opacity: "var(--dim-disabled)", pointerEvents: "none" } : {}),
+            }}
+            data-testid="title-note-icon"
+          >
+            <NoteIconControl
+              noteId={note.id}
+              icon={note.icon}
+              size={22}
+              loadTree={loadTree}
+              selectNote={selectNote}
+              activeNoteId={note.id}
+            />
+          </span>
+        )}
+        <textarea
+          rows={1}
+          ref={titleRef}
+          className="tb-title-input"
+          onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+          // 빈 상태(열린 노트 없음)에서도 그대로 눌러 쓸 수 있어야 "막 새 노트를 시작하는"
+          // 화면으로 읽힌다 — disabled + --faint 톤(비활성/플레이스홀더 느낌)을 걷어내고,
+          // 첫 keystroke는 handleTitleChange가 draft 노트를 만들며 받아낸다.
+          value={
+            hasActiveNote
+              ? storedTitleOrEmpty(note?.title)
+              : (draftTitleBuffer ?? "")
+          }
+          onChange={(e) => handleTitleChange(e.target.value.replace(/[\r\n]+/g, " "))}
+          placeholder={t("note.untitled_note")}
+          readOnly={contentLocked}
+          title={contentLocked ? t("editor.content_locked_tooltip") : undefined}
+          style={contentLocked ? { cursor: "default" } : undefined}
+        />
+          {focusMode && actions}
         </div>
       )}
 
@@ -760,14 +798,15 @@ export function TitleBar() {
           {kn && (
             <button
               type="button"
-              data-testid="titlebar-menu-lifecycle"
+              data-testid="titlebar-menu-note-context"
               className="menu-row menu-item"
+              {...preloadIntentProps(NoteContextPanel)}
               onClick={() => {
                 setMenuOpen(false);
-                setDialog({ kind: "lifecycle" });
+                setDialog({ kind: "noteContext" });
               }}
             >
-              <IconHistory size={15} /> {t("note.lifecycle_change")}
+              <IconHistory size={15} /> {t("noteContext.title")}
             </button>
           )}
           <button
@@ -796,59 +835,10 @@ export function TitleBar() {
         </div>
       )}
 
-      {dialog?.kind === "importChoice" && note && (
-        <PromptDialog
-          title={t("ctx.import_choice_title")}
-          mode="choice"
-          description={dialog.otherPaths.length > 0 ? t("ctx.import_choice_desc_mixed") : undefined}
-          choices={[
-            { value: "sections", label: t("ctx.import_choice_sections") },
-            { value: "attach", label: t("ctx.import_choice_attach") },
-          ]}
-          onCancel={() => setDialog(null)}
-          onSubmit={(value) => {
-            const id = note.id;
-            const { docPaths, otherPaths } = dialog;
-            setDialog(null);
-            if (value === "sections") {
-              void (async () => {
-                if (docPaths.length) await importFilesAsSections(id, docPaths);
-                await attachFilesToNote(id, otherPaths);
-              })();
-            } else {
-              void attachFilesToNote(id, [...docPaths, ...otherPaths]);
-            }
-          }}
-        />
-      )}
-
-      {dialog?.kind === "lifecycle" && kn && (
-        <PromptDialog
-          title={t("note.lifecycle_change")}
-          mode="choice"
-          choices={[
-            { value: "draft", label: t("note.lifecycle_draft") },
-            { value: "current", label: t("note.lifecycle_current") },
-            { value: "past", label: t("note.lifecycle_past") },
-          ]}
-          onCancel={() => setDialog(null)}
-          onSubmit={(value) => {
-            const next = value as "draft" | "current" | "past";
-            setDialog(next === "past" ? { kind: "supersededBy" } : null);
-            void knowledge.setLifecycle(next);
-          }}
-        />
-      )}
-
-      {dialog?.kind === "supersededBy" && note && (
-        <InternalNotePicker
-          excludeNoteId={note.id}
-          onCancel={() => setDialog(null)}
-          onPick={(id) => {
-            setDialog(null);
-            void knowledge.setLifecycle("past", id);
-          }}
-        />
+      {dialog?.kind === "noteContext" && note && (
+        <Suspense fallback={null}>
+          <NoteContextPanel noteId={note.id} actions={knowledge} onClose={() => setDialog(null)} />
+        </Suspense>
       )}
 
       {dialog?.kind === "keepOriginal" && (

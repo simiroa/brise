@@ -1,25 +1,35 @@
-import { type FC, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type FC, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Section } from "../../lib/commands.gen";
 import { usePresetsStore } from "../../stores/presets";
 import { t } from "../../i18n/t";
-import { BodyCollapseToggle } from "../BodyCollapseToggle";
-import { parseRef, refKey } from "../../lib/sheet/a1";
+import { EditorCornerTools } from "../editor/EditorCornerTools";
+import { parseRange, parseRef, refKey } from "../../lib/sheet/a1";
 import { defaultChartRanges, recommendChartTypes } from "../../lib/sheet/chart";
 import { exportSheetAsCsv } from "../../lib/sheet/exportCsv";
 import type { ChartSpec } from "../../lib/sheet/types";
 import { type DraftChannel, useSheetState } from "./useSheetState";
-import { SheetToolbar } from "./SheetToolbar";
-import { SheetGrid } from "./SheetGrid";
+import { SheetDock, resolveSheetDockCtx } from "./SheetDock";
+import { rangeStats } from "../../lib/sheet/rangeStats";
+import { useUiStore } from "../../stores/ui";
+import { SheetGrid, COL_HEADER_HEIGHT } from "./SheetGrid";
 import { SheetGhostOverlay } from "./SheetGhostOverlay";
 import { SheetQuickChart } from "./SheetQuickChart";
 
 import { IconGrab, IconMouseDoubleClick, IconMousePointerClick } from "../icons";
 import { useNotesStore } from "../../stores/notes";
+import { createPoint, findBookmark, pointAnchor, pointIdOf } from "../../lib/bookmarks";
+import { emitNotice } from "../../lib/invoke";
+import { pointDisplay } from "../../lib/sheet/points";
+import { useCtrlWheelZoom, useViewZoom } from "../../lib/viewZoom";
+import { ZoomHint } from "../common/ZoomHint";
+import { BookmarkTool } from "../html/BookmarkTool";
+import { onAnchorGoto } from "../html/htmlSectionEvents";
 import { useSheetFocus } from "../../stores/sheetFocus";
 import { runSheetFormulaHelper } from "../../stores/runAiAction";
-import { CheatsheetPopover, type CheatsheetItem, Gesture, Key, Sep } from "../common/CheatsheetPopover";
+import { type CheatsheetItem, Gesture, Key, Sep } from "../common/CheatsheetPopover";
 import "./sheetSection.css";
 import { ChartEditor } from "../../lazySurfaces";
+import { addRefToChat, useCanAddToChat } from "../../lib/addToChat";
 
 export interface SheetSectionProps {
   section: Section;
@@ -224,7 +234,12 @@ export const SheetSection: FC<SheetSectionProps> = ({ section, onOpenChart }) =>
   const [chartEditorOpen, setChartEditorOpen] = useState(false);
   const [editingChartSpec, setEditingChartSpec] = useState<ChartSpec | null>(null);
   const [helperBusy, setHelperBusy] = useState(false);
+  const canChat = useCanAddToChat();
+  const [zoom, setZoom] = useViewZoom(section.id);
+  const [zoomEl, setZoomEl] = useState<HTMLDivElement | null>(null);
+  useCtrlWheelZoom(zoomEl, () => zoom, setZoom);
   const noteId = useNotesStore((s) => s.activeNote?.note.id);
+  const attachments = useNotesStore((s) => s.activeNote?.attachments);
   // 차트 카드는 어시스트 상단(SheetChartsPanel)에 있다 — 카드 클릭이 이 섹션의 편집기를 열도록 등록.
   useEffect(() => {
     useSheetFocus.getState().setOpenChartEditor((spec) => {
@@ -262,6 +277,16 @@ export const SheetSection: FC<SheetSectionProps> = ({ section, onOpenChart }) =>
     return false;
   }, [selRange.r1, selRange.c1, selRange.r2, selRange.c2, state.doc]);
 
+  // 도크 맥락(순수 판정 — SheetDock.tsx) + 범위 통계. 통계는 엔진이 계산한 값(수식 칸은 결과)의 숫자만 센다 — rangeStats.ts.
+  const dockCtx = useMemo(
+    () => resolveSheetDockCtx(state.selection, activeRef, { rows: state.doc.rows, cols: state.doc.cols.length }),
+    [state.selection, activeRef, state.doc.rows, state.doc.cols.length],
+  );
+  const dockStats = useMemo(
+    () => (dockCtx.kind === "range" ? rangeStats(selRange, (c, r) => state.engine.getValue(refKey(c, r))) : undefined),
+    [dockCtx.kind, state.doc, state.engine, selRange.r1, selRange.c1, selRange.r2, selRange.c2],
+  );
+
   // 편집칸 왼쪽 상자 — 한 칸이면 "A1", 끌어서 고른 범위면 "A1:E11". 지금까지 범위를 끌어도
   // 활성 칸만 찍혀서 무엇을 고른 건지 그 상자가 말해주지 않았다.
   const isSingleCell = selRange.r1 === selRange.r2 && selRange.c1 === selRange.c2;
@@ -272,6 +297,53 @@ export const SheetSection: FC<SheetSectionProps> = ({ section, onOpenChart }) =>
 
   // 빠른 수식 — 범위 바로 다음 칸(세로 범위면 아래, 가로 한 줄이면 오른쪽)을 골라 편집칸을
   // `=SUM(A1:E11)` 로 채운다. 커밋(Enter)은 수식 도우미와 같은 규칙으로 사용자 몫이다.
+  // 포인트(PLAN-2026-12-07-points): 셀(또는 그 셀을 품은 선택 범위)의 위치를 SheetDoc.points 에 적고 첨부 행 "pt-<id>" 를 만든다
+  // (lib/bookmarks.ts createPoint). 이름은 "주소 · 표시값". 이동은 포인트가 지금 가리키는 셀·범위를 고른다.
+  const pointTargetOf = (a1: string) => {
+    const ref = parseRef(a1);
+    const inside = !!ref && ref.row >= selRange.r1 && ref.row <= selRange.r2 && ref.col >= selRange.c1 && ref.col <= selRange.c2;
+    return quickRange && inside ? quickRange : a1;
+  };
+  const pointLabel = (target: string) => {
+    const v = pointDisplay(state.doc, state.engine, target).trim();
+    return v ? `${target} · ${v.slice(0, 40)}` : target;
+  };
+  const bookmarkCell = async (a1: string) => {
+    if (!noteId) return;
+    const target = pointTargetOf(a1);
+    try {
+      await createPoint(noteId, section.id, pointLabel(target), (id) => {
+        const same = state.doc.points?.find((p) => p.a1 === target); // 같은 칸에 이미 있으면 그 id 를 이어 쓴다
+        return same ? same.id : state.addPoint(id, target) ? id : false;
+      });
+    } catch {
+      // silent-ok: call() 이 실패 토스트를 이미 띄웠다.
+    }
+  };
+  const setSel = state.setSelection;
+  const docLatest = useRef(state.doc);
+  docLatest.current = state.doc;
+  useEffect(
+    () =>
+      onAnchorGoto(section.id, (a) => {
+        const id = pointIdOf(a);
+        if (!id) return;
+        const pt = docLatest.current.points?.find((p) => p.id === id);
+        if (!pt?.a1) {
+          emitNotice(t("points.broken", { value: pt?.last ?? "" })); // 끊어짐 — 조용히 끝내지 않는다
+          return;
+        }
+        const a1 = pt.a1;
+        const r = a1.includes(":") ? parseRange(a1) : null;
+        if (r) setSel(refKey(r.start.col, r.start.row), { r1: r.start.row, c1: r.start.col, r2: r.end.row, c2: r.end.col });
+        else setSel(a1);
+      }),
+    [section.id, setSel],
+  );
+  const pointHere = (() => {
+    const pt = state.doc.points?.find((p) => p.a1 === pointTargetOf(state.selection.activeCell));
+    return pt ? findBookmark(attachments, section.id, pointAnchor(pt.id)) : undefined;
+  })();
   const handleQuickFormula = (fn: string) => {
     if (!quickRange) return;
     const target = selRange.r2 > selRange.r1
@@ -341,28 +413,6 @@ export const SheetSection: FC<SheetSectionProps> = ({ section, onOpenChart }) =>
 
   return (
     <div className="sheet-section" data-testid="sheet-section">
-      <SheetToolbar
-        canUndo={state.canUndo}
-        canRedo={state.canRedo}
-        onUndo={state.undo}
-        onRedo={state.redo}
-        activeFormat={activeColFormat}
-        activeDp={activeCol?.dp ?? 0}
-        onSetFormat={(fmt, dp, cur) => state.setColFormat(activeRef.col, fmt, dp, cur)}
-        onSetDecimals={(dp) => state.setColFormat(activeRef.col, activeColFormat, dp, activeCol?.cur)}
-        onInsertRow={() => state.insertRow(activeRef.row, false)}
-        onDeleteRow={() => state.deleteRow(activeRef.row)}
-        onInsertCol={() => state.insertCol(activeRef.col, false)}
-        onDeleteCol={() => state.deleteCol(activeRef.col)}
-        onAddRow={() => state.insertRow(state.doc.rows, true)}
-        onAddCol={() => state.insertCol(state.doc.cols.length, true)}
-        onSortAsc={() => state.sortRange(activeRef.col, false)}
-        onSortDesc={() => state.sortRange(activeRef.col, true)}
-        onClear={() => state.clearRange(selRange)}
-        canClear={hasClearTarget}
-        onOpenChart={handleOpenChartEditor}
-        onExportCsv={handleExportCsv}
-      />
 
       {/* 수식 입력줄 (Formula Bar) */}
       <SheetFormulaBar
@@ -396,8 +446,16 @@ export const SheetSection: FC<SheetSectionProps> = ({ section, onOpenChart }) =>
       )}
 
       {/* 메인 스프레드시트 그리드 및 고스트 오버레이 */}
-      <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      {/* editor-dock-host + sheet-dock-pad: 도크가 서는 칸. 가상 스크롤 그리드는 끝 여백을 못 두므로 칸 자체에 도크 높이만큼 아래 여백을 준다
+          (sheetSection.css). 첫 pointerdown 은 헤더 접힘 신호(D7). */}
+      <div
+        className="editor-dock-host sheet-dock-pad"
+        style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
+        onPointerDownCapture={() => useUiStore.getState().setEditorChromeCollapsed(true)}
+      >
         <SheetGhostOverlay isEmpty={filledCellCount === 0} />
+        {/* Ctrl+휠 확대 — 그리드만 CSS zoom(도크·메뉴는 그대로). 섹션마다 기억(lib/viewZoom). */}
+        <div ref={setZoomEl} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", ...(zoom !== 1 ? { zoom } : {}) }}>
         <SheetGrid
           doc={state.doc}
           engine={state.engine}
@@ -422,8 +480,12 @@ export const SheetSection: FC<SheetSectionProps> = ({ section, onOpenChart }) =>
           onUndo={state.undo}
           onRedo={state.redo}
           onFormulaHelper={(cell) => void handleFormulaHelper(cell)}
+          onBookmark={(a1) => void bookmarkCell(a1)}
+          onAddToChat={canChat ? (range) => addRefToChat({ t: "sheet", section_id: section.id, range }, t("search.chat_ref_sheet", { range })) : undefined}
           onQuickChart={quickChartTypes.length > 0 ? setQuickChartAnchor : undefined}
         />
+        </div>
+        <ZoomHint zoom={zoom} style={{ top: `calc(${Math.round(COL_HEADER_HEIGHT * zoom)}px + var(--space-4))` }} />
         <SheetQuickChart
           anchor={quickChartAnchor}
           sectionId={section.id}
@@ -433,20 +495,42 @@ export const SheetSection: FC<SheetSectionProps> = ({ section, onOpenChart }) =>
           types={quickChartTypes}
           onClose={() => setQuickChartAnchor(null)}
         />
-      </div>
-
-      {/* 하단 상태바 */}
-      <div className="sheet-footer-info section-statusbar">
-        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-7)" }}>
-          {/* W24: 어시스트+첨부 일괄 접기/펼치기(ㄴ/ㄱ) — 리치텍스트 상태줄과 공유 컴포넌트. */}
-          <BodyCollapseToggle />
-          <span>{t("editor.sheet_count_rows", { n: state.doc.rows })}</span>
-          {" · "}
-          <span>{t("editor.sheet_count_cols", { n: state.doc.cols.length })}</span>
-          {" · "}
-          <span>{t("editor.sheet_count_cells", { n: filledCellCount })}</span>
-        </div>
-        <CheatsheetPopover title={t("editor.sheet_cheatsheet_title")} items={SHEET_GESTURES()} />
+        <SheetDock
+          extra={noteId ? <BookmarkTool here={pointHere} onAdd={() => bookmarkCell(state.selection.activeCell)} /> : undefined}
+          canUndo={state.canUndo}
+          canRedo={state.canRedo}
+          onUndo={state.undo}
+          onRedo={state.redo}
+          activeFormat={activeColFormat}
+          activeDp={activeCol?.dp ?? 0}
+          onSetFormat={(fmt, dp, cur) => state.setColFormat(activeRef.col, fmt, dp, cur)}
+          onSetDecimals={(dp) => state.setColFormat(activeRef.col, activeColFormat, dp, activeCol?.cur)}
+          onInsertRow={() => state.insertRow(activeRef.row, false)}
+          onDeleteRow={() => state.deleteRow(activeRef.row)}
+          onInsertCol={() => state.insertCol(activeRef.col, false)}
+          onDeleteCol={() => state.deleteCol(activeRef.col)}
+          onAddRow={() => state.insertRow(state.doc.rows, true)}
+          onAddCol={() => state.insertCol(state.doc.cols.length, true)}
+          onSortAsc={() => state.sortRange(activeRef.col, false)}
+          onSortDesc={() => state.sortRange(activeRef.col, true)}
+          onClear={() => state.clearRange(selRange)}
+          canClear={hasClearTarget}
+          onOpenChart={handleOpenChartEditor}
+          onExportCsv={handleExportCsv}
+          ctx={dockCtx}
+          stats={dockStats}
+        />
+        <EditorCornerTools
+          title={t("editor.sheet_cheatsheet_title")}
+          items={SHEET_GESTURES()}
+          info={
+            <>
+              <span>{t("editor.sheet_count_rows", { n: state.doc.rows })}</span>
+              <span>{t("editor.sheet_count_cols", { n: state.doc.cols.length })}</span>
+              <span>{t("editor.sheet_count_cells", { n: filledCellCount })}</span>
+            </>
+          }
+        />
       </div>
 
       {/* 차트 에디터 모달 */}

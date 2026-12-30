@@ -1,13 +1,13 @@
 /**
  * Wave 3 — shared plumbing behind both "/" slash commands and "[[" wiki-links: a tiptap
  * `Suggestion` popup rendered as a real React tree (ReactRenderer) inside a `position: fixed`
- * div appended straight to `document.body`.
+ * div appended to `popoverRoot(editor)` (body, or the enclosing float layer).
  *
  * Why manual positioning instead of tippy.js (the usual community pairing for Suggestion):
  * tippy isn't an existing dependency, and BubbleMenu just above in EditorPanel.tsx already hit
  * the same wall — a backdrop-filter ancestor (acrylic surfaces) creates a containing block for
  * `position: fixed` descendants, so anything meant to float above the whole window has to escape
- * that subtree via `document.body` and compute its own screen position. Same fix, reused here.
+ * that subtree via `popoverRoot` and compute its own screen position. Same fix, reused here.
  *
  * `closed` guards onUpdate/onKeyDown/onExit against acting on an already-torn-down popup: Escape
  * destroys the popup immediately, but the Suggestion plugin itself keeps running (the trigger
@@ -16,7 +16,7 @@
  */
 import { ReactRenderer } from "@tiptap/react";
 import type { SuggestionOptions, SuggestionKeyDownProps } from "@tiptap/suggestion";
-import { flipMenuPos } from "../../lib/ui";
+import { flipMenuPos, popoverRoot } from "../../lib/ui";
 
 /** What every popup list component (SlashMenuList, WikiLinkMenuList) must expose via ref. */
 export interface SuggestionListRef {
@@ -35,7 +35,7 @@ export function createSuggestionRender<TItem>(
       if (!popup) return;
       const rect = clientRect?.();
       if (!rect) return;
-      // popup is already attached to document.body at this point, so its real rendered size
+      // popup is already attached to the DOM at this point, so its real rendered size
       // (not a guessed constant) is available — flip up above the caret (rect.top - 6, same gap
       // as the default 6px below) when there isn't room to open downward.
       const { width, height } = popup.getBoundingClientRect();
@@ -67,7 +67,7 @@ export function createSuggestionRender<TItem>(
           padding: "5px",
         });
         popup.appendChild(component.element);
-        document.body.appendChild(popup);
+        popoverRoot(props.editor.view.dom).appendChild(popup);
         reposition(props.clientRect);
       },
       onUpdate: (props) => {

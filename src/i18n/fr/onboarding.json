@@ -41,9 +41,8 @@
   "connect_desc": "Tant que ce PC est allumé, vous pouvez vous connecter depuis votre téléphone ou un autre ordinateur.",
   "connect_tailscale_title": "Connexion depuis n'importe où",
   "connect_tailscale_badge": "Tailscale recommandé",
-  "connect_app_title": "Installer l'application",
-  "connect_app_badge": "Bientôt disponible",
-  "connect_app_desc": "Nous préparons une application mobile. Une fois prête, vous pourrez vous connecter en scannant un code QR.",
+  "connect_app_title": "App mobile",
+  "connect_app_desc": "Le QR ouvre une page d’aide. Installez l’app depuis cette page et elle se connecte aussitôt. Vous pouvez aussi ouvrir dans un navigateur sans l’app.",
   "connect_guidance_body": "Installez Tailscale et connectez-vous pour accéder aux notes de ce PC depuis vos autres appareils avec le même compte.",
   "connect_pricing_note": "Plan personnel gratuit disponible",
   "connect_pricing_link": "Voir les tarifs",
@@ -95,7 +94,7 @@
   "connect_stop_btn": "Désactiver",
   "connect_recheck_btn": "Vérifier à nouveau",
   "connect_install_tailscale": "Installer Tailscale",
-  "connect_loopback": "Tailscale n’est pas encore actif : pour l’instant, seul ce PC peut ouvrir vos notes. Installez Tailscale, connectez-vous, puis appuyez sur « Vérifier à nouveau ».",
+  "connect_loopback": "Tailscale n’est pas actif : seul ce PC peut ouvrir vos notes. Installez-le, connectez-vous, puis « Vérifier à nouveau ».",
   "connect_scan_steps": "Installez aussi Tailscale sur votre téléphone avec le même compte, puis scannez le code QR à gauche avec l’appareil photo.",
   "notebook_name_ideas": "Nouvelles notes|Jardin d’idées|Petit univers|Second cerveau|Grenier à pensées|Carnet du jour|Atlas de poche|Tiroir à étincelles",
   "notebook_name_shuffle": "Suggérer un autre nom",
@@ -136,5 +135,7 @@
   "done_feature_collect_desc": "Rassemblez photos et liens dans vos notes",
   "done_feature_pet_title": "Compagnon",
   "done_feature_pet_desc": "Faites la connaissance d'un petit compagnon en écrivant",
-  "done_view_settings": "Ouvrir les réglages"
+  "done_view_settings": "Ouvrir les réglages",
+  "connect_web_desc": "Scannez le QR, puis touchez « Ouvrir dans le navigateur » sur la page qui s’ouvre.",
+  "connect_qr_caption": "Le scan ouvre une page d’aide"
 }

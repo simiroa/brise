@@ -3,9 +3,9 @@
  * 칩이 옛 자리로 튀었다가 나머지가 도착해야 제자리로 돌아왔다. 이제 옛 자리 그대로인 데이터는 낡은 것으로 보고 낙관적 자리를 지킨다.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, waitFor, fireEvent, act } from "@testing-library/react";
+import { render, waitFor, fireEvent } from "@testing-library/react";
 import type { CalendarItem, NoteDate } from "../../../lib/commands.gen";
-import { LegacyAxisPanel as DayDetailPanel } from "./LegacyAxisHost";
+import { DayTimelineView } from "./DayTimeline";
 import { useSettingsStore } from "../../../stores/settings";
 import { HOUR_ROW_H } from "../calendarLayout";
 
@@ -77,12 +77,8 @@ function dbRow(noteId: string, start: string, day = 9): NoteDate {
   } as NoteDate;
 }
 
-/** 다음 날(8/10) 조회는 우리가 쥔 resolver 로 늦게 풀어 준다 — 당일 plan 과 익일 plan 이 따로 도착하는 상황. */
-let resolveTail: ((items: CalendarItem[]) => void) | null = null;
-
 beforeEach(() => {
   callMock.mockReset();
-  resolveTail = null;
   useSettingsStore.setState({ calendarAxisTailHours: 3, activeWorkspaceId: "ws1" } as never);
 });
 
@@ -90,17 +86,13 @@ function mockBackend(rows: NoteDate[]) {
   callMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "note_dates_list") return { dates: rows };
     if (cmd === "note_date_update") return { ...rows[0], ...args };
-    if (cmd === "dashboard_calendar") {
-      return new Promise((resolve) => {
-        resolveTail = (items) => resolve({ items });
-      });
-    }
     throw { code: "IO", message: "test" };
   });
 }
 
-const panel = (detailNotes: CalendarItem[]) => (
-  <DayDetailPanel selectedDay={DAY} monthLabel="2026년 8월" detailNotes={detailNotes} onOpen={() => {}} />
+/** nextItems = 다음 날(8/10)을 품은 항목 — null 이면 아직 안 온 것(당일 plan 과 익일 plan 이 따로 도착하는 상황). */
+const panel = (items: CalendarItem[], nextItems: CalendarItem[] | null = null) => (
+  <DayTimelineView day={DAY} items={items} nextItems={nextItems} afterWrite={() => {}} onOpen={() => {}} focusedNoteId={null} />
 );
 
 describe("칩 튐 — 옛 자리를 담은 데이터가 먼저 와도 낙관적 자리를 지킨다", () => {
@@ -135,12 +127,11 @@ describe("칩 튐 — 옛 자리를 담은 데이터가 먼저 와도 낙관적 
     fireEvent.keyDown(chip(), { key: "ArrowDown" });
     await waitFor(() => expect(chip().style.top).toBe(topOf(555)));
 
-    // 익일 조회가 이제서야 풀린다 — 당일 칩은 옛 자리 그대로인 데이터 속에 있다.
-    await waitFor(() => expect(resolveTail).not.toBeNull());
-    await act(async () => {
-      resolveTail?.([item("t", "01:00", "2026-08-10")]);
-    });
-    rerender(panel([item("m", "09:00")]));
+    // 익일 데이터가 이제서야 온다 — 당일 칩은 옛 자리 그대로인 데이터 속에 있다.
+    const tail = [item("t", "01:00", "2026-08-10")];
+    rerender(panel([item("m", "09:00")], tail));
+    expect(chip().style.top).toBe(topOf(555));
+    rerender(panel([item("m", "09:00")], tail));
     expect(chip().style.top).toBe(topOf(555));
   });
 });

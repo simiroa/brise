@@ -75,10 +75,21 @@ pub fn start(
     // this module) reach the phone.
     let sse_subscribers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (shutdown_tx, shutdown) = tokio::sync::watch::channel(());
+    let shell_dir = app_handle.as_ref().and_then(handlers::shell_dir_of);
+    // 릴리즈 빌드인데 폰 앱 APK 가 번들에 없으면 설정 카드가 조용히 사라지고 /connect 의 [앱 설치] 도 숨는다 — 서버가 뜰 때 진단에 한 번 남긴다.
+    // 개발 빌드(debug_assertions)는 APK 가 원래 없으니 남기지 않는다. 절차: docs/SYNC.md "폰 앱 설치·연결"(npm run build:shell → tauri build).
+    if !cfg!(debug_assertions) {
+        if let Some(d) = shell_dir.as_deref() {
+            if handlers::read_shell_meta(d).is_none() {
+                crate::diag::warn("sync", "shell_apk_missing", "설치용 폰 앱(APK)이 번들에 없어요 — 릴리즈 빌드 전에 npm run build:shell 이 필요해요");
+            }
+        }
+    }
     let router = handlers::build_router(handlers::ServerState {
         data_dir,
         token,
         app_handle,
+        shell_dir,
         sse_subscribers,
         shutdown,
         ai_rate_limiter: std::sync::Arc::new(handlers::AiRateLimiter::new()),
@@ -111,6 +122,11 @@ pub fn start(
 }
 
 /// 실행 중이면 중단(abort). 설정 토글-off/토큰 재발급 시 호출 — no-op이면 조용히 지나간다.
+/// 번들된 폰 앱 APK 메타(없으면 None) — 설정 카드(commands::sync::shell_install_info)용.
+pub(crate) fn shell_meta(app: &tauri::AppHandle) -> Option<handlers::ShellMeta> {
+    handlers::shell_dir_of(app).and_then(|d| handlers::read_shell_meta(&d))
+}
+
 pub fn stop(state: &SyncState) {
     if let Some(running) = state.0.lock().take() {
         running.handle.abort();

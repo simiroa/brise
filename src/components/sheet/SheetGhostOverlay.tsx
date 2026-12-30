@@ -90,6 +90,7 @@ export const SheetGhostOverlay: FC<SheetGhostOverlayProps> = ({ isEmpty }) => {
       budget: t("presets.budget_name"),
       sheet_schedule: t("presets.sheet_schedule_name"),
       sheet_tracker: t("presets.sheet_tracker_name"),
+      sheet_phrases: t("presets.sheet_phrases_name"),
     };
     presetTitle = titleMap[hovered.id] || hovered.id;
 
@@ -113,7 +114,7 @@ export const SheetGhostOverlay: FC<SheetGhostOverlayProps> = ({ isEmpty }) => {
         right: 0,
         bottom: 0,
         pointerEvents: "none",
-        zIndex: 10,
+        zIndex: "var(--z-overlay)",
         overflow: "hidden",
       }}
     >

@@ -575,6 +575,7 @@ mod tests {
             data_dir,
             token: token.to_string(),
             app_handle: None,
+            shell_dir: None,
             sse_subscribers: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown: tokio::sync::watch::channel(()).1,
             ai_rate_limiter: std::sync::Arc::new(crate::sync_server::handlers::AiRateLimiter::new()),

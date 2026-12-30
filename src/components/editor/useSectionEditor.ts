@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { registerFlush } from "../../lib/invoke";
 import { MARKDOWN_SET_CONTENT_OPTIONS, mdSerializeDoc } from "../../lib/mdSerialize";
+import { takeRepaintUndoable } from "../../lib/repaintUndo";
 
 /** The live editor's current section. `body` = the body_md the server holds (save/rollback baseline).
  *  `loaded` = the doc painted from exactly that body (paintSectionBody) — see unchangedSinceLoad. */
@@ -15,7 +16,9 @@ export type CurrentSection<TKind extends string = string> = {
 /** Paints body_md into the live editor (markdown, emitUpdate:false — a load, not an edit) and remembers the
  *  painted doc as `sec.loaded`, valid only while `sec.body` is still that body. */
 export function paintSectionBody(editor: Editor, sec: CurrentSection | null, body: string) {
-  editor.commands.setContent(body, MARKDOWN_SET_CONTENT_OPTIONS);
+  // 불러오기는 undo 대상이 아니다 — 되돌리면 앞 섹션·옛 본문이 이 섹션에 저장되고, 형광펜 고정 같은 본문 고쳐 쓰기의 위치 기록이 사라진다.
+  const chain = editor.chain().setContent(body, MARKDOWN_SET_CONTENT_OPTIONS);
+  (takeRepaintUndoable(sec?.id) ? chain : chain.setMeta("addToHistory", false)).run();
   if (sec && sec.body === body) sec.loaded = { body, doc: editor.state.doc };
 }
 
@@ -49,7 +52,7 @@ export function unchangedSinceLoad(sec: CurrentSection, md: string, editor: Edit
  *
  *  `TKind` lets each caller keep its own section-kind union (mobile's "text"|"diagram" is
  *  narrower than desktop's plain `string`) without either side casting. */
-export function useSectionEditor<TKind extends string = string>(onSet?: () => void) {
+export function useSectionEditor<TKind extends string = string>(onSet?: (id: string) => void) {
   // sectionRef is what every callback (onUpdate/flushRef/AI bridges) reads — a ref, not state, so
   // it's always current inside closures created on an earlier render. activeSectionId is its
   // render-visible echo: a plain ref never triggers a re-render on its own, and the current-tab
@@ -57,7 +60,7 @@ export function useSectionEditor<TKind extends string = string>(onSet?: () => vo
   const sectionRef = useRef<CurrentSection<TKind> | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const setActiveSection = (id: string, body: string, kind: TKind) => {
-    onSet?.();
+    onSet?.(id);
     sectionRef.current = { id, body, kind };
     setActiveSectionId(id);
   };

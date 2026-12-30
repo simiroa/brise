@@ -84,3 +84,37 @@ describe("dropAiExcluded — 유효값(부모 상속)으로 거른다", () => {
     expect(dropAiExcluded(fs, notes).map((n) => n.id)).toEqual(["n-ok"]);
   });
 });
+
+describe("folderScope — 묶음 안 깊이 2(M2)", () => {
+  const fs = [
+    { id: "b", parent_id: null, brain_bundle: true, note_count: 0 },
+    { id: "w", parent_id: "b", auto_role: "work", note_count: 1 },
+    { id: "s", parent_id: "w", note_count: 2 },
+    { id: "r", parent_id: "b", auto_role: "record", note_count: 0 },
+    { id: "top", parent_id: null, note_count: 0 },
+  ];
+  it("범위·노트 수가 손주까지", () => {
+    expect(folderScopeIds(fs, "b")).toEqual(["b", "w", "s", "r"]);
+    expect(folderNoteCountWithChildren(fs, "b")).toBe(3);
+  });
+  it("상위 폴더 후보 = 최상위 + 묶음 안 작업·자료 폴더(역할 폴더는 못 들어간다)", () => {
+    expect(parentCandidates(fs, { folderId: "top" }).map((f) => f.id)).toEqual(["w"]);
+    expect(parentCandidates(fs).map((f) => f.id)).toEqual(["w", "top"]);
+  });
+});
+
+import { folderDisplayName, folderLabel } from "./folderScope";
+import { t } from "../i18n/t";
+
+describe("folderDisplayName (QA2 B4)", () => {
+  it("기본 이름 Inbox 는 원천·미분류일 때 현재 언어의 '정리 전'으로 보이고, 고친 이름은 그대로 둔다", () => {
+    expect(folderDisplayName({ id: "ib", name: "Inbox", auto_role: "source" }, "other")).toBe(t("tree.inbox"));
+    expect(folderDisplayName({ id: "ib", name: "Inbox", auto_role: null }, "ib")).toBe(t("tree.inbox"));
+    expect(folderDisplayName({ id: "ib", name: "Inbox", auto_role: null })).toBe(t("tree.inbox"));
+    expect(folderDisplayName({ id: "x", name: "Inbox", auto_role: null }, "ib")).toBe("Inbox");
+    expect(folderDisplayName({ id: "ib", name: "임시 메모", auto_role: "source" }, "ib")).toBe("임시 메모");
+    expect(folderDisplayName(null)).toBe("");
+    expect(folderLabel([{ id: "ib", name: "Inbox", auto_role: "source" }], "ib", "", "ib")).toBe(t("tree.inbox"));
+    expect(folderPathLabel([{ id: "ib", name: "Inbox", parent_id: null, auto_role: "source" }, { id: "c", name: "자료", parent_id: "ib" }], "c", "ib")).toBe(`${t("tree.inbox")} / 자료`);
+  });
+});

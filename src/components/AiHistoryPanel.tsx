@@ -1,3 +1,6 @@
+import { formatOp } from "../lib/aiOpLabel";
+import { subscribeHistoryProfile, takeHistoryProfile } from "../lib/aiHistoryFilter";
+import { useAiProfiles } from "./settings/useAiProfiles";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useAiStore, type AiHistoryItem } from "../stores/ai";
 import { useSettingsStore } from "../stores/settings";
@@ -74,7 +77,18 @@ const scopeHintKeys: Record<HistoryTab, string> = {
  * 새 OS 창을 만들지 않는다 — 기존 ai-history 창(aux_window.rs) 안의 탭 전환일 뿐.
  */
 export function AiHistoryPanel() {
-  const [tab, setTab] = useState<HistoryTab>("audit");
+  // 설정 › AI 프로필 › [기록 보기] 가 남긴 요청(lib/aiHistoryFilter) — 새로 뜬 창은 마운트 때, 열려 있던 창은 storage 이벤트로 받는다.
+  const pending = useRef(takeHistoryProfile());
+  const [profileFilter, setProfileFilter] = useState<string | null>(pending.current);
+  const [tab, setTab] = useState<HistoryTab>(pending.current ? "calls" : "audit");
+  useEffect(
+    () =>
+      subscribeHistoryProfile((id) => {
+        setProfileFilter(id);
+        setTab("calls");
+      }),
+    [],
+  );
 
   return (
     <>
@@ -136,7 +150,7 @@ export function AiHistoryPanel() {
       >
         {t(scopeHintKeys[tab])}
       </div>
-      {tab === "audit" ? <AuditLogTab /> : tab === "calls" ? <CallLogTab /> : tab === "efficiency" ? <EfficiencyTab /> : <DiagnosticsTab />}
+      {tab === "audit" ? <AuditLogTab /> : tab === "calls" ? <CallLogTab profileFilter={profileFilter} onClearFilter={() => setProfileFilter(null)} /> : tab === "efficiency" ? <EfficiencyTab /> : <DiagnosticsTab />}
     </>
   );
 }
@@ -329,11 +343,6 @@ function formatDurationMs(ms: number | undefined): string {
   return `${ms}ms`;
 }
 
-function formatOp(op: string | undefined): string {
-  if (!op) return "—";
-  return op.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
 /** note_id → 노트 제목(있으면) — noteIndex에 없으면(다른 노트북·이미 삭제됨) id 앞 8자로 대신한다. */
 function noteLabelFor(noteId: string | undefined, noteIndex: Map<string, NoteSummary>): string | undefined {
   if (!noteId) return undefined;
@@ -358,7 +367,7 @@ function outcomeLabel(outcome: string | undefined): string {
  * 못 본다 — 4초 유휴 하트비트가 그 발견 지연의 상한이다). 탭을 벗어나면(부모가 언마운트) cleanup
  * 이 타이머를 끊는다.
  */
-function CallLogTab() {
+function CallLogTab({ profileFilter, onClearFilter }: { profileFilter?: string | null; onClearFilter?: () => void }) {
   const aiDebugVerbose = useSettingsStore((s) => s.aiDebugVerbose);
   const [activeItems, setActiveItems] = useState<CallLogEntry[]>([]);
   const [recentItems, setRecentItems] = useState<CallLogEntry[]>([]);
@@ -427,7 +436,11 @@ function CallLogTab() {
     };
   }, []);
 
-  const isEmpty = activeItems.length === 0 && recentItems.length === 0;
+  // 프로필로 거른다 — profile_id 가 없는 항목(옛 기록·프로필 없는 호출)은 거르지 않을 때만 보인다.
+  const keep = (e: CallLogEntry) => !profileFilter || e.profile_id === profileFilter;
+  const activeShown = activeItems.filter(keep);
+  const recentShown = recentItems.filter(keep);
+  const isEmpty = activeShown.length === 0 && recentShown.length === 0;
 
   return (
     <div
@@ -449,7 +462,9 @@ function CallLogTab() {
         </div>
       )}
 
-      {summary && <CallLogSummaryCard summary={summary} />}
+      {profileFilter && <ProfileFilterChip id={profileFilter} onClear={() => onClearFilter?.()} />}
+
+      {summary && !profileFilter && <CallLogSummaryCard summary={summary} />}
 
       {isEmpty ? (
         <p style={{ color: "var(--muted)", fontSize: "var(--text-md)" }}>
@@ -457,12 +472,12 @@ function CallLogTab() {
         </p>
       ) : (
         <>
-          {activeItems.length > 0 && (
+          {activeShown.length > 0 && (
             <>
               <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--muted)" }}>
                 {t("ai.call_log_section_active")}
               </div>
-              {activeItems.map((entry) => (
+              {activeShown.map((entry) => (
                 <CallLogRow
                   key={entry.id}
                   entry={entry}
@@ -474,12 +489,12 @@ function CallLogTab() {
               ))}
             </>
           )}
-          {recentItems.length > 0 && (
+          {recentShown.length > 0 && (
             <>
-              <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--muted)", marginTop: activeItems.length > 0 ? 8 : 0 }}>
+              <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--muted)", marginTop: activeShown.length > 0 ? 8 : 0 }}>
                 {t("ai.call_log_section_recent")}
               </div>
-              {recentItems.map((entry) => (
+              {recentShown.map((entry) => (
                 <CallLogRow
                   key={entry.id}
                   entry={entry}
@@ -492,6 +507,20 @@ function CallLogTab() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/** 프로필로 거른 중임을 알리는 칩 + 해제. 프로필 이름은 설정에서 읽는다(없으면 id). */
+function ProfileFilterChip({ id, onClear }: { id: string; onClear: () => void }) {
+  const { profiles } = useAiProfiles();
+  const name = profiles.find((p) => p.id === id)?.name ?? id;
+  return (
+    <div data-testid="ai-calllog-profile-filter" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)", color: "var(--muted)" }}>
+      <span>{t("ai.call_log_filter_profile", { name })}</span>
+      <button type="button" className="btn" onClick={onClear} data-testid="ai-calllog-profile-filter-clear">
+        {t("ai.call_log_filter_clear")}
+      </button>
     </div>
   );
 }

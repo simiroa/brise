@@ -6,12 +6,12 @@ import { useAttachmentsBase } from "../lib/attachmentsBase";
 import { t } from "../i18n/t";
 import { IconMic, IconAi, IconSummary } from "./icons";
 import { centeredHintStyle, NoFormatFallback } from "./preview/shared";
-import { chipStyle } from "./leftpanel/yearfilter/shared";
 import type { AskAiTarget } from "./AskAiModal";
 import { runMetadataProposal, runNoteSummary } from "./ai/askAiHelpers";
 import { ensureAiAskGate } from "../stores/ai";
 import { openAttachmentExternal } from "../lib/attachmentOpen";
 import { resolvePreviewItem } from "../lib/previewResolver";
+import { useDbDerived } from "../lib/noteDbSections";
 import type { Attachment, NoteDetail } from "../lib/commands.gen";
 import type { PreviewItem } from "../stores/ui";
 import { isFootnoteKind } from "./attachments/tileIcon";
@@ -51,13 +51,34 @@ function footnoteAttachments(attachments: Attachment[]): Attachment[] {
 
 import { AudioAttachmentPlayer } from "./attachments/AudioAttachmentPlayer";
 import { ErrorBoundary } from "./common/ErrorBoundary";
-import { SourcePreview, NotePreview, SectionPreview, ImagePreview, LinkReaderPreview, InternalNotePreview, DocPreview, VideoPreview, FootnotePreview, RegionPreview, ChartRefPreview, AskAiModal } from "../lazySurfaces";
+import { SourcePreview, NotePreview, SectionPreview, ImagePreview, LinkReaderPreview, InternalNotePreview, DocPreview, VideoPreview, PointPreview, RegionPreview, ChartRefPreview, AskAiModal } from "../lazySurfaces";
 
 /**
  * 이 항목을 그릴 지연 미리보기 하나만 미리 받는다 — 아래 PreviewAttachmentContent 의 렌더 분기와 **같은
  * 갈래**다(한쪽을 바꾸면 다른 쪽도). 첨부 바 타일은 더블클릭과 가르려고 250ms 뒤에 토글하므로
  * (AttachmentsBar.schedulePreviewToggle) 그 사이에 받아 두면 첫 미리보기가 대기 화면을 건너뛴다.
  */
+/** 첨부를 어느 미리보기 화면이 그리는가 — 미리 불러오기(preloadPreviewFor)와 실제 렌더가 같이 쓰는 단 하나의 판정.
+ *  동영상은 kind 가 아니라 확장자로 갈린다(lib/fileKinds.ts 주석) — DocPreview 는 "문서" 세 종류를 그리는 곳이고
+ *  동영상은 그 셋과 공유할 것이 없어 여기서 갈라낸다. */
+type AttachmentSurface = "image" | "link" | "internal" | "chart" | "video" | "doc" | "audio";
+function attachmentSurface(att: { kind: string; name: string }): AttachmentSurface | null {
+  switch (att.kind) {
+    case "image":
+    case "link":
+    case "internal":
+    case "chart":
+    case "audio":
+      return att.kind;
+    case "doc":
+      return ATTACHMENT_VIDEO_EXTS.has(fileExt(att.name)) ? "video" : "doc";
+    case "note":
+      return "doc";
+    default:
+      return null;
+  }
+}
+
 export function preloadPreviewFor(item: PreviewItem, activeNote: NoteDetail | null): void {
   const resolved = resolvePreviewItem(item, activeNote);
   if (!resolved) return;
@@ -66,18 +87,19 @@ export function preloadPreviewFor(item: PreviewItem, activeNote: NoteDetail | nu
       case "section": return SectionPreview;
       case "source": return SourcePreview;
       case "note": return NotePreview;
-      case "footnotes": return FootnotePreview;
+      case "footnotes": return PointPreview; // kind 이름은 옛 "각주 목록" — 지금은 포인트 미리보기(각주 포함)
       case "region": return RegionPreview;
       case "attachment": {
         const att = activeNote?.attachments.find((a) => a.id === resolved.id);
-        if (!att) return null;
-        if (att.kind === "image") return ImagePreview;
-        if (att.kind === "link") return LinkReaderPreview;
-        if (att.kind === "internal") return InternalNotePreview;
-        if (att.kind === "chart") return ChartRefPreview;
-        if (att.kind === "doc" && ATTACHMENT_VIDEO_EXTS.has(fileExt(att.name))) return VideoPreview;
-        if (att.kind === "doc" || att.kind === "note") return DocPreview;
-        return null;
+        switch (att ? attachmentSurface(att) : null) {
+          case "image": return ImagePreview;
+          case "link": return LinkReaderPreview;
+          case "internal": return InternalNotePreview;
+          case "chart": return ChartRefPreview;
+          case "video": return VideoPreview;
+          case "doc": return DocPreview;
+          default: return null; // audio 는 지연 화면이 아니다
+        }
       }
     }
   })();
@@ -97,6 +119,7 @@ function PreviewAttachmentContent() {
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
   const [askAiTarget, setAskAiTarget] = useState<AskAiTarget | null>(null);
 
+  useDbDerived(() => !!resolvePreviewItem(previewItem, useNotesStore.getState().activeNote)); // DB 본문 캐시 변화도 따라간다(포인트 해석)
   const resolved = resolvePreviewItem(previewItem, activeNote);
 
   if (!resolved) {
@@ -115,15 +138,15 @@ function PreviewAttachmentContent() {
             {t("attachments.preview_ai_hint")}
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
-            <button type="button" onClick={() => void runMetadataProposal(noteId)} style={{ ...chipStyle(false), gap: 6 }}>
+            <button type="button" onClick={() => void runMetadataProposal(noteId)} className="chip-btn chip-btn--filter" style={{ gap: 6 }}>
               <IconAi size={13} strokeWidth={1.8} />
               <span>{t("ai.action_default_name_metadata")}</span>
             </button>
-            <button type="button" onClick={() => void runNoteSummary(noteId)} style={{ ...chipStyle(false), gap: 6 }}>
+            <button type="button" onClick={() => void runNoteSummary(noteId)} className="chip-btn chip-btn--filter" style={{ gap: 6 }}>
               <IconSummary size={13} strokeWidth={1.8} />
               <span>{t("ai.summarize")}</span>
             </button>
-            <button type="button" onClick={openAskAi} style={{ ...chipStyle(false), gap: 6 }}>
+            <button type="button" onClick={openAskAi} className="chip-btn chip-btn--filter" style={{ gap: 6 }}>
               <IconAi size={13} strokeWidth={1.8} />
               <span>{t("ai.ask_ai")}</span>
             </button>
@@ -156,7 +179,7 @@ function PreviewAttachmentContent() {
         <NotePreview noteId={resolved.id} />
       )}
       {resolved.kind === "footnotes" && (
-        <FootnotePreview
+        <PointPreview
           footnotes={footnoteAttachments(activeNote?.attachments ?? [])}
           focusId={resolved.focusId}
         />
@@ -175,18 +198,15 @@ function PreviewAttachmentContent() {
         const targetId = "id" in resolved ? resolved.id : undefined;
         const att = targetId ? activeNote?.attachments.find((a) => a.id === targetId) : undefined;
         if (!att) return null;
-        if (att.kind === "image") return <ImagePreview att={att} baseDir={baseDir} convert={convert} />;
-        if (att.kind === "link") return activeNote ? <LinkReaderPreview att={att} noteId={activeNote.note.id} /> : null;
-        if (att.kind === "internal") return <InternalNotePreview att={att} onSelectNote={selectNote} />;
+        const surface = attachmentSurface(att);
+        if (surface === "image") return <ImagePreview att={att} baseDir={baseDir} convert={convert} />;
+        if (surface === "link") return activeNote ? <LinkReaderPreview att={att} noteId={activeNote.note.id} /> : null;
+        if (surface === "internal") return <InternalNotePreview att={att} onSelectNote={selectNote} />;
         // 시트 차트 라이브 참조 — 파일이 없고 activeNote.sections 의 시트 본문에서 매번 다시 그린다.
-        if (att.kind === "chart") return <ChartRefPreview att={att} />;
-        // 동영상은 kind 가 아니라 확장자로 갈린다(lib/fileKinds.ts 주석) — pdf·html 과 같은 자리다.
-        // DocPreview 안이 아니라 여기서 갈라내는 이유: DocPreview 는 "문서" 세 종류를 그리는 곳이고
-        // 동영상은 그 셋과 공유할 것이 없다(텍스트 조회도, 테마 전달도 필요 없다).
-        if (att.kind === "doc" && ATTACHMENT_VIDEO_EXTS.has(fileExt(att.name)))
-          return <VideoPreview att={att} baseDir={baseDir} convert={convert} />;
-        if (att.kind === "doc" || att.kind === "note") return <DocPreview att={att} baseDir={baseDir} convert={convert} theme={theme} />;
-        if (att.kind === "audio") {
+        if (surface === "chart") return <ChartRefPreview att={att} />;
+        if (surface === "video") return <VideoPreview att={att} baseDir={baseDir} convert={convert} />;
+        if (surface === "doc") return <DocPreview att={att} baseDir={baseDir} convert={convert} theme={theme} />;
+        if (surface === "audio") {
           if (!baseDir || !convert || !att.rel_path) {
             return (
               <NoFormatFallback

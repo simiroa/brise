@@ -10,10 +10,11 @@
  * 범위(이 섹션/노트 전체)·형식을 바꿔도 다시 읽지 않는다 — 이미 읽은 섹션에서 골라 쓴다.
  */
 import { Editor, type JSONContent } from "@tiptap/core";
-import { call, flushAll } from "../../lib/invoke";
+import { call, callSilent, flushAll } from "../../lib/invoke";
 import { reportFallback } from "../../lib/diag";
 import { createMarkdownEditor, createMarkdownSchemaExtensions } from "../../lib/mdSerialize";
-import type { NoteDetail } from "../../lib/commands.gen";
+import type { LiveViewExpandOutput, NoteDetail } from "../../lib/commands.gen";
+import { LIVE_VIEW_LANG } from "../../lib/liveViewLang";
 import { parseSheet } from "../../lib/sheet/types";
 import { isSheetBodyEmpty } from "../../lib/sheet/isSheetBodyEmpty";
 import { t } from "../../i18n/t";
@@ -101,6 +102,17 @@ function sheetSectionDoc(bodyMd: string): JSONContent | null {
   );
 }
 
+/** 살아 있는 보기(```brise-view)를 **내보내는 순간의 목록 글**로 — Rust 한 관문(`live_view::expand`, md 내보내기와 같은 글). 모든 문서 형식·인쇄·서식
+ *  복사가 이 문서에서 나오므로 여기 한 곳이다. 실패하면 조건 글 그대로(진단은 callSilent 가 남긴다). */
+async function withLiveViewText(noteId: string, md: string): Promise<string> {
+  if (!md.includes(LIVE_VIEW_LANG)) return md;
+  try {
+    return (await callSilent<LiveViewExpandOutput>("live_view_expand", { note_id: noteId, md })).md;
+  } catch {
+    return md;
+  }
+}
+
 /**
  * 노트의 텍스트·시트 섹션을 DB 에서 읽어 문서로 열고, 본문에 걸린 각주의 내용을 읽는다.
  *
@@ -134,7 +146,7 @@ export async function loadExportDocs(
     await yieldFrame();
     if (isCancelled?.()) return aborted;
     if (s.kind === "text") {
-      const ed = createMarkdownEditor(s.body_md);
+      const ed = createMarkdownEditor(await withLiveViewText(noteId, s.body_md));
       try {
         sections.push({ id: s.id, name: s.name, kind: "text", doc: ed.getJSON(), html: ed.getHTML() });
       } finally {
@@ -461,7 +473,7 @@ export function renderPaperBody(
     frag.querySelectorAll("details").forEach((d) => d.setAttribute("open", ""));
     if (embed) {
       // 앱 밖으로 나가는 출력(HTML 파일·서식 복사)에는 각주·날짜 표시의 내부 id(첨부 uuid 등)를 남기지 않는다 — 글자만 둔다.
-      frag.querySelectorAll("span[data-footnote], span[data-date]").forEach((el) => el.replaceWith(...Array.from(el.childNodes)));
+      frag.querySelectorAll("span[data-footnote], span[data-date], span[data-point]").forEach((el) => el.replaceWith(...Array.from(el.childNodes)));
     }
     frag.querySelectorAll("a").forEach((a) => {
       const href = keepLinks ? exportableUrl(a.getAttribute("href"), LINK_PROTOCOLS) : null;

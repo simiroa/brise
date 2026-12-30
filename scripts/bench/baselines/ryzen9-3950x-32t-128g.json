@@ -1,0 +1,318 @@
+{
+  "schema": 1,
+  "kind": "wall",
+  "fingerprint": {
+    "machine": "ryzen9-3950x-32t-128g",
+    "os": "10.0.26200"
+  },
+  "toolchains": {
+    "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+  },
+  "updated": {
+    "date": "2026-11-11",
+    "commit": "0282e791",
+    "reason": "noisy metrics"
+  },
+  "metrics": {
+    "export.docx_ms_300img": {
+      "value": 435.4179,
+      "unit": "ms",
+      "stat": "median",
+      "runs": 5,
+      "spread": 5.5068,
+      "workload": {
+        "images": 300,
+        "jpg": 200,
+        "webp": 100
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.15,
+        "abs": 40
+      },
+      "gate": true
+    },
+    "export.docx_peak_heap_mb": {
+      "value": 165.94997,
+      "unit": "MB",
+      "stat": "median",
+      "runs": 5,
+      "spread": 1.270167,
+      "workload": {
+        "images": 300,
+        "jpg": 200,
+        "webp": 100
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.05,
+        "abs": 8
+      },
+      "gate": true
+    },
+    "export.hwpx_ms_300img": {
+      "value": 437.7974,
+      "unit": "ms",
+      "stat": "median",
+      "runs": 5,
+      "spread": 3.9311,
+      "workload": {
+        "images": 300,
+        "jpg": 200,
+        "webp": 100
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.15,
+        "abs": 40
+      },
+      "gate": true
+    },
+    "export.hwpx_peak_heap_mb": {
+      "value": 165.65464,
+      "unit": "MB",
+      "stat": "median",
+      "runs": 5,
+      "spread": 1.270167,
+      "workload": {
+        "images": 300,
+        "jpg": 200,
+        "webp": 100
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.05,
+        "abs": 8
+      },
+      "gate": true
+    },
+    "index.bigram_mb_10k": {
+      "value": 1.662976,
+      "unit": "MB",
+      "workload": {
+        "body_scale": 1,
+        "notes": 10000
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.03,
+        "abs": 0.05
+      },
+      "gate": true
+    },
+    "index.db_mb_10k": {
+      "value": 38.903808,
+      "unit": "MB",
+      "workload": {
+        "body_scale": 1,
+        "notes": 10000
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.03,
+        "abs": 1
+      },
+      "gate": false
+    },
+    "search.box_worst_ms": {
+      "value": 130.4288,
+      "unit": "ms",
+      "stat": "median",
+      "runs": 5,
+      "spread": 2.0877,
+      "workload": {
+        "body_scale": 4,
+        "iters": 1,
+        "notes": 10000,
+        "queries": 7
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.2,
+        "abs": 2
+      },
+      "gate": true
+    },
+    "search.question_avg_ms": {
+      "value": 18.169871,
+      "unit": "ms",
+      "stat": "median",
+      "runs": 5,
+      "spread": 0.281586,
+      "workload": {
+        "body_scale": 1,
+        "iters": 1,
+        "notes": 10000,
+        "queries": 7
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.2,
+        "abs": 1
+      },
+      "gate": true
+    },
+    "search.question_worst_ms": {
+      "value": 24.3794,
+      "unit": "ms",
+      "stat": "median",
+      "runs": 5,
+      "spread": 4.1103,
+      "workload": {
+        "body_scale": 1,
+        "iters": 1,
+        "notes": 10000,
+        "queries": 7
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.25,
+        "abs": 2
+      },
+      "gate": true
+    },
+    "write.fts_upsert_10k_ms": {
+      "value": 1.205696,
+      "unit": "ms",
+      "stat": "median",
+      "runs": 5,
+      "spread": 0.097442,
+      "workload": {
+        "body_scale": 4,
+        "iters": 50,
+        "notes": 10000
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": {
+        "rel": 0.25,
+        "abs": 0.5
+      },
+      "gate": true
+    },
+    "write.fts_upsert_1k_ms": {
+      "value": 1.440606,
+      "unit": "ms",
+      "stat": "median",
+      "runs": 5,
+      "spread": 0.301352,
+      "workload": {
+        "body_scale": 4,
+        "iters": 50,
+        "notes": 1000
+      },
+      "fingerprint_keys": [
+        "machine",
+        "os",
+        "rust"
+      ],
+      "fingerprint": {
+        "machine": "ryzen9-3950x-32t-128g",
+        "os": "10.0.26200",
+        "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+      },
+      "direction": "lower",
+      "tolerance": null,
+      "gate": false
+    }
+  }
+}

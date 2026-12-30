@@ -1,6 +1,8 @@
 import type { PreviewItem } from "../stores/ui";
 import type { NoteDetail } from "../lib/commands.gen";
 import { isFootnoteKind } from "../components/attachments/tileIcon";
+import { notePointCounts } from "./notePoints";
+import { noteSections } from "./noteDbSections";
 
 export type ResolvedPreview =
   | { kind: "source" | "attachment" | "note" | "region"; id: string }
@@ -31,11 +33,10 @@ export function resolvePreviewItem(
   }
 
   if (previewItem.kind === "footnotes") {
-    // 노트 스코프 — 이 노트에 각주가 하나라도 있으면 목록을 연다. 없으면 null 이라 패널은
-    // 기존과 똑같이(AI 힌트/선택 안내) 폴백한다.
-    return activeNote.attachments.some((a) => isFootnoteKind(a.kind))
-      ? { kind: "footnotes", focusId: previewItem.focusId }
-      : null;
+    // 노트 스코프 — kind 이름은 옛 "각주 목록"이지만 지금은 "포인트" 미리보기(직접 찍은 것·형광펜·각주)다.
+    // 셋 중 하나라도 있으면 연다. 없으면 null 이라 패널은 기존과 똑같이(AI 힌트/선택 안내) 폴백한다.
+    const c = notePointCounts({ attachments: activeNote.attachments, sections: noteSections(activeNote) }); // DB 본문 — 타일 개수와 같은 소스
+    return c.made + c.footnotes + c.highlights > 0 ? { kind: "footnotes", focusId: previewItem.focusId } : null;
   }
 
   if (previewItem.kind === "attachment") {

@@ -155,3 +155,13 @@ describe("unsavedStash — 읽기 실패", () => {
     expect(listStashes(storage)).toEqual([good]);
   });
 });
+
+describe("옛 섹션 종류의 보관본", () => {
+  it("document·slide 는 page 로 읽고, 다음 쓰기에서도 남는다", () => {
+    const old = (id: string, kind: string) => ({ id, noteId: "n1", sectionId: id, sectionName: "s", kind, bodyMd: "<p>x</p>", savedAt: "2026-12-05T00:00:00Z" });
+    const st = fakeStorage("ok", JSON.stringify([old("a", "document"), old("b", "slide")]));
+    expect(listStashes(st).map((s) => s.kind)).toEqual(["page", "page"]);
+    putStash(entry(), st);
+    expect(listStashes(st)).toHaveLength(3);
+  });
+});

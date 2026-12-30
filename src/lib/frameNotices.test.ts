@@ -89,3 +89,34 @@ describe("frameNotices — 토스트 + 벨 한 목록", () => {
     expect(() => runNoticeAction("missing")).not.toThrow();
   });
 });
+
+describe("frameNotices — 다음에 알림(미루기)", () => {
+  beforeEach(() => resetFrameNoticesForTests());
+
+  it("미루면 행이 사라지고 기한까지 같은 key 를 다시 올려도 무시한다 · 지난 기한은 걷는다", async () => {
+    const { useSettingsStore } = await import("../stores/settings");
+    const setNoticeSnoozes = vi.fn((v: Record<string, number>) => {
+      useSettingsStore.setState({ noticeSnoozes: v } as never);
+      return Promise.resolve();
+    });
+    useSettingsStore.setState({ noticeSnoozes: { old: 1 }, setNoticeSnoozes } as never);
+    const { snoozeNotice, isNoticeSnoozed } = await import("./frameNotices");
+    pushNotice({ key: "update:1.0", text: "새 버전", snoozeDays: 7 }, { toast: false });
+    const now = Date.now();
+    snoozeNotice("update:1.0", now);
+    expect(keys()).toEqual([]);
+    expect(setNoticeSnoozes).toHaveBeenCalledWith({ "update:1.0": now + 7 * 86_400_000 }); // "old" 는 지난 기한이라 걷혔다
+    pushNotice({ key: "update:1.0", text: "새 버전", snoozeDays: 7 }, { toast: false });
+    expect(keys()).toEqual([]);
+    expect(isNoticeSnoozed("update:1.0", now + 8 * 86_400_000)).toBe(false);
+    pushNotice({ key: "update:1.1", text: "더 새 버전", snoozeDays: 7 }, { toast: false }); // 다른 버전은 미루기와 무관
+    expect(keys()).toEqual(["update:1.1"]);
+  });
+
+  it("snoozeDays 가 없는 알림은 미룰 수 없다", async () => {
+    const { snoozeNotice } = await import("./frameNotices");
+    pushNotice({ key: "plain", text: "글" }, { toast: false });
+    snoozeNotice("plain");
+    expect(keys()).toEqual(["plain"]);
+  });
+});

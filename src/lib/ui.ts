@@ -26,6 +26,24 @@ export function formatFileSize(bytes: number | null, emptyLabel = "—"): string
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** 동기 1회 판정 — 훅 밖(스크롤 애니메이션·탭 이동 등)에서 모션 줄이기를 읽는다. */
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/** 포인터가 창 밖에서 이미 끝나거나 취소된 직후 호출되면 WebView/브라우저가 DOMException(NotFoundError/InvalidStateError)을 던질 수 있다. */
+export function safeSetPointerCapture(el: Element | null | undefined, pointerId: number): void {
+  try {
+    el?.setPointerCapture?.(pointerId);
+  } catch {
+    // silent-ok: 포인터가 이미 해제/취소된 경합 순간 — 캡처 생략이 정상 동작
+  }
+}
+
 /** Sole consumer is plugins/pet/PetSprite.tsx (its sprite animation has a real JS branch,
  *  not just a CSS transition, so — unlike AttachmentsBar's hover-frame, folded into a tokens.css
  *  media query instead — this needs the live boolean). Wave R1-b dedup: was duplicated verbatim
@@ -113,11 +131,13 @@ export function popoverRoot(anchor: Element | null | undefined): HTMLElement {
  * flips into view if it would overflow. Shared by ContextMenu, TabBar's tab menu, and
  * EditorPanel's selCtx/sectionCtx menus so positioning logic lives in exactly one place.
  */
-export function useMenuPos(anchor: { x: number; y: number } | null | undefined) {
+export function useMenuPos(anchor: { x: number; y: number; altY?: number } | null | undefined) {
+  // altY: 아래로 못 열 때 위로 뒤집는 기준선(보통 트리거의 위쪽 가장자리) — 없으면 y 그대로(트리거를 덮는다). 하단 도크용.
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const ax = anchor?.x;
   const ay = anchor?.y;
+  const aAlt = anchor?.altY;
 
   useLayoutEffect(() => {
     if (ax == null || ay == null || !ref.current) {
@@ -127,12 +147,12 @@ export function useMenuPos(anchor: { x: number; y: number } | null | undefined) 
     const update = () => {
       if (!ref.current) return;
       const { width, height } = ref.current.getBoundingClientRect();
-      setPos(flipMenuPos(ax, ay, width, height));
+      setPos(flipMenuPos(ax, ay, width, height, 8, aAlt ?? ay));
     };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [ax, ay]);
+  }, [ax, ay, aAlt]);
 
   return { ref, x: pos?.x ?? ax ?? 0, y: pos?.y ?? ay ?? 0 };
 }
@@ -246,12 +266,12 @@ export function useDismiss(
  */
 export function useFloatingPopover<T extends HTMLElement = HTMLDivElement>(open: boolean, onClose: () => void) {
   const anchorRef = useRef<T>(null);
-  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [anchor, setAnchor] = useState<{ x: number; y: number; altY: number } | null>(null);
 
   const measure = useCallback(() => {
     if (!anchorRef.current) return;
     const r = anchorRef.current.getBoundingClientRect();
-    setAnchor({ x: r.left, y: r.bottom + 6 });
+    setAnchor({ x: r.left, y: r.bottom + 6, altY: r.top - 6 });
   }, []);
 
   useLayoutEffect(() => {

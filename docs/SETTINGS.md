@@ -69,6 +69,13 @@ value, ...}` 배치)이 유일한 커맨드다 — 필드별 전용 커맨드는
   들어오는 프로바이더의 보관값(없으면 빈 값)으로 채운다. 설정 › AI 제공자와 온보딩 AI 단계가 이 함수를 쓴다 —
   **`ai_provider` 를 직접 쓰지 않는다**(보관함이 어긋난다).
 
+#### 2026-11-23 — `filter_presets` (저장된 필터, PLAN-2026-11-23-filter-axes W5)
+
+`[{ id, name, axes }]`, 기본 `[]`, **노트북별**(`NOTEBOOK_KEYS` — 그 노트북의 태그·폴더·상태를 가리킨다). 20개 이하, 이름 1~40자,
+직렬화 32KB. axes = 검색 스토어의 `FilterAxes` + `folderFilter`(검색어·연도는 넣지 않는다). 쓰기 관문 `valid_filter_presets` 는 아는
+축 필드의 모양만 보고 모르는 필드는 받는다(새 축을 더한 빌드의 프리셋을 옛 빌드가 배치째 거부하지 않게). 읽기 정규화 `lib/filterPresets.ts`.
+낡은 값(지워진 태그·폴더)은 아무것도 못 맞출 뿐이라 검사하지 않는다. 화면 = 필터 모달 "저장된 필터" 구역(폰 시트는 불러오기만).
+
 #### 2026-11-03 — `ai_model_prices` (효율 장부 단가 수정)
 
 `{ "<모델 접두사>": { "in": n, "out": n } }`(USD/100만 토큰, 항목 ≤64, 키 ≤128자, 값은 정확히 두 필드·유한한 0 이상 수), 시드 없음(비면 내장 `specs/ai/model_prices.json`). 쓰기 관문 `usage::valid_price_overrides`(읽기 `parse_price_overrides` 는 관대). 앱 전역. 편집 UI = AI 기록 › 효율 탭 "모델 단가 고치기"(`EfficiencyTab` `PriceEditor`, 직접 `settings_set` + 실패 롤백).
@@ -183,7 +190,7 @@ misleading해서다. i18n: 옛 `date_nudge_auto_label`/`_hint`·`region_nudge_st
 | 키 | 타입 | 기본값 | 왜 필요했나 |
 | :-- | :-- | :-- | :-- |
 | `link_open_on_click` | boolean | `false` | 링크를 일반 클릭으로 열지, 지금처럼 Ctrl/Cmd+클릭에서만 열지. 기본 false = 오늘까지의 동작(Ctrl/Cmd+클릭만) 유지. 프런트 `linkOpenOnClick`(simplePrefs) |
-| `editor_word_count` | boolean | `true` | 에디터 상태줄의 글자 수·단어 수 표시. **기본 true** — 그 표시는 이 키 이전부터 늘 보이던 것이라 이 키는 옵트인이 아니라 "끌 수 있게" 하는 스위치다(false 기본이면 키를 만든 것만으로 기존 화면에서 사라진다). 세는 방식도 같이 고쳤다(그레이프임·언어별 단어 경계·문단 경계·선택 영역, 디바운스 — `WordCountBar`). 프런트 `editorWordCount`(simplePrefs) |
+| `editor_word_count` | boolean | `true` | 본문 우하단 ? 패널의 글자 수·단어 수 표시(2026-11-25 전에는 상태줄). **기본 true** — 그 표시는 이 키 이전부터 늘 보이던 것이라 이 키는 옵트인이 아니라 "끌 수 있게" 하는 스위치다(false 기본이면 키를 만든 것만으로 기존 화면에서 사라진다). 세는 방식도 같이 고쳤다(그레이프임·언어별 단어 경계·문단 경계·선택 영역, 디바운스 — `WordCountBar`). 프런트 `editorWordCount`(simplePrefs) |
 | `editor_width` | `'narrow'`\|`'normal'`\|`'wide'` | `'normal'` | 본문 최대 폭. `normal` = 오늘까지의 800px 상한. `editor_full_width`가 켜져 있으면(전체 너비) 이 값은 쓰이지 않는다 — 설정 화면(`EditorSection.tsx`)이 그 상태의 행을 잠근다(`SegGroup` 옵션별 `disabled` + `SettingsRow`의 `disabled`/`disabledReason`, 둘 다 기존 기능이라 새로 만들지 않았다). 프런트 `editorWidth`(simplePrefs, export type `EditorWidth`) |
 | `new_note_date_precision` | `'day'`\|`'month'`\|`'year'` | `'day'` | 새 노트가 받는 오늘 날짜의 정밀도. `day` = 오늘까지의 동작. 노트별로 언제든 바꿀 수 있으므로 이 값은 "새로 만들 때의 시작값"만 정한다. 프런트 `newNoteDatePrecision`(simplePrefs, export type `NewNoteDatePrecision`) |
 | `new_note_section_name` | string, trim 40자 이하(문자 수)·줄바꿈 금지 | `""` | 새 노트의 첫 섹션 이름. 빈 문자열 = 백엔드 내장 기본 이름(`repo/notes/mod.rs`의 `"Overview"` 리터럴 — 이 웨이브는 그 파일을 건드리지 않는다, 노트 생성 경로는 병행 작업 중인 다른 에이전트 소관이라 grep 으로 참조만 했다). 프런트 `newNoteSectionName`(simplePrefs) — setter가 저장 전 trim + 40자 클램프 |
@@ -271,16 +278,10 @@ setProperty 하고, **세기에서 `%` 를 빼먹으면 `color-mix` 가 통째�
 
 둘 다 `settings_schema.rs`의 `test_ai_guardrail_toggles_round_trip_through_settings_set`이 시드·검증·DB 왕복을 봉인한다.
 
-#### 2026-09-04 라운드에서 추가된 키 (PLAN-2026-09-04-local-import §3b)
+#### 2026-09-04 라운드에서 추가된 키 (PLAN-2026-09-04-local-import §3b) — 은퇴
 
-| 키 | 타입 | 기본값 | 왜 필요했나 |
-| :-- | :-- | :-- | :-- |
-| `collect_detect_pending` | integer(0..=99) | 시드 안 함(부재=0) | (부팅 자동 감지는 2026-10-28 제거 — 호환용 키) 과거 자동 감지가 찾은, 아직 소스로 등록되지 않은 로컬 후보 개수. 설정 > 수집 레일 항목의 뱃지 숫자(`SettingsPanel.tsx`) |
-| `collect_detect_seen` | boolean | 시드 안 함(부재=false) | 수집 페이지를 한 번이라도 열었는지. (부팅 자동 감지는 제거됨 — 호환용 키) |
-
-둘 다 시드하지 않는 키다(부재가 정상 상태 — §2.4의 "기기 로컬" 부류와 같은 이유는 아니지만 같은
-모양: `collectPausedUntil`처럼 "키 없음 = 아직 아무 일도 없었음"). `settings_schema.rs`의
-`test_collect_detect_pending_and_seen_round_trip`이 검증·DB 왕복을 봉인한다.
+`collect_detect_pending`·`collect_detect_seen`(수집 감지 배지)은 부팅 자동 감지가 2026-10-28 에 없어져 잔재가 됐고
+2026-11-27 에 삭제했다(AUDIT-2026-11-27-similar-features A8). `RETIRED_KEYS` 에 올라 있다.
 
 #### 2026-09-01 라운드에서 추가된 키
 
@@ -568,3 +569,15 @@ CREATE TABLE settings (
 - **`npm run check` 전체를 돌려야 한다** — 개별 스크립트만 골라 돌리면 이 게이트가 빠질 수
   있다(CLAUDE.md 커밋 전 게이트 절 참고 — 과거 표면 계약/CSS 변수 검사가 통째로 누락된 사고
   전례가 있음).
+
+#### 2026-11-13 — `brain_form_presets` (액션 모달 양식 탭의 내 프리셋)
+
+`[{ id, name, json }]`(≤50개, `id` ≤64자, `name` ≤100자 비공백, `json` ≤512KB = 액션 내보내기 글 그대로), 시드 없음(부재 = 빈 목록). 앱 전역. 내용 검증은 가져올 때 `automation_group_import` 가 한다. 쓰기 = `DetailFormSection` 의 ＋(추가만 — 지우기·이름 바꾸기 없음, 낙관적 갱신 + 거절 시 롤백). 기본 제공 프리셋은 설정이 아니라 `formModel.ts` 의 데이터.
+
+#### 2026-11-27 — 브리프 옛 켜기 키 2종 은퇴 (값을 옮기고 없애는 예)
+
+**`briefing_show_upcoming` · `briefing_show_collect_review`** 는 `briefing_hidden_blocks`(숨긴 블록 id 배열)로 합쳤다
+(AUDIT-2026-11-27 C3). 마이그레이션 V133 이 **끈 값만** 배열에 `upcoming`/`collect_review` 로 더한다. 옛 행은 위 규칙대로
+남기고, 두 키는 `RETIRED_KEYS` 에 있다. 한계: 옛 설정 번들을 가져오면 은퇴 키는 건너뛰므로 그 번들의 "끔"은 적용되지 않는다.
+딥링크·검색 앵커와 문구 키의 `briefing_show_*` 이름은 그대로다(설정 키가 아니다).
+

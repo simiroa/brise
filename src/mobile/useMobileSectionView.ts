@@ -12,11 +12,13 @@
 import { useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import type { Section } from "../lib/commands.gen";
+import { isHtmlFamilyKind, type SectionKind } from "../lib/sectionKind";
 import { useNotesStore } from "../stores/notes";
+import { setLastSection } from "../lib/lastSection";
 import { paintSectionBody, useSectionEditor } from "../components/editor/useSectionEditor";
 import { canEditBodyOnMobile } from "./mobileEditorSupport";
 
-type MobileSectionKind = "text" | "diagram" | "sheet";
+type MobileSectionKind = SectionKind;
 
 export function useMobileSectionView() {
   // Section ref+state mirror + flush registration — editor/useSectionEditor.ts (shared with
@@ -29,7 +31,10 @@ export function useMobileSectionView() {
     setActiveSection: setActiveSectionObj,
     timeoutRef,
     flushRef,
-  } = useSectionEditor<MobileSectionKind>();
+  } = useSectionEditor<MobileSectionKind>((id) => {
+    const noteId = useNotesStore.getState().activeNote?.note.id;
+    if (noteId) setLastSection(noteId, id);
+  });
 
   const [readOnly, setReadOnly] = useState(false);
   // 읽기 전용(편집 불가 서식)·다이어그램·시트 섹션은 Tiptap 이 빈 채로 떠 있다. 이때 자동 저장/flush 가
@@ -63,12 +68,16 @@ export function useMobileSectionView() {
   const [diagramRev, setDiagramRev] = useState(0);
   const [sheetSection, setSheetSection] = useState<Section | null>(null);
   const [sheetRev, setSheetRev] = useState(0);
+  const [htmlSection, setHtmlSection] = useState<Section | null>(null);
+  const [unsupportedSection, setUnsupportedSection] = useState<Section | null>(null);
 
   // 호출 순서가 규약이다: setActiveSection(updated_at 을 이 순간 읽는다) → 상태 setter → markReadOnly →
   // 에디터. markReadOnly 의 ref 쓰기가 setEditable 보다 먼저여야 그 틈에 자동 저장이 못 끼어든다.
   const showDiagram = (editor: Editor | null, sec: Section) => {
     setDiagramSection(sec);
     setSheetSection(null);
+    setHtmlSection(null);
+    setUnsupportedSection(null);
     markReadOnly(false);
     if (editor) {
       editor.setEditable(false); // tiptap stays inert/hidden — DiagramSection owns the screen
@@ -78,7 +87,31 @@ export function useMobileSectionView() {
   const showSheet = (editor: Editor | null, sec: Section) => {
     setDiagramSection(null);
     setSheetSection(sec);
+    setHtmlSection(null);
+    setUnsupportedSection(null);
     markReadOnly(false);
+    if (editor) {
+      editor.setEditable(false);
+      editor.commands.clearContent(false);
+    }
+  };
+  const showHtml = (editor: Editor | null, sec: Section) => {
+    setDiagramSection(null);
+    setSheetSection(null);
+    setHtmlSection(sec);
+    setUnsupportedSection(null);
+    markReadOnly(false);
+    if (editor) {
+      editor.setEditable(false);
+      editor.commands.clearContent(false);
+    }
+  };
+  const showUnsupported = (editor: Editor | null, sec: Section) => {
+    setDiagramSection(null);
+    setSheetSection(null);
+    setHtmlSection(null);
+    setUnsupportedSection(sec);
+    markReadOnly(true);
     if (editor) {
       editor.setEditable(false);
       editor.commands.clearContent(false);
@@ -87,6 +120,8 @@ export function useMobileSectionView() {
   const showText = (editor: Editor | null, body: string, clearUneditable: boolean) => {
     setDiagramSection(null);
     setSheetSection(null);
+    setHtmlSection(null);
+    setUnsupportedSection(null);
     // 내용 잠금(목차 노트는 켤 때 잠긴다 — 장기 유지 L2 ⓓ)도 같은 읽기 전용 관문 — 데스크톱 에디터와 같은 규칙.
     const locked = useNotesStore.getState().activeNote?.note.content_locked ?? false;
     const editable = !locked && canEditBodyOnMobile(body);
@@ -111,7 +146,9 @@ export function useMobileSectionView() {
     setActiveSection({ id: sec.id, body: sec.body_md, kind: sec.kind });
     if (sec.kind === "diagram") showDiagram(editor, sec);
     else if (sec.kind === "sheet") showSheet(editor, sec);
-    else showText(editor, sec.body_md, opts.clearUneditable ?? true);
+    else if (isHtmlFamilyKind(sec.kind)) showHtml(editor, sec);
+    else if (sec.kind === "text") showText(editor, sec.body_md, opts.clearUneditable ?? true);
+    else showUnsupported(editor, sec);
   };
 
   /** 캡처 프리셋 본문을 현재 섹션(id)에 칠한다 — 프리셋은 항상 본문(prose)이고 읽기 전용이어도 비우지 않는다. */
@@ -144,6 +181,8 @@ export function useMobileSectionView() {
     diagramRev,
     sheetSection,
     sheetRev,
+    htmlSection,
+    unsupportedSection,
     setActiveSection,
     showSection,
     showPresetBody,

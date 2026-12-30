@@ -43,6 +43,8 @@ export interface ShellImportBatch {
   importId: string;
   text: string;
   subject: string;
+  /** 본문이 .md 파일이다(셸이 알린다) — 평문 문단화 없이 마크다운 그대로 쓴다. */
+  markdown?: boolean;
   /** 텍스트를 읽지 못했거나 상한을 넘어 버려졌다. */
   textError: boolean;
   items: ImportItem[];
@@ -70,6 +72,7 @@ export interface ImportPlan {
   /** 가져오지 못한 것의 개수(상한 초과·지원 안 하는 형식·읽기 실패·텍스트 거절). */
   skipped: number;
   hasContent: boolean;
+  markdown: boolean;
 }
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -106,6 +109,7 @@ export function parseImportReply(reply: NativeReply): ShellImportBatch | null {
     importId,
     text,
     subject: str(r.subject),
+    ...(r.markdown === true ? { markdown: true } : {}),
     textError: r.textError === true || text.length > IMPORT_MAX_TEXT_CHARS,
     items,
     omitted: Math.max(0, Math.floor(Number(r.omitted) || 0)) + overLong,
@@ -123,6 +127,14 @@ const MIME_EXT: Record<string, string> = {
   "image/avif": "avif",
   "image/bmp": "bmp",
   "image/svg+xml": "svg",
+  "application/pdf": "pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/x-hwpx": "hwpx",
+  "application/haansofthwpx": "hwpx",
+  "text/csv": "csv",
+  "text/html": "html",
 };
 
 /**
@@ -159,8 +171,8 @@ export function buildImportPlan(batch: ShellImportBatch): ImportPlan {
   let skipped = batch.omitted + (batch.textError ? 1 : 0);
   let total = 0;
   for (const it of batch.items) {
-    const isImage = it.mime.toLowerCase().startsWith("image/");
-    if (it.error || !isImage || it.size > IMPORT_MAX_FILE_BYTES) {
+    // 이미지만이 아니다 — pdf·docx·pptx·hwpx 같은 파일도 초안 첨부가 되고, 노트가 된 뒤 PC 에서 첨부 미리보기·가져오기로 쓴다.
+    if (it.error || it.size > IMPORT_MAX_FILE_BYTES) {
       skipped++;
       continue;
     }
@@ -186,5 +198,6 @@ export function buildImportPlan(batch: ShellImportBatch): ImportPlan {
     files,
     skipped,
     hasContent: !!(text.trim() || title || files.length),
+    markdown: batch.markdown === true,
   };
 }

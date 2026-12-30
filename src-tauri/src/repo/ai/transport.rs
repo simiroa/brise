@@ -15,6 +15,32 @@ use std::time::{Duration, Instant};
 /// final wall-clock guard around the whole operation.
 pub(super) const TEXT_OPERATION_DEADLINE: Duration = Duration::from_secs(45);
 
+/// 페이지(HTML 계열 섹션) 생성·수정 경로만 쓰는 출력 상한(토큰). 평문 payload 는 번역·정돈·생성이 함께 쓰므로 전체를 올리지 않고
+/// `purpose:"page"` 호출만 이 값을 받는다(`with_long_output`).
+/// 근거: 통째 수정은 입력 HTML ≈ 출력 HTML 이라 큰 덱·보고서가 4096 에서 잘렸다. 16,000 은 기본 모델 중 가장 작은 출력 한도 안이다 —
+/// Claude 기본 `claude-haiku-4-5` 64K(Anthropic 모델 표), MiniMax-M2.5 약 131K(공급처 표기, 사고 토큰 포함), Gemini 3.1 flash-lite 65,536,
+/// OpenAI `gpt-4o-mini` 16,384(이 값이 천장을 정한다). Ollama 는 `options.num_predict`.
+/// ponytail: 천장 = 모델 출력 한도(이 상수). 더 큰 문서는 장 단위 수정(W-C, K3 장 단위 렌더)으로 올린다.
+/// 프런트 `PAGE_AI_MAX_HTML_CHARS`(pageAiResult.ts)가 이 값에서 파생한 입력 상한이다 — 숫자를 따로 두지 않는다.
+pub(super) const PAGE_MAX_OUTPUT_TOKENS: u32 = 16_000;
+
+/// 큰 출력은 시간도 길다(16K 토큰 ≈ 수 분) — 이 경로만 HTTP 타임아웃·작업 예산을 늘린다(일반 30s/45s 는 그대로).
+pub(super) const PAGE_CLIENT_TIMEOUT_SECS: u64 = 300;
+pub(super) const PAGE_OPERATION_DEADLINE: Duration = Duration::from_secs(300);
+
+tokio::task_local! {
+    /// `generate_from_prompt_inner` 가 purpose=="page" 일 때만 세운다 — 트레잇 시그니처를 바꾸지 않으려고 CALL_CTX·USAGE_SINK 와 같은 task-local.
+    static LONG_OUTPUT: bool;
+}
+
+pub(super) fn long_output() -> bool {
+    LONG_OUTPUT.try_with(|v| *v).unwrap_or(false)
+}
+
+pub(super) async fn with_long_output<F: std::future::Future>(fut: F) -> F::Output {
+    LONG_OUTPUT.scope(true, fut).await
+}
+
 /// A background post-process (collect::summary, run on a spawned thread / runner rather than
 /// blocking a user-facing action) doesn't have a human staring at a spinner, so it can afford a
 /// much longer wall-clock budget than TEXT_OPERATION_DEADLINE — Ollama cold starts and large
@@ -252,6 +278,7 @@ where
 /// 자기 파서(`parse_json_object_lenient`)로 한 번 더 해석한다.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn logged_call<F, Fut>(
+    profile_id: Option<String>,
     op: Option<String>,
     provider: &Provider,
     model_opt: Option<String>,
@@ -264,7 +291,7 @@ where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = AppResult<String>>,
 {
-    logged_call_validated(op, provider, model_opt, fallback_model, deadline, request_text, call, |_| Ok(())).await
+    logged_call_validated(profile_id, op, provider, model_opt, fallback_model, deadline, request_text, call, |_| Ok(())).await
 }
 
 /// `logged_call` + 응답 검증. D7(docs/AUDIT-2026-09-26-fallback-observability.md): `send_json` 은
@@ -277,6 +304,7 @@ where
 /// 정책은 건드리지 않는다. 검증 실패는 outcome "error" + 받은 응답의 길이·앞부분(디버깅용)을 남긴다.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn logged_call_validated<F, Fut, V>(
+    profile_id: Option<String>,
     op: Option<String>,
     provider: &Provider,
     model_opt: Option<String>,
@@ -306,6 +334,7 @@ where
         None,
         request_text.len(),
         call_log::capture_head(request_text),
+        profile_id,
     );
     // §3 C-5 2단계: begin() 직후, 요청을 보내기 전에 취소 토큰을 받아둔다 — 이 사이에
     // ai_cancel_call이 이미 와도(극단적으로 빠른 취소) notify_one의 permit이 저장돼 있어
@@ -581,6 +610,11 @@ fn apply_auth(req: reqwest::RequestBuilder, provider: &Provider, api_key: &str) 
     }
 }
 
+/// Gemini 응답의 답 글 — 생각 조각(`thought: true`, Gemma 4 는 늘 첫 조각)을 빼고 나머지를 잇는다. 평문·도구 왕복이 같이 쓴다.
+fn gemini_answer_text(v: &Value) -> String {
+    v["candidates"][0]["content"]["parts"].as_array().into_iter().flatten().filter(|p| p["thought"].as_bool() != Some(true)).filter_map(|p| p["text"].as_str()).collect()
+}
+
 fn response_content(provider: &Provider, v: &Value) -> AppResult<String> {
     let is_truncated = match provider {
         Provider::Ollama => false,
@@ -600,13 +634,13 @@ fn response_content(provider: &Provider, v: &Value) -> AppResult<String> {
         ));
     }
     let text = match provider {
-        Provider::Ollama => v["message"]["content"].as_str(),
-        Provider::OpenAI | Provider::OpenRouter => v["choices"][0]["message"]["content"].as_str(),
-        Provider::Claude | Provider::Minimax => v["content"][0]["text"].as_str(),
-        Provider::Gemini => v["candidates"][0]["content"]["parts"][0]["text"].as_str(),
+        Provider::Ollama => v["message"]["content"].as_str().map(str::to_string),
+        Provider::OpenAI | Provider::OpenRouter => v["choices"][0]["message"]["content"].as_str().map(str::to_string),
+        Provider::Claude | Provider::Minimax => v["content"][0]["text"].as_str().map(str::to_string),
+        Provider::Gemini => Some(gemini_answer_text(v)),
     };
     match text {
-        Some(s) if !s.trim().is_empty() => Ok(s.to_string()),
+        Some(s) if !s.trim().is_empty() => Ok(s),
         _ => Err(AppError::Io(format!(
             "AI response from {} is empty",
             provider_label(provider)
@@ -637,7 +671,7 @@ async fn post_chat_raw(
     endpoint: &str,
     api_key: &str,
     model: &str,
-    payload: Value,
+    payload: impl serde::Serialize,
 ) -> AppResult<String> {
     let url = chat_url(provider, endpoint, model);
     let res = apply_auth(client.post(&url), provider, api_key)
@@ -654,16 +688,27 @@ async fn post_chat_raw(
 
 /// translate/cleanup/generate 공용 평문 payload. claude max_tokens는 이전 claude_translate와
 /// 동일하게 4096(propose 경로의 claude_messages_payload는 1024 — 용도가 다르므로 값도 다르다).
-fn provider_text_payload(provider: &Provider, model: &str, sys: &str, text: &str) -> Value {
+/// Ollama `think:false` — Gemini 의 thinkingBudget 0 과 같은 방침. 생각을 켠 채면 qwen3.5:4b 가 같은 요청에
+/// 55.6초(끔 0.25초), 생각에 토큰을 다 써 빈 답도 낸다(2026-11-14 실측, PLAN-2026-11-13 §5.3). 생각 미지원 모델도 200.
+/// 이 함수를 지나는 평문·JSON·스키마 경로가 모두 이 한 줄을 받는다.
+/// `max_out` = 출력 토큰 상한(None = 기존 값). 페이지 경로만 Some(PAGE_MAX_OUTPUT_TOKENS).
+fn provider_text_payload(provider: &Provider, model: &str, sys: &str, text: &str, max_out: Option<u32>) -> Value {
     match provider {
-        Provider::Ollama => serde_json::json!({
-            "model": model,
-            "messages": [
-                {"role": "system", "content": sys},
-                {"role": "user", "content": text}
-            ],
-            "stream": false
-        }),
+        Provider::Ollama => {
+            let mut p = serde_json::json!({
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": sys},
+                    {"role": "user", "content": text}
+                ],
+                "stream": false,
+                "think": false
+            });
+            if let Some(n) = max_out {
+                p["options"] = serde_json::json!({ "num_predict": n });
+            }
+            p
+        }
         Provider::OpenAI | Provider::OpenRouter => serde_json::json!({
             "model": model,
             "messages": [
@@ -677,9 +722,15 @@ fn provider_text_payload(provider: &Provider, model: &str, sys: &str, text: &str
             "messages": [
                 {"role": "user", "content": text}
             ],
-            "max_tokens": 4096
+            "max_tokens": max_out.unwrap_or(4096)
         }),
-        Provider::Gemini => gemini_text_payload(model, sys, text),
+        Provider::Gemini => {
+            let mut p = gemini_text_payload(model, sys, text);
+            if let Some(n) = max_out {
+                p["generationConfig"]["maxOutputTokens"] = Value::from(n);
+            }
+            p
+        }
     }
 }
 
@@ -703,7 +754,8 @@ fn provider_vision_payload(
                 {"role": "system", "content": sys},
                 {"role": "user", "content": text, "images": [image_base64]}
             ],
-            "stream": false
+            "stream": false,
+            "think": false // provider_text_payload 와 같은 방침
         }),
         Provider::OpenAI | Provider::OpenRouter => serde_json::json!({
             "model": model,
@@ -807,14 +859,15 @@ pub(super) async fn provider_send_text(
     sys: &str,
     text: &str,
 ) -> AppResult<String> {
-    let payload = provider_text_payload(provider, model, sys, text);
+    let payload = provider_text_payload(provider, model, sys, text, long_output().then_some(PAGE_MAX_OUTPUT_TOKENS));
     post_chat(client, provider, endpoint, api_key, model, payload).await
 }
 
 /// 구조화(JSON) 응답 payload — 네이티브 JSON 모드가 있는 provider만 여기서 갈린다. Gemini는
 /// `responseMimeType`+`responseSchema`(2026-09-05 실측: legacy `generateContent`가 Gemma에도
 /// 받아준다 — gemini_generation_config가 이미 Gemma에서 thinkingConfig를 비우므로 그 값을 베이스로
-/// 병합), Ollama는 `"format":"json"` 한 줄. 나머지(Claude/OpenRouter/Minimax)는 네이티브 모드가
+/// 병합), Ollama는 `"format": <스키마>`(2026-11-14 전엔 `"json"` 만 — 스키마를 프롬프트에도 안 실어 로컬
+/// 모델은 스키마를 아예 못 봤다, PLAN-2026-11-13 §5.3 리스크 2). 나머지(Claude/OpenRouter/Minimax)는 네이티브 모드가
 /// 없어 평문 payload 그대로 — 스키마 지시는 호출자가 시스템 프롬프트에 이미 얹었다.
 pub(super) fn provider_json_payload(provider: &Provider, model: &str, sys: &str, text: &str, schema: &Value) -> Value {
     match provider {
@@ -826,12 +879,14 @@ pub(super) fn provider_json_payload(provider: &Provider, model: &str, sys: &str,
             payload["generationConfig"] = gen_config;
             payload
         }
+        // 스키마를 format 에 그대로 — enum 이 디코딩에서 걸린다. 스키마가 객체가 아니면(옛 Ollama 강등 경로,
+        // mod.rs::send_json) JSON 모드만.
         Provider::Ollama => {
-            let mut payload = provider_text_payload(provider, model, sys, text);
-            payload["format"] = Value::from("json");
+            let mut payload = provider_text_payload(provider, model, sys, text, None);
+            payload["format"] = if schema.is_object() { schema.clone() } else { Value::from("json") };
             payload
         }
-        _ => provider_text_payload(provider, model, sys, text),
+        _ => provider_text_payload(provider, model, sys, text, None),
     }
 }
 
@@ -887,9 +942,56 @@ pub(super) async fn provider_send_schema_text(
     text: &str,
     schema: &Value,
 ) -> AppResult<String> {
-    let mut payload = provider_text_payload(provider, model, sys, text);
+    let mut payload = provider_text_payload(provider, model, sys, text, None);
     payload["format"] = schema.clone();
-    post_chat(client, provider, endpoint, api_key, model, payload).await
+    let raw = post_chat_raw(client, provider, endpoint, api_key, model, OrderedSchema(&payload)).await?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| AppError::Io(e.to_string()))?;
+    response_content(provider, &v)
+}
+
+/// `propertyOrdering` 이 있는 스키마 객체의 `properties` 를 그 순서로 직렬화한다(그 키 자체는 보내지 않는다). serde_json 의 Map 은
+/// 알파벳순이고 Ollama 의 문법은 받은 순서를 **강제**한다 — 순서가 틀리면 모델이 뒤에 온 키를 쓸 길이 없다.
+/// ponytail: 챗 스키마 경로만. 앱 전체 `preserve_order` 는 모든 JSON 직렬화 순서를 바꿔 쓰지 않는다.
+struct OrderedSchema<'a>(&'a Value);
+
+impl serde::Serialize for OrderedSchema<'_> {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self.0 {
+            Value::Array(a) => {
+                let mut seq = ser.serialize_seq(Some(a.len()))?;
+                for v in a {
+                    seq.serialize_element(&OrderedSchema(v))?;
+                }
+                seq.end()
+            }
+            Value::Object(m) => {
+                let order: Vec<&str> = m.get("propertyOrdering").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                let mut map = ser.serialize_map(None)?;
+                for (k, v) in m.iter().filter(|(k, _)| *k != "propertyOrdering") {
+                    match v.as_object().filter(|_| k == "properties" && !order.is_empty()) {
+                        Some(props) => map.serialize_entry(k, &OrderedProps { props, order: &order })?,
+                        None => map.serialize_entry(k, &OrderedSchema(v))?,
+                    }
+                }
+                map.end()
+            }
+            v => v.serialize(ser),
+        }
+    }
+}
+
+struct OrderedProps<'a> {
+    props: &'a serde_json::Map<String, Value>,
+    order: &'a [&'a str],
+}
+
+impl serde::Serialize for OrderedProps<'_> {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        let first = self.order.iter().filter_map(|k| self.props.get_key_value(*k));
+        let rest = self.props.iter().filter(|(k, _)| !self.order.contains(&k.as_str()));
+        ser.collect_map(first.chain(rest).map(|(k, v)| (k, OrderedSchema(v))))
+    }
 }
 
 // ── 네이티브 도구 호출(PLAN-2026-11-02 W5, GRILL Q12) ─────────────────────────────────────
@@ -1041,12 +1143,7 @@ pub(super) fn parse_tool_turn_body(provider: &Provider, raw: &str) -> AppResult<
                 let id = fc["id"].as_str().map(str::to_string).unwrap_or_else(|| name.clone());
                 return Ok(ToolTurn::Call { id, name, args: args_object(&fc["args"]), raw: Some(p.clone()) });
             }
-            parts
-                .iter()
-                .filter(|p| p["thought"].as_bool() != Some(true))
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("")
+            gemini_answer_text(&v)
         }
     };
     if text.trim().is_empty() {
@@ -1213,6 +1310,28 @@ pub(super) async fn provider_ping(client: &reqwest::Client, provider: &Provider,
             let body = if !status.is_success() { res.text().await.unwrap_or_default() } else { String::new() };
             ping_status_ok(status, &body)
         }
+    }
+}
+
+#[cfg(test)]
+mod ordered_schema_tests {
+    use super::*;
+
+    /// 챗 스키마는 모델이 쓰는 순서로 나간다 — 알파벳순이면 `args` 가 `name` 앞에 와서 도구 인자를 쓸 수 없다(chat-answer-ui W5).
+    #[test]
+    fn chat_schema_keeps_the_writing_order_on_the_wire() {
+        let payload = serde_json::json!({ "model": "m", "format": crate::repo::pet::action_schema(), "messages": [{ "role": "user", "content": "q" }] });
+        let body = serde_json::to_string(&OrderedSchema(&payload)).unwrap();
+        let at = |k: &str| body.find(k).unwrap_or_else(|| panic!("{k} 없음: {body}"));
+        assert!(at("\"name\":") < at("\"args\":"), "{body}");
+        assert!(at("\"text\":") < at("\"title\":") && at("\"title\":") < at("\"kind\":"), "{body}");
+        assert!(!body.contains("propertyOrdering"));
+        // 순서 말고는 그대로다.
+        let mut want = payload.clone();
+        for b in want["format"]["anyOf"].as_array_mut().unwrap() {
+            b.as_object_mut().unwrap().remove("propertyOrdering");
+        }
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), want);
     }
 }
 
@@ -1546,7 +1665,7 @@ mod logged_call_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_ref = calls.clone();
 
-        let out = logged_call(
+        let out = logged_call(None,
             Some(op_tag.clone()),
             &Provider::Ollama,
             None,
@@ -1583,7 +1702,7 @@ mod logged_call_tests {
     async fn fallback_worthy_failure_falls_back_and_the_entry_is_keyed_by_the_primary_model() {
         let op_tag = unique_tag("logged-call-fallback");
 
-        let out = logged_call(
+        let out = logged_call(None,
             Some(op_tag.clone()),
             &Provider::Gemini,
             None,
@@ -1616,7 +1735,7 @@ mod logged_call_tests {
     async fn error_leaves_a_masked_error_entry() {
         let op_tag = unique_tag("logged-call-error");
 
-        let err = logged_call(
+        let err = logged_call(None,
             Some(op_tag.clone()),
             &Provider::OpenAI,
             None,
@@ -1651,7 +1770,7 @@ mod logged_call_tests {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let calls_ref = calls.clone();
 
-        let err = logged_call_validated(
+        let err = logged_call_validated(None,
             Some(op_tag.clone()),
             &Provider::Gemini, // Gemini 는 설정이 없어도 기본 폴백 모델이 있다 — 폴백이 붙는지 보려고.
             None,
@@ -1686,7 +1805,7 @@ mod logged_call_tests {
     #[tokio::test]
     async fn validation_success_is_recorded_as_ok() {
         let op_tag = unique_tag("logged-call-send-json-parse-ok");
-        let text = logged_call_validated(
+        let text = logged_call_validated(None,
             Some(op_tag.clone()),
             &Provider::Ollama,
             None,
@@ -1717,7 +1836,7 @@ mod logged_call_tests {
         let ctx = call_log::CallCtx { request_id: Some(request_id.clone()), ..Default::default() };
         let fut = call_log::with_call_ctx(
             ctx,
-            logged_call(None, &Provider::Ollama, None, None, TEXT_OPERATION_DEADLINE, "cancel-me", move |_model| {
+            logged_call(None, None, &Provider::Ollama, None, None, TEXT_OPERATION_DEADLINE, "cancel-me", move |_model| {
                 let started_ref = started_ref.clone();
                 async move {
                     started_ref.notify_one();
@@ -1771,7 +1890,7 @@ mod logged_call_tests {
     #[tokio::test]
     async fn reported_usage_lands_on_the_entry_summed_across_responses() {
         let op_tag = unique_tag("logged-call-usage");
-        logged_call(Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "prompt", move |_m| async move {
+        logged_call(None, Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "prompt", move |_m| async move {
             // post_chat_raw 가 응답마다 부르는 것과 같은 지점 — 두 번(재시도 응답 둘) 더해진다.
             note_usage(&Provider::OpenAI, r#"{"usage":{"prompt_tokens":100,"completion_tokens":20}}"#);
             note_usage(&Provider::OpenAI, r#"{"usage":{"prompt_tokens":1,"completion_tokens":2}}"#);
@@ -1786,7 +1905,7 @@ mod logged_call_tests {
     #[tokio::test]
     async fn missing_usage_falls_back_to_a_size_estimate_flagged_estimated() {
         let op_tag = unique_tag("logged-call-usage-est");
-        logged_call(Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "123456", move |_m| async move {
+        logged_call(None, Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "123456", move |_m| async move {
             note_usage(&Provider::OpenAI, r#"{"choices":[]}"#); // usage 없음
             Ok("abc".to_string())
         })
@@ -1799,7 +1918,7 @@ mod logged_call_tests {
     #[tokio::test]
     async fn a_failure_with_no_response_records_no_tokens() {
         let op_tag = unique_tag("logged-call-usage-err");
-        let _ = logged_call(Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "p", move |_m| async move {
+        let _ = logged_call(None, Some(op_tag.clone()), &Provider::OpenAI, None, None, TEXT_OPERATION_DEADLINE, "p", move |_m| async move {
             Err::<String, _>(AppError::Validation("bad".into()))
         })
         .await;
@@ -1851,9 +1970,18 @@ mod gemini_payload_tests {
         assert!(!user.contains("SYS_INSTR"));
     }
 
+    /// 생각을 켠 채 가면 45초 한도에 다 걸린다(PLAN-2026-11-13 §5.3) — 평문·JSON 경로 모두 끔.
+    #[test]
+    fn ollama_payloads_turn_thinking_off() {
+        let schema = serde_json::json!({"type": "object"});
+        assert_eq!(provider_text_payload(&Provider::Ollama, "m", "s", "t", None)["think"], false);
+        assert_eq!(provider_json_payload(&Provider::Ollama, "m", "s", "t", &schema)["think"], false);
+        assert_eq!(provider_vision_payload(&Provider::Ollama, "m", "s", "t", "AA==", "image/png")["think"], false);
+    }
+
     #[test]
     fn ollama_chat_keeps_system_role_separate_from_user() {
-        let payload = provider_text_payload(&Provider::Ollama, "m", "SYS_ROLE", "USER_MD");
+        let payload = provider_text_payload(&Provider::Ollama, "m", "SYS_ROLE", "USER_MD", None);
         assert_eq!(payload["messages"][0]["role"], "system");
         assert_eq!(payload["messages"][0]["content"], "SYS_ROLE");
         assert_eq!(payload["messages"][1]["role"], "user");
@@ -1866,7 +1994,7 @@ mod gemini_payload_tests {
 
     #[test]
     fn openai_chat_keeps_system_role_separate_from_user() {
-        let payload = provider_text_payload(&Provider::OpenAI, "m", "SYS_ROLE", "USER_MD");
+        let payload = provider_text_payload(&Provider::OpenAI, "m", "SYS_ROLE", "USER_MD", None);
         assert_eq!(payload["messages"][0]["role"], "system");
         assert_eq!(payload["messages"][0]["content"], "SYS_ROLE");
         assert_eq!(payload["messages"][1]["role"], "user");
@@ -1877,9 +2005,29 @@ mod gemini_payload_tests {
             .contains("SYS_ROLE"));
     }
 
+    /// B5(AUDIT-2026-12-05): 페이지 경로만 큰 출력 상한을 받고, 기본 경로는 그대로다(Claude 4096).
+    #[test]
+    fn page_path_gets_the_large_output_limit_per_provider() {
+        let big = Some(PAGE_MAX_OUTPUT_TOKENS);
+        assert_eq!(provider_text_payload(&Provider::Claude, "m", "s", "t", None)["max_tokens"], 4096);
+        assert_eq!(provider_text_payload(&Provider::Claude, "m", "s", "t", big)["max_tokens"], PAGE_MAX_OUTPUT_TOKENS);
+        assert_eq!(provider_text_payload(&Provider::Minimax, "m", "s", "t", big)["max_tokens"], PAGE_MAX_OUTPUT_TOKENS);
+        assert_eq!(provider_text_payload(&Provider::Ollama, "m", "s", "t", big)["options"]["num_predict"], PAGE_MAX_OUTPUT_TOKENS);
+        assert!(provider_text_payload(&Provider::Ollama, "m", "s", "t", None).get("options").is_none());
+        assert_eq!(provider_text_payload(&Provider::Gemini, "gemini-3.1-flash-lite", "s", "t", big)["generationConfig"]["maxOutputTokens"], PAGE_MAX_OUTPUT_TOKENS);
+        assert!(provider_text_payload(&Provider::Gemini, "gemma-4-31b-it", "s", "t", None)["generationConfig"].get("maxOutputTokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn long_output_flag_is_scoped_to_the_page_call() {
+        assert!(!long_output());
+        assert!(with_long_output(async { long_output() }).await);
+        assert!(!long_output());
+    }
+
     #[test]
     fn claude_messages_keeps_system_field_separate_from_user() {
-        let payload = provider_text_payload(&Provider::Claude, "m", "SYS_ROLE", "USER_MD");
+        let payload = provider_text_payload(&Provider::Claude, "m", "SYS_ROLE", "USER_MD", None);
         assert_eq!(payload["system"], "SYS_ROLE");
         assert_eq!(payload["messages"][0]["role"], "user");
         assert_eq!(payload["messages"][0]["content"], "USER_MD");
@@ -1943,10 +2091,10 @@ mod gemini_payload_tests {
     }
 
     #[test]
-    fn json_payload_ollama_sets_format_json_and_keeps_messages_intact() {
+    fn json_payload_ollama_sets_format_and_keeps_messages_intact() {
         let schema = serde_json::json!({"type": "object"});
         let payload = provider_json_payload(&Provider::Ollama, "llama3.1", "SYS_ROLE", "USER_MD", &schema);
-        assert_eq!(payload["format"], "json");
+        assert_eq!(payload["format"], schema);
         assert_eq!(payload["messages"][0]["role"], "system");
         assert_eq!(payload["messages"][0]["content"], "SYS_ROLE");
         assert_eq!(payload["messages"][1]["content"], "USER_MD");
@@ -1958,7 +2106,7 @@ mod gemini_payload_tests {
     fn json_payload_claude_has_no_native_schema_field() {
         let schema = serde_json::json!({"type": "object"});
         let payload = provider_json_payload(&Provider::Claude, "m", "SYS", "TEXT", &schema);
-        assert_eq!(payload, provider_text_payload(&Provider::Claude, "m", "SYS", "TEXT"));
+        assert_eq!(payload, provider_text_payload(&Provider::Claude, "m", "SYS", "TEXT", None));
     }
 }
 
@@ -2033,6 +2181,14 @@ mod response_content_tests {
             }]
         });
         assert_eq!(response_content(&Provider::Gemini, &valid_gemini).unwrap(), "Hello world");
+
+        // Gemma 4: 첫 조각이 생각(빈 글이거나 긴 글)이고 답은 그 뒤에 온다 — 여러 조각이면 잇는다.
+        for thought in ["", "The user wants JSON…"] {
+            let gemma = serde_json::json!({ "candidates": [{ "content": { "parts": [{ "text": thought, "thought": true }, { "text": "{\"a\":" }, { "text": "1}" }] } }] });
+            assert_eq!(response_content(&Provider::Gemini, &gemma).unwrap(), "{\"a\":1}");
+        }
+        let only_thought = serde_json::json!({ "candidates": [{ "content": { "parts": [{ "text": "생각만", "thought": true }] } }] });
+        assert!(response_content(&Provider::Gemini, &only_thought).is_err(), "생각을 답으로 내지 않는다");
 
         let truncated_gemini = serde_json::json!({
             "candidates": [{
@@ -2130,7 +2286,7 @@ mod audio_transport_tests {
         // 1. 빠른 실패(429)는 1회 재시도하여 성공한다
         let attempts_429 = Arc::new(AtomicUsize::new(0));
         let attempts_429_clone = attempts_429.clone();
-        let res = logged_call(
+        let res = logged_call(None,
             Some("audio_transcribe".to_string()),
             &Provider::Gemini,
             None,
@@ -2154,7 +2310,7 @@ mod audio_transport_tests {
         // 2. 클라이언트 타임아웃은 절대 재시도하지 않고 1회 시도 후 즉시 에러 반환
         let attempts_timeout = Arc::new(AtomicUsize::new(0));
         let attempts_timeout_clone = attempts_timeout.clone();
-        let res = logged_call(
+        let res = logged_call(None,
             Some("audio_transcribe".to_string()),
             &Provider::Gemini,
             None,
@@ -2315,9 +2471,10 @@ mod tool_turn_tests {
     }
 
     #[test]
-    fn ollama_json_mode_payload_is_unchanged() {
-        // 챗만 스키마 format(provider_send_schema_text) — 정돈·손질의 JSON 모드는 그대로 "json".
+    fn ollama_json_payload_carries_the_schema_and_downgrades_without_one() {
+        // 2026-11-14 부터 정돈·손질·다듬기의 JSON 경로도 스키마 format(챗과 같다). 스키마 없음(옛 Ollama 강등) = JSON 모드.
         let schema = json!({"type": "object", "properties": {"action": {"type": "string"}}});
-        assert_eq!(provider_json_payload(&Provider::Ollama, "m", "s", "t", &schema)["format"], "json");
+        assert_eq!(provider_json_payload(&Provider::Ollama, "m", "s", "t", &schema)["format"], schema);
+        assert_eq!(provider_json_payload(&Provider::Ollama, "m", "s", "t", &Value::Null)["format"], "json");
     }
 }

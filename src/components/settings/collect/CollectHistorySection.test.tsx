@@ -19,6 +19,25 @@ const item = (id: string, title: string, source: string | null) => ({
 });
 
 describe("CollectHistorySection", () => {
+  it("설명 보존을 확인한 한 항목의 자막만 다시 요청하고 성공 시 목록을 갱신한다", async () => {
+    const pending = { note_id: "n1", video_id: "abcdefghij1", title: "Video A", status: "temporary" };
+    callSilentMock.mockResolvedValueOnce({ items: [], subtitle_pending: [pending] })
+      .mockResolvedValueOnce({ status: "added" })
+      .mockResolvedValueOnce({ items: [], subtitle_pending: [] });
+    render(<CollectHistorySection />);
+    fireEvent.click(await screen.findByTestId("subtitle-retry"));
+    expect(callSilentMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("subtitle-cancel"));
+    expect(callSilentMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("subtitle-retry"));
+    fireEvent.click(screen.getByTestId("subtitle-confirm"));
+    await waitFor(() => expect(callSilentMock).toHaveBeenCalledTimes(3));
+    expect(callSilentMock.mock.calls[1]).toEqual(["collect_subtitle_retry", {
+      note_id: "n1", video_id: "abcdefghij1", confirm_add: true,
+    }]);
+    expect(screen.queryByTestId("subtitle-retry")).toBeNull();
+  });
+
   beforeEach(() => {
     callSilentMock.mockReset();
     openMock.mockClear();

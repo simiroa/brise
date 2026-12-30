@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { emitNotice } from "./invoke";
 import { dismissToast, showToastOnly } from "./undo";
+import { useSettingsStore } from "../stores/settings";
 
 /**
  * 앱 알림(프레임 알림) 한 곳 — 토스트 + 벨 메뉴 두 표면이 같은 목록을 본다(오너 2026-10-27: 알림은 토스트 + 벨 두 곳으로 통일).
@@ -18,7 +19,16 @@ import { dismissToast, showToastOnly } from "./undo";
  */
 export interface FrameNotice {
   key: string;
+  /** 토스트 문구이자, title 이 없을 때 벨 행의 머리 줄. */
   text: string;
+  /** 벨 행의 굵은 머리 줄(무엇인지) — 있으면 text(또는 detail)가 그 아래 흐린 설명 줄(왜인지)이 된다(2026-11-26 가독성). */
+  title?: string;
+  /** 벨 설명 줄을 토스트 문구와 다르게 쓸 때(예: 따옴표 문장 대신 "제목 · 제목"). 없으면 text. */
+  detail?: string;
+  /** 벨 행 아이콘 — 종류마다 달라 한눈에 갈린다. 없으면 정보 아이콘. */
+  kind?: "backup" | "suggestion" | "storage" | "progress" | "update" | "reminder" | "diag";
+  /** "다음에 알림"(N일 뒤) — 있으면 행에 미루기 단추가 생긴다. 미루면 그 key 는 기한까지 pushNotice 가 무시한다(설정 notice_snoozes). */
+  snoozeDays?: number;
   /** 없으면 글만 있는 알림(닫기만 있다). */
   actionLabel?: string;
   dismissLabel?: string;
@@ -42,14 +52,23 @@ const toastIds = new Map<string, number>();
 
 const find = (key: string) => useFrameNotices.getState().notices.find((n) => n.key === key);
 
-/** `toast:false` — 벨 목록에만 올린다(예: 사용자가 방금 토스트를 숨긴 진행 상태, lib/progressToast.ts). */
-export function pushNotice(n: FrameNotice, opts?: { toast?: boolean }): void {
+const DAY_MS = 86_400_000;
+
+/** 미룬 기한이 아직 안 지났는가 — 생산자가 다시 올려도 기한 전에는 조용하다(다음 실행·다음 확인 때 다시 판정). */
+export function isNoticeSnoozed(key: string, now = Date.now()): boolean {
+  return (useSettingsStore.getState().noticeSnoozes[key] ?? 0) > now;
+}
+
+/** `toast:false` — 벨 목록에만 올린다(예: 사용자가 방금 토스트를 숨긴 진행 상태, lib/progressToast.ts).
+ *  `again` — 올릴 때마다 새 사건이다(진단 알림): 같은 key 여도 토스트를 다시 띄운다. */
+export function pushNotice(n: FrameNotice, opts?: { toast?: boolean; again?: boolean }): void {
+  if (isNoticeSnoozed(n.key)) return;
   useFrameNotices.setState((s) =>
     s.notices.some((x) => x.key === n.key)
       ? { notices: s.notices.map((x) => (x.key === n.key ? n : x)) }
       : { notices: [...s.notices, n] },
   );
-  if (opts?.toast === false || toasted.has(n.key)) return;
+  if (opts?.toast === false || (!opts?.again && toasted.has(n.key))) return;
   toasted.add(n.key);
   if (n.onAction) {
     const id = showToastOnly(n.text, () => runNoticeAction(n.key), { ttlMs: 10_000, actionLabel: n.actionLabel });
@@ -75,6 +94,16 @@ function removeAndCloseToast(key: string): void {
 
 /** 생산자가 알림의 근거가 사라졌다고 칠 때 — 조용히 지운다(onDismiss 를 부르지 않는다). */
 export function removeNotice(key: string): void {
+  removeAndCloseToast(key);
+}
+
+/** "다음에 알림" — onDismiss 는 부르지 않는다(근거는 그대로, 기한 뒤 생산자가 다시 올린다). 지난 기한은 이참에 걷는다. */
+export function snoozeNotice(key: string, now = Date.now()): void {
+  const n = find(key);
+  if (!n?.snoozeDays) return;
+  const s = useSettingsStore.getState();
+  const kept = Object.fromEntries(Object.entries(s.noticeSnoozes).filter(([, until]) => until > now));
+  void s.setNoticeSnoozes({ ...kept, [key]: now + n.snoozeDays * DAY_MS });
   removeAndCloseToast(key);
 }
 

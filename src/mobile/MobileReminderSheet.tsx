@@ -1,6 +1,7 @@
 import { MobileModal } from "./MobileModal";
 import { t } from "../i18n/t";
 import { TimeField } from "../components/TimeField";
+import { NotifOffHint } from "../components/common/NotifOffHint";
 import { OFFSET_PRESETS, WEEKDAY_CODES, REPEAT_OPTIONS } from "../components/titlebar/scheduleRrule";
 import { useReminderDraft, type SchedulePatch } from "../components/titlebar/useReminderDraft";
 import { weekdayShortLabels } from "../components/home/dateFmt";
@@ -16,8 +17,6 @@ interface MobileReminderSheetProps {
   remindOffsetMin: number | null;
   rrule: string | null;
   uiLang: string;
-  notificationsEnabled: boolean;
-  onEnableNotifications: () => void;
   setRemind: (remind: boolean) => void;
   setSchedule: (patch: MobileSchedulePatch) => void;
   onClose: () => void;
@@ -49,8 +48,6 @@ export function MobileReminderSheet({
   remindOffsetMin,
   rrule,
   uiLang,
-  notificationsEnabled,
-  onEnableNotifications,
   setRemind,
   setSchedule,
   onClose,
@@ -88,6 +85,7 @@ export function MobileReminderSheet({
   return (
     <MobileModal
       title={t("editor.reminder")}
+      placement="bottom"
       onClose={onClose}
       footer={
         <>
@@ -105,22 +103,9 @@ export function MobileReminderSheet({
         </>
       }
     >
-      {!notificationsEnabled && (
-        <div className="mobile-ai-disabled-hint" data-testid="mobile-reminder-app-off-banner" style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
-          <span>{t("editor.reminder_app_off")}</span>
-          <button
-            type="button"
-            className="mobile-text-btn mobile-text-btn--accent"
-            style={{ minHeight: "auto", padding: 0, alignSelf: "flex-start" }}
-            data-testid="mobile-reminder-enable-app"
-            onClick={onEnableNotifications}
-          >
-            {t("editor.reminder_app_on_action")}
-          </button>
-        </div>
-      )}
+      <NotifOffHint />
 
-      <div className="mobile-settings-row" data-testid="mobile-reminder-on-toggle-row">
+      <label className="mobile-row mobile-row--field" data-testid="mobile-reminder-on-toggle-row">
         <span>{t("editor.reminder_on")}</span>
         <input
           type="checkbox"
@@ -128,10 +113,10 @@ export function MobileReminderSheet({
           checked={remindOn}
           onChange={(e) => setRemindOn(e.target.checked)}
         />
-      </div>
+      </label>
 
       <div style={{ opacity: remindOn ? 1 : 0.5, pointerEvents: remindOn ? "auto" : "none" }}>
-        <div className="mobile-settings-row">
+        <div className="mobile-row mobile-row--field">
           <span>{t("editor.time_start")}</span>
           {hasFullPrecision ? (
             <TimeField
@@ -157,7 +142,7 @@ export function MobileReminderSheet({
               <button
                 key={o.value}
                 type="button"
-                className="mobile-schedule-chip"
+                className="mobile-chip"
                 data-testid={`mobile-reminder-repeat-${o.value}`}
                 data-selected={repeat.freq === o.value}
                 onClick={() => setRepeat((r) => ({ ...r, freq: o.value }))}
@@ -169,7 +154,7 @@ export function MobileReminderSheet({
         </div>
 
         {repeat.freq !== "none" && (
-          <div className="mobile-settings-row">
+          <div className="mobile-row mobile-row--field">
             <span>{t("editor.repeat_interval")}</span>
             <input
               type="number"
@@ -192,7 +177,7 @@ export function MobileReminderSheet({
                 <button
                   key={code}
                   type="button"
-                  className="mobile-schedule-chip"
+                  className="mobile-chip"
                   data-testid={`mobile-reminder-byday-${code}`}
                   aria-pressed={repeat.byday.includes(code)}
                   data-selected={repeat.byday.includes(code)}
@@ -205,14 +190,14 @@ export function MobileReminderSheet({
           </div>
         )}
 
-        <div className="mobile-schedule-row" style={{ borderBottom: "none" }}>
+        <div className="mobile-schedule-row">
           <span>{t("editor.remind_offset")}</span>
           <div className="mobile-schedule-chips" role="group" aria-label={t("editor.remind_offset")}>
             {OFFSET_PRESETS.map((p) => (
               <button
                 key={p.key}
                 type="button"
-                className="mobile-schedule-chip"
+                className="mobile-chip"
                 data-testid={`mobile-reminder-offset-${p.key}`}
                 data-selected={offsetKey === p.key}
                 onClick={() => setOffsetKey(p.key)}

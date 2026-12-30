@@ -41,6 +41,7 @@ export function PresetStylePopover({
       <div
         ref={styleRef}
         className="overlay"
+        data-float-layer=""
         role="dialog"
         data-testid="preset-style-popover"
         aria-label={t("presets.style_title")}

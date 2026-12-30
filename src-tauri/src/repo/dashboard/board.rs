@@ -63,6 +63,8 @@ pub struct BoardColumn {
     /// Display label: built-in key as-is, custom status name, or null for the empty column.
     pub status_label: Option<String>,
     pub notes: Vec<BoardNote>,
+    /// 이 열의 실제 노트 수 — 캡에 걸리면 `notes.len()` 보다 클 수 있다(열 머리 숫자).
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -470,15 +472,27 @@ pub fn board_note_cmp(
 // ── dashboard_board ──────────────────────────────────────────────────────────
 
 /// Cap on notes actually loaded/rendered (total across all columns), highest-priority (pinned,
-/// then soonest-scheduled) first — not a per-column quota. Mirrors TIMELINE_ITEM_CAP's explicit,
-/// non-silent cap pattern.
+/// then soonest-scheduled) first. Past the cap, columns the global pass starved are topped up to
+/// `BOARD_COLUMN_RESERVE` each (so a status column never reads empty while it has notes), and
+/// each column's header count is its real `total`.
 pub const BOARD_NOTE_CAP: usize = 1000;
 
 /// Status-grouped notes + checkbox items for the work tab kanban.
 /// Columns always include: null (no status) + built-in 3 + workspace custom statuses (even empty).
 pub fn board(conn: &Connection, workspace_id: &str) -> AppResult<BoardResult> {
-    board_capped(conn, workspace_id, BOARD_NOTE_CAP)
+    board_capped_with(conn, workspace_id, BOARD_NOTE_CAP, BOARD_COLUMN_RESERVE, BOARD_SPARSE_FETCH_MAX)
 }
+
+/// 전역 캡에 밀려 덜 찬 열을 열마다 이만큼까지 채운다(break-ui 2026-12-11 — 상태 없는 최근 노트가
+/// 캡을 다 먹어 상태 열이 0 으로 비어 보였다). 캡을 넘었을 때만 돈다.
+/// ponytail: 보충 상한 = 열 수 × 50 장(카드 DOM·체크박스 파싱이 그만큼 는다). 열 안에서 더 보려면
+/// 열별 페이지(더 보기)가 업그레이드 경로.
+const BOARD_COLUMN_RESERVE: usize = 50;
+/// 보충 대상 상태의 노트가 이 이하면 상태 인덱스로 전부 받아 Rust 에서 정렬(열 크기에 비례),
+/// 넘으면 티어 쿼리에 상태 조건을 붙여 LIMIT 으로 일찍 멈춘다(밀집이라 금방 찬다).
+/// ponytail: 밀집인데 상위 우선순위에 거의 없는 상태는 티어 인덱스를 길게 훑는다 — 느려지면
+/// (status, end_sort_key, updated_at) 복합 인덱스가 업그레이드 경로.
+const BOARD_SPARSE_FETCH_MAX: i64 = 2000;
 
 /// 캡 이전 우선순위를 **티어별 세 쿼리**로 나눠 각각 인덱스에서 순서를 그대로 가져온다
 /// (SCALABILITY.md §0, V44). 하나의 `ORDER BY CASE …` 쿼리로는 선두 키가 "오늘"에 의존하는
@@ -517,41 +531,51 @@ const BOARD_SCOPE: &str = "n.deleted_at IS NULL AND n.archived_at IS NULL
 /// 빠뜨린다. `pin_anchor_sort_key`(V71 생성 컬럼, W2/V77 에서 시각 유무 항을 뺐다)가 이 규칙을
 /// 그대로 SQL 로 옮긴 정렬 키 — 여전히 **후보**일 뿐이고, 오늘 의존 + checked_ord 판정은 여기서도
 /// Rust `is_pinned` 가 한다.
-fn pin_sql() -> String {
+fn pin_sql(extra: &str) -> String {
     format!(
         "SELECT {BOARD_COLS} FROM notes n INDEXED BY idx_notes_remind_anchor
  WHERE {BOARD_SCOPE}
    AND n.remind = 1
-   AND COALESCE(n.status, '') NOT IN (SELECT value FROM json_each(?3))
+   AND COALESCE(n.status, '') NOT IN (SELECT value FROM json_each(?3)){extra}
  ORDER BY n.pin_anchor_sort_key ASC, n.updated_at DESC
  LIMIT ?2"
     )
 }
 
-fn dated_sql() -> String {
+fn dated_sql(extra: &str) -> String {
     format!(
         "SELECT {BOARD_COLS} FROM notes n INDEXED BY idx_notes_end_sort_alive
  WHERE {BOARD_SCOPE}
-   AND n.end_year IS NOT NULL
+   AND n.end_year IS NOT NULL{extra}
  ORDER BY n.end_sort_key ASC, n.updated_at DESC
  LIMIT ?2"
     )
 }
 
-fn undated_sql() -> String {
+fn undated_sql(extra: &str) -> String {
     format!(
         "SELECT {BOARD_COLS} FROM notes n INDEXED BY idx_notes_undated_updated_alive
  WHERE {BOARD_SCOPE}
-   AND n.end_year IS NULL
+   AND n.end_year IS NULL{extra}
  ORDER BY n.updated_at DESC
  LIMIT ?2"
     )
 }
 
-/// 전체 매치 수(`total_matched`). 캡을 실제로 넘겼을 때만 돈다 — 넘지 않았으면 ②+③ 이 곧 전량이다.
-const BOARD_COUNT_SQL: &str = "SELECT COUNT(*) FROM notes n
+/// 상태별 매치 수 — 합이 `total_matched`, 열별 합이 열 머리 수. 캡을 실제로 넘겼을 때만 돈다 —
+/// 넘지 않았으면 ②+③ 이 곧 전량이다.
+const BOARD_STATUS_COUNT_SQL: &str = "SELECT n.status, COUNT(*) FROM notes n
  WHERE n.deleted_at IS NULL AND n.archived_at IS NULL
-   AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?1)";
+   AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ?1)
+ GROUP BY n.status";
+
+/// 희소 상태 보충: 그 상태(원값, NULL 포함 — `IS`)의 노트 전부.
+fn status_rows_sql() -> String {
+    format!(
+        "SELECT {BOARD_COLS} FROM notes n INDEXED BY idx_notes_status
+ WHERE n.status IS ?2 AND {BOARD_SCOPE}"
+    )
+}
 
 /// board 가 SQL 에서 받아오는 raw 행. 예전 익명 11-튜플을 그대로 옮긴 것 — 세 쿼리가 같은 모양을
 /// 돌려주므로 이름을 붙이는 편이 병합 코드가 읽힌다.
@@ -601,7 +625,18 @@ fn board_rows(
     Ok(rows)
 }
 
+/// 전역 상위 `cap` 만(보충 없음) — 캡 랭킹 회귀 테스트들이 이 의미를 검증한다.
 pub fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppResult<BoardResult> {
+    board_capped_with(conn, workspace_id, cap, 0, BOARD_SPARSE_FETCH_MAX)
+}
+
+pub(crate) fn board_capped_with(
+    conn: &Connection,
+    workspace_id: &str,
+    cap: usize,
+    reserve: usize,
+    sparse_max: i64,
+) -> AppResult<BoardResult> {
     ensure_workspace(conn, workspace_id)?;
     let (ty, tm, td) = today_ymd_local();
     let today_ord = NaiveYmd {
@@ -621,12 +656,14 @@ pub fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppRes
         status: None,
         status_label: None,
         notes: Vec::new(),
+        total: 0,
     });
     for key in taxonomy::BUILT_IN_STATUSES {
         columns.push(BoardColumn {
             status: Some(key.to_string()),
             status_label: Some(key.to_string()),
             notes: Vec::new(),
+            total: 0,
         });
     }
     for c in &customs {
@@ -634,6 +671,7 @@ pub fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppRes
             status: Some(c.id.clone()),
             status_label: Some(c.name.clone()),
             notes: Vec::new(),
+            total: 0,
         });
     }
     // Fast lookup status → column index.
@@ -649,51 +687,33 @@ pub fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppRes
     // ②/③ 은 서로 배타적(end_year 유/무)이고 합치면 매치 전량이므로, 각각 `cap + 1` 을 받아
     // 합이 cap 을 넘는지로 초과 여부를 판정한다. ① 은 ②의 부분집합이라 이 셈에 넣지 않는다.
     let over = cap as i64 + 1;
-    let dated = board_rows(conn, &dated_sql(), rusqlite::params![workspace_id, over])?;
-    let undated = board_rows(conn, &undated_sql(), rusqlite::params![workspace_id, over])?;
+    let dated = board_rows(conn, &dated_sql(""), rusqlite::params![workspace_id, over])?;
+    let undated = board_rows(conn, &undated_sql(""), rusqlite::params![workspace_id, over])?;
     let capped = dated.len() + undated.len() > cap;
-    let total_matched: i64 = if capped {
-        conn.query_row(BOARD_COUNT_SQL, [workspace_id], |r| r.get(0))
+    // 원 상태값 → 열 키. 삭제된 커스텀 상태(고아)는 "상태 없음" 열 — 아래 버킷팅과 같은 규칙.
+    let col_key = |s: Option<&str>| s.filter(|s| col_ix.contains_key(&Some(s.to_string()))).map(str::to_string);
+    let status_counts: Vec<(Option<String>, i64)> = if capped {
+        let mut stmt = conn.prepare(BOARD_STATUS_COUNT_SQL).map_err(dberr)?;
+        let rows = stmt
+            .query_map([workspace_id], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(dberr)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(dberr)?;
+        rows
+    } else {
+        Vec::new()
+    };
+    let total_matched: i64 = if capped {
+        status_counts.iter().map(|(_, n)| n).sum()
     } else {
         (dated.len() + undated.len()) as i64
     };
-
-    // ① 핀 후보. 정확한 핀 판정은 여기서 기존 is_pinned 가 한다 — 오늘 의존 + checked_ord(달력상
-    // 실재하지 않는 종료일 거부)라 SQL 로 못 내린다. 정렬 맥락은 노트 자신의 raw `status` 다
-    // (컬럼 확정 이전) — 삭제된 커스텀 상태를 단 노트는 이 랭킹에서만 옛 컬럼에 있는 것처럼
-    // 취급된다. 무해하다(버킷팅 후에는 정상).
-    let pin_candidates = board_rows(
-        conn,
-        &pin_sql(),
-        rusqlite::params![workspace_id, cap as i64, serde_json::to_string(&done).unwrap_or_else(|_| "[]".into())],
-    )?;
-
-    // 세 결과를 id 로 dedup 해 합친 뒤(합집합은 진짜 상위 cap 을 포함한다 — pin_sql 주석 참조)
-    // **기존 비교자 그대로** 정렬하고 자른다. 후보는 최대 3*cap 이라 이 정렬은 코퍼스가 아니라
-    // 캡에 비례한다. id 타이브레이크는 순수 결정성용(비교자가 완전히 같다고 본 두 행 사이).
-    let mut seen: std::collections::HashSet<String> =
-        std::collections::HashSet::with_capacity(3 * cap);
-    let mut note_rows: Vec<BoardRow> = Vec::with_capacity(3 * cap);
-    for row in pin_candidates
-        .into_iter()
-        .filter(|r| {
-            is_pinned(
-                r.remind,
-                (Some(r.year), r.month, r.day),
-                (r.end_year, r.end_month, r.end_day),
-                today_ord,
-                is_done(r.status.as_deref()),
-            )
-        })
-        .chain(dated)
-        .chain(undated)
-    {
-        if seen.insert(row.id.clone()) {
-            note_rows.push(row);
-        }
+    let mut col_totals: HashMap<Option<String>, i64> = HashMap::new();
+    for (raw, n) in &status_counts {
+        *col_totals.entry(col_key(raw.as_deref())).or_default() += n;
     }
-    note_rows.sort_by(|a, b| {
+    let done_json = serde_json::to_string(&done).unwrap_or_else(|_| "[]".into());
+    let prio = |a: &BoardRow, b: &BoardRow| {
         board_priority_cmp(
             a.remind,
             (Some(a.year), a.month, a.day),
@@ -710,8 +730,74 @@ pub fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppRes
             today_ord,
         )
         .then_with(|| a.id.cmp(&b.id))
-    });
+    };
+    let pinned = |r: &BoardRow| {
+        is_pinned(
+            r.remind,
+            (Some(r.year), r.month, r.day),
+            (r.end_year, r.end_month, r.end_day),
+            today_ord,
+            is_done(r.status.as_deref()),
+        )
+    };
+
+    // ① 핀 후보. 정확한 핀 판정은 여기서 기존 is_pinned 가 한다 — 오늘 의존 + checked_ord(달력상
+    // 실재하지 않는 종료일 거부)라 SQL 로 못 내린다. 정렬 맥락은 노트 자신의 raw `status` 다
+    // (컬럼 확정 이전) — 삭제된 커스텀 상태를 단 노트는 이 랭킹에서만 옛 컬럼에 있는 것처럼
+    // 취급된다. 무해하다(버킷팅 후에는 정상).
+    let pin_candidates = board_rows(conn, &pin_sql(""), rusqlite::params![workspace_id, cap as i64, done_json])?;
+
+    // 세 결과를 id 로 dedup 해 합친 뒤(합집합은 진짜 상위 cap 을 포함한다 — pin_sql 주석 참조)
+    // **기존 비교자 그대로** 정렬하고 자른다. 후보는 최대 3*cap 이라 이 정렬은 코퍼스가 아니라
+    // 캡에 비례한다. id 타이브레이크는 순수 결정성용(비교자가 완전히 같다고 본 두 행 사이).
+    let mut seen: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(3 * cap);
+    let mut note_rows: Vec<BoardRow> = Vec::with_capacity(3 * cap);
+    for row in pin_candidates
+        .into_iter()
+        .filter(|r| pinned(r))
+        .chain(dated)
+        .chain(undated)
+    {
+        if seen.insert(row.id.clone()) {
+            note_rows.push(row);
+        }
+    }
+    note_rows.sort_by(|a, b| prio(a, b));
     note_rows.truncate(cap);
+
+    // 덜 찬 열 보충 — 전역 상위 cap 을 한 열로 좁히면 곧 그 열의 상위 m 개라(정확), 모자란 열만
+    // 그 열의 상위 reserve 개를 따로 받아 합친다. 티어 합집합이 상위를 포함하는 논리는 위와 같다.
+    if capped && reserve > 0 {
+        let mut got: HashMap<Option<String>, usize> = HashMap::new();
+        for r in &note_rows {
+            *got.entry(col_key(r.status.as_deref())).or_default() += 1;
+        }
+        let mut kept: std::collections::HashSet<String> = note_rows.iter().map(|r| r.id.clone()).collect();
+        let mut extra: Vec<BoardRow> = Vec::new();
+        for (key, total) in &col_totals {
+            let want = (*total as usize).min(reserve);
+            if got.get(key).copied().unwrap_or(0) >= want {
+                continue;
+            }
+            let mut cand: Vec<BoardRow> = Vec::new();
+            for (raw, n) in status_counts.iter().filter(|(raw, _)| &col_key(raw.as_deref()) == key) {
+                if *n <= sparse_max {
+                    cand.extend(board_rows(conn, &status_rows_sql(), rusqlite::params![workspace_id, raw])?);
+                } else {
+                    let lim = reserve as i64;
+                    let pins = board_rows(conn, &pin_sql(" AND n.status IS ?4"), rusqlite::params![workspace_id, lim, done_json, raw])?;
+                    cand.extend(pins.into_iter().filter(|r| pinned(r)));
+                    cand.extend(board_rows(conn, &dated_sql(" AND n.status IS ?3"), rusqlite::params![workspace_id, lim, raw])?);
+                    cand.extend(board_rows(conn, &undated_sql(" AND n.status IS ?3"), rusqlite::params![workspace_id, lim, raw])?);
+                }
+            }
+            cand.sort_by(|a, b| prio(a, b));
+            cand.dedup_by(|a, b| a.id == b.id);
+            extra.extend(cand.into_iter().take(reserve).filter(|r| kept.insert(r.id.clone())));
+        }
+        note_rows.extend(extra);
+    }
 
     if note_rows.is_empty() {
         return Ok(BoardResult {
@@ -786,6 +872,7 @@ pub fn board_capped(conn: &Connection, workspace_id: &str, cap: usize) -> AppRes
         let column_done = is_done(col.status.as_deref());
         col.notes
             .sort_by(|a, b| board_note_cmp(a, b, today_ord, column_done));
+        col.total = if capped { col_totals.get(&col.status).copied().unwrap_or(0) } else { col.notes.len() as i64 };
     }
 
     Ok(BoardResult {
@@ -1578,6 +1665,45 @@ plain line
         assert!(kept.contains(&ids[total - 1].as_str()));
         assert!(!kept.contains(&ids[0].as_str()));
     }
+    /// break-ui(2026-12-11): 노트가 캡을 넘으면 상태 없는 최근 노트가 전역 상위 cap 을 다 차지해
+    /// 상태 열이 0 으로 비어 보였다(실제 1,296개 중 "상태 없음 1,000", 나머지 열 0). 덜 찬 열은
+    /// 열마다 reserve 개까지 보충하고, 열 머리 수는 실제 총수(total)다. 희소 경로(상태 인덱스)와
+    /// 밀집 경로(티어 쿼리 + 상태 조건) 둘 다 같은 결과여야 한다.
+    #[test]
+    fn board_tops_up_starved_status_columns_past_the_cap() {
+        let mut conn = setup_db();
+        let (ws, folder) = ws_and_folder(&conn);
+        let custom = taxonomy::add_status(&mut conn, Some(ws.clone()), "검토").unwrap().id;
+        let mk = |conn: &mut Connection, title: &str, ts: &str| {
+            notes::create_with_timestamp(conn, &folder, Some(title.into()), Some(1900), None, None, Some(ts.into()), None)
+                .unwrap()
+                .note
+                .id
+        };
+        // 상태 있는 노트 3개가 가장 오래됨 → 전역 상위 cap 에서 밀려난다.
+        for (i, st) in [custom.as_str(), custom.as_str(), "done"].iter().enumerate() {
+            let id = mk(&mut conn, &format!("s{i}"), &format!("2020-01-01T00:00:00.00{i}Z"));
+            conn.execute("UPDATE notes SET status=?1 WHERE id=?2", rusqlite::params![st, id]).unwrap();
+        }
+        for i in 0..10 {
+            mk(&mut conn, &format!("n{i}"), &format!("2021-01-01T00:00:00.{i:03}Z"));
+        }
+        for sparse_max in [i64::MAX, 0] {
+            let r = board_capped_with(&conn, &ws, 5, 3, sparse_max).unwrap();
+            assert!(r.capped);
+            assert_eq!(r.total_matched, 13);
+            let col = |k: Option<&str>| r.columns.iter().find(|c| c.status.as_deref() == k).unwrap();
+            assert_eq!(col(Some(&custom)).notes.len(), 2, "sparse_max={sparse_max}");
+            assert_eq!(col(Some(&custom)).total, 2);
+            assert_eq!(col(Some("done")).notes.len(), 1, "sparse_max={sparse_max}");
+            assert_eq!(col(None).notes.len(), 5, "상태 없음 열은 전역 캡 그대로");
+            assert_eq!(col(None).total, 10, "열 머리 수는 캡이 아니라 실제 총수");
+        }
+        // reserve 0 = 예전 전역 캡 그대로(아래 랭킹 회귀 테스트들이 쓰는 경로).
+        let plain = board_capped(&conn, &ws, 5).unwrap();
+        assert_eq!(plain.columns.iter().map(|c| c.notes.len()).sum::<usize>(), 5);
+    }
+
     /// 캡 이전 우선순위 정렬이 SQL 로 내려간 뒤에도 **예전 Rust 경로와 같은 집합**을 남기는지.
     /// 레퍼런스는 옛 구현 그대로다: 전량을 받아 board_priority_cmp(unchecked=0)로 정렬 후 앞의
     /// cap 개. 티어를 전부 밟는 코퍼스를 깔고(핀 2 · done 컬럼의 과거 remind · 종료일 있음/없음 ·
@@ -1749,10 +1875,13 @@ plain line
             let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
             let done = r#"["exported","done"]"#;
             let detail = |r: &rusqlite::Row| r.get::<_, String>(3);
-            let rows = if stmt.parameter_count() == 3 {
-                stmt.query_map(rusqlite::params!["ws", 1i64, done], detail)
-            } else {
-                stmt.query_map(rusqlite::params!["ws", 1i64], detail)
+            // 파라미터 모양: (ws, limit[, done][, status]) / 희소 보충은 (ws, status).
+            let rows = match stmt.parameter_count() {
+                4 => stmt.query_map(rusqlite::params!["ws", 1i64, done, "done"], detail),
+                3 if sql.contains("json_each") => stmt.query_map(rusqlite::params!["ws", 1i64, done], detail),
+                3 => stmt.query_map(rusqlite::params!["ws", 1i64, "done"], detail),
+                _ if sql.contains("idx_notes_status") => stmt.query_map(rusqlite::params!["ws", "done"], detail),
+                _ => stmt.query_map(rusqlite::params!["ws", 1i64], detail),
             };
             rows
                 .unwrap()
@@ -1761,9 +1890,15 @@ plain line
                 .join(" | ")
         };
         for (name, sql, index) in [
-            ("pin", pin_sql(), "idx_notes_remind_anchor"),
-            ("dated", dated_sql(), "idx_notes_end_sort_alive"),
-            ("undated", undated_sql(), "idx_notes_undated_updated_alive"),
+            ("pin", pin_sql(""), "idx_notes_remind_anchor"),
+            ("dated", dated_sql(""), "idx_notes_end_sort_alive"),
+            ("undated", undated_sql(""), "idx_notes_undated_updated_alive"),
+            // 밀집 열 보충 — 같은 티어 인덱스 순서를 그대로 타고 LIMIT 에서 멈춰야 한다.
+            ("pin+status", pin_sql(" AND n.status IS ?4"), "idx_notes_remind_anchor"),
+            ("dated+status", dated_sql(" AND n.status IS ?3"), "idx_notes_end_sort_alive"),
+            ("undated+status", undated_sql(" AND n.status IS ?3"), "idx_notes_undated_updated_alive"),
+            // 희소 열 보충 — 정렬 없이 상태 인덱스로 그 상태만.
+            ("sparse", status_rows_sql(), "idx_notes_status"),
         ]
         .map(|(n, s, i)| (n, plan(&s), i))
         {

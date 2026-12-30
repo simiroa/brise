@@ -47,7 +47,7 @@ const IMPLEMENTED: &[(&str, bool, &str)] = &[
 const MAX_ROWS: usize = 50;
 
 /// dashboard_board 열 표시 이름 — 화면(lib/status.ts::statusLabel)과 같은 규칙. 내장: status_style 이름 → 기본 이름.
-fn board_column_label(status: Option<&str>, table_label: Option<&str>, style: Option<&serde_json::Value>) -> String {
+pub(crate) fn board_column_label(status: Option<&str>, table_label: Option<&str>, style: Option<&serde_json::Value>) -> String {
     let Some(key) = status else { return "상태 없음".into() };
     let picked = style
         .and_then(|s| s.get(key))
@@ -141,22 +141,24 @@ pub const FINAL_TOOLS: &[&str] =
 fn final_tool_defs() -> Vec<crate::repo::ai::ToolDef> {
     let s = |d: &str| serde_json::json!({ "type": "string", "description": d });
     let obj = |props: serde_json::Value, req: &[&str]| serde_json::json!({ "type": "object", "properties": props, "required": req });
+    // 다음 질문 한 줄(chat-answer-ui W13) — JSON 경로 계약의 `next` 와 같은 칸. 선택이라 required 에 넣지 않는다.
+    let next = s("선택: 사용자가 이 답 다음에 물을 만한 질문 한 줄, 사용자 말투(~보여줘·~알려줘), 40자 안. 마땅치 않으면 생략");
     let def = |name: &str, description: &str, parameters: serde_json::Value| crate::repo::ai::ToolDef {
         name: name.into(),
         description: description.into(),
         parameters,
     };
     vec![
-        def("answer", "일반 대화·질문에 답한다(턴을 끝낸다).", obj(serde_json::json!({ "text": s("사용자에게 보여 줄 답변(마크다운, [답변 양식] 가능)") }), &["text"])),
+        def("answer", "일반 대화·질문에 답한다(턴을 끝낸다).", obj(serde_json::json!({ "text": s("사용자에게 보여 줄 답변(마크다운, [답변 양식] 가능)"), "next": next }), &["text"])),
         def(
             "create_section",
             "열린 노트에 넣을 새 섹션 본문을 쓴다 — 앱이 칩으로 보여 주고 사용자가 눌러야 들어간다.",
-            obj(serde_json::json!({ "title": s("짧은 섹션 이름"), "text": s("본문 전체(마크다운)") }), &["title", "text"]),
+            obj(serde_json::json!({ "title": s("짧은 섹션 이름"), "text": s("본문 전체(마크다운)"), "next": next }), &["title", "text"]),
         ),
         def(
             "create_note",
             "활성 노트와 별개의 새 메모/노트를 쓴다 — 칩으로만 제안된다.",
-            obj(serde_json::json!({ "title": s("짧은 제목"), "text": s("노트 본문") }), &["title", "text"]),
+            obj(serde_json::json!({ "title": s("짧은 제목"), "text": s("노트 본문"), "next": next }), &["title", "text"]),
         ),
         def(
             "search",
@@ -327,8 +329,46 @@ fn arg_str_list(action: &PetAction, key: &str) -> Option<Vec<String>> {
     if v.is_empty() { None } else { Some(v) }
 }
 
+/// note_query 가 **실제로 쓴** 조건(보기 카드의 [필터로 열기], chat-answer-ui W7). meta 는 배열을 5행·문자열을 80자까지 깎으므로
+/// (`trim_view_data`) 그 안에 온전히 들어가는 조건만 싣는다 — 깎인 조건으로 다른 필터가 열리느니 버튼이 없는 게 낫다.
+fn query_echo(action: &PetAction) -> Option<serde_json::Value> {
+    let fits = |s: &str| s.chars().count() <= super::PET_META_TITLE_CHARS;
+    let mut q = serde_json::Map::new();
+    for key in ["folder_ids", "tags"] {
+        if let Some(list) = arg_str_list(action, key) {
+            if list.len() > 5 || !list.iter().all(|s| fits(s)) {
+                return None;
+            }
+            q.insert(key.into(), serde_json::json!(list));
+        }
+    }
+    if let Some(s) = arg_str(action, "status") {
+        if !fits(s) {
+            return None;
+        }
+        q.insert("status".into(), serde_json::json!(s));
+    }
+    if action.args.as_ref().and_then(|a| a.get("favorite")).and_then(|v| v.as_bool()) == Some(true) {
+        q.insert("favorite".into(), serde_json::json!(true));
+    }
+    for key in ["year_from", "year_to", "limit"] {
+        if let Some(n) = arg_i64(action, key) {
+            q.insert(key.into(), serde_json::json!(n));
+        }
+    }
+    Some(serde_json::Value::Object(q))
+}
+
 fn folder_name(conn: &Connection, folder_id: &str) -> String {
     conn.query_row("SELECT name FROM folders WHERE id = ?1", [folder_id], |r| r.get(0)).unwrap_or_default()
+}
+
+/// 달력 한 줄(보기 카드의 모양) — 챗 도구와 살아 있는 보기가 같이 쓴다.
+pub(crate) fn calendar_row(it: &crate::repo::dashboard::CalendarItem) -> serde_json::Value {
+    serde_json::json!({
+        "note_id": it.note_id, "title": it.title, "start": it.span_start, "end": it.span_end,
+        "start_time": it.start_time, "end_time": it.end_time, "rrule": it.rrule,
+    })
 }
 
 fn hits_of<'a>(it: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<PetSearchHit> {
@@ -337,17 +377,32 @@ fn hits_of<'a>(it: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<PetSea
 
 /// `use_tool` 액션 하나를 집행한다. workspace 는 늘 활성 노트북 — 모델이 준 값은 보지 않는다.
 pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &PetAction) -> ToolOutcome {
-    let name = action.name.as_deref().unwrap_or("").trim();
-    if !is_allowed(name, read_files) {
+    if !is_allowed(action.name.as_deref().unwrap_or("").trim(), read_files) {
         return ToolOutcome::Refused;
     }
+    run_for(conn, workspace_id, action, true)
+}
+
+/// 사용자 자신의 화면(살아 있는 보기, `repo::live_view`)이 **같은 도구의 같은 값**을 읽는 길 — AI 로 나가지 않으므로 AI 제외 폴더와
+/// `chat_read_files` 를 보지 않는다. 나머지(활성 노트북·휴지통·행 상한)는 같다.
+pub(crate) fn read_for_user(conn: &Connection, workspace_id: &str, action: &PetAction) -> crate::error::AppResult<serde_json::Value> {
+    match run_for(conn, workspace_id, action, false) {
+        ToolOutcome::Read { data: Some(d), .. } => Ok(d),
+        ToolOutcome::Failed(e) => Err(crate::error::AppError::Validation(format!("live view read failed: {e}"))),
+        _ => Err(crate::error::AppError::Validation("live view tool not available".into())),
+    }
+}
+
+fn run_for(conn: &Connection, workspace_id: &str, action: &PetAction, for_ai: bool) -> ToolOutcome {
+    let name = action.name.as_deref().unwrap_or("").trim();
+    let hidden = |note_id: &str| for_ai && ai_excluded_note(conn, workspace_id, note_id);
     match name {
         "schedule_today" => {
             let (y, m, d) = crate::util::today_ymd_local();
             let today = crate::repo::dashboard::dateord::NaiveYmd { y, m: m as u32, d: d as u32 };
             match crate::repo::schedule::due_today(conn, workspace_id, today) {
                 Ok(mut items) => {
-                    items.retain(|it| !ai_excluded_note(conn, workspace_id, &it.note_id));
+                    items.retain(|it| !hidden(&it.note_id));
                     let mut text = String::new();
                     for it in &items {
                         text.push_str(&format!("- (id: {}) {}", it.note_id, it.title));
@@ -400,8 +455,18 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
                 Err(e) => return ToolOutcome::Failed(e.code().to_string()),
             };
             let mut text = format!("제목: {}\n", detail.note.title);
+            // 신뢰·출처 한 줄 — 제목 바로 아래(본문 상한에 잘리지 않는 자리). 알릴 게 없으면 없다.
+            if let Some(b) = crate::repo::note_context::ai_brief(conn, id, chrono::Utc::now()) {
+                text.push_str(&format!("{b}\n"));
+            }
+            // 포인트 한 줄 — 같은 자리·같은 규칙(없으면 안 낸다, AI 제외 폴더는 함수가 비운다).
+            if let Some(p) = crate::repo::note_context::ai_points(conn, id) {
+                text.push_str(&format!("{p}\n"));
+            }
             for s in &detail.sections {
-                text.push_str(&format!("## {}\n{}\n", s.name, s.body_md));
+                // 원문이 아니라 사람이 읽는 평문 — HTML 계열의 <style> 이 3000자를 먹지 않게(organize 경로와 같은 관문).
+                let body = crate::repo::sheet::section_text(&s.body_md, &s.kind, None);
+                text.push_str(&format!("## {}\n{}\n", s.name, body));
             }
             let notes = vec![PetSearchHit {
                 note_id: detail.note.id.clone(),
@@ -421,7 +486,7 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
             match crate::repo::dashboard::calendar(conn, workspace_id, year, month) {
                 Ok(r) => {
                     let mut items = r.items;
-                    items.retain(|it| !ai_excluded_note(conn, workspace_id, &it.note_id));
+                    items.retain(|it| !hidden(&it.note_id));
                     items.truncate(MAX_ROWS);
                     let mut text = format!("{year}-{month:02} 일정 {}건\n", items.len());
                     let mut rows = Vec::new();
@@ -429,10 +494,7 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
                         let when = if it.span_start == it.span_end { it.span_start.clone() } else { format!("{}~{}", it.span_start, it.span_end) };
                         let time = it.start_time.as_deref().unwrap_or("");
                         text.push_str(&format!("- (id: {}) {} - {when} {time}{}\n", it.note_id, it.title, if it.rrule.is_some() { " (반복)" } else { "" }));
-                        rows.push(serde_json::json!({
-                            "note_id": it.note_id, "title": it.title, "start": it.span_start, "end": it.span_end,
-                            "start_time": it.start_time, "end_time": it.end_time, "rrule": it.rrule,
-                        }));
+                        rows.push(calendar_row(it));
                     }
                     let data = serde_json::json!({ "year": year, "month": month, "items": rows });
                     ToolOutcome::Read { text, notes: hits_of(items.iter().map(|it| (&it.note_id, &it.title))), data: Some(data) }
@@ -468,7 +530,7 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
         "routine_today" => match crate::repo::routine::today(conn, workspace_id) {
             Ok(r) => {
                 let mut items = r.items;
-                items.retain(|it| !ai_excluded_note(conn, workspace_id, &it.note_id));
+                items.retain(|it| !hidden(&it.note_id));
                 items.truncate(MAX_ROWS);
                 let mut text = String::new();
                 for it in &items {
@@ -507,7 +569,7 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
             match crate::repo::note_query::query(conn, q) {
                 Ok(r) => {
                     let mut notes = r.notes;
-                    notes.retain(|n| !ai_excluded_note(conn, workspace_id, &n.id));
+                    notes.retain(|n| !hidden(&n.id));
                     notes.truncate(limit);
                     let mut text = String::new();
                     let mut rows = Vec::new();
@@ -522,7 +584,10 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
                         text.push_str("(조건에 맞는 노트 없음)");
                     }
                     // total 은 싣지 않는다 — 제외 폴더 노트가 섞인 숫자라서.
-                    ToolOutcome::Read { text, notes: hits_of(notes.iter().map(|n| (&n.id, &n.title))), data: Some(serde_json::json!({ "notes": rows })) }
+                    ToolOutcome::Read { text, notes: hits_of(notes.iter().map(|n| (&n.id, &n.title))), data: Some(match query_echo(action) {
+                        Some(q) => serde_json::json!({ "notes": rows, "query": q }),
+                        None => serde_json::json!({ "notes": rows }),
+                    }) }
                 }
                 Err(e) => ToolOutcome::Failed(e.code().to_string()),
             }
@@ -537,7 +602,7 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
             let limit = arg_i64(action, "limit").unwrap_or(5).clamp(1, 20);
             match crate::repo::notes::related(conn, id, limit) {
                 Ok(mut rel) => {
-                    rel.retain(|n| !ai_excluded_note(conn, workspace_id, &n.id));
+                    rel.retain(|n| !hidden(&n.id));
                     let mut text = String::new();
                     for n in &rel {
                         text.push_str(&format!("- (id: {}) {}\n", n.id, n.title));
@@ -568,7 +633,7 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
                         if budget == 0 {
                             break;
                         }
-                        if ai_excluded_note(conn, workspace_id, &n.id) {
+                        if hidden(&n.id) {
                             continue;
                         }
                         budget -= 1;
@@ -649,13 +714,13 @@ pub fn run(conn: &Connection, workspace_id: &str, read_files: bool, action: &Pet
             let sql = concat!(
                 "SELECT t.name, COUNT(*) AS c FROM note_tags nt JOIN tags t ON t.id = nt.tag_id ",
                 "JOIN notes n ON n.id = nt.note_id JOIN folders f ON f.id = n.folder_id ",
-                "WHERE f.workspace_id = ?1 AND n.deleted_at IS NULL AND n.archived_at IS NULL AND f.ai_excluded = 0 AND ",
+                "WHERE f.workspace_id = ?1 AND n.deleted_at IS NULL AND n.archived_at IS NULL AND (?3 = 0 OR (f.ai_excluded = 0 AND ",
                 crate::repo::folders::not_excluded_by_parent!("f.", "ai_excluded"),
-                " GROUP BY t.id, t.name ORDER BY c DESC, t.name COLLATE NOCASE LIMIT ?2"
+                ")) GROUP BY t.id, t.name ORDER BY c DESC, t.name COLLATE NOCASE LIMIT ?2"
             );
             let rows: rusqlite::Result<Vec<(String, i64)>> = conn
                 .prepare(sql)
-                .and_then(|mut st| st.query_map(rusqlite::params![workspace_id, MAX_ROWS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect());
+                .and_then(|mut st| st.query_map(rusqlite::params![workspace_id, MAX_ROWS as i64, for_ai], |r| Ok((r.get(0)?, r.get(1)?)))?.collect());
             match rows {
                 Ok(rows) => {
                     let mut text: String = rows.iter().map(|(t, c)| format!("- {t}: {c}\n")).collect();
@@ -769,6 +834,41 @@ mod tests {
         for id in [&trashed, &foreign] {
             assert!(matches!(run(&conn, &ws, true, &get(id)), ToolOutcome::Failed(m) if m == "NOT_FOUND"));
         }
+    }
+
+    #[test]
+    fn note_get_puts_the_provenance_line_right_under_the_title() {
+        use crate::db::migrations;
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::run(&mut conn).unwrap();
+        let ws: String = conn.query_row("SELECT id FROM workspaces LIMIT 1", [], |r| r.get(0)).unwrap();
+        let (id, _) = super::super::create_inbox_note(&mut conn, &ws, None, Some("수집글"), "본문 내용").unwrap();
+        let get = PetAction { action: "use_tool".into(), name: Some("note_get".into()), args: Some(serde_json::json!({ "id": id })), ..Default::default() };
+        let ToolOutcome::Read { text, .. } = run(&conn, &ws, true, &get) else { panic!("read") };
+        assert!(!text.contains("출처:"), "평범한 글엔 줄이 없다: {text}");
+        conn.execute("UPDATE notes SET collected_at='2020-01-01T00:00:00Z' WHERE id=?1", [&id]).unwrap();
+        let ToolOutcome::Read { text, .. } = run(&conn, &ws, true, &get) else { panic!("read") };
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("제목: 수집글"));
+        let b = lines.next().unwrap();
+        assert!(b.starts_with("출처: 외부 수집 · 미확인 · ") && b.ends_with("전 기준"), "{b}");
+    }
+
+    // chat-answer-ui W7 — [필터로 열기]의 재료: 실제로 쓴 조건만, meta 에서 깎일 조건이면 아예 없다.
+    #[test]
+    fn note_query_echoes_the_conditions_it_ran() {
+        let q = |args: serde_json::Value| query_echo(&PetAction { args: Some(args), ..Default::default() });
+        assert_eq!(
+            q(serde_json::json!({ "tags": ["여행"], "status": "done", "workspace_id": "x", "favorite": false })),
+            Some(serde_json::json!({ "tags": ["여행"], "status": "done" }))
+        );
+        assert_eq!(
+            q(serde_json::json!({ "folder_ids": ["f"], "favorite": true, "year_from": 2024, "limit": 5 })),
+            Some(serde_json::json!({ "folder_ids": ["f"], "favorite": true, "year_from": 2024, "limit": 5 }))
+        );
+        assert_eq!(q(serde_json::json!({ "tags": ["1", "2", "3", "4", "5", "6"] })), None);
+        assert_eq!(q(serde_json::json!({ "status": "가".repeat(81) })), None);
+        assert_eq!(q(serde_json::json!({})), Some(serde_json::json!({})));
     }
 
     #[test]

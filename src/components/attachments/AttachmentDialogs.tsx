@@ -138,7 +138,7 @@ function LinkAttachmentDialog({
             <button
               type="submit"
               disabled={busy}
-              className="btn btn--primary"
+              className="btn btn-primary"
             >
               {t("common.apply")}
             </button>

@@ -1,0 +1,157 @@
+/* 폰 노트 화면 머리·배지·섹션 탭 — v2 목업 어휘(PLAN-mobile-mockups §18~§22·§49): 머리 줄 56 + 밑선, 메타(배지)→섹션 탭(밑선 + 고른 탭 강조 막대), 1px 선은 두 단. 값은 mobileShell.css 의 --m-* 토큰. */
+
+.mobile-note-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--m-bar);
+  padding: 0 var(--m-gutter) 0 var(--space-1);
+  border-bottom: 1px solid var(--divider);
+}
+/* 키보드가 열려 있는 동안은 1줄 컴팩트 배지로 유지하고, 섹션 탭 숨김은 mobileShell.css 의 `data-kbd="open"` 블록에서 처리. */
+
+.mobile-note-header-meta { flex: 1; min-width: 0; }
+
+/* 제목 + 오른쪽 끝의 저장 상태(MobileSaveStatus). 머리 줄이 밑선을 가지므로 제목 줄은 선이 없다 — 한 단. */
+.mobile-note-title-row { display: flex; align-items: center; gap: var(--space-3); }
+.mobile-note-title-input {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: var(--m-hit);
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-editor);
+  font-size: var(--m-section);
+  font-weight: 600;
+}
+.mobile-note-title-input::placeholder { color: var(--faint); font-weight: 400; }
+/* 옅은 한 단어(저장 중… / 저장됨 / 저장 안 됨). 실패만 위험 색 — 설명과 [다시 시도]는 V5 배너가 맡는다. */
+.mobile-save-status { flex: none; color: var(--faint); font-size: var(--m-meta); font-weight: 400; white-space: nowrap; }
+.mobile-save-status[data-state="failed"] { color: var(--danger); }
+
+/* Badge row (지역·날짜·상태) under the title — same pill language as desktop TitleBar's
+ * StatusControl/RegionEditor/YearBadge (outlined pill, dashed+muted until set). Wrapped (not
+ * horizontally scrolled like desktop's tag strip) — there's vertical room here for 3 badges, and
+ * wrapping sidesteps the overflow question at 390px entirely. */
+.mobile-note-badges {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--m-gutter) var(--space-2);
+  transition: padding var(--dur-fast) ease-out;
+}
+.mobile-note-badges[data-compact="true"] {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: var(--space-1) var(--m-gutter);
+}
+.mobile-note-badges[data-compact="true"]::-webkit-scrollbar { display: none; }
+.mobile-badge {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--r-ctl);
+  background: var(--tint-ctl); /* 눌러서 바꾸는 값 = 옅은 강조 틴트(목업 --tint-ctl) — 선만 있으면 누를 수 있는지 모른다 */
+  color: var(--text);
+  font: inherit;
+  font-size: var(--m-sub);
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: padding var(--dur-fast) ease-out, font-size var(--dur-fast) ease-out;
+}
+.mobile-note-badges[data-compact="true"] .mobile-badge {
+  padding: var(--space-2xs) var(--space-2);
+  font-size: var(--m-meta);
+}
+.mobile-badge--unset {
+  border: 1px dashed var(--divider);
+  background: transparent;
+  color: var(--muted);
+}
+button.mobile-badge::after {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: 50%;
+  height: 48px;
+  transform: translateY(-50%);
+}
+.mobile-note-badges[data-compact="true"] button.mobile-badge::after { height: 32px; }
+.mobile-badge-hit {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+}
+.mobile-note-badges[data-compact="true"] .mobile-badge-hit { min-height: 28px; }
+.mobile-badges-toggle {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+  min-width: 32px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-ctl);
+  color: var(--muted);
+  cursor: pointer;
+}
+.mobile-badges-toggle::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.mobile-badges-toggle-icon {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-fast) ease-out;
+}
+.mobile-note-badges[data-compact="false"] .mobile-badges-toggle-icon { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .mobile-note-badges,
+  .mobile-badge,
+  .mobile-badges-toggle-icon { transition: none; }
+}
+
+/* 알림 시트 칩 묶음 줄(MobileReminderSheet) — 시트 안 가로선 없음, 칩은 공용 .mobile-chip */
+.mobile-schedule-row { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0; }
+.mobile-schedule-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+.mobile-readonly-banner {
+  flex: none;
+  padding: var(--space-3) var(--m-gutter);
+  border-bottom: 1px solid var(--divider);
+  color: var(--muted);
+  font-size: var(--m-sub);
+}
+
+/* 관계도·시트 — 폰에선 보기만(D3) */
+.mobile-section-view { display: grid; gap: var(--space-4); padding: var(--space-4) var(--m-gutter); overflow-x: auto; }
+
+/* 노트 정보 시트(⋯) — 숫자 타일 셋(고친 날 · 섹션 · 글자 수, §49) */
+.mobile-info-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-3); padding-block: var(--space-3); }
+.mobile-info-tile { display: grid; gap: var(--space-1); padding: var(--space-4); border-radius: var(--r-ctl); background: var(--state-on); }
+.mobile-info-tile small { color: var(--muted); font-size: var(--m-meta); }
+.mobile-info-tile b { font-size: var(--m-section); font-weight: 600; font-variant-numeric: tabular-nums; }
+

@@ -15,6 +15,7 @@ import {
   type DashboardTabId,
 } from "../lib/settingsNormalize";
 import { clamp } from "../lib/ui";
+import { normalizeFilterPresets } from "../lib/filterPresets";
 import { normalizeStatusStyle } from "../lib/statusStyle";
 import type { SettingsState } from "./settings";
 
@@ -24,6 +25,9 @@ export const DASHBOARD_START_MODES = ["last", "first"] as const;
 export type DashboardStartMode = (typeof DASHBOARD_START_MODES)[number];
 export const WEEK_STARTS = ["sunday", "monday"] as const;
 export type WeekStart = (typeof WEEK_STARTS)[number];
+/** 시간축 보기 범위(PLAN-2026-11-26 D6) — all = 하루 전체(+익일 구간), work = 근무 시간. */
+export const AXIS_RANGES = ["all", "work"] as const;
+export type AxisRange = (typeof AXIS_RANGES)[number];
 export const TIMELINE_RANGES = ["fit", "around_now", "recent_3m", "recent_1y"] as const;
 export type TimelineDefaultRange = (typeof TIMELINE_RANGES)[number];
 export const BOARD_DONE_AUTOHIDE = ["off", "7d", "30d"] as const;
@@ -56,6 +60,9 @@ export type BriefingWhen = (typeof BRIEFING_WHENS)[number];
 /** 자동 표시 방식 — 창 / OS 알림 한 줄 / 둘 다(W10). */
 export const BRIEFING_NOTIFIES = ["window", "os", "both"] as const;
 export type BriefingNotify = (typeof BRIEFING_NOTIFIES)[number];
+/** 다가오는 일정 범위(시간) — Rust validate_setting "briefing_upcoming_hours" 와 같은 목록. */
+export const BRIEFING_UPCOMING_HOURS = [24, 72, 168] as const;
+export type BriefingUpcomingHours = (typeof BRIEFING_UPCOMING_HOURS)[number];
 export const PET_DBLCLICK_ACTIONS = ["chat", "new_note", "off"] as const;
 export type PetDblclickAction = (typeof PET_DBLCLICK_ACTIONS)[number];
 
@@ -103,9 +110,6 @@ function pref<K extends keyof SettingsState>(
 }
 
 const boolDefaultFalse = (raw: unknown) => Boolean(raw);
-// §3b collect_detect_pending — 숫자가 아니면(부재 포함) 0. 백엔드가 0..=99로 검증하므로 여기는
-// 방어적 clamp까지는 하지 않는다(잘못된 값이 저장돼 있었다면 그 자체가 버그 신호).
-const numDefault0 = (raw: unknown) => (typeof raw === "number" ? raw : 0);
 // header_*_visible predate this table and used "missing key = true" (not Boolean()'s "missing =
 // false") — new users get every header widget on by default.
 const boolDefaultTrue = (raw: unknown) => (raw === undefined ? true : Boolean(raw));
@@ -132,6 +136,7 @@ export const PREFS = [
   pref("chatWriteEnabled", "chat_write_enabled", boolDefaultTrue),
   pref("chatReadHistory", "chat_read_history", boolDefaultTrue),
   pref("chatReadFiles", "chat_read_files", boolDefaultTrue),
+  pref("chatGhostSuggest", "chat_ghost_suggest", boolDefaultTrue),
   // P2 3단계(docs/PLAN-2026-08-07-second-brain.md Q5) — 기본 OFF(옵트인, 외부 fetch 프라이버시
   // 게이트). 백엔드 settings_schema.rs 기본값(false)과 동일.
   pref("linkSuggestions", "link_suggestions", boolDefaultFalse),
@@ -180,8 +185,16 @@ export const PREFS = [
   pref("briefingNotify", "briefing_notify", oneOf(BRIEFING_NOTIFIES, "window")),
   pref("briefingLastSeen", "briefing_last_seen", (raw) => (typeof raw === "string" ? raw : "")),
   // 오른쪽 열 카드 가감 — 기본 켬(저장된 적 없으면 켬).
-  pref("briefingShowUpcoming", "briefing_show_upcoming", boolDefaultTrue),
-  pref("briefingShowCollectReview", "briefing_show_collect_review", boolDefaultTrue),
+  pref("briefingUpcomingHours", "briefing_upcoming_hours", (raw: unknown): BriefingUpcomingHours =>
+    BRIEFING_UPCOMING_HOURS.includes(raw as BriefingUpcomingHours) ? (raw as BriefingUpcomingHours) : 24),
+  // 숨긴 브리프 블록 id(briefing/blocks.ts) — Rust 가 목록 밖 id 를 막는다.
+  // 앱 알림 미루기(lib/frameNotices.ts snoozeNotice) — { key: 다시 보일 시각 ms }.
+  pref("noticeSnoozes", "notice_snoozes", (raw: unknown): Record<string, number> =>
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === "number"))
+      : {}),
+  pref("briefingHiddenBlocks", "briefing_hidden_blocks", (raw: unknown): string[] =>
+    Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []),
   pref("favoritesOpen", "favorites_open", boolDefaultFalse),
   pref("backupNudgePending", "backup_nudge_pending", (raw) => raw === true),
   pref("sourceOriginalPolicy", "source_original_policy", (raw) => (typeof raw === "string" ? raw : "ask")),
@@ -197,6 +210,7 @@ export const PREFS = [
     return FACTORY_DEFAULT_MAP_LOCATION;
   }),
   pref("filterRoster", "filter_roster", (raw) => normalizeFilterRoster(raw)),
+  pref("filterPresets", "filter_presets", (raw) => normalizeFilterPresets(raw)),
   pref("dashboardTabs", "dashboard_tabs", (raw) => normalizeDashboardTabs(raw)),
   pref("dashboardStartMode", "dashboard_start_mode", oneOf(DASHBOARD_START_MODES, "last")),
   // 마지막에 본 탭 id — 빈 문자열 = 아직 없음. 알 수 없는 id(은퇴한 탭)도 빈 값으로 읽는다(백엔드 arm 과 같은 목록).
@@ -209,6 +223,15 @@ export const PREFS = [
   pref("spellcheckEnabled", "spellcheck_enabled", boolDefaultFalse),
   pref("weekStart", "week_start", oneOf(WEEK_STARTS, "sunday")),
   pref("calendarAxisTailHours", "calendar_axis_tail_hours", intIn(0, 12, 3)),
+  pref("calendarWorkStartHour", "calendar_work_start_hour", intIn(0, 23, 9)),
+  pref("calendarWorkEndHour", "calendar_work_end_hour", intIn(1, 24, 18)),
+  pref("calendarAxisDefaultRange", "calendar_axis_default_range", oneOf(AXIS_RANGES, "all")),
+  // 브리핑 빠른 노트의 마지막 폴더("" = 인박스). 지워진 폴더 id 여도 서버가 인박스로 폴백한다.
+  pref("quickNoteFolderId", "quick_note_folder_id", (raw) => (typeof raw === "string" ? raw : "")),
+  // 브리프 문구 소스 여럿(lib/phraseSources.ts). null = 아직 안 고름 → 옛 phrase_pack_id 를 읽는다(effectivePhraseSources).
+  pref("phraseSources", "phrase_sources", (raw): string[] | null =>
+    Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : null,
+  ),
   pref("storageAlertGb", "storage_alert_gb", intIn(0, 500, 0)),
   pref("holidayRegion", "holiday_region", oneOf(HOLIDAY_REGIONS, "none")),
   // 날씨 표시 토글(`header_weather_visible`)은 2026-09-12 오너 결정 D11 로 **사라졌다** —
@@ -247,9 +270,6 @@ export const PREFS = [
     if (!Array.isArray(raw)) return [];
     return raw.filter((d): d is string => typeof d === "string" && d.trim().length > 0).slice(0, 200);
   }),
-  // link_suggestions_model — 빈 문자열이면 전역 ai_model 폴백. 부재(구 설치)는 빈 문자열로
-  // 매핑(키가 있으면 string 으로 강제, 빈 값은 ai_model 폴백 신호).
-  pref("linkSuggestionsModel", "link_suggestions_model", (raw) => (typeof raw === "string" ? raw : "")),
   // collect_paused_until — ISO-8601 datetime 또는 빈 문자열. 부재/빈/과거/형식 오류 모두 빈
   // 문자열로 강등(서버 측 validate_setting 이 형식을 보장하지만 망실 경로 대비). 형식 검증은
   // 서버가 chrono::DateTime::parse_from_rfc3339 로 한다.
@@ -274,8 +294,6 @@ export const PREFS = [
   pref("galleryShowNames", "gallery_show_names", boolDefaultFalse),
   pref("graphNodeCap", "graph_node_cap", intIn(0, 500, 0)),
   // PLAN-2026-09-04-local-import §3b — 둘 다 시드하지 않는 키(부재 = 기본값, defaultSettings 참고).
-  pref("collectDetectPending", "collect_detect_pending", numDefault0),
-  pref("collectDetectSeen", "collect_detect_seen", boolDefaultFalse),
   // PLAN-2026-09-12 §5 — 본문 틴트 오프셋. **load()의 강제 변환만 여기서 가져간다**: 저장은
   // 아래 setContentTint 가 직접 한다(setSimplePref 는 CSS 를 다시 칠하지 않는데 이 값은
   // 슬라이더를 끄는 동안 화면에 바로 보여야 한다 — bg_tone/sheet_alpha 와 같은 부류).

@@ -63,11 +63,17 @@ export const SECTION_TEXT_IMPORT_EXTS = new Set(["md", "txt", "docx", "pdf", "hw
  *  되므로(SectionImportFileOutput.sections가 배열인 이유) 여기 다른 확장자와 달리 결과가
  *  여러 개일 수 있다 — specs/commands/sections.yaml 참고. */
 export const SECTION_SHEET_IMPORT_EXTS = new Set(["csv", "tsv", "xlsx"]);
+/** section_import_file 이 page 섹션으로 만드는 확장자(파일 내용이 그대로 본문). repo/import_ext.rs 의 Html 과 같아야 한다. */
+export const SECTION_HTML_IMPORT_EXTS = new Set(["html", "htm"]);
 /** section_import_file 이 지원하는 전체 확장자 — 에디터 본문 드롭의 "가져오기" 갈래 판정에 쓴다. */
 export const SECTION_IMPORT_EXTS: ReadonlySet<string> = new Set([
   ...SECTION_TEXT_IMPORT_EXTS,
   ...SECTION_SHEET_IMPORT_EXTS,
+  ...SECTION_HTML_IMPORT_EXTS,
 ]);
+
+/** 변환 경로가 없는 옛·다른 오피스 형식 — 첨부로만 들어가고 앱 안 미리보기도 없다. 드롭할 때 이유를 한 줄 알린다(LibreOffice 없이는 못 연다). */
+export const LEGACY_OFFICE_EXTS: ReadonlySet<string> = new Set(["doc", "odt", "rtf", "ppt", "xls"]);
 
 /** doc_import_html(서식 있는 HTML 로 가져오기, specs/commands/sections.yaml)이 받는 확장자 — hwpx · docx.
  *  SECTION_TEXT_IMPORT_EXTS 의 부분집합이어야 한다(서식형이 실패하면 section_import_file 로 물러나므로). */

@@ -77,7 +77,7 @@ describe("ProductUpdateCard (PLAN-2026-10-24 D2)", () => {
   it("latest: 최신 문구 + 업데이트 확인 버튼(다시 probe)", () => {
     setPhase({ phase: "latest" });
     render(<ProductUpdateCard />);
-    expect(screen.getByTestId("settings-product-card").textContent).toContain("최신 버전입니다");
+    expect(screen.getByTestId("settings-product-card").textContent).toContain("최신 버전이에요");
     fireEvent.click(screen.getByTestId("settings-update-check"));
     expect(probe).toHaveBeenCalledTimes(1);
   });
@@ -85,7 +85,7 @@ describe("ProductUpdateCard (PLAN-2026-10-24 D2)", () => {
   it("error: 실패 문구 + 다시 확인 버튼", () => {
     setPhase({ phase: "error" });
     render(<ProductUpdateCard />);
-    expect(screen.getByTestId("settings-product-card").textContent).toContain("업데이트 확인에 실패했습니다");
+    expect(screen.getByTestId("settings-product-card").textContent).toContain("업데이트 확인에 실패했어요");
     fireEvent.click(screen.getByTestId("settings-update-check"));
     expect(probe).toHaveBeenCalledTimes(1);
   });

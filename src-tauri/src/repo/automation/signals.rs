@@ -72,9 +72,10 @@ pub fn on_note_moved(conn: &Connection, note_id: &str, old_folder: &str, new_fol
 
 /// 이 노트의 섹션 역할 행을 풀어 준다(`user_released=1`) + 개선 로그. 역할 행이 없으면(사람이 만든 노트) 아무것도 안 한다.
 fn release_note(conn: &Connection, note_id: &str, event: &str, now: &str) {
+    let wiki = crate::automation::slot::WIKI_ROLES_SQL;
     let aid: Option<String> = conn
         .query_row(
-            "SELECT r.automation_id FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.user_released=0 LIMIT 1",
+            &format!("SELECT r.automation_id FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.user_released=0 AND r.role IN ({wiki}) LIMIT 1"),
             [note_id],
             |r| r.get(0),
         )
@@ -83,7 +84,7 @@ fn release_note(conn: &Connection, note_id: &str, event: &str, now: &str) {
         .flatten();
     let Some(aid) = aid else { return };
     let _ = conn.execute(
-        "UPDATE automation_section_roles SET user_released=1 WHERE section_id IN (SELECT id FROM sections WHERE note_id=?1)",
+        &format!("UPDATE automation_section_roles SET user_released=1 WHERE role IN ({wiki}) AND section_id IN (SELECT id FROM sections WHERE note_id=?1)"),
         [note_id],
     );
     runs::log_event(conn, &aid, None, event, None, None, Some(note_id), None, now);

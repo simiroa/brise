@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { NOTE_ICONS } from "../lib/noteIcons";
 import type { IconProps } from "./icons";
 import { t } from "../i18n/t";
-import { useDismiss } from "../lib/ui";
+import { useDismiss, popoverRoot } from "../lib/ui";
 
 /**
  * 큐레이션 아이콘 팔레트 그리드 — 노트북(= workspace) 편집 패널과 노트 아이콘 다이얼로그가 공용으로 쓴다.
@@ -109,6 +109,7 @@ export function IconPickerPopover({
     <div
       ref={popRef}
       className="overlay"
+      data-float-layer=""
       role="dialog"
       data-testid="icon-picker-popover"
       style={{
@@ -130,6 +131,6 @@ export function IconPickerPopover({
     >
       {children}
     </div>,
-    document.body,
+    popoverRoot(ignoreRef?.current),
   );
 }

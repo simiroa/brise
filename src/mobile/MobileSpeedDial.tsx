@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import { IconAi, IconImage, IconMic, IconPaperclip, IconPlus } from "../components/icons";
 import { t } from "../i18n/t";
-import { useSettingsStore } from "../stores/settings";
-import { useAiStore, selectAiAvailability, getAiDisabledHint } from "../stores/ai";
 import { keepEditorFocus } from "./keepEditorFocus";
 import { useBackClosable } from "./useBackClosable";
+import { useMobileAiAvailability } from "./useMobileAiAvailability";
 
 /** 다이얼이 부르는 동작 넷 — 부모(MobileNote)가 쥔 녹음기·첨부 시트·갤러리 입력·AI 시트에 그대로 이어진다. */
 export interface SpeedDialHandlers {
@@ -96,6 +95,7 @@ export function MobileSpeedDial(props: Props) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const layerId = useId();
   const close = useCallback(() => setOpen(false), []);
+  const { aiEnabled, hint: aiDisabledHint } = useMobileAiAvailability();
   useBackClosable(open, close);
 
   // 하드웨어 키보드 Esc — 닫고, 포커스가 레이어 안에 있었다면 ＋ 로 돌려놓는다(에디터에 있던 포커스는 건드리지 않는다).
@@ -111,14 +111,15 @@ export function MobileSpeedDial(props: Props) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
-  const items: readonly SpeedDialItem[] = props.items !== undefined ? props.items : actionItems(props);
+  const items: readonly SpeedDialItem[] =
+    props.items !== undefined ? props.items : actionItems(props, aiDisabledHint).filter((it) => it.id !== "ai" || aiEnabled);
   /**
    * 닫기와 동작 호출을 **한 핸들러에서 동기로** 한다. 사진은 여기서 곧바로 input.click() 까지 가야 한다 — 종료 애니메이션·타이머·
    * await 뒤로 미루면 WebView 가 사용자 제스처가 아니라며 선택기를 거절할 수 있다.
    */
   const choose = (item: SpeedDialItem) => () => {
-    setOpen(false);
     item.onSelect();
+    setOpen(false);
   };
 
   return (
@@ -179,8 +180,7 @@ export function MobileSpeedDial(props: Props) {
 }
 
 /** 입력 화면의 네 동작(ACTIONS)을 항목 목록으로 — AI 만 aiReady 에 따라 흐려진다(예전 ✨ 의 data-muted). */
-function actionItems(h: SpeedDialHandlers): SpeedDialItem[] {
-  const avail = selectAiAvailability(useSettingsStore.getState(), useAiStore.getState());
+function actionItems(h: SpeedDialHandlers, aiDisabledHint: string): SpeedDialItem[] {
   return ACTIONS.map((a) => ({
     id: a.id,
     testId: a.testId,
@@ -188,6 +188,6 @@ function actionItems(h: SpeedDialHandlers): SpeedDialItem[] {
     Icon: a.Icon,
     onSelect: () => a.run(h),
     muted: a.id === "ai" ? !h.aiReady : undefined,
-    title: a.id === "ai" && !h.aiReady ? getAiDisabledHint(avail, "mobile") : undefined,
+    title: a.id === "ai" && !h.aiReady ? aiDisabledHint : undefined,
   }));
 }

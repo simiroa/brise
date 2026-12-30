@@ -20,7 +20,7 @@
   "detected_header": "Détecté dans le texte",
   "detected_accept": "Ajouter ce lieu",
   "detected_dismiss": "Masquer la suggestion",
-  "chip_hint": "Lieux liés à cette note. Ajoutez une région principale et des étapes pour la retrouver sur la carte et le filtre de région. Les lieux détectés dans le texte sont proposés ci-dessous.",
+  "chip_hint": "Lieux liés à cette note. Ajoutez une région principale et des étapes pour la retrouver sur la carte.",
   "chip_caption": "Cliquez sur la carte pour ajouter un lieu",
   "auto_detect": "Détection auto",
   "auto_detect_hint": "Repère les lieux dans le texte et les propose",

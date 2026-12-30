@@ -103,6 +103,12 @@ describe("askAiBuiltinTiles", () => {
   });
 });
 describe("tilesForTarget", () => {
+  it("HTML 계열(page) 대상에는 글 중심 타일(요약·관계도 …)이 없다", () => {
+    const ids = tilesForTarget("section", defaultTileOrder(), false, true).map((p) => p.id);
+    expect(ids).toEqual([]);
+    expect(tilesForTarget("section", defaultTileOrder(), false).map((p) => p.id)).toContain("summarize");
+  });
+
   // 단일 순서(PLAN-2026-09-27 §7-1·Q7) — 대상별 순서표가 아니라 하나의 기본 순서를 대상으로 거른다.
   it.each(Object.keys(ORDER))("%s tiles follow the single default order, blank start presets left out", (kind) => {
     const expected = defaultTileOrder()

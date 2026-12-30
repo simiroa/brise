@@ -13,7 +13,7 @@ const row = (id: string, title: string, over: { remind?: string | null; done?: b
   },
   days: [{ day: TODAY, scheduled: true, done: over.done ?? false, count: over.done ? 1 : 0 }],
   goal_days: [],
-  due_today: over.due ?? true,
+  due_today: over.due ?? true, skipped_today: false,
   goal_done: 0,
   streak: 0,
   done_count: 0,

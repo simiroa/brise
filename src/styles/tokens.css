@@ -176,6 +176,7 @@ body{font-size:var(--text-lg)}
   /* 알약 — 높이의 절반 이상이면 무엇이든 같게 그려지므로 스케일의 일부가 아니라 "완전 둥근" 이라는
      별개 개념이다. 999/9999px 로 갈리던 생값을 여기로 모은다. */
   --radius-pill: 999px;
+  --chip-radius: var(--radius-pill); /* 칩·배지 모서리 한 곳 (오너 2026-12-25: 전부 캡슐) */
 
   /* Semantic aliases */
   --accent-text: var(--accent);
@@ -215,12 +216,15 @@ body{font-size:var(--text-lg)}
      아래쪽(254행 근처)에서 다시 선언되어 그쪽이 무조건 이기기 때문이다 — 여기에 값을 적으면
      읽는 사람만 속는 죽은 값이 된다(2026-08-30 감사에서 --z-modal 50 / --z-toast 100 이 그렇게
      죽어 있었다. 실제 유효값은 80 / 9000). 세 토큰의 SSOT 는 아래 한 줄이다. */
-  --z-sidebar: 25;
+  --z-sidebar: 14;
   --z-popover: 40;
 
-  /* 값은 이름을 붙이기 전과 같다 — 래칫(check:type-scale ⓔ)이 생값 4·20 을 막아 이름만 붙였다. */
+  /* 사다리(2026-11-26 감사): 지역 층(sheet-frozen 4 < table-handle 8 < overlay 10) < 페이지 크롬(sidebar 14 < sticky 15)
+     < 떠 있는 표면(dropdown 20 < popover 40) < backdrop 70 < modal 80 < toast < tooltip < drag.
+     본문 안 컨트롤(에디터 도크 등)은 --z-overlay 이하만 쓴다 — 예전엔 table-handle 20·sticky 30 이 드롭다운(20)과 같거나 위여서
+     표 리사이즈 핸들이 도크 위로, 도크가 날짜 팝오버의 목록 위로 그려졌다. */
   --z-sheet-frozen: 4;   /* 시트 그리드 **안** 지역 스택 — 첫 행 고정 레이어. 머리글·sticky(1~3) 위 */
-  --z-table-handle: 20;  /* 본문 표 열 리사이즈 핸들 — 셀 안 absolute, 이웃 셀·선택 오버레이 위 */
+  --z-table-handle: 8;   /* 본문 표 열 리사이즈 핸들 — 셀 안 absolute, 이웃 셀·선택 오버레이(2) 위, 에디터 도크(overlay 10) 아래 */
 
   /* W22 ⑧: 본문(실작업 영역) 틴트 — 명도 방향은 양 테마 모두 "짙게"(오너: 다크에서 밝히면
      대비가 약해진다). 기준값 다크 16% / 라이트 7%.
@@ -346,6 +350,8 @@ body{font-size:var(--text-lg)}
   --text-clock:calc(30px*var(--fs));
 
   --danger:#ef5350;--danger-soft:#e0a83c;--ok:#3ecf8e;--info:#4fa3e0;
+  /* 자연어 액션 줄의 낱말 색(시안 J) — 폴더·언제 = 분홍, 노트 = 보라, 조건 = 청록. 동사(info)·이전 결과(ok)와 구분된다. 폴더를 테마 강조색에 묶지 않는 이유: 기본 강조색(회청)이 본문과 거의 같아 낱말이 안 보였다. */
+  --note:#c9a8f0;--cond:#6fd3d0;--folder:#f07ca3;
   --on-accent:#06211f;--on-solid:#ffffff;
   --overlay:rgba(0,0,0,.62);
   /* Wave 2 aliases — same values, new names. --danger-soft stays (it is amber). */
@@ -380,7 +386,10 @@ body{font-size:var(--text-lg)}
   /* acrylic 시트 불투명도 기본값(0~1.0, settings.ts 가 인라인 override) — `.app` 위 단일 틴트 레이어의
      알파. acrylic 프리셋에서만 쓰인다. */
   --sheet-alpha:0.85;
-  --z-dropdown:20;--z-sticky:30;--z-backdrop:70;--z-modal:80;--z-toast:9000;--z-tooltip:9500;--z-drag:9600;
+  /* 에디터 떠 있는 도구(하단 도크·우하단 도구·배율 칩) 아크릴 불투명도 — SINGLE-SHEET 계약 3항 예외(PLAN-2026-12-19 Q1). */
+  --float-tool-alpha:88%;
+  --dock-gap:var(--space-4);
+  --z-dropdown:20;--z-sticky:15;--z-backdrop:70;--z-modal:80;--z-toast:9000;--z-tooltip:9500;--z-drag:9600;
   --img-ph-a:#5c5754;--img-ph-b:#2f2b29;
   /* 네이티브 스크롤바/폼 컨트롤이 OS 테마가 아니라 앱 테마를 따르도록 — 라이트 블록에서 override. */
   color-scheme:dark;
@@ -389,7 +398,9 @@ body{font-size:var(--text-lg)}
      --row-tabs: 섹션 탭 행(EditorPanel) — 탭이 0/1/여러 개여도 행 높이가 같아야 한다.
      --row-strip: 타일 스트립형 바(Pièces jointes 등) — 빈 힌트 상태도 타일 1행분 높이를 확보.
        타일이 64px → 48px 로 줄어든 데 맞춰 갱신(Agent A, Attachments 타일 축소). */
-  --row-tabs:calc(22px + 12px*var(--fs));
+  /* 2026-11-19(오너, 탭 여백 축소): 22→20 — fs1 에서 34→32px. 탭 글자 위아래 여백만 줄이는 결정이고
+     섹션 탭·어시스트 헤더·첨부 헤더가 이 토큰 하나를 공유하므로 하단선 y 는 그대로 일치한다. */
+  --row-tabs:calc(20px + 12px*var(--fs));
   /* W22 ⑩: 근본 원인 규명 — 타일(48px)+상하 패딩(--space-6*2)=76px는 padding 누락이 아니라
      정확한 값이다(실측 확인). 문제는 그 "정확히 맞아떨어짐" 자체 — 여유가 0이면 고DPI/OS
      배율에서 레이아웃이 분수 physical px로 스냅될 때 scrollHeight 가 clientHeight 를 1px
@@ -403,37 +414,22 @@ body{font-size:var(--text-lg)}
      어긋났다(글자 크기와 무관 — 차이는 늘 이 여백). 이제 줄이 박스 윤곽선까지 이어져 flex 중앙 정렬만으로 위·아래가
      자동으로 같다. 박스의 위 여백은 0 이다(아래 .content-canvas). 집중 모드는 박스에 여백이 없었으므로 App.tsx 가 줄을 48 로 되돌린다. */
   --row-chrome:calc(48px + var(--space-3));
-  --row-doctabs:40px;
+  /* 2026-11-19(오너, 탭 여백 축소): 40→36 — 탭 글자(13px) 위아래 여백 10→8px. 디자인은 그대로, 높이만. */
+  --row-doctabs:36px;
   /* --row-toolbar: 섹션 툴바 행(리치텍스트/시트/관계도)의 단일 높이 소스.
      40px 는 새 값이 아니다 — DESIGN.md 가 `.toolbar-btn`(30×28) 을 "40px 툴바 행 전용" 예외로
      이미 명시했는데 정작 컨테이너에 그 높이가 없어 행 높이가 자식 최대값으로 결정되고 있었다.
      버튼(26/28/30px)은 --fs 로 스케일되지 않으므로 이 값도 리터럴이다(--row-chrome/--row-doctabs 동일). */
   --row-toolbar:calc(18px + 14px*var(--fs));
-  /* --row-header(W24): 노트 타이틀바와 대시보드 헤더가 공유하는 높이의 단일 소스 — 하단
-     구분선이 홈↔노트 전환에서 픽셀 단위로 같은 y에 있어야 한다(오너, 실측 0.6px 어긋남 수정).
-     유도: 고정부 38px(타이틀바 padding 12+8 + 제목 marginTop 6 + --row-title-3 고정부 12)
-         + 스케일부 49px*fs(제목 줄높이 35 + --row-title-3 스케일부 14).
-     TitleBar 는 내용이 정확히 이 값이 되도록 제목 line-height 를 35px*fs 로 고정하고,
-     (옛 HomeHeader 는 border-box 로 이 값 + border 1px 를 강제했다) — 내용이 아니라 토큰이 높이를
-     결정한다. */
-  /* 2026-09-30: 제목 27→22px(줄높이 35→30) + 하단 padding 8→4 → 고정부 34px, 스케일부 44px*fs. */
-  /* 2026-10-19(GRILL-2026-10-19 R14 "비우고 낮춘다"): 대시보드 헤더(HomeHeader, 지금은 없음)는 이 토큰을 **일부러** 떠났었다. 이제 노트 타이틀바
-     (App.tsx 래퍼) 전용이고, 홈↔노트 전환 때 밑선 y 가 같다는 위 W24 보장은 더는 없다. */
-  --row-header:calc(34px + 44px*var(--fs));
+  /* --row-header·--row-title-3 은 2026-11-26 삭제 — 노트 헤더(TitleBar)가 내용 높이를 따르게 됐다(긴 제목 줄바꿈·접힘,
+     PLAN-2026-11-26-editor-dock D1·D7). 메타 줄 높이는 styles/titleBar.css 가 갖는다. */
   /* --row-search: 사이드바 검색 입력 상자와 필터 토글 버튼이 공유하는 높이 소스.
      --fs(글자 크기 배율)에 비례해 확장되어 큰 배율에서도 텍스트와 버튼이 정렬되고 잘리지 않는다. */
   --row-search:calc(30px*var(--fs));
   /* --row-attach-header 는 W24에서 삭제 — 첨부 헤더가 어시스트 헤더·섹션 탭바와 같은
      --row-tabs(아래) 리듬으로 통일됐다(오너). 행 최소 요소였던 icon-btn--sm(26px 셰브런)은
-     --row-tabs 최소값(fs 0.85에서 33.6px) 안에 여전히 들어간다. */
-  /* TitleBar 는 지금 2행이다(잠금/확대는 App.tsx 의 창 스트립으로 이동). 토큰 이름의 1/3 은
-     3행이던 시절의 잔재이고, row1 은 icon-btn--sm(26px, 고정
-     크기, --fs 로 스케일되지 않음)만 담으므로 그 자체로 고정 26px. row3(연도/지역/태그, 가로
-     스크롤 한 줄)은 실제 텍스트(var(--text-xs))를 담으므로 --row-yearfilter 와 동일한 원칙으로
-     --fs 만큼만 완만히 늘어난다 — 태그/지역 칩이 있든 없든, 몇 개든 이 행의 "높이"는 항상
-     같다(내용은 넘치면 가로 스크롤로 흡수, 절대 세로로 늘어나 헤더 전체 높이를 밀지 않는다). */
-  --row-title-3:calc(12px + 14px*var(--fs));
-  /* 제목 아래 메타 칩 높이 = --row-title-3 - 위아래 2px(칩 + 스트립 패딩이 행에 딱 맞는다). --tb-chip-pt: 한글이 위로 떠 보이는 것을 상쇄하는 위쪽 패딩(글자를 아래로 ~1px). */
+     --row-tabs 최소값(fs 0.85에서 30.2px — 2026-11-19 이후, 이전 33.6px) 안에 여전히 들어간다. */
+  /* 메타 칩 높이(노트 헤더에선 titleBar.css 의 .tb-meta 가 30px 로 덮는다). --tb-chip-pt: 한글이 위로 떠 보이는 것을 상쇄하는 위쪽 패딩(글자를 아래로 ~1px). */
   --tb-chip-h:calc(8px + 14px*var(--fs));--tb-chip-pt:4px;--tb-chip-icon-dy:-1px;--tb-chip-dot-dy:-1.5px;
 }
 
@@ -486,6 +482,7 @@ body{font-size:var(--text-lg)}
      (실측 대비: ok 1.74 / danger-soft 1.86 / info 2.39 / danger 3.04 — 본문 기준 4.5:1 미달).
      라이트 전용으로 어둡게 재지정해 본문 대비를 확보한다. 다크는 이미 6~10:1 이라 그대로 둔다. */
   --danger:#b32020;--danger-soft:#7a5200;--ok:#116b41;--info:#12559f;
+  --note:#6b3fa0;--cond:#0f6b6a;--folder:#b0336a;
   color-scheme:light;
 
   /* Weather condition colors, darkened/saturated to read on the light hanji surface — same
@@ -531,9 +528,13 @@ body{font-size:var(--text-lg)}
       비쳐 보인다.
    3. floating 표면 — 콘텐츠 위에 떠서 뒤와 구분돼야 하는 것(모달/컨텍스트 메뉴/드롭다운/토스트/
       팝오버)은 `.overlay` 를 쓴다. **프리셋과 무관하게 항상 불투명** `var(--surface)` 다
-      (2026-08-14 오너 잠정 결정 — 이유는 아래 acrylic 블록 자리의 주석). 이 앱에서 CSS 유리는
-      불가능하다: 창이 `transparent: true` 인 동안 WebView2 가 backdrop blur 를 화면에 반영하지
-      않고, 그 투명 창은 네이티브 Acrylic(데스크톱 비침)의 전제다. 모달 유리는 별도 OS 창 +
+      (2026-08-14 오너 잠정 결정 — 이유는 아래 acrylic 블록 자리의 주석).
+      유일한 예외(2026-12-19 Q1): 에디터 떠 있는 도구(`.float-tool` — 하단 도크 `.editor-dock` ·
+      우하단 도구 `.editor-corner` · 배율 칩 `.zoom-hint`)는 `acrylic` 에서 `--float-tool-alpha`(88%)
+      반투명을 쓰고 `prefers-reduced-transparency: reduce` 에서는 다시 불투명 `--app-sheet-base` 로 돌아간다.
+      메뉴·팝오버·모달(`.overlay`)은 그대로 불투명이다.
+      이 앱에서 CSS 유리는 불가능하다: 창이 `transparent: true` 인 동안 WebView2 가 backdrop blur 를
+      화면에 반영하지 않고, 그 투명 창은 네이티브 Acrylic(데스크톱 비침)의 전제다. 모달 유리는 별도 OS 창 +
       네이티브 재질로 다시 시도한다.
       2026-08-14 이전에는 body 에 카드와 같은 사각형을 JS 로 복제한 쌍둥이 레이어가 오버레이의
       틴트/블러를 대신 그렸다 — `<dialog>.showModal()` 의 top layer 안에서 backdrop-filter 가
@@ -602,10 +603,14 @@ body{font-size:var(--text-lg)}
     --bg: var(--paper-texture), var(--bg-canvas-glow-1), var(--bg-canvas-glow-2), linear-gradient(var(--surface-base), var(--surface-base));
   }
   /* .overlay 는 프리셋과 무관하게 이미 불투명이라 여기서 되돌릴 것이 없다 — .app 의 시트 톤만
-     flat 구성으로 돌린다(위 --bg 재정의). */
+     flat 구성으로 돌리고(위 --bg 재정의), 에디터 떠 있는 도구(.float-tool)의 아크릴 88% 는 아래 .float-tool 규칙 뒤에서 불투명으로 되돌린다. */
 }
 
 *,*::before,*::after{box-sizing:border-box}
+/* 폼 컨트롤은 브라우저가 글꼴을 상속하지 않는다(UA 기본 Arial → 한글은 시스템 글꼴로 대체). 클래스마다
+   font:inherit 를 따로 적어 오다 빠진 곳(칸반 "일정"·타임라인 눈금 버튼·지도 검색창 등)이 생겨 한 곳에서
+   잡는다. :where = 특이도 0 — 클래스가 정한 글꼴(코드 영역 mono 등)이 늘 이긴다(2026-12-11). */
+:where(button,input,textarea,select){font-family:inherit}
 ::-webkit-scrollbar{width:4px;height:4px}
 ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--divider) 45%,transparent);border-radius:4px;border:none;transition:background var(--dur-fast) ease}
 *:hover::-webkit-scrollbar-thumb,
@@ -777,6 +782,23 @@ body{font-size:var(--text-lg)}
    인-트리 쪽은 바탕 대비 CR 1.000 이라 아예 안 보인다(라이트 ΔL* 5.89). --app-sheet-base 는
    본문이 재정의하지 않는 시트 기준면이라 어디서 읽어도 같은 값이다. */
 .overlay{background:var(--app-sheet-base);border:1px solid var(--divider);border-radius:var(--radius-md);overflow:hidden}
+/* 에디터 떠 있는 도구(하단 도크·우하단 도구·배율 칩) 공용 표면 — SINGLE-SHEET 계약 3항의 유일한 예외(PLAN-2026-12-19 Q1).
+   flat 은 불투명 --app-sheet-base, acrylic 은 --float-tool-alpha(88%) 틴트(CSS 블러 없음 — 투명 창이라 그려지지 않음).
+   메뉴·팝오버·모달(.overlay)은 계속 불투명. */
+.float-tool{
+  background:var(--app-sheet-base);
+  border:1px solid var(--divider);
+  border-radius:var(--radius-md);
+  box-shadow:var(--shadow-lg);
+}
+:root[data-surface='acrylic'] .float-tool{
+  background:color-mix(in srgb, var(--app-sheet-base) var(--float-tool-alpha), transparent);
+}
+@media (prefers-reduced-transparency: reduce){
+  :root[data-surface='acrylic'] .float-tool{
+    background:var(--app-sheet-base);
+  }
+}
 /* 떠 있는 툴 버블(텍스트·표·이미지 버블, 관계도 노드 버블·드롭다운, 컨텍스트 메뉴, 캔버스 선택 툴바,
    관계도 범례·Finder)은 **전부 위 .overlay 레시피 하나**다 — 불투명 --app-sheet-base · 1px --divider ·
    --shadow-lg. 가로 툴바형만 모서리 pill, 메뉴형은 md. 2026-09-21 까지 여기 88%+blur16(!important) 한 벌,
@@ -796,7 +818,7 @@ body{font-size:var(--text-lg)}
   .tablet-portrait-banner{
     display:flex;align-items:center;justify-content:center;
     position:fixed;top:var(--space-4);left:50%;transform:translateX(-50%);
-    z-index:var(--z-sticky);
+    z-index:var(--z-popover); /* 뷰포트 안내 오버레이 — 페이지 크롬(sticky)이 아니다 */
     padding:var(--space-3) var(--space-6);
     font-size:var(--text-sm);color:var(--text);text-align:center;
   }
@@ -919,6 +941,13 @@ body{font-size:var(--text-lg)}
 .section-statusbar .icon-btn{
   width:18px;height:18px;min-height:18px;padding:0;
 }
+/* 본문 우하단에 떠 있는 도구(editor/EditorCornerTools) — 바닥선·높이·표면을 하단 도크(.editor-dock)와 통일(PLAN-2026-12-19 Q1·Q5). */
+.editor-corner{
+  position:absolute;right:var(--content-inset);bottom:var(--dock-gap);z-index:var(--z-overlay);
+  display:flex;align-items:center;gap:var(--space-2xs);
+  padding:var(--space-1);box-sizing:border-box;
+}
+.editor-corner .icon-btn{width:var(--ctrl-h-sm);height:var(--ctrl-h-sm);min-height:var(--ctrl-h-sm);padding:0}
 
 /* W22 ⑥: 고스트 + — 타일 스트립 끝(첨부/연관 공통) 또는 빈 상태 가운데의 점선 48x48 트리거.
    W3의 hover 확장 2×2 그리드(레이아웃 흔들림)는 폐기 — 크기 고정, hover/focus 시 border 색만
@@ -1171,7 +1200,8 @@ body{font-size:var(--text-lg)}
 }
 
 /* ── 칩 사다리 (오너 2026-11-08 P2, PLAN-2026-11-08-brief-window-design-feedback) ─────────────────────
-   칩 한 벌: 높이 24px(--ctrl-h-sm) · 가로 안쪽 --space-4(10px) · 아이콘↔글자 --space-1 · 글자 --text-xs · 모서리 --radius-sm.
+   칩 한 벌: 높이 --ctrl-h-sm · 가로 안쪽 --space-4(10px) · 아이콘↔글자 --space-1 · 글자 --text-xs · 모서리 --chip-radius(캡슐).
+   사다리 밖: 달력 시간·종일 칩(.cal-chip·.chip-btn--folder, 각진 채), 에디터 하단 도구줄 칩, 타임라인 +N, 설정 대시보드 탭 타일.
    세로 0 + 6~8px 가로로 글자가 테두리에 붙던 칩들을 이 한 벌로 맞춘다. 대시보드 계열(대시보드 탭·브리프 창) 칩은
    `.card-raised` 를 함께 달아 --surface-card 바탕, 설정 창 칩은 바탕 없는 선 칩 그대로. 촘촘한 표지는 .badge(아래). */
 .chip {
@@ -1182,7 +1212,7 @@ body{font-size:var(--text-lg)}
   box-sizing: border-box;
   padding: 0 var(--space-4);
   border: 1px solid var(--divider);
-  border-radius: var(--radius-sm);
+  border-radius: var(--chip-radius);
   font-size: var(--text-xs);
   white-space: nowrap;
 }
@@ -1194,7 +1224,7 @@ body{font-size:var(--text-lg)}
   box-sizing: border-box;
   padding: 0 var(--space-4);
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--chip-radius);
   background: transparent;
   color: var(--muted);
   font-size: var(--text-xs);
@@ -1210,18 +1240,41 @@ body{font-size:var(--text-lg)}
 .chip-btn:active {
   transform: scale(0.97);
 }
-/* 종일 칩 = 폴더 색 띠 + 옅은 바탕(TimeChip 과 같은 문법, PLAN-2026-11-09 T2). 색은 style --folder-c(useFolderColor). 관련 날짜는 띠가 점선. */
+/* 종일 칩 = 시간축 칩(timeChip.css .cal-chip)과 같은 문법 — 어두운 불투명 면 + 폴더 색 전체 테두리, 선택이면 살짝 밝아지며 폴더 색
+   글로우(오너 실기 2026-11-26: 한쪽 띠 + 반투명은 가독성이 떨어졌다). 색은 style --folder-c(useFolderColor). 관련 날짜는 테두리가 점선. */
 .chip-btn--folder {
-  border-left: 3px solid var(--folder-c, var(--muted));
-  background: color-mix(in srgb, var(--folder-c, var(--muted)) 28%, transparent);
+  border: 1px solid var(--folder-c, var(--muted));
+  border-radius: var(--radius-sm); /* .cal-chip 과 짝 — 캡슐 아님 */
+  background: var(--surface-sunken);
+  color: var(--text);
+  transition: background var(--dur-med) ease, box-shadow var(--dur-med) ease, transform var(--dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
-.chip-btn--folder:hover { background: color-mix(in srgb, var(--folder-c, var(--muted)) 38%, transparent); }
-.chip-btn--folder[data-related] { border-left-style: dashed; }
+.chip-btn--folder:hover { background: color-mix(in srgb, var(--surface-sunken) 92%, var(--text)); }
+.chip-btn--folder[data-related] { border-style: dashed; }
+.chip-btn--folder[data-focused] {
+  background: color-mix(in srgb, var(--surface-sunken) 88%, var(--text));
+  box-shadow: 0 0 0 1px var(--folder-c, var(--muted)), 0 0 10px color-mix(in srgb, var(--folder-c, var(--muted)) 45%, transparent);
+}
 .chip-btn[data-active='true'] {
   border-color: var(--accent-ink);
   background: var(--sel);
   color: var(--accent-ink);
 }
+
+/* 필터 칩(좌측 패널 태그·지역·상태·날짜) — 예전 인라인 chipStyle/addChipStyle 을 사다리 클래스로 올렸다. 켜짐은 data-active, 태그 색은 --chip-c 로 덮는다. */
+.chip-btn--filter { border-color: var(--divider); line-height: 1.3; }
+.chip-btn--filter[data-active='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.chip-btn--filter[data-toned]:not([data-active='true']) { color: var(--chip-c); border-color: color-mix(in srgb, var(--chip-c) 40%, var(--divider)); background: color-mix(in srgb, var(--chip-c) 8%, transparent); }
+.chip-btn--add { border-style: dashed; border-color: var(--divider); line-height: 1.3; }
+
+/* 칩 변형 — 색·굵기만 바꾼다. .chip / .chip-btn 뒤에 와야 같은 특이도에서 이긴다. */
+.chip--strong { font-weight: 600; }
+.chip--solid { background: var(--surface-raised); color: var(--text); }
+.chip--muted { color: var(--muted); }
+.chip-btn.chip--warn, .chip-btn.chip--warn:hover { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); border-color: transparent; }
+.chip-btn.chip--warn:disabled { cursor: default; opacity: .6; }
+.chip-btn--suggest { border-color: color-mix(in srgb, var(--accent) 50%, var(--divider)); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); font-weight: 600; box-shadow: var(--shadow-sm); }
+.chip-btn--suggest:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--surface)); color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-md); }
 
 /* ── 배지 — 글자 든 작은 알약 한 벌 (GRILL-2026-10-19 R8) ──────────────────────────────────────
    settings/Badge.tsx 의 톤 문법(톤 색 35% 테두리 + 12% 틴트 + 톤 색 글자)을 토큰으로 올렸다. 설정 Badge ·
@@ -1256,7 +1309,7 @@ body{font-size:var(--text-lg)}
   /* 칩 사다리(P2): 촘촘한 표지는 세로 2px · 가로 --space-3(8px). type-scale-exempt: 세로 2px 는 스케일 밖 생값이다. */
   padding:2px var(--space-3);
   /* 라운드는 기준인 설정 Badge 의 --radius-sm 그대로 — 16px 남짓한 높이에선 알약(--radius-pill)과 거의 같게 그려진다. */
-  border:1px solid var(--badge-line);border-radius:var(--radius-sm);
+  border:1px solid var(--badge-line);border-radius:var(--chip-radius);
   background:var(--badge-tint);color:var(--badge-c,var(--muted));
   font-size:var(--text-label);font-weight:600;white-space:nowrap;
 }
@@ -1537,9 +1590,10 @@ body{font-size:var(--text-lg)}
 }
 .field::placeholder{color:var(--faint)}
 
+/* 크기 수정자는 .field 의 min-height(--ctrl-h-lg)를 풀어야 실제로 작아진다 — 없을 땐 둘 다 35px 로 그려졌다(2026-12-11). */
 /* 입력 필드 크기 및 무테 변형 */
-.field--sm { height: var(--ctrl-h-sm); font-size: var(--text-sm); padding: 0 var(--space-2); }
-.field--compact { height: 30px; font-size: var(--text-sm); padding: 0 var(--space-3); }
+.field--sm { min-height: 0; height: var(--ctrl-h-sm); font-size: var(--text-sm); padding: 0 var(--space-2); }
+.field--compact { min-height: 0; height: 30px; font-size: var(--text-sm); padding: 0 var(--space-3); }
 .field--seamless { border: none; border-bottom: 1px solid transparent; background: transparent; outline: none; box-shadow: none; }
 /* 테두리를 없애면 "여기가 입력"이라는 신호가 사라지므로 hover/focus 에서만 경계를 드러낸다
    (오너 피드백 2026-09-07: 입력 테두리가 과하다). 키보드 포커스 링은 .field:focus-visible 이
@@ -2046,6 +2100,7 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
   transition:border-color var(--dur-fast);
 }
 .attach:hover,.related-chip:hover,.preset-chip:hover{border-color:var(--accent)}
+.related-chip,.preset-chip{border-radius:var(--chip-radius)} /* 타일(.attach)은 각진 채 */
 
 /* 프리셋/AI 액션 스트립의 칩 (PresetList) — 아이콘 + 짧은 라벨. 긴 커스텀 프리셋 이름은
    max-width 에서 잘리고 전체 이름은 title 툴팁이 맡는다. */
@@ -2124,6 +2179,8 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
   background:transparent;border:none;padding:0;
 }
 .tab-close:hover{color:var(--text)}
+.tab-close{position:relative}
+.tab-close::after{content:"";position:absolute;inset:-6px} /* 보이는 크기는 두고 누르는 영역만 25px */
 .tab-new-btn{
   display:grid;place-items:center;width:44px;flex:none;cursor:pointer;
   color:var(--muted);background:transparent;border:none;
@@ -2363,8 +2420,25 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
    a ragged row with the resize handle areas overlapping). Margin gained a right/left component
    (was vertical-only under `display:block`, where adjacency never happened) so adjacent inline
    images get breathing room instead of touching edge-to-edge. */
-.brise-image-node { display: inline-block; vertical-align: top; line-height: 0; margin: 0.25em 0.35em 0.25em 0; }
-.brise-image-wrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; vertical-align: top; }
+/* Q2 (2026-12-19 W3): width sits on .brise-image-node with border-box inner padding so
+   percentage widths (40%+40%, 50%+50%, 33%×3) wrap against the column instead of expansion
+   by intrinsic image width. Handle matches AxisResizeHandle's 4×28px --accent pill. */
+.brise-image-node {
+  display: inline-block;
+  box-sizing: border-box;
+  vertical-align: top;
+  line-height: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
+  margin: 0;
+}
+.brise-image-wrap {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+  max-width: 100%;
+  line-height: 0;
+  vertical-align: top;
+}
 .brise-image-img { width: 100%; height: auto; display: block; border-radius: var(--radius-md); max-width: 100%; }
 .brise-image-node--selected .brise-image-wrap,
 .ProseMirror-selectednode .brise-image-wrap {
@@ -2374,28 +2448,125 @@ button.askai-metapanel__tag:hover,button.askai-metapanel__tag:focus-visible{colo
 }
 .brise-image-resize-handle {
   position: absolute;
-  right: -5px;
-  bottom: -5px;
-  width: 12px;
-  height: 12px;
-  box-sizing: border-box;
-  background: var(--accent);
-  border: 2px solid var(--surface);
-  border-radius: 2px;
+  top: 50%;
+  right: -8px;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 44px;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
   cursor: ew-resize;
   touch-action: none;
   opacity: 0;
   transition: opacity var(--dur-fast) ease;
   z-index: 1;
 }
+.brise-image-resize-handle::after {
+  content: "";
+  display: block;
+  width: 4px;
+  height: 28px;
+  max-height: calc(100% - 8px);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+}
 .brise-image-node--selected .brise-image-resize-handle,
 .brise-image-wrap:hover .brise-image-resize-handle,
-.brise-image-resize-handle:focus-visible {
+.brise-image-resize-handle:focus-visible,
+.brise-image-resize-handle[data-dragging="true"] {
   opacity: 1;
 }
 .brise-image-resize-handle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+  border-radius: var(--radius-pill);
+}
+
+/* Q6 (2026-12-19 W4): decoration-only YouTube/GitHub link preview card in desktop editor. */
+.brise-link-card-host {
+  position: relative;
+}
+.brise-link-card-raw {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.ProseMirror a.brise-link-card,
+.mdbody a.brise-link-card {
+  display: flex;
+  align-items: stretch;
+  max-width: min(100%, 520px);
+  min-height: 72px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  text-decoration: none;
+  color: var(--text);
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+.ProseMirror a.brise-link-card:hover,
+.mdbody a.brise-link-card:hover {
+  background: var(--hover);
+  border-color: var(--divider);
+}
+.brise-link-card__thumb {
+  position: relative;
+  flex: 0 0 128px;
+  min-height: 72px;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+}
+.ProseMirror .brise-link-card__img,
+.mdbody .brise-link-card__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: 0;
+}
+.brise-link-card__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+}
+.brise-link-card__title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.brise-link-card__site {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Code blocks — background/padding/radius/overflow already existed above; missing: monospace
@@ -2906,30 +3077,6 @@ textarea.field{font-family:var(--font-editor) !important}
   /* 호는 정지한 채 남고 잉크는 파랑에 머문다. 페이드 인/아웃은 그대로 — 켜짐·꺼짐 신호는 유지. */
 }
 
-/* ── REC-EQ ──────────────────────────────────────────────────────────────────────────────────
-   폰 UI 녹음 중 배경 신호(2026-10-07 오너 "녹음은 보더빔 말고 아래에서 이퀄라이저인 듯 아닌 듯 은은하게").
-   화면 바닥에 붙은 얇은 띠 안에서 따뜻한 빛기둥들이 마이크 레벨을 따라 출렁인다. 소비처는 src/styles/mobileAmbient.css
-   한 곳(MobileAmbient — AI 빛줄기와 같은 고정 레이어)이고 색·불투명도는 전부 여기 토큰이다.
-   알파 상한은 **버튼 글자 대비가 정한다**: 레이어가 시트 위에 얹히므로 띠가 겹치는 일시정지·완료·취소 버튼은 글자·면이 같이
-   물든다(S22 실기에서 두꺼운 글로우가 버튼을 베이지로 바래게 했다). 코어+할로 중첩 최대치(≈ 코어 + 할로·(1−코어))에서도
-   본문 글자 대비 6:1 이상(AA 4.5 + 여유) — mobileAmbient.contract.test.ts 가 이 값들로 직접 계산한다(다크 ≤0.30·라이트 ≤0.19). 다크=밝은 따뜻한 빛, 라이트=짙은 따뜻한 먹.
-   --rec-eq-rest 는 JS 의 바닥 높이(recEqualizerMath.ts EQ_FLOOR)와 같아야 한다(첫 프레임 전 모양). --rec-eq-static 은 모션 줄이기의
-   고정 띠 높이. 띠 높이(--rec-eq-height)는 화면 높이의 20% 이하(첫 값 14% 는 S22 실기에서 조용한 방 기준 거의 안 보였다 —
-   기둥이 띠의 ~20% 높이로 쉬고 그 아래쪽만 칠해져 버튼 밑 한 줄로만 비쳤다, 2026-10-08). AI 빛줄기와 겹치면 --rec-eq-ai-dim 배로 줄인다. */
-:root {
-  --rec-eq-core: rgba(255, 112, 80, 0.24);
-  --rec-eq-halo: rgba(255, 150, 80, 0.07);
-  --rec-eq-height: 20%;
-  --rec-eq-rest: 0.16;
-  --rec-eq-static: 0.3;
-  --rec-eq-paused-opacity: 0.5;
-  --rec-eq-ai-dim: 0.55;
-}
-:root[data-theme='light'] {
-  --rec-eq-core: rgba(224, 74, 44, 0.13);
-  --rec-eq-halo: rgba(224, 110, 50, 0.06);
-}
-
 /* AI result arrival animation (grain dissolve + settle).
    Overlay layer only — single-sheet acrylic contract compliance. */
 @keyframes ai-arrive-dissolve {
@@ -3261,3 +3408,11 @@ section:first-child > .activity-day{padding-top:var(--space-1)}
 .activity-row[data-kind="delete"] .activity-row__kind-label{color:var(--danger)}
 /* 출처 인용 칩(지식 봉투 K4, citationNode.ts) — 글자 하나(†), 누르면 출처로. */
 .brise-cite{color:var(--accent);font-size:var(--text-xs);vertical-align:super;cursor:pointer;padding:0 var(--space-2xs)}
+/* 히어로 하늘 창 팔레트 — 앱 테마(다크·라이트)와 무관한 고정값. 한 곳에만 둔다(테마 블록에 없다).
+   briefing.css 의 .brf-hero 가 --weather-*·--danger 를 이것으로 덮어, 틴트·입자·그래프가 두 테마에서 똑같이 보인다. */
+:root{--bow-0:#e8392f;--bow-1:#f28a2a;--bow-2:#f2e04a;--bow-3:#5fcf6a;--bow-4:#4cc7d6;--bow-5:#4a7be0;--bow-6:#8a55c9;--sky-warm:#d3a153;--sky-rain:#6f9bc9;--sky-rain-strong:#4d78ab;--sky-snow:#a7c8dd;--sky-snow-strong:#d3ecf7;--sky-thunder:#9483c7;--sky-danger:#ef5350;--dur-sky:2.5s}
+
+/* 앱 알림 꺼짐 안내(components/common/NotifOffHint) — 폰은 .mobile-app 의 글자·강조색 토큰을 물려받는다. */
+.notif-off-hint { display: flex; flex-direction: column; gap: var(--space-2); color: var(--muted); font-size: var(--text-sm); line-height: 1.6; }
+.notif-off-hint > button { align-self: flex-start; min-width: var(--m-hit, auto); padding: 0; background: transparent; border: 0; border-radius: var(--radius-md); color: var(--m-accent-text, var(--accent-text)); font: inherit; font-weight: 600; font-size: var(--text-md); cursor: pointer; }
+.notif-off-hint > button:active { background: var(--hover); }

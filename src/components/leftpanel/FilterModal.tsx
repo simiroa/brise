@@ -4,8 +4,8 @@ import { useSearchStore } from "../../stores/search";
 import { useTaxonomyStore } from "../../stores/taxonomy";
 import { ModalShell } from "../ModalShell";
 import { DateRangeFilter } from "./yearfilter/DateRangeFilter";
-import { chipStyle } from "./yearfilter/shared";
-import { FolderSection, StatusTagSections, filterSectionStyle as sectionStyle, filterSectionTitleStyle as sectionTitleStyle } from "./FilterSections";
+import { FolderSection, FilterPresetSection, FilterSectionHead, StatusTagSections, filterSectionStyle as sectionStyle, filterSectionTitleStyle as sectionTitleStyle } from "./FilterSections";
+import { IncludeExcludeToggle, useRegionPick } from "./FilterModeToggles";
 import { t } from "../../i18n/t";
 
 /**
@@ -21,6 +21,7 @@ export function FilterModal() {
   const regions = useTaxonomyStore((s) => s.regions);
   const resetAllFilters = useSearchStore((s) => s.resetAllFilters);
   const hasFolderSection = useNotesStore((s) => s.folders.length > 1);
+  const region = useRegionPick(regionFilter, setRegionFilter);
 
   if (!open) return null;
 
@@ -46,30 +47,37 @@ export function FilterModal() {
       <StatusTagSections first={!hasFolderSection} />
 
       <div style={sectionStyle}>
-        <div style={sectionTitleStyle}>{t("search.mode_region")}</div>
+        <FilterSectionHead title={t("search.mode_region")}>
+          <IncludeExcludeToggle
+            value={region.mode}
+            onChange={region.setMode}
+            includedCount={regionFilter && !regionFilter.exclude ? 1 : 0}
+            excludedCount={regionFilter?.exclude ? 1 : 0}
+            testId="filter-region-mode"
+          />
+        </FilterSectionHead>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
           <button
             type="button"
-            style={chipStyle(regionFilter === null)}
+            className="chip-btn chip-btn--filter" data-active={regionFilter === null}
             onClick={() => setRegionFilter(null)}
           >
             {t("search.gallery_kind_all")}
           </button>
           <button
             type="button"
-            style={chipStyle(regionFilter?.kind === "none")}
-            onClick={() => setRegionFilter(regionFilter?.kind === "none" ? null : { kind: "none" })}
+            className="chip-btn chip-btn--filter" data-active={region.isOn({ kind: "none" })}
+            onClick={() => region.pick({ kind: "none" })}
           >
             {t("search.region_no_region")}
           </button>
           {regions.map((r) => {
-            const active = regionFilter?.kind === "region" && regionFilter.name === r.name;
             return (
               <button
                 type="button"
                 key={r.id}
-                style={chipStyle(active)}
-                onClick={() => setRegionFilter(active ? null : { kind: "region", name: r.name })}
+                className="chip-btn chip-btn--filter" data-active={region.isOn({ kind: "region", name: r.name })}
+                onClick={() => region.pick({ kind: "region", name: r.name })}
               >
                 {r.name}
               </button>
@@ -82,6 +90,8 @@ export function FilterModal() {
         <div style={sectionTitleStyle}>{t("search.filter_section_date")}</div>
         <DateRangeFilter />
       </div>
+
+      <FilterPresetSection />
     </ModalShell>
   );
 }

@@ -1,5 +1,7 @@
 import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { useSettingsStore, type SimplePrefKey } from "../../stores/settings";
+import { FeatureIntroHelpButton } from "../common/FeatureIntro";
+import { openGuide } from "../../stores/featureBrief";
 import { useAiPresetsStore } from "../../stores/aiPresets";
 import { t } from "../../i18n/t";
 import {
@@ -12,7 +14,6 @@ import {
   type AiCapabilityTier,
   type AiPolicyLevel,
 } from "../../lib/aiCapabilities";
-import { useFeatureBriefTrigger } from "../../lib/useFeatureBrief";
 import { groupCardStyle, isExternalProvider, linkBtn } from "./shared";
 import { Toggle } from "./Toggle";
 import { Badge } from "./Badge";
@@ -66,6 +67,13 @@ const TIER_ACCORDION_TITLE_KEY: Record<AiCapabilityTier, string> = {
   refine: "settings.ai_tier_refine_title_new",
   organize: "settings.ai_tier_organize_title_new",
   gather: "settings.ai_tier_gather_title_new",
+};
+
+// 등급 제목 옆 ? 가 여는 작동 안내(lib/featureBriefs.ts) — 자동으로 바뀌는 것(C2)의 해당 칸.
+const TIER_GUIDE: Record<AiCapabilityTier, string> = {
+  refine: "tier_refine",
+  organize: "tier_organize",
+  gather: "tier_gather",
 };
 
 const TIER_HINT_KEY: Record<AiCapabilityTier, string> = {
@@ -158,8 +166,6 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
   const aiPolicyLevel = useSettingsStore((s) => s.aiPolicyLevel);
   const setAiPolicyLevel = useSettingsStore((s) => s.setAiPolicyLevel);
 
-  const notifyFeatureBrief = useFeatureBriefTrigger();
-
   const presetList = useAiPresetsStore((s) => s.list);
   const presetsLoaded = useAiPresetsStore((s) => s.loaded);
   const loadPresets = useAiPresetsStore((s) => s.load);
@@ -204,11 +210,9 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
   const setSettingValue = (key: SimplePrefKey, next: boolean) => {
     switch (key) {
       case "aiPostProcess":
-        notifyFeatureBrief("ai_post_process", aiPostProcess, next);
         void setAiPostProcess(next);
         break;
       case "linkSuggestions":
-        notifyFeatureBrief("link_suggestions", linkSuggestions, next);
         void setLinkSuggestions(next);
         break;
       default:
@@ -231,8 +235,7 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
       if (!q) return true;
       const name = t(cap.nameKey).toLowerCase();
       const reads = t(cap.readsKey).toLowerCase();
-      const detail = t(cap.detailKey).toLowerCase();
-      return name.includes(q) || reads.includes(q) || detail.includes(q);
+      return name.includes(q) || reads.includes(q);
     });
   }, [searchQuery, filterTarget]);
 
@@ -354,6 +357,7 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
             data-testid={`ai-capability-tier-${tier}`}
           >
             {/* 등급 머리줄 — 제목 규칙은 SectionHeader(박스 밖 muted 제목·아이콘 칩·개수 뱃지) 한 벌. 단추 전체가 접기/펼치기다. */}
+            <div style={{ display: "flex", alignItems: "flex-start", gap: "var(--space-2)" }}>
             <button
               type="button"
               className="ai-tier-head"
@@ -374,6 +378,8 @@ export function AiCapabilityCatalog({ provider: providerOverride, onNavigate }: 
               />
               <p className="ai-tier-head__hint">{t(TIER_HINT_KEY[tier])}</p>
             </button>
+            <FeatureIntroHelpButton onClick={() => openGuide(TIER_GUIDE[tier])} />
+            </div>
 
             {/* Feature rows card */}
             <div
@@ -489,9 +495,8 @@ function CapabilityRow({
             }}
           >
             <span>{name}</span>
-            {/* 한 줄 설명(reads)은 화면에서 내리고 ⓘ 툴팁으로 — 자세한 설명 앞에 붙인다. */}
-            <HintBadge hint={`${reads}
-${t(cap.detailKey)}`} />
+            {/* 한 줄 설명(무엇을 읽나)만 ⓘ 툴팁으로. 동작 설명은 등급 제목 옆 ? 의 작동 안내가 맡는다(DESIGN §안내). */}
+            <HintBadge hint={reads} />
           </div>
         </div>
       </div>

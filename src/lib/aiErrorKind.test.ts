@@ -73,4 +73,8 @@ describe("classifyAiError", () => {
     expect(classifyAiError("UNAUTHORIZED — CHECK YOUR API KEY")).toBe("no_key");
     expect(classifyAiError("RATE LIMIT EXCEEDED")).toBe("rate_limited");
   });
+
+  it("프로필 하루 한도 거절은 profile_cap_reached: 접두사로 알아본다", () => {
+    expect(classifyAiError("profile_cap_reached: today's AI call limit (5) for this profile is used up")).toBe("profile_cap");
+  });
 });

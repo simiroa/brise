@@ -4,7 +4,7 @@
     <string name="shortcut_settings">Connection settings</string>
 
     <string name="setup_title">Connect to your PC</string>
-    <string name="setup_desc">In Brise on your PC, open Settings &gt; Connection, then copy the connection address and paste it here, or scan the QR code shown there.</string>
+    <string name="setup_desc">In Brise on your PC, open Settings &gt; Sync, then copy the connection address and paste it here, or scan the QR code shown there. Tailscale must be on on this device.</string>
     <string name="setup_hint">Connection address (http://100.x.x.x:port/app?token=…)</string>
     <string name="setup_scan">Scan QR</string>
     <string name="setup_test">Test connection</string>
@@ -15,7 +15,7 @@
     <string name="err_empty">Enter the connection address.</string>
     <string name="err_scheme">The address must start with http:// or https://.</string>
     <string name="err_no_host">Could not find a host in the address.</string>
-    <string name="err_no_token">The address has no token (?token=…). Paste the address from Settings &gt; Connection as it is.</string>
+    <string name="err_no_token">The address has no token (?token=…). Paste the address from Settings &gt; Sync as it is.</string>
 
     <string name="test_running">Checking…</string>
     <string name="test_ok">Connected — Brise on your PC responded.</string>
@@ -47,4 +47,37 @@
     <string name="perm_not_now">Not now</string>
 
     <string name="back_again">Press back again to exit</string>
+
+    <string name="link_confirm_title">Connect to this PC?</string>
+    <string name="link_confirm_body">%1$s</string>
+    <string name="link_replace_warn">Switch PCs? Drafts and notes already attempted stay with the previous PC. Only notes never sent can move with their attachments to the inbox of the notebook active on the new PC at upload time.</string>
+    <string name="link_keep">Keep on previous PC</string>
+    <string name="link_move">Move %1$d</string>
+    <string name="link_move_partial">Some notes stayed in the previous PC’s queue.</string>
+    <string name="link_unexpected_warn">This is not a Tailscale address. Make sure it is the address of a PC you trust.</string>
+    <string name="link_connect">Connect</string>
+    <string name="link_failed_title">Could not connect</string>
+    <string name="update_title">A new app is available</string>
+    <string name="update_body">Brise phone app %1$s is available. Download and install it now?</string>
+    <string name="update_now">Update</string>
+    <string name="update_later">Later</string>
+    <string name="update_downloading">Downloading… %1$d%%</string>
+    <string name="update_failed_title">Could not update</string>
+    <string name="update_failed_body">The app could not be downloaded from your PC. Check the connection and try again.</string>
+    <string name="update_perm_title">Install permission needed</string>
+    <string name="update_perm_body">Android is blocking installs from unknown sources. Turn on "Allow from this source" for Brise in Settings, then come back and the install will continue.</string>
+    <string name="update_open_settings">Open settings</string>
+    <string name="update_sig_title">Cannot install over this app</string>
+    <string name="update_sig_body">Its signature differs from the installed app, so it cannot be installed as an update. Make sure no notes are waiting to upload, then uninstall this app and reinstall it as described in PC Settings > Connection.</string>
+
+    <string name="shortcut_note">New note</string>
+    <string name="shortcut_voice">Voice note</string>
+    <string name="tile_note">New note</string>
+    <string name="error_title_auth">This phone\'s connection expired</string>
+    <string name="error_body_auth">Your PC no longer accepts this phone\'s token. In Brise on the PC, open Settings &gt; Sync and scan the QR code again, or paste the address.</string>
+    <string name="error_reconnect">Reconnect (QR / address)</string>
+    <string name="error_body_other">The PC answered unexpectedly (HTTP %1$d). Check that Brise on the PC is up to date.</string>
+    <string name="error_body_reachable">The PC is reachable. Trying again should open it.</string>
+    <string name="error_steps">1. Is Brise running on the PC?\n2. Is Tailscale connected on this phone?\n3. If both are fine, tap [Try again].\n4. If you changed PCs or the address changed, set up the connection again in [Connection settings].</string>
+    <string name="error_reassure">Notes and attachments waiting on this phone are safe and will upload automatically once connected.</string>
 </resources>

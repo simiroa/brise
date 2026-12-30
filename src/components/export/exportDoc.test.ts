@@ -274,6 +274,23 @@ describe("exportFileSlug", () => {
 });
 
 describe("loadExportDocs", () => {
+  // W10 — 살아 있는 보기는 내보내는 순간의 글로. 관문 하나(live_view_expand)의 답을 여는 것이라 JSON·HTML(모든 형식)이 같이 바뀐다. 실패하면 조건 글 그대로.
+  it("expands live views once per section before opening it; a failure leaves the conditions", async () => {
+    const md = "앞\n\n```brise-view\nview: tags\n```";
+    const note = { sections: [{ id: "s1", name: "본문", kind: "text", body_md: md, position: 0 }, { id: "s2", name: "둘", kind: "text", body_md: "그냥", position: 1 }], attachments: [] };
+    callMock.mockImplementation(async (cmd: string) => (cmd === "note_get" ? note : cmd === "live_view_expand" ? { md: "앞\n\n**태그 통계**\n\n| 태그 | 노트 |\n| --- | --- |\n| 여행 | 3 |" } : {}));
+    const docs = await loadExportDocs("n1");
+    expect(callMock.mock.calls.filter((c) => c[0] === "live_view_expand").map((c) => c[1])).toEqual([{ note_id: "n1", md }]);
+    expect(docs.sections[0].html).toContain("<table");
+    expect(JSON.stringify(docs.sections[0].doc)).toContain("여행");
+    expect(docs.sections[0].html).not.toContain("view: tags");
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "note_get") return note;
+      if (cmd === "live_view_expand") throw new Error("down");
+      return {};
+    });
+    expect((await loadExportDocs("n1")).sections[0].html).toContain("view: tags");
+  });
   beforeEach(() => {
     callOrder.length = 0;
     callMock.mockReset();

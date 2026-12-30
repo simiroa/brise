@@ -2,6 +2,13 @@
 
 This document defines the AI capabilities, contracts, execution gates, safety models, and agentic refactoring procedures for Brise.
 
+> **AI 호출 관문**: 자격 해석 → 프라이버시 게이트 → 정책 사다리 → 한도 → 맥락 → 호출 → 기록은 `repo/ai/gateway.rs` 한 곳(SSOT `docs/PLAN-2026-11-14-ai-gateway.md`, W0~W5·W7 완료, W6 키 마스킹은 별도 판단).
+> - **전송기는 판정 증표로만 만든다**: 실전송기(`RealTextTransport` 등) 생성자는 `repo/ai` 안에 봉인돼 있고, 밖에서는 `gateway::Admitted`(`Gateway::check_privacy`·`Gateway::admit` 만 낸다, 비공개 필드)의 메서드(`text`·`text_db`·`vision_db`·`translate_db`·`audio`)로만 얻는다 — 판정 없이 전송기를 만들면 **컴파일 에러**. 판정이 안쪽 함수에 있는 경로(챗 한 턴·워커 실행 등)는 바깥이 같은 자격·같은 feature 로 증표를 얻고, 없으면 `None` 전송기(보내지 않음)를 넘긴다. 예외는 평가 하네스용 `Gateway::eval_*`(통합 테스트가 써서 `pub` — 운영 코드에서는 래칫이 0 으로 막는다).
+> - **새 AI 기능 = 관문 feature 하나**: `Gateway::admit(AiRequest{feature, workspace_id, profile, level, budget, context, deadline, refuse, require_enabled})`. feature 이름은 `gateway.rs` 테스트의 `FEATURES` 표에 넣어야 한다(코드에서 찾은 이름이 표에 없으면 테스트 실패). 호출 없는 사전 판정은 `Gateway::probe`(진단 `probe_*`).
+> - **장부**: `ai_usage` 는 관문만 쓴다 — 자동화 한도분은 `Gateway::settled`(`automation`), 챗·IPC 4종은 `gateway::Counted`(`chat`·`organize`·`translate`·`cleanup`·`generate`, 한도 없음). 전송기에 닿은 호출을 성공·실패 모두 해석된 프로필의 프로바이더로 센다. `record_history`(감사 기록)는 장부를 쓰지 않는다.
+> - **거절 진단**: `ai_gateway/refused_*`·`skipped_*`(Refuse::Skip)·`probe_*`, 같은 (feature, code) 는 하루 1회. 노트북 맥락은 판정을 지난 요청만(`ContextUse::Notebook`) — 직접 `notebook_context::prompt_block` 을 부르는 곳은 래칫이 챗·분류·위키로 묶어 둔다.
+> - 관문을 거치지 않는 호출이 늘면 `npm run check:ai-gateway` 가 막는다.
+
 ---
 
 ## 1. Overview & Core Philosophy
@@ -139,7 +146,12 @@ success or failure; apply events are transactional because they describe committ
 | `answer` (질문 답변) | brain · notify | AI 프리셋 하나를 챗 한 턴으로 돌려 기록 노트 + 챗 카드(프리셋 id 참조) | repeat · manual | 〃 |
 | `fetch_*` (들여오기, 어댑터마다) | collect · ingest | RSS·웹·유튜브·Claude/Codex 프롬프트·브라우저 기록을 노트로(옵션: 요약) | repeat `{every_min}` · `{on_open}` | 설정 › 수집 |
 
-- 스위치: 행별 `automation_state.enabled` 하나 + 기기 설정 `brain_enabled` = **브레인 일시정지**(brain 행만, 수집은 `collect_paused_until`).
+- 스위치 셋(GRILL-2026-11-11 Q11): ① 노트북 설정 `brain_on` = **세컨드 브레인 스위치**(꺼지면 그 노트북의 brain 줄 전부·질문 답변 역할까지 멈춘다 — `roles::notebook_on`),
+  ② 줄마다 `automation_state.enabled`(정돈·보고서도 역할 표의 한 줄로 토글), ③ 기기 설정 `brain_enabled` = **브레인 일시정지**(brain 행만, 수집은 `collect_paused_until`).
+  스위치를 꺼도 줄 켜짐은 남는다. 처음 켜기와 [추가]는 같은 제안 모달 — 요청 문장 → AI 가 정의 JSON 을 내고(`brain_propose_roles`) → 저장 관문과 같은 `def::gate` 로
+  드라이런 → [이대로 시작]/[적용] 때만 한 트랜잭션으로 저장(`brain_apply_roles`). 제안 1회 = 하루 상한 1회.
+- 모델: 역할마다 **AI 프로필**(GLOSSARY)을 `config.profile_id` 로 고른다(없으면 기본 프로필, 이 기기에 없는 id 도 기본으로 + diag). 정돈 줄의 프로필이 위키·점검 단계까지 쓴다
+  (`brain_light_model` 은 은퇴). 질문 답변 역할 = 역할 프로필 > 프리셋 프로필 > `chat_ai_profile` > 기본. 노트북이 외부 전송 금지면 클라우드 프로필은 고를 수 없다.
 - 쓰기는 전부 `plan_apply`/저널을 지나고(되돌리기), 실행마다 `automation_runs` 한 행. 모델 호출은 기기 하루 상한 `brain_daily_call_cap` 하나(수집 요약 포함).
 - 워커는 둘: 자동화 워커(`automation::start` — 정돈·보고서·사용자 역할·질문 답변)와 수집 tick(`collect::start` — 들여오기 역할).
 - 저장 관문 `repo::automation::def::save`(레지스트리 검증 · 기본 역할 코드 소유 칸 잠금 · 순환 린트 · 원격 거부).
@@ -346,7 +358,17 @@ section; they do not open the rewrite-the-whole-note modal.
 
 `propose_plan` does **not** mutate notes or folders — it returns a short reply plus
 `plan_kind` / `plan_id` stored on `pet_messages.meta`. The model must not delete
-or rename directly. `section_body` is IPC-only (meta is 8KB).
+or rename directly. `section_body` is kept in meta when it fits the 8KB cap (else `section_outline`, headings only, display-only); the inserted place is `meta.section_done` (`pet_chat_section_mark`), so a reopened card cannot insert twice.
+
+**App data chips (2026-11-25, chat-answer-ui W8)**: board columns, calendar days, sheet ranges, diagram nodes, write proposals and picked text
+go out as pointers in `pet_chat.context` (`ref`); `repo::pet::context_refs` reads them at send time with the same gates as tool results
+(AI-excluded folders, `chat_read_files`, `<untrusted_data>`). Values are never stored — `meta.context` keeps the pointer so regenerate re-reads.
+A proposal or text chip that came from web content makes the turn `from_web` (W9; unknown source counts as web), and so does a web-derived answer
+among the history rows actually sent (`context_refs::history_from_web`, server-side). Answers that only inherited it (`from_web_inherited`) do not pass it on.
+
+**Partial section rewrite (2026-11-25, chat-answer-ui W9)**: the card lets the user pick hunks (`src/lib/hunks.ts`); the composed body goes through
+the same `chat_plan_apply`. The base is guarded by the section token or, when only the token moved, by `args.base_sha`; otherwise `CONFLICT chat_section_changed`.
+Body-changing chat writes capture one `note_snapshots` row per note first (30-minute cache, not a history).
 
 **Retrieval (2026-10-09, Wave S)**: one turn = one `pet_chat` IPC, and the only note retrieval is the
 Rust question search inside it (`docs/SEARCH.md` §4.1). The former front-end pre-search (sentence-as-is

@@ -126,7 +126,7 @@ pub fn emit_desktop(event: &str) {
 }
 
 /// emit_desktop 의 페이로드 버전 — 일정 알림(docs/PLAN-schedule-system.md §5.3)의 메인 창 채널이
-/// 문구를 실어 보내야 한다(`app-notice` → App.tsx → invoke.ts::emitNotice → Toast). 위와 같은
+/// 문구를 실어 보내야 한다(`app-notice` → 프런트 lib/reminderNotices.ts → 앱 알림: 토스트 + 벨·브리프 행). 위와 같은
 /// 이유로 SSE 버스로는 안 나간다: 원격 폰에는 데스크톱 토스트에 대응하는 표면이 없다.
 pub fn emit_desktop_json(event: &str, payload: serde_json::Value) {
     if let Some(app) = APP.get() {

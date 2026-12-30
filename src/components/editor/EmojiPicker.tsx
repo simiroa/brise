@@ -4,7 +4,7 @@ import type { useEditor } from "@tiptap/react";
 import { t } from "../../i18n/t";
 import { IconSmile } from "../icons";
 import { ToolbarButton } from "./toolbar/buttons";
-import { useDismiss } from "../../lib/ui";
+import { useDismiss, popoverRoot } from "../../lib/ui";
 import { EmojiGrid } from "../../lazySurfaces";
 import { preloadIntentProps } from "../../lib/lazyPreload";
 
@@ -87,7 +87,7 @@ export function EmojiPicker({ editor }: { editor: NonNullable<ReturnType<typeof 
               <EmojiGrid onPick={(g) => editor.chain().focus().insertContent(g).run()} />
             </Suspense>
           </div>,
-          document.body
+          popoverRoot(btnRef.current)
         )}
     </div>
   );

@@ -9,6 +9,8 @@ import { callSilent } from "./invoke";
 
 export const BRAIN_ROLES = ["source", "material", "record", "wiki"] as const;
 export type BrainRole = (typeof BRAIN_ROLES)[number];
+/** 폴더 성격(방식 골격이 정한다, PLAN-2026-11-18-brain-methods M2) — 역할 고르기 목록(`BRAIN_ROLES`)에는 없다. */
+export const BRAIN_NATURES: readonly string[] = ["work", "guide", "archive"];
 
 /** 정돈이 끝날 때 워커가 내는 이벤트(`brain-run-finished`) — 본 창 트리와 설정 카드가 다시 읽는다. */
 export const BRAIN_RUN_FINISHED_EVENT = "brain-run-finished";
@@ -26,6 +28,16 @@ export function roleLabel(role: string | null | undefined): string | null {
       return t("brain.role_record");
     case "wiki":
       return t("brain.role_wiki");
+    // 성격(방식 골격이 정한다 — 사용자가 고르지 않는다, M2 B7).
+    case "work":
+      return t("brain.role_work");
+    case "guide":
+      return t("brain.role_guide");
+    case "archive":
+      return t("brain.role_archive");
+    // 성격이 아니라 "지침 글이 있는 내 폴더" 묶음(분류 목적지 참조 `r:rules`) — 이름표가 없으면 키 `rules` 가 화면에 샜다(2026-11-18).
+    case "rules":
+      return t("brain.role_rules");
     default:
       return null;
   }

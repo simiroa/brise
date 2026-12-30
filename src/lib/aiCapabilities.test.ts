@@ -35,10 +35,10 @@ function resolveDotted(key: string, dict: Record<string, string>): string | unde
 }
 
 describe("aiCapabilities — 카탈로그 드리프트 방지", () => {
-  it("(a) 모든 nameKey/readsKey/detailKey 가 ko/en/fr 3로케일에 존재한다", () => {
+  it("(a) 모든 nameKey/readsKey 가 ko/en/fr 3로케일에 존재한다", () => {
     const missing: string[] = [];
     for (const cap of AI_CAPABILITIES) {
-      for (const key of [cap.nameKey, cap.readsKey, cap.detailKey]) {
+      for (const key of [cap.nameKey, cap.readsKey]) {
         for (const [locale, dict] of Object.entries(LOCALE_DICTS)) {
           const value = resolveDotted(key, dict);
           if (typeof value !== "string" || value.length === 0) {

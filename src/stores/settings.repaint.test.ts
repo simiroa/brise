@@ -7,6 +7,7 @@ const callMock = vi.fn();
 vi.mock("../lib/invoke", () => ({
   call: (...args: unknown[]) => callMock(...args),
   callSilent: (...args: unknown[]) => callMock(...args),
+  emitNotice: vi.fn(),
 }));
 
 import { useSettingsStore } from "./settings";
@@ -40,8 +41,8 @@ describe("외형 setter 의 repaint 꼬리 — 시드 저장 + CSS 변수 재칠
     expect(rootVar("--bg-dim")).toBe("25%");
   });
 
-  it("setSheetAlpha — 시드 sheetAlpha + --sheet-alpha", () => {
-    useSettingsStore.getState().setSheetAlpha(0.6);
+  it("setSheetAlpha — 시드 sheetAlpha + --sheet-alpha", async () => {
+    await useSettingsStore.getState().setSheetAlpha(0.6);
     expect(loadAppearanceSeed().sheetAlpha).toBe(0.6);
     expect(rootVar("--sheet-alpha")).toBe("0.6");
   });

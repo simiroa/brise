@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# 같은 PR 에 새 커밋이 오면 앞 실행은 버린다(한 번에 20분 넘게 걸린다). main 은 커밋마다 끝까지 돌려 어디서 깨졌는지 남긴다.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   frontend:
     name: Frontend (typecheck, static checks, tests)
@@ -14,12 +19,12 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Node 버전은 저장소 루트 .nvmrc 한 곳에서 — 개발 PC 와 CI 가 같은 메이저를 쓴다. 예전엔 여기 20 이 박혀
       # 개발(24)과 어긋났고, CLI 가 쓰는 node:sqlite 를 모르는 20 에서 테스트가 실패했다(2026-10-23).
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -51,9 +56,13 @@ jobs:
   rust:
     name: Rust (cargo test)
     runs-on: ubuntu-latest
+    env:
+      # 테스트 실행 파일 30여 개에 디버그 정보가 각각 들어가 러너 디스크가 가득 찼다 — 테스트는 전부 통과했는데 캐시 저장에서
+      # "No space left on device" 로 작업이 실패했다(2026-12-19). 패닉의 파일:줄 표시는 이 값과 무관하게 남는다.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -87,3 +96,7 @@ jobs:
       # 여기서 따로 타입체크해 조용히 썩지 않게 한다(CLAUDE.md "--lib 만 돌리다 통합 테스트가 썩은" 교훈과 같은 이유).
       - name: Check dev tools (seed_corpus)
         run: cargo check --manifest-path src-tauri/Cargo.toml --features dev-tools --bin seed_corpus
+
+      - name: Disk usage
+        if: always()
+        run: df -h / && du -sh src-tauri/target

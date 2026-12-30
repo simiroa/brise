@@ -99,7 +99,7 @@ export function NotePreview({ noteId }: { noteId: string }) {
         </div>
       )}
       {shown ? (
-        <SectionBody section={shown} />
+        <SectionBody section={shown} noteId={noteId} attachments={noteData.attachments} />
       ) : (
         <div style={{ color: "var(--faint)", fontSize: "var(--text-sm)" }}>
           {t("attachments.preview_note_empty")}

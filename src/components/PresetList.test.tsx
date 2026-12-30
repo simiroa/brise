@@ -178,8 +178,8 @@ describe("PresetList component", () => {
     usePresetsStore.setState({ hiddenBuiltinIds: [] } as never);
     const { unmount } = render(<PresetList mode="manage" />);
     // Every builtin row's remove button shares the same aria-label (t("ctx.remove")) as custom
-    // rows' — 12 locked rows in manage mode.
-    expect(screen.getAllByLabelText(t("ctx.remove")).length).toBe(12);
+    // rows' — 13 locked rows in manage mode(2026-11-27 '브리프 문구' 시트 프리셋 추가).
+    expect(screen.getAllByLabelText(t("ctx.remove")).length).toBe(13);
     unmount();
 
     render(<PresetList mode="picker" />);

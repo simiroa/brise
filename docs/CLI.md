@@ -136,12 +136,14 @@ brise ls
 Claude Code, Claude Desktop 등 MCP 호환 AI 에이전트가 로컬 Brise 데이터를 안전하게 조회하고 작성할 수 있도록 표준 stdio MCP 서버 모드를 제공합니다.
 
 ### 7.1 특징 및 안전 가드레일
-- **스펙 기반 선별 노출 (17개 도구)**: 파괴적 삭제(`note_delete`, `note_purge` 등)나 임의 설정 변경(`settings_set`)은 도구 목록에 노출되지 않으며, 호출 시에도 프로토콜 레벨에서 거부됩니다 (`cli/agent-tools.gen.json`).
-- **읽기 + 추가 중심 쓰기**: 노트북 조회(`workspace_list`), 메타 조회(`folder_list_meta`), 검색(`search_notes`), 노트 생성(`note_create`), 본문 섹션 추가(`section_create_with_body`), 링크 첨부(`attachment_add_link`), 할 일 토글(`todo_toggle`), 루틴 토글(`routine_toggle`) 등 안전한 작업만 허용합니다.
+- **스펙 기반 선별 노출 (38개 도구)**: 파괴적 삭제(`note_delete`, `note_purge` 등), 기존 본문 수정(`section_update`), 임의 설정 변경(`settings_set`)은 도구 목록에 노출되지 않으며, 호출 시에도 프로토콜 레벨에서 거부됩니다 (`cli/agent-tools.gen.json`).
+- **읽기 + 비파괴 추가·체크 중심**: 노트북·맥락 조회(`workspace_list`·`notebook_context_get`·`note_context_get`), OKF 지식 탐색(`knowledge_index`·`knowledge_get`·`knowledge_log`·`knowledge_drop`), 검색·첨부 텍스트 읽기(`search_notes`·`note_query`·`attachment_read_text`), 리치 노트/섹션 작성(`note_create`·`section_create_with_body(kind: text|sheet|diagram|page)`·`note_set_tags`·`note_date_add`·`note_region_add`·`source_add_text`·`attachment_add_link`·`attachment_add_internal`), 브리핑·브레인·일상(`briefing_recent_notes`·`briefing_resume`·`brain_digest`·`brain_proposals`·`dashboard_timeline`·`todo_toggle`·`habit_check`·`habit_skip`·`routine_toggle`)을 제공합니다.
+- **MCP Prompts & Resources 지원**: 내장 워크플로 프롬프트 4종(`morning-briefing` · `research-capture` · `weekly-review` · `brain-triage`)과 읽기 전용 리소스(`brise://today` · `brise://workspace/active` · `brise://note/{id}`)를 제공합니다.
 - **의존성 0 & stdio 격리**: 외부 라이브러리 없이 JSON-RPC 2.0으로 직접 통신하며, stdout을 오염시키지 않습니다.
-- **선별은 경계가 아니라 가드레일입니다**: 도구 목록은 정상 동작하는 에이전트의 실수를 막을 뿐, `sync_token` 자체는 여전히 131개 커맨드 전부를 엽니다. 신뢰 경계는 CLI 와 같습니다(같은 PC 에서 `brise.db` 를 읽을 수 있는 프로세스 = 토큰 보유).
-- **tailnet 부수 노출**: 동기화 서버가 켜져 있어야 동작하는데, Tailscale 이 있는 PC 에서는 그 서버가 tailnet 주소에 떠서 토큰을 가진 tailnet 기기에 131개 전부를 엽니다. 로컬 MCP 만 원해도 이 노출은 따라옵니다.
-- **프로토콜**: MCP **2026-07-28** 전용입니다(요청별 `_meta` 로 버전 선언, `server/discover` 지원, `initialize` 핸드셰이크 없음). 핸드셰이크 세대(≤ 2025-11-25)만 말하는 클라이언트의 `initialize` 에는 지원 버전을 담은 `-32022` 오류로 답합니다.
+- **선별은 경계가 아니라 가드레일입니다**: 도구 목록은 정상 동작하는 에이전트의 실수를 막을 뿐, `sync_token` 자체는 여전히 192개 커맨드 전부를 엽니다. 신뢰 경계는 CLI 와 같습니다(같은 PC 에서 `brise.db` 를 읽을 수 있는 프로세스 = 토큰 보유).
+- **tailnet 부수 노출**: 동기화 서버가 켜져 있어야 동작하는데, Tailscale 이 있는 PC 에서는 그 서버가 tailnet 주소에 떠서 토큰을 가진 tailnet 기기에 192개 전부를 엽니다. 로컬 MCP 만 원해도 이 노출은 따라옵니다.
+- **앱 상주 전제 + 오프라인 드롭 대기열**: 일반 조회·작성은 Brise 앱이 켜져 있어야 동작합니다(창을 닫아 두고도 쓰려면 **설정 > 일반**에서 **창 닫을 때 트레이에 남기기** 권장). 단 `knowledge_drop`은 앱이 꺼져 있어도 `<data_dir>/agent-drop/*.json` 대기열에 원자적으로 저장되며, 다음 앱 부팅 시 `repo::okf::ingest_offline_drops`가 `'정리 전'` 폴더로 자동 흡수합니다. 흡수 중인 파일은 `*.json.ingesting` 으로 이름이 바뀌고(못 바꾸면 노트를 만들지 않고 다음에 다시), 하루 상한을 넘긴 에이전트의 파일은 남되 다른 에이전트의 메모를 막지 않습니다.
+- **프로토콜 이중 지원**: MCP **2026-07-28**(무상태 `_meta` · `server/discover`)과 기존 **`initialize` 핸드셰이크 세대(`2025-11-25`~`2024-11-05`)**를 모두 지원합니다.
 
 ### 7.2 클라이언트 등록 방법
 
@@ -182,7 +184,7 @@ claude mcp add --scope user --transport stdio brise -- node <저장소-절대경
 | `knowledge_index` | 읽기 | 목차 한 단계 — 인자 없으면 최상위 폴더(+위키 목차), `folder_id` 를 주면 그 폴더의 하위 폴더·노트(제목 · 한 줄 설명) |
 | `knowledge_get` | 읽기 | 노트 하나 = OKF 머리말(type·title·description·generated·verified·status·superseded_by·stale_after·sources) + 본문 md |
 | `knowledge_log` | 읽기 | 기간(`since`~`until`) 날짜별 만든·고친 노트 |
-| `knowledge_drop` | 쓰기 | 받은편지함(원천)에 메모 하나 — `client`(에이전트 이름) 필수, 이름별 하루 50건, 다음 정돈이 분류 |
+| `knowledge_drop` | 쓰기 | `'정리 전'` 폴더(원천)에 메모 하나 — `client`(에이전트 이름) 필수, 이름별 하루 50건, 다음 정돈이 분류 |
 
 현재 노트북만 · AI 제외 폴더(부모 상속 포함)와 그 노트는 응답에 없다 · 대체된 노트는 목록에서 숨고 새 판이 나온다.
 `knowledge_drop` 노트의 생성자는 `agent:<client>`(지식 봉투), 바깥 글이라 오염 표식이 붙어 정돈이 격리 경로로 읽는다. 보고서에 에이전트별 건수.
@@ -191,7 +193,7 @@ claude mcp add --scope user --transport stdio brise -- node <저장소-절대경
 ### 7.4 설정 > 연결에서 설치하기
 
 **설정 > 연결**의 "AI 에이전트 연결 (MCP)" 카드(동기화 서버가 켜져 있을 때만 보임)에서 "스킬 설치하기"를 누르면
-`agent_skill_install`(`commands/sync.rs`)이 `~/.claude/skills/brise/SKILL.md` 를 쓰고(앱 소유 파일, 덮어씀), 앱에 번들된
+`agent_skill_install`(`commands/sync.rs`)이 `~/.claude/skills/brise/` 와 `~/.agents/skills/brise/` 두 곳에 `SKILL.md` 와 `references/{workflows,formats,cli-escape-hatch}.md` 번들을 쓰고(앱 소유 파일, 덮어씀), 앱에 번들된
 `cli/brise.mjs`(`tauri.conf.json` resources)의 절대경로와 이 앱의 `BRISE_DATA_DIR` 이 박힌 `claude mcp add …` 명령을 화면에
 보여준다. MCP 의 "켜기"는 새 스위치가 아니라 동기화 서버다. 노트는 SQLite 안에 있어 에이전트 "작업 폴더"로 지정할
-노트북 폴더는 없다. 스킬 본문은 `src-tauri/src/commands/agent_skill.md`.
+노트북 폴더는 없다. 스킬 원문은 `src-tauri/src/commands/agent_skill*.md`.

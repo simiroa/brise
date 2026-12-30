@@ -1,9 +1,8 @@
 import { isBrowser } from "../../lib/env";
 import { DashboardTabsSection } from "./DashboardTabsSection";
-import { BriefingCardsSection } from "./briefing/BriefingCardsSection";
+import { BriefBlocksSection } from "./briefing/BriefBlocksSection";
 import { ScheduleWhenSection } from "./briefing/ScheduleWhenSection";
 import { HabitsEditor } from "./briefing/HabitsEditor";
-import { PhrasePacksSection } from "./PhrasePacksSection";
 
 /**
  * 설정 > 대시보드 — 서브탭 없는 한 페이지(2026-11-09): 상단 탭 구성 → 탭별 옵션 카드 → 브리프 카드들("브리프 · …") → 목표 및 습관.
@@ -19,8 +18,7 @@ export function DashboardSection() {
       <DashboardTabsSection />
       {!browser && (
         <>
-          <BriefingCardsSection />
-          <PhrasePacksSection />
+          <BriefBlocksSection />
           <ScheduleWhenSection />
           <HabitsEditor />
         </>

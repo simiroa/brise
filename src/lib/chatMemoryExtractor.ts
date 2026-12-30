@@ -3,7 +3,7 @@ import { isBrowser } from "./env";
 import { t } from "../i18n/t";
 import { reportFallback, safeErrorDetail } from "./diag";
 import { useSettingsStore } from "../stores/settings";
-import { aiCreds } from "../stores/ai";
+import { aiProfileArgs } from "../stores/ai";
 import type { AiGenerateFromPromptOutput, NotebookContext } from "./commands.gen";
 
 /**
@@ -115,13 +115,15 @@ export async function proposeChatTidy(
   if (transcript.length < 4) return [];
   let res: AiGenerateFromPromptOutput | undefined;
   try {
-    // call() = 토스트 + rethrow(함정 8). 키 없음·네트워크·403 이 빈 결과처럼 보이면 안 된다. aiCreds() 도 call() 이다.
+    // call() = 토스트 + rethrow(함정 8). 키 없음·네트워크·403 이 빈 결과처럼 보이면 안 된다. aiProfileArgs() 도 call() 이다.
     res = await call<AiGenerateFromPromptOutput>("ai_generate_from_prompt", {
       prompt: opts.decisions
         ? TIDY_PROMPT
         : EXTRACT_PROMPT.replace("the following conversation turn", "the following conversation"),
       context_text: transcript,
-      ...(await aiCreds()),
+      // 'extract' = 노트북 맥락을 싣지 않는 구조화 추출(서버, PLAN-2026-11-14 W5).
+      purpose: "extract",
+      ...(await aiProfileArgs({ service: "chat_ai_profile" })),
     });
   } catch {
     return null; // 실패 기록·토스트는 call() 이 이미 남겼다.
@@ -203,7 +205,9 @@ export async function extractChatMemoryCandidates({
     const res = await callSilent<AiGenerateFromPromptOutput>("ai_generate_from_prompt", {
       prompt: EXTRACT_PROMPT,
       context_text: context,
-      ...(await aiCreds()),
+      // 'extract' = 노트북 맥락을 싣지 않는 구조화 추출(서버, PLAN-2026-11-14 W5).
+      purpose: "extract",
+      ...(await aiProfileArgs({ service: "chat_ai_profile" })),
     });
     if (!res?.generated) return [];
     const existing = await existingContextLines();

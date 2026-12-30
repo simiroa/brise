@@ -87,9 +87,67 @@ impl YearFilter {
     }
 }
 
+/// 키워드가 걸리는 열(PLAN-2026-11-23-filter-axes W7). 제목 = `title`, 본문 = `body` + `source_body`(출처),
+/// 전체 = 그 셋 + `tag_names`. 2글자 색인(notes_bigram)은 열을 가르지 않으므로 후보는 그대로 두고 최종 LIKE 만 좁힌다 —
+/// 후보가 상위 집합이라 결과는 정확하다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchScope {
+    #[default]
+    All,
+    Title,
+    Body,
+}
+
+impl SearchScope {
+    pub fn parse(s: Option<&str>) -> AppResult<Self> {
+        match s {
+            None | Some("all") => Ok(Self::All),
+            Some("title") => Ok(Self::Title),
+            Some("body") => Ok(Self::Body),
+            Some(other) => Err(crate::error::AppError::Validation(format!("search_notes: unknown scope {other}"))),
+        }
+    }
+
+    pub(crate) fn columns(self) -> &'static [&'static str] {
+        match self {
+            Self::All => &["title", "body", "source_body", "tag_names"],
+            Self::Title => &["title"],
+            Self::Body => &["body", "source_body"],
+        }
+    }
+
+    /// `(f.title LIKE ? ESCAPE '\' OR …)` — 열 수만큼 같은 패턴을 바인딩한다.
+    pub(crate) fn like_clause(self, prefix: &str) -> String {
+        let parts: Vec<String> = self.columns().iter().map(|c| format!("{prefix}{c} LIKE ? ESCAPE '\\'")).collect();
+        format!("({})", parts.join(" OR "))
+    }
+
+    /// FTS5 열 필터 — 구마다 `{cols} : "tok"` 를 붙인다(암묵 AND 는 그대로). 전체면 그대로.
+    /// build_match_query 의 구는 공백 없는 토큰을 큰따옴표로 감싼 것이라 공백으로 다시 나눠도 구가 쪼개지지 않는다.
+    pub(crate) fn scope_match(self, match_query: &str) -> String {
+        if self == Self::All {
+            return match_query.to_string();
+        }
+        let cols = format!("{{{}}}", self.columns().join(" "));
+        match_query.split(' ').map(|ph| format!("{cols} : {ph}")).collect::<Vec<_>>().join(" ")
+    }
+}
+
 pub fn search(
     conn: &Connection,
     query: &str,
+    year_from: Option<i64>,
+    year_to: Option<i64>,
+    workspace_id: Option<String>,
+    limit: Option<i64>,
+) -> AppResult<SearchResult> {
+    search_scoped(conn, query, SearchScope::All, year_from, year_to, workspace_id, limit)
+}
+
+pub fn search_scoped(
+    conn: &Connection,
+    query: &str,
+    scope: SearchScope,
     year_from: Option<i64>,
     year_to: Option<i64>,
     workspace_id: Option<String>,
@@ -124,7 +182,7 @@ pub fn search(
     } else {
         let mut fts_has_hits = false;
         if let Some(match_query) = build_match_query(q) {
-            let fts_candidates = fts_ids(conn, &match_query, &ws, &year_filter, effective_limit)?;
+            let fts_candidates = fts_ids(conn, &scope.scope_match(&match_query), &ws, &year_filter, effective_limit)?;
             fts_has_hits = !fts_candidates.is_empty();
             for id in fts_candidates {
                 push(id, &mut ids, &mut seen);
@@ -132,7 +190,7 @@ pub fn search(
         }
         let char_len = q.chars().count();
         if char_len <= 2 || !fts_has_hits {
-            for id in like_ids(conn, q, &ws, &year_filter)? {
+            for id in like_ids(conn, q, scope, &ws, &year_filter)? {
                 push(id, &mut ids, &mut seen);
             }
         }
@@ -319,16 +377,14 @@ fn fts_ids(
 
 /// 2글자 창이 없는 쿼리(1글자, 기호뿐) — notes_fts 네 열 LIKE 전체 스캔(R8 원형 그대로, 동점만 n.id 로).
 /// semi-join 이라 통계가 어긋나도 notes 는 많아야 한 번 훑는다.
-fn like_sql(year_clause: &str) -> String {
+fn like_sql(year_clause: &str, scope: SearchScope) -> String {
     format!(
         "SELECT n.id FROM notes n
-         WHERE n.id IN (SELECT note_id FROM notes_fts
-                         WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-                            OR source_body LIKE ? ESCAPE '\\' OR tag_names LIKE ? ESCAPE '\\')
+         WHERE n.id IN (SELECT note_id FROM notes_fts WHERE {like})
            AND n.folder_id IN (SELECT id FROM folders WHERE workspace_id = ? AND search_excluded = 0 AND {inh}) AND n.deleted_at IS NULL{}
          ORDER BY n.year, n.created_at, n.id
          LIMIT {LIKE_SCAN_CAP}",
-        year_clause, inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded")
+        year_clause, inh = crate::repo::folders::not_excluded_by_parent!("", "search_excluded"), like = scope.like_clause("")
     )
 }
 
@@ -338,7 +394,7 @@ fn like_sql(year_clause: &str) -> String {
 /// 창 목록에 있다(fts::bigrams_into 와 같은 규칙, ASCII 만 소문자화 = LIKE 의 대소문자 규칙) — 후보는 LIKE
 /// 매치의 상위 집합이고, LIKE 로 다시 거르므로 결과 집합은 예전과 **구성상** 같다.
 /// notes_fts 는 후보의 rowid 로만 닿는다(가상 표 단독 스칼라 서브쿼리 — 훑지 않는다).
-fn like_bigram_sql(year_clause: &str) -> String {
+fn like_bigram_sql(year_clause: &str, scope: SearchScope) -> String {
     format!(
         "WITH c AS MATERIALIZED (
            SELECT rowid AS fid, (SELECT note_id FROM notes_bigram_map WHERE id = notes_bigram.rowid) AS nid
@@ -347,11 +403,10 @@ fn like_bigram_sql(year_clause: &str) -> String {
          SELECT c.nid FROM c
          WHERE (SELECT 1 FROM notes n WHERE n.id = c.nid AND {}) IS NOT NULL
            AND (SELECT 1 FROM notes_fts f WHERE f.rowid = c.fid
-                  AND (f.title LIKE ? ESCAPE '\\' OR f.body LIKE ? ESCAPE '\\'
-                       OR f.source_body LIKE ? ESCAPE '\\' OR f.tag_names LIKE ? ESCAPE '\\')) IS NOT NULL
+                  AND {like}) IS NOT NULL
          ORDER BY {BY_YEAR_CREATED}
          LIMIT {LIKE_SCAN_CAP}",
-        row_filter(year_clause)
+        row_filter(year_clause), like = scope.like_clause("f.")
     )
 }
 
@@ -381,30 +436,26 @@ fn bigram_match_query(q: &str) -> Option<String> {
 fn like_ids(
     conn: &Connection,
     q: &str,
+    scope: SearchScope,
     ws: &str,
     year_filter: &YearFilter,
 ) -> AppResult<Vec<String>> {
     let pattern = format!("%{}%", escape_like(q));
     // LIMIT 은 매치 id 셋 상한(LIKE_SCAN_CAP). 요약 조립 캡(SEARCH_RESULT_CAP)과 별개 —
     // 호출부가 year 정렬·중복 제거한 뒤 total=ordered.len() 이므로 total 도 이 상한에 묶인다.
-    let like4 = || vec![
-        Value::Text(pattern.clone()),
-        Value::Text(pattern.clone()),
-        Value::Text(pattern.clone()),
-        Value::Text(pattern.clone()),
-    ];
+    let like4 = || vec![Value::Text(pattern.clone()); scope.columns().len()];
     let (sql, binds) = match bigram_match_query(q) {
         Some(mq) => {
             let mut binds = vec![Value::Text(mq), Value::Text(ws.to_string())];
             year_filter.push_binds(&mut binds);
             binds.extend(like4());
-            (like_bigram_sql(year_filter.clause()), binds)
+            (like_bigram_sql(year_filter.clause(), scope), binds)
         }
         None => {
             let mut binds = like4();
             binds.push(Value::Text(ws.to_string()));
             year_filter.push_binds(&mut binds);
-            (like_sql(year_filter.clause()), binds)
+            (like_sql(year_filter.clause(), scope), binds)
         }
     };
     run_id_query(conn, &sql, binds)
@@ -611,7 +662,7 @@ mod cap_tests {
             .unwrap();
         }
 
-        let ids = like_ids(&conn, MARKER, &ws, &YearFilter::None).unwrap();
+        let ids = like_ids(&conn, MARKER, SearchScope::All, &ws, &YearFilter::None).unwrap();
         assert!(
             ids.len() <= LIKE_SCAN_CAP,
             "like_ids must respect LIKE_SCAN_CAP (got {})",
@@ -672,14 +723,14 @@ mod cap_tests {
             assert!(fts.contains("FROM notes_fts WHERE notes_fts MATCH ?"), "{fts}");
             assert_stats_proof_shape(&fts);
 
-            let big = like_bigram_sql(year_clause);
+            let big = like_bigram_sql(year_clause, SearchScope::All);
             assert_eq!(big.matches("MATCH").count(), 1, "{big}");
             assert!(big.starts_with("WITH c AS MATERIALIZED ("), "{big}");
             assert!(big.contains("FROM notes_bigram WHERE notes_bigram MATCH ?"), "2-char index drives: {big}");
             assert!(big.contains("FROM notes_fts f WHERE f.rowid = c.fid"), "notes_fts only by rowid: {big}");
             assert_stats_proof_shape(&big);
 
-            let like = like_sql(year_clause);
+            let like = like_sql(year_clause, SearchScope::All);
             assert!(
                 like.contains("n.id IN (SELECT note_id FROM notes_fts"),
                 "like_sql must stay a semi-join: {like}"
@@ -767,11 +818,11 @@ mod cap_tests {
                 let mut bb = vec![Value::Text("\"커피\"".into()), Value::Text(ws.clone())];
                 yf.push_binds(&mut bb);
                 bb.extend((0..4).map(|_| Value::Text("%커피%".into())));
-                let big_plan = plan(&conn, &like_bigram_sql(yf.clause()), &bb);
+                let big_plan = plan(&conn, &like_bigram_sql(yf.clause(), SearchScope::All), &bb);
                 let mut lb: Vec<Value> = (0..4).map(|_| Value::Text("%비%".into())).collect();
                 lb.push(Value::Text(ws.clone()));
                 yf.push_binds(&mut lb);
-                let like_plan = plan(&conn, &like_sql(yf.clause()), &lb);
+                let like_plan = plan(&conn, &like_sql(yf.clause(), SearchScope::All), &lb);
                 println!("[{state} year={yf:?}] fts_sql:\n{}", render(&fts_plan));
                 println!("[{state} year={yf:?}] like_bigram_sql:\n{}", render(&big_plan));
                 println!("[{state} year={yf:?}] like_sql (no 2-char window, unchanged shape):\n{}", render(&like_plan));
@@ -927,7 +978,7 @@ mod search_invariants {
         )
         .unwrap();
 
-        let ids = like_ids(&conn, MARKER, &ws, &YearFilter::None).unwrap();
+        let ids = like_ids(&conn, MARKER, SearchScope::All, &ws, &YearFilter::None).unwrap();
         assert!(ids.contains(&live.note.id));
         assert!(
             !ids.contains(&gone.note.id),
@@ -977,7 +1028,7 @@ mod search_invariants {
             .unwrap();
         assert_eq!((in_bigram, in_fts), (1, 1), "stale trashed row must be a candidate on both new paths");
         for q in ["ξψ", MARKER2] {
-            let ids = like_ids(&conn, q, &ws, &YearFilter::None).unwrap();
+            let ids = like_ids(&conn, q, SearchScope::All, &ws, &YearFilter::None).unwrap();
             assert!(ids.contains(&live2.note.id), "{q}");
             assert!(!ids.contains(&gone2.note.id), "like_ids must exclude soft-deleted notes even with stale FTS ({q})");
             let r = search(&conn, q, Some(FULL_SPAN_FROM), Some(FULL_SPAN_TO), None, None).unwrap();
@@ -1064,7 +1115,7 @@ mod search_invariants {
         assert!(r.results.iter().any(|n| n.id == visible.note.id));
         assert!(r.results.iter().all(|n| n.id != hidden.note.id));
 
-        let like_ids_out = like_ids(&conn, MARKER, &ws, &YearFilter::None).unwrap();
+        let like_ids_out = like_ids(&conn, MARKER, SearchScope::All, &ws, &YearFilter::None).unwrap();
         assert!(like_ids_out.contains(&visible.note.id));
         assert!(!like_ids_out.contains(&hidden.note.id));
     }
@@ -1095,6 +1146,41 @@ mod search_invariants {
         crate::repo::knowledge::set_lifecycle(&conn, &old, Some("past"), Some(&newer)).unwrap();
         let ids: Vec<String> = search(&conn, "ZebraWord", None, None, None, None).unwrap().results.into_iter().map(|n| n.id).collect();
         assert_eq!(ids, vec![plain, report, old], "보통 → 보고서(1) → 대체됨(2)");
+    }
+
+    /// W7(PLAN-2026-11-23-filter-axes) — 범위는 세 경로(FTS trigram · 2글자 색인+LIKE · 1글자 LIKE 전체 스캔) 모두에서
+    /// 같은 열만 본다. 제목 = title, 본문 = body + source_body, 전체 = 그 셋 + 태그.
+    #[test]
+    fn search_scope_narrows_columns_on_every_path() {
+        let mut conn = setup_db();
+        let fid = folder_id(&conn);
+        // 세 쿼리: 3글자 이상(FTS), 2글자(2글자 색인 후보 + LIKE), 1글자(LIKE 전체 스캔).
+        for q in ["Zebroid", "얼룩", "ξ"] {
+            let in_title = notes::create(&mut conn, &fid, Some(format!("제목 {q}")), Some(1900)).unwrap().note.id;
+            let in_body = notes::create(&mut conn, &fid, Some("다른 노트".into()), Some(1900)).unwrap().note.id;
+            let sid = notes::note_detail(&conn, &in_body).unwrap().sections[0].id.clone();
+            crate::repo::sections::update(&mut conn, &sid, None, Some(format!("본문 {q} 끝")), None).unwrap();
+            let in_tag = notes::create(&mut conn, &fid, Some("태그 노트".into()), Some(1900)).unwrap().note.id;
+            crate::repo::note_tags::set_tags(&mut conn, &in_tag, vec![format!("t{q}")]).unwrap();
+            let hits = |scope: SearchScope| {
+                let mut v: Vec<String> = search_scoped(&conn, q, scope, None, None, None, None).unwrap().results.into_iter().map(|n| n.id).collect();
+                v.sort();
+                v
+            };
+            let sorted = |mut v: Vec<String>| {
+                v.sort();
+                v
+            };
+            assert_eq!(hits(SearchScope::Title), vec![in_title.clone()], "{q}: title");
+            assert_eq!(hits(SearchScope::Body), vec![in_body.clone()], "{q}: body");
+            assert_eq!(hits(SearchScope::All), sorted(vec![in_title.clone(), in_body.clone(), in_tag.clone()]), "{q}: all");
+            // 다음 쿼리 차례에 섞이지 않게 지운다.
+            for id in [&in_title, &in_body, &in_tag] {
+                notes::delete(&mut conn, id).unwrap();
+            }
+        }
+        assert!(SearchScope::parse(Some("tags")).is_err());
+        assert_eq!(SearchScope::parse(None).unwrap(), SearchScope::All);
     }
 
     #[test]

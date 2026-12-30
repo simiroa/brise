@@ -1,4 +1,5 @@
 /** Shared pet_chat extras for T4 — active-note excerpt + turn-local attaches, not history. */
+import { joinSectionsText } from "../../../lib/sectionPlainText";
 import { randomId } from "../../../lib/ids";
 import { EXTRACTABLE_EXTS, fileExt } from "../../../lib/fileKinds";
 
@@ -20,10 +21,10 @@ export type ActiveNoteExcerptInput = {
 
 /** Strip passthrough HTML the same way notes.ts::isNoteBodyEmpty does, then cap. */
 export function excerptFromActiveNote(
-  note: { note: { id: string; title: string }; sections: { body_md: string }[] } | null | undefined,
+  note: { note: { id: string; title: string }; sections: { body_md: string; kind?: string }[] } | null | undefined,
 ): ActiveNoteExcerptInput | null {
   if (!note?.note.id) return null;
-  const raw = note.sections.map((section) => section.body_md).join("\n\n");
+  const raw = joinSectionsText(note.sections);
   const text = raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
   return {
     active_note_id: note.note.id,

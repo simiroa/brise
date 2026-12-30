@@ -6,6 +6,8 @@
  * Performance: Wrapped in React.memo to prevent re-renders when other canvas state changes.
  */
 import { memo } from "react";
+import { t } from "../../../i18n/t";
+import { clamp } from "../../../lib/ui";
 import { formatTimelineTick } from "../dateFmt";
 import {
   AXIS_HEIGHT,
@@ -54,16 +56,6 @@ export const TimelineTimeRuler = memo(function TimelineTimeRuler({
         pointerEvents: "none",
       }}
     >
-      <style>{`
-        .tl-tick{
-          color:var(--muted);
-          border-radius:var(--radius-sm);
-          transition:color var(--dur-fast) ease, background var(--dur-fast) ease;
-        }
-        .tl-tick[data-major="true"]{color:var(--text)}
-        .tl-tick:hover,
-        .tl-tick[data-hover="true"]{color:var(--text);background:var(--hover)}
-      `}</style>
       {minorTicks.map((y) => (
         <span
           key={`minor-${y}`}
@@ -78,7 +70,7 @@ export const TimelineTimeRuler = memo(function TimelineTimeRuler({
             height: 5,
             background:
               hoverTick != null && Math.abs(hoverTick - y) < TICK_EPS
-                ? "var(--accent)"
+                ? "var(--muted)"
                 : "var(--line)",
             pointerEvents: "none",
           }}
@@ -124,6 +116,48 @@ export const TimelineTimeRuler = memo(function TimelineTimeRuler({
 
 export const TimelineAxis = TimelineTimeRuler;
 
+export interface TodayLineProps {
+  today: number;
+  view: YearRange;
+  width: number;
+}
+
+/** 오늘 선 — 상시 표시(달력 축의 지금 선과 같은 강조색 + "오늘" 배지, W8 Q12). */
+export const TodayLine = memo(function TodayLine({ today, view, width }: TodayLineProps) {
+  if (today < view.from || today > view.to) return null;
+  const left = yearToX(today, view.from, view.to, width);
+  const labelLeft = clamp(left - 18, 4, Math.max(4, width - 48));
+  return (
+    <>
+      <div
+        aria-hidden
+        data-testid="timeline-today-line"
+        className="tl-today-line"
+        style={{
+          top: AXIS_HEIGHT,
+          bottom: 0,
+          left: left - 1,
+        }}
+      />
+      <span
+        aria-hidden
+        className="tl-today-dot"
+        style={{
+          top: AXIS_HEIGHT - 3,
+          left: left - 3,
+        }}
+      />
+      <span
+        data-testid="timeline-today-label"
+        className="tl-today-label"
+        style={{ left: labelLeft }}
+      >
+        {t("search.calendar_today")}
+      </span>
+    </>
+  );
+});
+
 export interface HoverGuideProps {
   tick: number;
   view: YearRange;
@@ -132,7 +166,7 @@ export interface HoverGuideProps {
   uiLang: string;
 }
 
-/** Cursor guide — full-height hairline snapped to the nearest tick, labelled as a date. */
+/** 마우스 안내선 — 옅은 중립 점선 + 날짜 배지는 눈금 줄에만 표시한다(W8 Q12). */
 export const HoverGuide = memo(function HoverGuide({
   tick,
   view,
@@ -141,36 +175,28 @@ export const HoverGuide = memo(function HoverGuide({
   uiLang,
 }: HoverGuideProps) {
   const left = yearToX(tick, view.from, view.to, width);
+  const labelLeft = clamp(left, 2, Math.max(2, width - 72));
   return (
-    <div
-      aria-hidden
-      data-testid="timeline-hover-guide"
-      data-tick={tick}
-      style={{
-        position: "absolute",
-        // Below the (top-anchored) axis strip, runs to the true bottom.
-        top: AXIS_HEIGHT,
-        bottom: 0,
-        left,
-        width: 1,
-        background: "color-mix(in srgb, var(--accent) 40%, transparent)",
-        pointerEvents: "none",
-      }}
-    >
-      <span
+    <>
+      <div
+        aria-hidden
+        data-testid="timeline-hover-guide"
+        data-tick={tick}
+        className="tl-hover-guide"
         style={{
-          position: "absolute",
-          top: 2,
-          left: 4,
-          fontSize: "var(--text-xs)",
-          fontWeight: 600,
-          color: "var(--muted)",
-          fontVariantNumeric: "tabular-nums",
-          whiteSpace: "nowrap",
+          top: AXIS_HEIGHT,
+          bottom: 0,
+          left,
         }}
+      />
+      <span
+        aria-hidden
+        data-testid="timeline-hover-label"
+        className="tl-hover-label"
+        style={{ left: labelLeft }}
       >
         {formatTimelineTick(tick, step, uiLang, fractionalYearToDate(tick))}
       </span>
-    </div>
+    </>
   );
 });

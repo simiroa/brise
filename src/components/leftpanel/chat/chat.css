@@ -18,37 +18,58 @@
   color: var(--text);
   border: 1px solid var(--line); /* 구분선은 테마에서 파생 — --accent 파생 금지(DESIGN.md 색 세 층) */
 }
+/* 턴 경계 — 새 질문 앞은 답 안쪽 블록 간격(--space-4)보다 뚜렷이 넓다. */
+.chat-msg + .chat-msg--user {
+  margin-top: var(--space-7);
+}
+/* AI 답은 폭 전부를 쓰고, 안쪽 배치는 **메시지 폭**(컨테이너)에 반응한다 — 사이드바 폭은 사용자가 바꾼다(뷰포트 쿼리 금지, W6).
+   파트 사이 간격은 여기 한 값. 글과 카드의 왼쪽 선이 같다(좌우 안쪽 여백 0). */
 .chat-msg--assistant {
+  container: chat-msg / inline-size;
   align-self: stretch;
-  padding: var(--space-1) var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-1) 0;
   border-radius: var(--radius-md);
   color: var(--text);
+  /* 좁은 칸에서 한국어는 어절로 끊는다("…바뀐/다" 방지). 긴 주소는 overflow-wrap 이 자른다. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
+/* 실패는 안쪽 실패 카드(.chat-fail)가 테두리를 갖는다 — 바깥에 한 겹 더 두지 않는다. */
 .chat-msg--failed {
   color: var(--muted);
-  padding: var(--space-3) var(--space-4);
-  border: 1px dashed var(--divider);
 }
 /* 메뉴 대상 = 얇은 강조색 외곽선(Q10). 크기 변화 없음 — box-shadow 만. */
 .chat-msg[data-selected="true"] {
   box-shadow: 0 0 0 1.5px var(--accent);
 }
+.chat-msg--assistant[data-selected="true"] {
+  box-shadow: none;
+  outline: 1.5px solid var(--accent);
+  outline-offset: var(--space-1);
+}
 .chat-msg__plain {
   white-space: pre-wrap;
 }
-.chat-msg__chips {
+/* 카드에 딸리지 않은 동작 줄(안내 선택지·결정 묻기·👎 이유). */
+.chat-acts {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
-  margin-top: var(--space-2);
 }
-.chat-msg__chips:empty {
+.chat-acts:empty {
   display: none;
 }
 /* 마크다운 본문 — .mdbody 규칙(tokens.css)을 그대로 쓰고 에디터용 여백·폭만 챗 폭에 맞게 접는다. */
 .mdbody.chat-md {
   padding: 0;
   max-width: none;
+}
+.chat-md:empty {
+  display: none;
 }
 .chat-md > :first-child {
   margin-top: 0;
@@ -57,12 +78,15 @@
   margin-bottom: 0;
 }
 /* 사이드바 입력(W1-4): AskAi 상자를 챗 입력 테두리 안에 끼운다 — 테두리·빛은 바깥(.pet-chat__field)이 한 번만. */
-.pet-chat__field .askai-composer__editor.field {
+.pet-chat__field .askai-composer__editor.field,
+.pet-chat__field .askai-composer .askai-ghost.field {
   border: 0;
   border-color: transparent !important;
   box-shadow: none !important;
   padding: var(--space-2) var(--space-3);
-  min-height: calc(var(--ctrl-h-lg) * 1.5);
+}
+.pet-chat__field .askai-composer__editor.field {
+  min-height: max(calc(var(--ctrl-h-lg) * 1.5), var(--suggest-h, 0px)); /* 긴 문장 제안(W11)이 떠 있는 동안 그 높이 — GhostSuggest 가 잰다 */
   max-height: calc(var(--ctrl-h-lg) * 5);
 }
 .chat-msg:focus-visible {
@@ -73,7 +97,6 @@
 .chat-msg__hover {
   display: flex;
   gap: var(--space-1);
-  margin-top: var(--space-1);
   opacity: 0;
   transition: opacity var(--dur-fast) ease;
 }
@@ -83,31 +106,24 @@
 }
 
 /* 단계 줄(W3) — 접힌 한 줄, 중성색. 실행 칩이 아니라 셀라돈을 쓰지 않는다(GRILL §4-5). */
-.chat-msg__steps {
-  margin-bottom: var(--space-1);
-}
 .chat-msg__steps-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--faint);
+  color: var(--muted);
   font: inherit;
   font-size: var(--text-xs);
   cursor: pointer;
 }
 .chat-msg__steps-toggle:hover {
-  color: var(--muted);
+  color: var(--text);
 }
 /* "최신 아님" 배지 — 학습 지식 답변. 중성색(경고 아님). */
 .chat-msg__stale {
   align-self: flex-start;
-  color: var(--faint);
-  font-size: var(--text-xs);
-}
-/* 일정 칩의 요약 줄("팀 회의 · 매주 월 10:00–11:00 · 알림"). */
-.chat-msg__sched {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 .chat-msg__steps-list {
   margin: var(--space-1) 0 0;
@@ -116,32 +132,6 @@
   font-size: var(--text-xs);
 }
 
-/* 보고서 배달 카드(W6) — 중성색, 누르면 모달. 숫자만(본문 없음). */
-.chat-report-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
-  width: 100%;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.chat-report-card:hover {
-  background: var(--hover);
-}
-.chat-report-card span {
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-.chat-report-card .chat-report-card__review {
-  color: var(--text);
-}
 /* 매일 보고서 카드 — 답변처럼 타임라인에 뜬다. 칩은 BrainSummaryChips, 넘기면 한 줄로 접힌다. */
 .chat-report-deliv {
   display: flex;
@@ -171,10 +161,6 @@
   gap: var(--space-2);
   padding: 0 var(--space-3) var(--space-1);
   color: var(--faint);
-  font-size: var(--text-xs);
-}
-
-.chat-msg__down {
   font-size: var(--text-xs);
 }
 
@@ -209,42 +195,239 @@
   color: var(--muted);
 }
 
-/* 답변 양식(W8) — 읽기 전용 화면 + 아래 칩 줄. */
-.chat-fmt {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin: var(--space-2) 0;
+/* ── 챗 카드 한 벌(chat-answer-ui W6, DESIGN.md "챗 카드") ──────────────────────────────
+   테두리는 블록마다 하나. 안쪽은 선(--line)으로만 나누고, 동작은 카드 안 바닥 줄에 모은다. */
+.chat-card {
   min-width: 0;
-}
-.chat-fmt__diagram {
-  max-height: 260px;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  padding: var(--space-2);
-}
-.chat-fmt__scroll {
-  overflow-x: auto;
-}
-.chat-fmt__list {
-  margin: 0;
-  padding-left: var(--space-5);
-}
-.chat-fmt__memo {
-  color: var(--muted);
-}
-.chat-fmt__dates {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-.chat-fmt__map {
-  position: relative;
-  height: 180px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--divider);
   border-radius: var(--radius-md);
   overflow: hidden;
+}
+.chat-md > .chat-card {
+  margin: var(--space-4) 0;
+}
+.chat-md > .chat-card:first-child {
+  margin-top: 0;
+}
+.chat-md > .chat-card:last-child {
+  margin-bottom: 0;
+}
+.chat-card__body {
+  padding: var(--card-pad-inner);
+  overflow-wrap: anywhere;
+}
+.chat-card__title {
+  font-weight: 600;
+}
+.chat-card__note {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.chat-card__lead-line {
+  padding: var(--card-pad-inner);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+.chat-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--ctrl-h-sm);
+  padding: var(--space-1) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+}
+.chat-card__head + .chat-rows,
+.chat-card__head + .chat-view,
+.chat-view + .chat-card__head,
+.chat-card__head + .chat-card__head {
+  border-top: 1px solid var(--line);
+}
+.chat-card__head--btn {
+  justify-content: space-between;
+  cursor: pointer;
+}
+.chat-card__head--btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.chat-card__count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+/* 바닥 줄 — 주 동작 하나만 채운 버튼, 나머지는 조용한 .chip-btn. 완료 상태도 같은 자리. */
+.chat-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-height: var(--ctrl-h-sm);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.chat-card__foot:empty {
+  display: none;
+}
+.chat-card > .chat-card__foot:first-child {
+  border-top: 0;
+}
+.chat-card__lead,
+.chat-card__foot > .chat-card__note {
+  margin-right: auto;
+}
+/* 카드 안 글 — 제목은 본문 크기(카드 제목과 겹쳐 커지지 않게), 목록 점은 바깥 줄 목록의 깊이를 세지 않는다. */
+.chat-card .chat-md :is(h1, h2, h3, h4) {
+  margin: 0 0 var(--space-1);
+  font-size: inherit;
+}
+.chat-card .chat-md > ul:not([data-type="taskList"]) {
+  list-style-type: disc;
+}
+.chat-card__done {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--ctrl-h-sm);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.chat-card__more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.chat-card__more:hover {
+  color: var(--text);
+}
+.chat-card__more--row {
+  width: 100%;
+  min-height: var(--ctrl-h-sm);
+  border-top: 1px solid var(--line);
+}
+/* 한 줄짜리 제안(일정·예약) — 넓으면 글 왼쪽 · 동작 오른쪽, 좁으면 바닥 줄로. */
+.chat-card--line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.chat-card--line > .chat-card__body {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+.chat-card--line > .chat-card__foot {
+  flex: 1 0 auto;
+  border-top: 0;
+}
+
+/* 줄 목록 — 제목 왼쪽 · 메타 오른쪽 한 줄, 메모는 아래. 근거·노트·보기·날짜·장소·쓰기 제안이 같이 쓴다. */
+.chat-card :is(.chat-rows, .chat-cmp, .chat-cmp__pc) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-card :is(.chat-rows, .chat-cmp, .chat-cmp__pc) > li {
+  margin: 0;
+}
+.chat-rows > li + li {
+  border-top: 1px solid var(--line);
+}
+.chat-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2xs) var(--space-4);
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.chat-row {
+  cursor: pointer;
+}
+button.chat-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+button.chat-row:disabled {
+  cursor: default;
+}
+.chat-row:is([data-testid="chat-fmt-note"]):disabled {
+  opacity: var(--dim-disabled);
+}
+.chat-row__title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-row__meta,
+.chat-row__sub,
+.chat-row__when {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.chat-row__when {
+  font-variant-numeric: tabular-nums;
+}
+.chat-row__meta:empty {
+  display: none;
+}
+.chat-row--act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+.chat-row--act > span:first-child {
+  flex: 1 1 10em;
+  min-width: 0;
+}
+@container chat-msg (min-width: 260px) {
+  .chat-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .chat-row__meta {
+    max-width: 55cqi;
+    overflow: hidden;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-row__sub {
+    grid-column: 1 / -1;
+  }
+}
+/* 키보드 초점 — 카드 테두리(overflow hidden)에 잘리지 않게 안쪽으로. */
+.chat-card :is(button, summary):focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: -2px;
+}
+
+/* 단계 연출(GRILL-2026-11-24 Q2) — 이번 세션에 막 도착한 답(data-reveal)만 카드가 차례로 펼쳐진다. 다시 열면 정지 화면. */
+.chat-msg[data-reveal] .chat-reveal > * {
+  animation: chat-reveal-in var(--dur-reveal) var(--ease-out-smooth) both;
+  animation-delay: calc(var(--i, 0) * 90ms);
+}
+@keyframes chat-reveal-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-msg[data-reveal] .chat-reveal > * { animation: none; }
 }
 
 /* 실패 카드 — 응답 본문과 구분되는 한 장. 중성 테두리 + 경고 토큰 한 줄, 강조색 없음. */
@@ -327,136 +510,4 @@
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-1);
-}
-.chat-fail__act {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: none;
-  white-space: nowrap;
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-.chat-fail__act:hover:not(:disabled) {
-  border-color: var(--text);
-}
-.chat-fail__act:disabled {
-  opacity: var(--dim-disabled);
-  cursor: default;
-}
-/* 칩은 좁은 폭에서도 글자가 꺾이지 않는다(오너 QA: "별/로"). */
-.chat-msg .pet-chip,
-.chat-fmt .pet-chip {
-  white-space: nowrap;
-  flex: none;
-}
-.chat-msg__done {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex-wrap: wrap;
-}
-
-/* 근거·검색 카드 — 중성색(원칙 5: 근거·상태에 강조색을 쓰지 않는다). */
-.chat-evidence {
-  margin-top: var(--space-2);
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: color-mix(in srgb, var(--app-canvas) 55%, transparent);
-}
-.chat-evidence__bar {
-  display: flex;
-  justify-content: space-between;
-  padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--text-label);
-  font-weight: 600;
-  color: var(--muted);
-}
-.chat-evidence__head {
-  display: inline-flex;
-  align-items: center;
-}
-.chat-msg__done-ok {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--text-xs);
-  color: var(--muted);
-}
-.chat-fmt__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-/* 보기 칩(W4) — 접힌 칩 줄 + 펼친 패널. 패널은 말풍선(메시지 열) 폭 안, 길면 안에서 스크롤. */
-.chat-view {
-  margin-top: var(--space-2);
-  max-height: 40vh;
-  overflow: auto;
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-sm);
-  padding: var(--space-2);
-  font-size: var(--text-sm);
-}
-.chat-view__empty,
-.chat-view__meta {
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-.chat-view__head {
-  margin: var(--space-2) 0 var(--space-1);
-  color: var(--muted);
-  font-size: var(--text-xs);
-  font-weight: 600;
-}
-.chat-view__list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.chat-view__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-2);
-  width: 100%;
-  padding: var(--space-1) 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.chat-view__row:hover .chat-view__title {
-  text-decoration: underline;
-}
-.chat-view__row:disabled {
-  cursor: default;
-}
-.chat-view__title {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.chat-view__table {
-  width: 100%;
-  margin-top: var(--space-2);
-  border-collapse: collapse;
-  font-size: var(--text-xs);
-}
-.chat-view__table td {
-  padding: var(--space-1) 0;
-}
-.chat-view__table td:last-child {
-  text-align: right;
-  color: var(--muted);
 }

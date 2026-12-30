@@ -4,7 +4,7 @@ import { t } from "../../i18n/t";
 import { HintBadge } from "../settings/HintBadge";
 import { formatDateBadgeLabel, type EventEnd } from "./eventDate";
 import { DatesPanel } from "./DatesPanel";
-import { useDismiss, useMenuPos } from "../../lib/ui";
+import { useDismiss, useMenuPos, popoverRoot } from "../../lib/ui";
 import { useNoteDates } from "../../lib/noteMeta";
 import { IconBell } from "../icons";
 import { NoteDatesList } from "../../lazySurfaces";
@@ -159,7 +159,9 @@ export function DateBadge({
     end_day: end_day ?? null,
   });
   const relatedCount = relatedDates.length;
-  const hasActiveRelatedReminder = relatedDates.some((d) => d.remind);
+  // 벨은 **모든 행**(대표 포함)을 본다 — D2(2026-09-10)부터 대표도 그냥 note_dates 의 position 0 행이고 행마다 알림이 있다.
+  // 관련 날짜만 보던 옛 조건 때문에 대표 날짜에 알림을 켜도 칩에 벨이 안 떴다(오너 실기 2026-11-26).
+  const hasActiveReminder = allDates.some((d) => d.remind);
 
   return (
     <>
@@ -205,7 +207,7 @@ export function DateBadge({
             </span>
           )}
         </span>
-        {hasActiveRelatedReminder && (
+        {hasActiveReminder && (
           <IconBell
             data-testid="date-related-remind-icon"
             aria-hidden="true"
@@ -257,7 +259,7 @@ export function DateBadge({
               onChanged={() => setRelatedRevision((n) => n + 1)}
             />
           </div>,
-          document.body,
+          popoverRoot(badgeRef.current),
         )}
     </>
   );

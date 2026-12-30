@@ -39,6 +39,8 @@ class ProxyServer(
     preferredPort: Int,
     private val secret: String,
     private val onPort: (Int) -> Unit,
+    /** `/app` 정적 파일의 마지막 사본 — 업스트림이 안 닿을 때 이걸로 답한다([AppCache]). null 이면 캐시 없음. */
+    private val appCache: AppCache? = null,
 ) {
     // 형식이 틀린 origin 은 포트를 잡기 전에 여기서 던진다(값은 쓰지 않는다 — 중계 대상은 문자열 [targetBase] 로 이어 붙인다).
     init { URL(targetBase) }
@@ -165,10 +167,13 @@ class ProxyServer(
             conn.responseCode
         } catch (e: Exception) {
             Log.w(LOG_TAG, "upstream fail $method ${path.substringBefore('?')}: $e")
+            // 화면 파일은 마지막으로 받은 사본으로 대신 답한다 — PC 가 꺼져 있어도 앱이 뜬다(계획 §3.3). API 는 그대로 502/504.
+            if (method == "GET" && serveCached(out, path.substringBefore('?'))) return
             return if (e is SocketTimeoutException) writeHttpError(out, 504, "Gateway Timeout") else writeHttpError(out, 502, "Bad Gateway")
         }
         val sb = StringBuilder("HTTP/1.1 $code ${conn.responseMessage ?: ""}\r\n")
         var ctype = ""
+        var cenc: String? = null
         var i = 0
         while (true) {
             val k = conn.getHeaderFieldKey(i); val v = conn.getHeaderField(i)
@@ -179,6 +184,7 @@ class ProxyServer(
             if (kl in setOf("connection", "transfer-encoding", "keep-alive")) continue
             var vv = v ?: ""
             if (kl == "content-type") ctype = vv
+            if (kl == "content-encoding") cenc = vv
             if (kl == "location" && vv.startsWith(targetBase)) vv = "http://localhost:$port" + vv.substring(targetBase.length)
             sb.append(k).append(": ").append(vv).append("\r\n")
         }
@@ -188,14 +194,32 @@ class ProxyServer(
         val rin = (if (code >= 400) conn.errorStream else conn.inputStream) ?: return
         val buf = ByteArray(8192)
         val sse = ctype.startsWith("text/event-stream")
+        // 화면 파일(GET /app…, 200)은 보내면서 모아 두었다가 끝까지 받았을 때만 사본으로 남긴다(중간에 끊긴 응답은 남기지 않는다).
+        val pathNoQuery = path.substringBefore('?')
+        val tee = if (appCache != null && method == "GET" && code == 200 && AppCache.cacheable(pathNoQuery)) java.io.ByteArrayOutputStream() else null
+        var teeOver = false
         // Content-Length 없는 응답은 EOF 로 끝을 알린다(Connection: close). 청크 단위로 즉시 flush.
         while (true) {
             val n = rin.read(buf)
             if (n < 0) break
             out.write(buf, 0, n)
+            if (tee != null && !teeOver) { if (tee.size() + n > AppCache.MAX_FILE_BYTES) teeOver = true else tee.write(buf, 0, n) }
             out.flush() // SSE 이벤트가 버퍼에 머물지 않도록 매 읽기마다 flush
         }
         rin.close()
+        if (tee != null && !teeOver) appCache!!.store(pathNoQuery, ctype, cenc, tee.toByteArray())
         if (sse) Log.i(LOG_TAG, "sse stream ended $path")
+    }
+
+    /** 사본이 있으면 200 으로 내주고 true. `X-Brise-Cache: stale` 로 사본임을 알린다(화면이 필요하면 읽는다). */
+    private fun serveCached(out: java.io.OutputStream, pathNoQuery: String): Boolean {
+        val e = appCache?.load(pathNoQuery) ?: return false
+        val head = StringBuilder("HTTP/1.1 200 OK\r\nContent-Type: ${e.contentType}\r\n")
+        e.contentEncoding?.let { head.append("Content-Encoding: ").append(it).append("\r\n") }
+        head.append("Content-Length: ${e.body.size}\r\nX-Brise-Cache: stale\r\nConnection: close\r\n\r\n")
+        out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+        out.write(e.body); out.flush()
+        ShellDiag.info("proxy", "served_cached", pathNoQuery)
+        return true
     }
 }

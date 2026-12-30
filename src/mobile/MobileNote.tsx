@@ -1,15 +1,16 @@
+import "../styles/mobileNote.css";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import type { StatusEntry } from "../lib/commands.gen";
+import type { Attachment, NoteDetail, StatusEntry } from "../lib/commands.gen";
+import { insertImageAtPos } from "../components/editor/insertImageAtPos";
 import { useNotesStore } from "../stores/notes";
+import { pickInitialSection } from "../lib/lastSection";
 import { useSettingsStore } from "../stores/settings";
-import { useAiStore, selectAiAvailability } from "../stores/ai";
 import { usePresetsStore, TODO_PRESET_BODY_MD } from "../stores/presets";
 import { callSilent } from "../lib/invoke";
 import { t } from "../i18n/t";
 import { IconArrowLeft } from "../components/icons";
 import { shouldShowCapturePresets } from "./mobileEditorSupport";
 import { MobileAiSheet } from "./MobileAiSheet";
-import { MobileDiagramSheet } from "./MobileDiagramSheet";
 import { MobileNoteBadges } from "./MobileNoteBadges";
 import { MobileAttachSheet, type AttachSheetHandle } from "./MobileAttachSheet";
 import { MobileNoteActionBar } from "./MobileNoteActionBar";
@@ -34,6 +35,13 @@ import { useMobileAttachUpload } from "./useMobileAttachUpload";
 import { useMobileNudgeChips } from "./useMobileNudgeChips";
 import { getVoicePosition } from "./mobileNoteInputActions";
 import { storedTitleOrEmpty } from "../lib/noteTitle";
+import { starterBody } from "./writeDraft";
+import { MobileNoteInfoSheet } from "./MobileNoteInfoSheet";
+import { syncAgoOf } from "./syncAgo";
+import { useMobileQueueDraft, type QueueSaveState } from "./useMobileQueueDraft";
+import { useMobileAiAvailability } from "./useMobileAiAvailability";
+import type { QueueItemV1 } from "./syncQueue";
+import type { ImportPlan } from "./mobileImport";
 
 interface MobileNoteProps {
   /** 머리의 ← (MobileApp: 입력이면 leaveCapture, 노트면 saveAndLeaveNote — 둘 다 flush 뒤 나간다). 저장하기 버튼은 없다
@@ -49,6 +57,18 @@ interface MobileNoteProps {
    *  pending edit before swapping activeNote out from under it. Required (not optional) so a wiring
    *  gap at a call site is a tsc error, not a silently inert tap. */
   onOpenNote: (id: string) => void;
+  /** PC 가 안 닿아 **읽기용 사본**으로 연 노트(W5) — 마지막으로 받은 시각(ms). 있으면 고칠 수 없다(내용 잠금과 같은 막음) + 이유 띠를 말한다. */
+  offlineSavedAt?: number;
+  /** PC 연결이 끊긴 상태 여부 — true 이고 새 초안이면 셸 대기열 초안 모드로 동작한다. */
+  offline?: boolean;
+  /** 이어 쓸 셸 대기열 초안(resume) 또는 올라가기 전에 다시 연 항목. */
+  queueDraft?: QueueItemV1 | null;
+  /** 외부 앱 공유 가져오기 시드. */
+  seed?: ImportPlan | null;
+  /** 바로가기 "음성 메모" 진입 시 녹음 시트를 바로 연다. */
+  autoOpen?: "voice";
+  /** AI 미연결 시 설정 탭으로 바로 이동. */
+  onOpenSettings?: () => void;
 }
 
 /** Imperative handle for the 입력 tab's exit path (MobileApp::leaveCapture) — a tab-bar tap away
@@ -75,6 +95,10 @@ export interface MobileNoteHandle {
   /** 가져온 초안을 나가며 노트로 만들기가 실패했다 — MobileApp.leaveCapture 가 부른다. 본문을 다시 "서버에 못 보낸 글"로 만들어, 이후
    *  나가기(뒤로·탭·하드웨어 뒤로)가 flush 로 노트 만들기를 다시 시도하고 또 실패하면 위 관문이 막는다. */
   markDraftUnsent: () => void;
+  /** 셸 대기열 초안 모드 활성 여부. */
+  isQueueDraftActive?: () => boolean;
+  /** 나갈 때 대기열에 seal/정리한다 — 아직 대기열이 아닌 초안은 승격해서(셸 브리지가 없으면 "not_queue"). "closed" 가 아니면 초안은 남아 있다. */
+  leaveQueueDraft?: () => Promise<"not_queue" | "closed" | "blocked">;
 }
 
 /**
@@ -114,7 +138,7 @@ export interface MobileNoteHandle {
  * MobileNote.realEditor.test.tsx pins that with a real editor (null → note → null).
  */
 export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function MobileNote(
-  { onBack, capture = false, onOpenNote },
+  { onBack, capture = false, onOpenNote, offlineSavedAt, offline = false, queueDraft = null, seed = null, autoOpen, onOpenSettings },
   ref
 ) {
   const activeNote = useNotesStore((s) => s.activeNote);
@@ -130,39 +154,54 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
   const setRemind = useNotesStore((s) => s.setRemind);
   const setSchedule = useNotesStore((s) => s.setSchedule);
   const uiLang = useSettingsStore((s) => s.uiLang);
-  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
-  const notificationsEnabled = useSettingsStore((s) => s.notificationsEnabled);
-  const setNotificationsEnabled = useSettingsStore((s) => s.setNotificationsEnabled);
-  const aiReachable = useAiStore((s) => s.aiReachable);
-  const ensureAiReachable = useAiStore((s) => s.ensureAiReachable);
   const customPresets = usePresetsStore((s) => s.customPresets);
   const presetsLoaded = usePresetsStore((s) => s.loaded);
   const loadPresets = usePresetsStore((s) => s.load);
 
   const [aiSheetOpen, setAiSheetOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
   const [customStatuses, setCustomStatuses] = useState<StatusEntry[]>([]);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
-  const [diagramSheetOpen, setDiagramSheetOpen] = useState(false);
-  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(autoOpen === "voice");
+  const [badgesCollapseRev, setBadgesCollapseRev] = useState(0);
+  const backingRef = useRef(false);
   // 스피드 다이얼의 "사진" 이 시트를 열지 않고 갤러리 입력만 누르는 손잡이 — 훅이라 조기 반환 위(함정 1).
   const attachSheetRef = useRef<AttachSheetHandle>(null);
+  const uploadFallbackRef = useRef<(() => Promise<boolean>) | null>(null);
 
-  // 화면 부트스트랩 — 한 번 로드. 데스크톱 스토어 부트스트랩이 모바일 경로엔 없다.
+  const ed = useMobileBodyEditor({ activeNote });
+  const { editor } = ed;
+  const qDraft = useMobileQueueDraft({ ed, capture, offline, resume: queueDraft, seed });
+
+  // 본문을 탭해 입력을 시작하면 펼쳐진 메타데이터 줄을 다시 1줄 컴팩트로 접는다.
   useEffect(() => {
-    void ensureAiReachable();
-  }, [ensureAiReachable]);
+    if (!editor || editor.isDestroyed) return;
+    const onFocus = () => setBadgesCollapseRev((r) => r + 1);
+    editor.on("focus", onFocus);
+    return () => {
+      editor.off("focus", onFocus);
+    };
+  }, [editor]);
+
+  // 화면 부트스트랩 — 오프라인/대기열 초안이면 불필요한 500 AI 프로브를 건너뛰고, 실패 시 3분 쿨다운을 둔다.
+  const { ready: aiReady, probeNow: probeAiNow } = useMobileAiAvailability({
+    probe: offlineSavedAt == null && !qDraft.active,
+    offline,
+  });
 
   // Same custom-preset store PresetList reads on desktop (kv-stored, see stores/presets.ts) —
   // nothing on the mobile path loads it yet, so this mirrors PresetList's own "load once" effect.
   useEffect(() => {
-    if (!presetsLoaded) void loadPresets();
-  }, [presetsLoaded, loadPresets]);
+    if (!presetsLoaded && !offline && offlineSavedAt == null) void loadPresets();
+  }, [presetsLoaded, loadPresets, offline, offlineSavedAt]);
 
   // Status badge vocabulary (owner feedback item 4) — `workspace_id: omit=active` resolves
   // server-side (workspace = 노트북), so this doesn't need the desktop taxonomy store's
   // workspace-scoped load() (stores/taxonomy.ts), which nothing on the mobile path bootstraps.
   // Best-effort: an empty list just means the status sheet only offers the 3 built-ins + "no status".
+  const skipStatusList = offline || offlineSavedAt != null || qDraft.active;
   useEffect(() => {
+    if (skipStatusList) return;
     let cancelled = false;
     callSilent<{ statuses: StatusEntry[] }>("workspace_status_list", {})
       .then((r) => {
@@ -173,15 +212,16 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [skipStatusList]);
 
-  const ed = useMobileBodyEditor({ activeNote });
-  const { editor } = ed;
-  const save = useMobileNoteSave(ed);
-  const ops = useMobileSectionOps(ed);
+  const save = useMobileNoteSave(ed, {
+    queueDraft: qDraft,
+    onQueueFallback: async () => void (await uploadFallbackRef.current?.()),
+  });
+  const ops = useMobileSectionOps(ed, qDraft);
   // 세컨드 브레인 목차 노트면 잠금 띠 대신 "자동으로 만들어지는 목차" 띠(데스크톱 TitleBar 와 같은 커맨드, 장기 유지 L2 ⓓ).
   const wiki = useWikiNoteRole(activeNote?.note.id ?? null);
-  const capturePreset = useMobileCapturePreset(ed);
+  const capturePreset = useMobileCapturePreset(ed, qDraft);
   const { inputChips, addChip } = useMobileInputChips({ capture, activeNote });
   const voice = useMobileVoiceTranscript({
     ed,
@@ -189,8 +229,53 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
     insertSection: ops.insertSection,
     addChip,
   });
-  const upload = useMobileAttachUpload({ onAudioUploaded: voice.onAudioUploaded });
-  const { chips: nudgeChips, bubble: nudgeBubble } = useMobileNudgeChips({ ed, activeNote });
+  const insertImageIntoBody = (attachment: Attachment) => {
+    if (ed.readOnlyRef.current || ed.sectionRef.current?.kind !== "text") return;
+    if (!editor || editor.isDestroyed || !attachment.rel_path) return;
+    if (ed.sectionRef.current.id === "draft_sec") {
+      const realSec = useNotesStore.getState().activeNote?.sections[0];
+      if (realSec && realSec.id !== "draft_sec" && realSec.kind === "text") {
+        ed.setActiveSection({ id: realSec.id, body: ed.sectionRef.current.body, kind: "text" });
+      }
+    }
+    const pos = editor.state.selection?.to ?? editor.state.doc.content.size;
+    insertImageAtPos(editor, attachment, pos);
+    void ed.flushRef.current();
+  };
+
+  const upload = useMobileAttachUpload({
+    onAudioUploaded: voice.onAudioUploaded,
+    onImageUploaded: (att, noteId) => {
+      if (useNotesStore.getState().activeNote?.note.id === noteId) insertImageIntoBody(att);
+    },
+    queueDraft: qDraft,
+  });
+  uploadFallbackRef.current = upload.flushFailedToQueue;
+
+  const patchDraftMeta = (patch: Partial<NoteDetail["note"]>) => {
+    const st = useNotesStore.getState();
+    if (!st.activeNote) return;
+    useNotesStore.setState({ activeNote: { ...st.activeNote, note: { ...st.activeNote.note, ...patch } } });
+    qDraft.scheduleSave();
+  };
+
+  const { chips: nudgeChips, bubble: nudgeBubble } = useMobileNudgeChips({
+    ed,
+    activeNote,
+    offlineDraft: qDraft.active,
+    onLocalDate: (cand) => {
+      patchDraftMeta({
+        year: cand.payload.year,
+        month: cand.payload.month ?? null,
+        day: cand.payload.day ?? null,
+      });
+      return true;
+    },
+    onLocalRegion: (r) => {
+      patchDraftMeta({ region: r.name, lat: r.lat, lng: r.lng });
+      return true;
+    },
+  });
   // 문장 위 말풍선의 좌표 기준(.mobile-note-stage)과 보이는 범위(스크롤 영역) — 훅이라 조기 반환 위(함정 1).
   // 콜백 ref → 상태: 말풍선은 이 상자의 자식이라 ref 객체로는 첫 이펙트에서 null 이다(useNudgeBubblePlacement 주석).
   const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
@@ -221,21 +306,40 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
       save.bodyUnsavedRef.current || save.conflictOpen() || save.noteFailure() || upload.pendingRef.current.some((u) => u.status === "error"),
     showLeaveBlocked: save.showLeaveBlocked,
     markDraftUnsent: save.markDraftUnsent,
+    isQueueDraftActive: () => qDraft.isActive(),
+    leaveQueueDraft: async () => {
+      if (!qDraft.isActive()) {
+        if (!qDraft.canFallbackToQueue()) return "not_queue";
+        qDraft.activateFromCurrentDraft();
+      }
+      // 서버로 못 올린 첨부를 대기열에 먼저 담는다 — 못 담았으면 초안을 버리지 않는다.
+      if (!(await upload.flushFailedToQueue())) return "blocked";
+      return qDraft.leaveAndSeal(upload.pendingRef.current.length);
+    },
   }));
 
   const getActiveSection = () =>
     ed.sectionRef.current ? { id: ed.sectionRef.current.id, body_md: ed.sectionRef.current.body } : null;
 
   const handleBack = async () => {
-    await ed.flushRef.current();
-    onBack();
+    if (backingRef.current) return;
+    backingRef.current = true;
+    try {
+      if (qDraft.isActive()) {
+        qDraft.syncLiveEditorToStore();
+        onBack();
+        return;
+      }
+      await ed.flushRef.current();
+      onBack();
+    } finally {
+      backingRef.current = false;
+    }
   };
 
   if (!activeNote || !editor) return null;
 
   const note = activeNote.note;
-  const availability = selectAiAvailability({ aiEnabled }, { aiReachable });
-  const aiReady = availability === "ready";
   const conflictHere = !!save.saveConflict && save.saveConflict.noteId === note.id;
   const conflictSectionName = conflictHere
     ? activeNote.sections.find((s) => s.id === save.saveConflict!.sectionId)?.name?.trim() || undefined
@@ -244,7 +348,7 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
   // 그리지 않는다 — 독 슬롯이 살아 있는 에디터 문서(editor.isEmpty)로 한 번 더 거르고(dockSlotKind), 칠하는 길목
   // (useMobileCapturePreset::applyCapturePreset)도 비었는지 다시 본다. 뱃지 줄 숨김(위)만 이 낡은 값을 그대로 따른다.
   const showPresets = capture && shouldShowCapturePresets(activeBodyEmpty, capturePreset.presetApplied);
-  const textSection = !ed.diagramSection && !ed.sheetSection;
+  const textSection = !ed.diagramSection && !ed.sheetSection && !ed.htmlSection && !ed.unsupportedSection;
   // 스피드 다이얼의 네 동작(녹음·사진·파일 첨부·AI) — 텍스트 섹션은 떠 있는 FAB 가, 관계도·시트는 독 슬롯의 ＋ 가 같은 것을 부른다.
   // 사진은 탭 핸들러 안에서 동기로 input.click() 까지 가야 한다(MobileSpeedDial::choose) — 상태를 거치지 않는다.
   // AI 는 예전 독 오른쪽 ✨ 버튼이 옮겨 온 것(오너 2026-10-10) — 같은 시트를 연다.
@@ -252,20 +356,25 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
     onOpenVoice: () => setVoiceOpen(true),
     onPickPhoto: () => attachSheetRef.current?.pickGallery(),
     onOpenAttach: () => setAttachSheetOpen(true),
-    onOpenAi: () => setAiSheetOpen(true),
-    aiReady,
+    onOpenAi: () => {
+      setAiSheetOpen(true);
+      if (!offline) probeAiNow();
+    },
+    aiReady: aiReady && !offline && !qDraft.active,
   };
-  // Falls back to sectionRef/last-section the same way desktop's resolveActiveSection does, so the
-  // strip highlights something on the very first paint (before the note-load effect has run).
+  // Falls back to last active section / last section the same way desktop's resolveActiveSection does.
+  const trackedSectionId =
+    (ed.activeSectionId && activeNote.sections.some((s) => s.id === ed.activeSectionId) ? ed.activeSectionId : null) ??
+    (ed.sectionRef.current?.id && activeNote.sections.some((s) => s.id === ed.sectionRef.current!.id) ? ed.sectionRef.current!.id : null);
   const currentSectionId =
-    ed.activeSectionId ?? ed.sectionRef.current?.id ?? activeNote.sections[activeNote.sections.length - 1]?.id ?? null;
+    trackedSectionId ?? pickInitialSection(activeNote.note.id, activeNote.sections)?.id ?? null;
 
   return (
     <>
       <div className="mobile-note-header">
         <button
           type="button"
-          className="mobile-icon-btn"
+          className="mobile-iconbtn"
           onClick={() => void handleBack()}
           aria-label={t("mobile.back")}
         >
@@ -277,26 +386,35 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
               className="mobile-note-title-input"
               value={storedTitleOrEmpty(note.title)}
               placeholder={t("note.untitled_note")}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                if (qDraft.isActive()) patchDraftMeta({ title: e.target.value });
+                else setTitle(e.target.value);
+              }}
             />
-            <MobileSaveStatus />
+            <MobileSaveStatus queueSaveState={qDraft.active ? qDraft.saveState : null} />
           </div>
         </div>
+        <button type="button" className="mobile-iconbtn" aria-label={t("mobile.note_info_title")} aria-haspopup="dialog" onClick={() => setInfoOpen(true)}>
+          <svg className="mobile-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></svg>
+        </button>
       </div>
+      {infoOpen && <MobileNoteInfoSheet detail={activeNote} onClose={() => setInfoOpen(false)} />}
 
-      <MobileSaveBanner
-        savedState={save.savedState}
-        conflictHere={conflictHere}
-        conflictSectionName={conflictSectionName}
-        leaving={save.leaveProceed !== null}
-        isBodyUnsaved={() => save.bodyUnsavedRef.current}
-        pending={upload.pending}
-        retrying={save.retrying}
-        onRetryUpload={upload.retryUpload}
-        onRetrySave={() => void save.handleRetrySave()}
-        onLeaveAnyway={() => void save.handleLeaveAnyway()}
-        onConflict={(mode) => void save.handleConflict(mode)}
-      />
+      {!qDraft.active && (
+        <MobileSaveBanner
+          savedState={save.savedState}
+          conflictHere={conflictHere}
+          conflictSectionName={conflictSectionName}
+          leaving={save.leaveProceed !== null}
+          isBodyUnsaved={() => save.bodyUnsavedRef.current}
+          pending={upload.pending}
+          retrying={save.retrying}
+          onRetryUpload={upload.retryUpload}
+          onRetrySave={() => void save.handleRetrySave()}
+          onLeaveAnyway={() => void save.handleLeaveAnyway()}
+          onConflict={(mode) => void save.handleConflict(mode)}
+        />
+      )}
 
       {stash.stash && (
         <MobileStashRecoveryBanner
@@ -313,9 +431,7 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
         <MobileRemoteChangeBanner onReload={() => void save.handleReloadRemoteChange()} />
       )}
 
-      {/* Empty capture hides the badge row so the editor is the first content. Existing notes
-          (and capture after a preset/body) keep the full date/status/region/reminder pills. */}
-      {!showPresets && (
+      {/* 새 노트(+ 진입)·기존 노트 모두 제목 아래 1줄 컴팩트 메타데이터를 항상 표시(탭하면 2줄 확장). */}
       <MobileNoteBadges
         year={note.year}
         month={note.month}
@@ -324,22 +440,33 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
         region={note.region}
         customStatuses={customStatuses}
         uiLang={uiLang}
-        setYear={setNoteYear}
-        setEventPrecision={(m, d) => void setEventPrecision(m, d)}
+        offlineDraft={qDraft.active}
+        collapseTrigger={badgesCollapseRev}
+        setYear={(y) => {
+          if (qDraft.isActive()) patchDraftMeta({ year: y });
+          else setNoteYear(y);
+        }}
+        setEventPrecision={(m, d) => {
+          if (qDraft.isActive()) patchDraftMeta({ month: m, day: d });
+          else void setEventPrecision(m, d);
+        }}
         setStatus={(s) => void setStatus(s)}
-        setRegion={(r) => void setRegion(r)}
-        setLocation={(lat, lng) => void setLocation(lat, lng)}
+        setRegion={(r) => {
+          if (qDraft.isActive()) patchDraftMeta({ region: r });
+          else void setRegion(r);
+        }}
+        setLocation={(lat, lng) => {
+          if (qDraft.isActive()) patchDraftMeta({ lat, lng });
+          else void setLocation(lat, lng);
+        }}
         remind={note.remind ?? false}
         startTime={note.start_time ?? null}
         endTime={note.end_time ?? null}
         remindOffsetMin={note.remind_offset_min ?? null}
         rrule={note.rrule ?? null}
-        notificationsEnabled={notificationsEnabled}
-        onEnableNotifications={() => void setNotificationsEnabled(true)}
         setRemind={(r) => void setRemind(r)}
         setSchedule={(patch) => void setSchedule(patch)}
       />
-      )}
 
       <MobileSectionStrip
         sections={activeNote.sections}
@@ -349,8 +476,9 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
         onMove={ops.reorderSection}
         onDelete={ops.deleteSection}
         onAddText={ops.addTextSection}
-        onAddDiagram={() => setDiagramSheetOpen(true)}
+        onAddDiagram={() => void ops.addDiagramSection(t("mobile.write_kind_diagram"), starterBody("diagram"))}
         onAddSheet={ops.addSheetSection}
+        onAddHtml={(k, name) => ops.addHtmlSection(k, name, starterBody(k))}
       />
 
       <MobileInputChips chips={inputChips} />
@@ -364,7 +492,17 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
         </div>
       )}
 
-      {ed.readOnly && (
+      {qDraft.active && offlineSavedAt == null && (
+        <div className="mobile-readonly-banner" role="status" data-testid="mobile-queue-draft-banner">
+          {t("mobile.queue_writing")}
+        </div>
+      )}
+      {offlineSavedAt != null && (
+        <div className="mobile-readonly-banner" role="status" data-testid="offline-readonly">
+          {t("mobile.offline_readonly", { when: syncAgoOf(offlineSavedAt) })}
+        </div>
+      )}
+      {ed.readOnly && offlineSavedAt == null && (
         <div className="mobile-readonly-banner">
           {t(wiki.isIndex ? "brain.index_band" : activeNote.note.content_locked ? "editor.content_locked_tooltip" : "mobile.readonly_hint")}
         </div>
@@ -377,14 +515,17 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
         <MobileNoteBody
           editor={editor}
           diagramSection={ed.diagramSection}
-          diagramRev={ed.diagramRev}
           sheetSection={ed.sheetSection}
-          sheetRev={ed.sheetRev}
+          htmlSection={ed.htmlSection}
+          unsupportedSection={ed.unsupportedSection}
+          offlineReadOnly={offlineSavedAt != null || qDraft.active}
           readOnly={ed.readOnly}
           sectionRef={ed.sectionRef}
           attachments={activeNote.attachments}
           pending={upload.pending}
           onRetryUpload={upload.retryUpload}
+          onRemovePending={upload.removePending}
+          onInsertImage={textSection && !ed.readOnly && offlineSavedAt == null ? insertImageIntoBody : undefined}
           voiceRow={voice.voiceRow}
           onOpenNote={onOpenNote}
           scrollRef={setScrollEl}
@@ -424,8 +565,9 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
         onClose={() => setAiSheetOpen(false)}
         getActiveSection={getActiveSection}
         insertSection={ops.insertSection}
-        activeSectionKind={ed.diagramSection ? "diagram" : ed.sheetSection ? "sheet" : "text"}
+        activeSectionKind={ed.diagramSection ? "diagram" : ed.sheetSection ? "sheet" : ed.htmlSection ? "page" : "text"}
         replaceSection={ed.diagramSection ? ops.replaceDiagramSource : ed.sheetSection ? ops.replaceSheetSource : undefined}
+        onOpenSettings={onOpenSettings}
       />
 
       <MobileAttachSheet
@@ -444,12 +586,6 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
         getPosition={getVoicePosition}
       />
 
-      {/* Template -> the SAME insertSection(name, source, "diagram") the AI diagram action uses. */}
-      <MobileDiagramSheet
-        open={diagramSheetOpen}
-        onClose={() => setDiagramSheetOpen(false)}
-        onPick={ops.addDiagramSection}
-      />
     </>
   );
 });
@@ -463,9 +599,23 @@ export const MobileNote = forwardRef<MobileNoteHandle, MobileNoteProps>(function
  * 다시 그리려고. 초안(아직 노트가 아님)이 "saved" 인 동안은 아무것도 안 그린다 — 저장된 게 없는데 "저장됨" 이라고 하면 거짓이다.
  * 낭독기 알림(aria-live)은 일부러 없다: 키를 칠 때마다 "저장 중" 을 읽게 된다. 실패는 배너가 알린다.
  */
-function MobileSaveStatus() {
+function MobileSaveStatus({ queueSaveState = null }: { queueSaveState?: QueueSaveState | null }) {
   const savedState = useNotesStore((s) => s.savedState);
   const draft = useNotesStore((s) => s.activeDraft);
+  if (queueSaveState !== null) {
+    if (queueSaveState === "idle") return null;
+    const label =
+      queueSaveState === "saving"
+        ? t("mobile.save_status_saving")
+        : queueSaveState === "failed"
+          ? t("mobile.save_status_failed")
+          : t("mobile.write_state_saved");
+    return (
+      <span className="mobile-save-status" data-testid="mobile-save-status" data-state={queueSaveState}>
+        {label}
+      </span>
+    );
+  }
   if (draft && savedState === "saved") return null;
   const label =
     savedState === "saving"

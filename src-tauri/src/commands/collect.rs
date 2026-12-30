@@ -35,6 +35,7 @@ pub fn collect_source_list(
 #[derive(Serialize)]
 pub struct CollectHistoryResult {
     pub items: Vec<crate::models::CollectHistoryNote>,
+    pub subtitle_pending: Vec<crate::collect::subtitles::PendingSubtitle>,
 }
 
 /// 설정 > 수집 > 수집 이력 표 — 소스가 만든 노트를 최근 수집순으로(repo::briefing::collect_history). 브리핑에서 끈 소스의 노트도 포함한다.
@@ -52,7 +53,38 @@ pub fn collect_history(
     };
     Ok(CollectHistoryResult {
         items: crate::repo::briefing::collect_history(&conn, &ws, limit.unwrap_or(30))?,
+        subtitle_pending: crate::collect::subtitles::pending(&conn, &ws)?,
     })
+}
+
+#[derive(Serialize)]
+pub struct SubtitleRetryResult {
+    pub status: &'static str,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn collect_subtitle_retry(
+    state: State<'_, AppState>,
+    note_id: String,
+    video_id: String,
+    confirm_add: bool,
+) -> AppResult<SubtitleRetryResult> {
+    use crate::collect::{subtitles, ytdlp};
+    if !confirm_add {
+        return Err(AppError::Validation("confirm adding a separate section".into()));
+    }
+    if !subtitles::needs_retry(&state.db.lock(), &note_id, &video_id)? {
+        return Ok(SubtitleRetryResult { status: "already_added" });
+    }
+    let data_dir = state.data_dir.clone();
+    let url = format!("https://www.youtube.com/watch?v={video_id}");
+    let result = tauri::async_runtime::spawn_blocking(move || ytdlp::fetch_subtitles(&data_dir, &url))
+        .await.map_err(|_| AppError::Io("subtitle worker failed".into()))?;
+    let status = subtitles::finish(&mut state.db.lock(), &note_id, &video_id, result)?;
+    if status == "added" {
+        crate::events::publish(Some(&note_id), false);
+    }
+    Ok(SubtitleRetryResult { status })
 }
 
 #[derive(Serialize)]
@@ -385,7 +417,7 @@ async fn resolve_source_draft<T: TextTransport>(
     ai_enabled: bool,
     transport: &T,
 ) -> AppResult<(String, String, String)> {
-    if !ai::privacy_gate_ok(&provider, &endpoint, ai_enabled) {
+    if ai::gateway::Gateway::check_privacy("collect:source_nl", &provider, &endpoint, ai_enabled).is_err() {
         return Err(AppError::Validation(
             "collect_source_add_nl requires ai_enabled (Settings > AI)".to_string(),
         ));
@@ -551,7 +583,7 @@ pub async fn collect_source_add_nl(
         );
     }
 
-    let (ws, creds) = {
+    let (ws, provider, ep, creds, ai_enabled, pass) = {
         let conn = state.db.lock();
         let ws = match workspace_id {
             Some(w) => w,
@@ -559,14 +591,21 @@ pub async fn collect_source_add_nl(
         };
         // 설정 조회 오류는 ai::read_ai_creds 와 달리 여기서 전파한다(커맨드 계약).
         let s = settings::get_all(&conn)?;
-        (ws, ai::read_ai_creds_from(&s))
+        let creds = ai::read_ai_creds_for(&s, "collect_ai_profile");
+        let (provider, ep) = ai::resolve_provider_and_endpoint(&creds.provider, creds.endpoint.clone())?;
+        // G1: 판정은 **이 소스를 넣을 노트북** 값으로 — 관문이 직접 읽는다. 거절 문구는 `resolve_source_draft` 안(같은 값으로 다시 본다).
+        let ai_enabled = ai::gate::ai_enabled_for(&conn, &ws)?;
+        // 프로필 하루 한도(W2) — 사람이 부르는 커맨드라 바로 거절 문구(`profile_cap_reached:`)로 올린다. 프라이버시 거절은 그대로 안쪽 몫.
+        let pass = match ai::gateway::Gateway::check_privacy_in("collect:source_nl", &conn, &ws, &provider, &ep).ok() {
+            Some(p) => Some(p.for_profile("collect:source_nl", &conn, &creds).map_err(|r| r.into_app_error(ai::gateway::Surface::Interactive))?),
+            None => None,
+        };
+        (ws, provider, ep, creds, ai_enabled, pass)
     };
-
-    let (provider, ep) = ai::resolve_provider_and_endpoint(&creds.provider, creds.endpoint)?;
-    let transport = ai::RealTextTransport::new(crate::commands::ai::fallback_model_setting(&state));
+    let transport = pass.map(|p| p.text_db(&state.db, ai::gateway::Deadline::Interactive));
     let (kind, name, config) = crate::repo::ai::call_log::with_call_ctx(
         crate::repo::ai::call_log::CallCtx { op: Some("collect:add_nl".into()), caller: None, note_id: None, request_id: None },
-        resolve_source_draft(&trimmed, provider, ep, creds.api_key, creds.model, creds.ai_enabled, &transport),
+        resolve_source_draft(&trimmed, provider, ep, creds.api_key, creds.model, ai_enabled, &transport),
     )
     .await?;
     // ADD_NL_SYSTEM_PROMPT tells the model a channel URL is still kind="youtube" — the actual

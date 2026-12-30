@@ -73,6 +73,7 @@ export function useMobileTypingNudges(
   noteId: string | null,
   enabled: boolean,
   sectionKey: string | null = null,
+  ownRegionOverride?: string | null,
 ): { state: TypingNudgeState; dismiss: (kind: NudgeKind, s: TypingNudgeState) => void } {
   const [state, setState] = useState<TypingNudgeState>({});
   const waypoints = useNoteWaypoints(noteId);
@@ -160,11 +161,17 @@ export function useMobileTypingNudges(
         if (!again || again.paraText !== snap.paraText || again.paraStart !== snap.paraStart) return;
       }
       const own = useNotesStore.getState().activeNote;
+      const ownRegion =
+        ownRegionOverride !== undefined
+          ? ownRegionOverride
+          : own?.note.id === noteId
+            ? own.note.region ?? null
+            : null;
       const found = detectTypingNudges(snap.paraText, snap.caret, {
         uiLang: ss.uiLang,
         strict: ss.regionNudgeStrict,
         registry,
-        ownRegion: own?.note.id === noteId ? own.note.region ?? null : null,
+        ownRegion,
         waypointNames: waypointsRef.current.map((w) => w.name),
         existingDateRanges: snap.dateRanges,
       });

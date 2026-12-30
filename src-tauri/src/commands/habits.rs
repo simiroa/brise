@@ -98,6 +98,36 @@ pub fn habit_update(
     habits::update(&conn, &id, title.as_deref(), icon.as_deref(), hue, weekday_mask, archived, time_of_day.as_deref(), goal)
 }
 
+// sync-ok: 보관 습관 한 노트북 목록 — 인덱스 한 번 조회
+#[tauri::command(rename_all = "snake_case")]
+pub fn habit_list_archived(state: State<AppState>, workspace_id: Option<String>) -> Result<HabitListResult, AppError> {
+    let conn = state.db.lock();
+    let ws = ws_or_active(&conn, workspace_id)?;
+    Ok(HabitListResult { habits: habits::list_archived(&conn, &ws)? })
+}
+
+#[derive(Serialize)]
+pub struct HabitSkipResult {
+    pub habit_id: String,
+    pub day: String,
+    pub skipped: bool,
+}
+
+// sync-ok: 한 행 INSERT/DELETE — habit_check 와 같은 무게
+#[tauri::command(rename_all = "snake_case")]
+pub fn habit_skip(state: State<AppState>, habit_id: String, day: String, skipped: bool) -> Result<HabitSkipResult, AppError> {
+    let conn = state.db.lock();
+    let skipped = habits::skip(&conn, &habit_id, &day, skipped)?;
+    Ok(HabitSkipResult { habit_id, day, skipped })
+}
+
+// sync-ok: 한 행 UPDATE
+#[tauri::command(rename_all = "snake_case")]
+pub fn habit_set_archived(state: State<AppState>, id: String, archived: bool) -> Result<Habit, AppError> {
+    let conn = state.db.lock();
+    habits::set_archived(&conn, &id, archived)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn habit_delete(state: State<AppState>, id: String) -> Result<HabitOkResult, AppError> {
     let conn = state.db.lock();

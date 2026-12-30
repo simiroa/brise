@@ -136,4 +136,37 @@ describe("MobileModal", () => {
     // on the screen they just left.
     expect((history.state as { screen?: string } | null)?.screen).toBe("home");
   });
+
+  it("bottom placement supports two-stop drag (up -> full, down from full -> half, down again -> close)", () => {
+    const onClose = vi.fn();
+    render(
+      <MobileModal title="Sheet" placement="bottom" onClose={onClose}>
+        body
+      </MobileModal>
+    );
+    const dialog = screen.getByRole("dialog");
+    const header = dialog.querySelector("[data-grab]") as HTMLElement;
+    expect(header).toBeTruthy();
+    expect(dialog.getAttribute("data-snap")).toBeNull();
+
+    // Drag up > 48px -> full
+    fireEvent.pointerDown(header, { clientY: 300, isPrimary: true, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(header, { clientY: 220, isPrimary: true, pointerId: 1 });
+    fireEvent.pointerUp(header, { clientY: 220, isPrimary: true, pointerId: 1 });
+    expect(dialog.getAttribute("data-snap")).toBe("full");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Drag down > 96px from full -> half
+    fireEvent.pointerDown(header, { clientY: 100, isPrimary: true, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(header, { clientY: 220, isPrimary: true, pointerId: 1 });
+    fireEvent.pointerUp(header, { clientY: 220, isPrimary: true, pointerId: 1 });
+    expect(dialog.getAttribute("data-snap")).toBe("half");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Drag down > 96px from half -> close
+    fireEvent.pointerDown(header, { clientY: 200, isPrimary: true, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(header, { clientY: 320, isPrimary: true, pointerId: 1 });
+    fireEvent.pointerUp(header, { clientY: 320, isPrimary: true, pointerId: 1 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

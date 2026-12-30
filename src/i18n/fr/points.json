@@ -1,0 +1,17 @@
+{
+  "title": "Points",
+  "add": "Ajouter un point",
+  "remove": "Supprimer le point",
+  "gone": "La section n'existe plus",
+  "broken_row": "Rompu · dernière valeur {{value}}",
+  "pin": "Fixer comme point",
+  "pinned": "Fixé comme point",
+  "group_made": "Posés à la main",
+  "group_highlight": "Surlignages",
+  "broken": "Ce point est rompu · dernière valeur : {{value}}",
+  "default_label": "Point",
+  "needs_selection": "Sélectionnez d'abord du texte pour ajouter un point",
+  "save_blocked": "Impossible de modifier le repère : l’enregistrement est bloqué",
+  "already": "Ce texte est déjà un repère",
+  "too_large": "Section trop volumineuse pour lire la valeur"
+}

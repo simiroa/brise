@@ -1,0 +1,34 @@
+/* mobile/editor-touch.css — desktop editor sections adapted for touch: diagram on a phone + inline-image resize handle */
+
+/* ── 관계도 (diagram) on a phone ─────────────────────────────────────────────
+ * MobileNote 는 데스크톱 DiagramSection 을 `touch` 로 그대로 쓴다(O5): 캔버스는 보기 전용(이동·확대)이고
+ * 편집은 텍스트 패널이 맡는다. 폰 쪽 보정은 모양뿐이다 — 높이 확보, 터치 크기 도구줄, 16px 입력(iOS 는
+ * 16px 미만 입력에 포커스하면 확대한다). */
+.mobile-diagram-host {
+  display: flex;
+  flex-direction: column;
+  min-height: 55dvh;
+  margin-inline: calc(-1 * var(--m-gutter));
+}
+.mobile-diagram-host [data-testid="diagram-view-tools"] button {
+  min-height: 44px;
+  min-width: 44px;
+}
+.mobile-diagram-host .map-text__area,
+.mobile-diagram-host .map-text__mirror {
+  font-size: var(--text-md);
+}
+
+/* ── 시트 값 입력(MobileSheetEdit) — 가로 스크롤 표, 셀을 탭하면 하단 시트 입력 ─────────────── */
+.mobile-sheet-edit__scroll { overflow: auto; max-height: 70dvh; border: 1px solid var(--divider); border-radius: var(--radius-sm); }
+.mobile-sheet-edit__table { border-collapse: collapse; font-size: var(--text-sm); }
+.mobile-sheet-edit__table th { position: sticky; top: 0; background: var(--surface-base); color: var(--muted); font-weight: 600; padding: var(--space-1) var(--space-2); border: 1px solid var(--divider); }
+.mobile-sheet-edit__table tbody th { position: static; left: 0; font-weight: 400; }
+.mobile-sheet-edit__table td { min-width: 5.5rem; max-width: 10rem; min-height: 2.75rem; padding: var(--space-1) var(--space-2); border: 1px solid var(--divider); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mobile-sheet-edit__table td.is-num { text-align: right; }
+.mobile-sheet-edit__table td.is-error { color: var(--danger); }
+
+/* ── Inline image resize handle ───────────────────────────────────────────────────────────── */
+/* Free-drag handle is desktop-only — thumbs use the 3-step size buttons (image-size.css). */
+.mobile-app .brise-image-resize-handle { display: none !important; }
+

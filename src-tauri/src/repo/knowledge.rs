@@ -118,7 +118,7 @@ fn parse_ts(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 /// ponytail: 사용자가 기본보다 **짧게** 잡은 만료는 다음 갱신이 다시 늘린다 — "사용자 지정" 표시 칸이 생기면 그때 구분한다.
 fn extend_stale_after(conn: &Connection, note_id: &str, now: &str) -> AppResult<()> {
     let topic = conn
-        .query_row("SELECT 1 FROM sections s JOIN automation_section_roles r ON r.section_id=s.id WHERE s.note_id=?1 LIMIT 1", [note_id], |_| Ok(()))
+        .query_row(&format!("SELECT 1 FROM sections s JOIN automation_section_roles r ON r.section_id=s.id WHERE s.note_id=?1 AND r.role IN ({}) LIMIT 1", crate::automation::slot::WIKI_ROLES_SQL), [note_id], |_| Ok(()))
         .optional()
         .map_err(dberr)?
         .is_some();
@@ -200,7 +200,7 @@ pub fn content_hash(conn: &Connection, note_id: &str) -> AppResult<String> {
             bodies.join("\n\u{1e}\n")
         }
     };
-    Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+    Ok(hex::encode(Sha256::digest(text.as_bytes())))
 }
 
 fn require_live_note(conn: &Connection, note_id: &str) -> AppResult<String> {
@@ -284,15 +284,22 @@ fn computed_kind(conn: &Connection, note_id: &str) -> AppResult<String> {
 /// 이 노트북의 현재 결정 노트(종류 = 결정 · 수명이 지난 아님 · 휴지통 아님) — (id, 제목), 최근 것 먼저.
 /// 종류 판정은 `computed_kind` 와 같은 규칙(사람이 종류를 직접 지정했으면 그 값)이다. 노트북 맥락의 "확정된 결정"(L4)이 쓴다.
 pub fn current_decisions(conn: &Connection, workspace_id: &str) -> AppResult<Vec<(String, String)>> {
+    current_decisions_in(conn, workspace_id, None)
+}
+
+/// [`current_decisions`] 를 폴더 id 집합(`Some`)으로 좁힌 것 — 이어서 보기(브리핑 W3)가 고른 폴더와 하위 폴더만 본다. `None` = 노트북 전체.
+pub fn current_decisions_in(conn: &Connection, workspace_id: &str, scope: Option<&[String]>) -> AppResult<Vec<(String, String)>> {
+    let scope_json = scope.map(|s| serde_json::to_string(s).unwrap_or_else(|_| "[]".into()));
     let mut stmt = conn
         .prepare(
             "SELECT n.id, n.title FROM notes n JOIN folders f ON f.id=n.folder_id LEFT JOIN note_knowledge k ON k.note_id=n.id
              WHERE f.workspace_id=?1 AND n.deleted_at IS NULL AND COALESCE(k.lifecycle, 'current') <> 'past'
+               AND (?2 IS NULL OR n.folder_id IN (SELECT value FROM json_each(?2)))
                AND (k.kind_override='decision' OR (k.kind_override IS NULL AND EXISTS (SELECT 1 FROM sections s WHERE s.note_id=n.id AND s.ai_origin='chat_decision')))
              ORDER BY n.updated_at DESC, n.id",
         )
         .map_err(dberr)?;
-    let rows = stmt.query_map([workspace_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
+    let rows = stmt.query_map(params![workspace_id, scope_json], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
     Ok(rows)
 }
 
@@ -312,6 +319,42 @@ fn trust_of(conn: &Connection, note_id: &str, generated_by: &str) -> AppResult<(
     let Some((by, at, hash)) = best else { return Ok(("unverified", None, false)) };
     let grade = if by.starts_with("human:") { "reviewed" } else { "machine" };
     Ok((grade, Some(at.clone()), *hash != content_hash(conn, note_id)?))
+}
+
+/// 외부에서 온 글인가 — 자동 판정(입력 칸 없음). 노트 맥락 패널·보고서가 같은 값을 읽는 **한 함수**.
+/// 우선순위: 에이전트(`generated_by` agent: — 바깥 에이전트 메모는 taint=collected 도 달고 있어 먼저 가른다) → 수집(`collected_at`·taint=collected) → 가져오기(태그·날짜·지역·상태의 출처가 import) → 파생(taint=derived).
+/// ponytail: 가져오기는 전용 표식이 없어 `*_set_by='import'` 로 추정한다(번들 가져오기가 태그를 항상 import 로 넣는다) — 태그·날짜·지역·상태가 전혀 없는 가져온 노트는 못 잡는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalKind {
+    Collected,
+    Agent,
+    Imported,
+    Derived,
+}
+
+pub fn external_origin(conn: &Connection, note_id: &str) -> AppResult<Option<ExternalKind>> {
+    let (collected, taint, imported): (bool, Option<String>, bool) = conn
+        .query_row(
+            "SELECT n.collected_at IS NOT NULL, n.taint,
+                    n.date_set_by='import' OR n.region_set_by='import' OR n.status_set_by='import'
+                    OR EXISTS (SELECT 1 FROM note_tags t WHERE t.note_id=n.id AND t.set_by='import')
+             FROM notes n WHERE n.id=?1",
+            [note_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(dberr)?;
+    let by: Option<String> = conn.query_row("SELECT generated_by FROM note_knowledge WHERE note_id=?1", [note_id], |r| r.get(0)).optional().map_err(dberr)?.flatten();
+    if by.is_some_and(|b| b.starts_with("agent:")) {
+        return Ok(Some(ExternalKind::Agent));
+    }
+    if collected || taint.as_deref() == Some("collected") {
+        return Ok(Some(ExternalKind::Collected));
+    }
+    if imported {
+        return Ok(Some(ExternalKind::Imported));
+    }
+    Ok((taint.as_deref() == Some("derived")).then_some(ExternalKind::Derived))
 }
 
 /// 위키 주제(요약 역할 섹션이 있는 이 노트북 노트)의 신뢰 — (미확인 수, 사람 검토 뒤 바뀐 주제들(id, 제목)).
@@ -464,7 +507,7 @@ pub(crate) fn cite_url(conn: &Connection, note_id: &str, url: &str, title: Optio
     if exists {
         return Ok(());
     }
-    let key: String = format!("{:x}", Sha256::digest(url.as_bytes())).chars().take(12).collect();
+    let key: String = hex::encode(Sha256::digest(url.as_bytes())).chars().take(12).collect();
     let now = now_iso();
     conn.execute(
         "INSERT OR IGNORE INTO note_citations(id, note_id, key, resource, title, last_modified, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",

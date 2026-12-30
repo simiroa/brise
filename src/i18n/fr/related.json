@@ -8,5 +8,8 @@
   "smart_link_suggest": "Suggestion de lien intelligent",
   "smart_link_tooltip": "Suggestion de chevauchement IA : cliquez pour lier immédiatement.",
   "smart_link_badge": "Suggéré par l'IA",
-  "connected_notice": "Lié à la note « {{name}} »."
+  "connected_notice": "Lié à la note « {{name}} ».",
+  "reason_backlink": "Liées entre elles",
+  "reason_attachment": "Le même fichier est joint",
+  "reason_tag": "{{count}} tag(s) en commun"
 }

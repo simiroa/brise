@@ -186,6 +186,7 @@ export function RegionEntryPopover({ noteId }: { noteId: string }) {
       <div
         ref={ref}
         className="overlay"
+        data-float-layer=""
         role="dialog"
         aria-label={t("region.entry_popover_label")}
         data-editor-pop=""

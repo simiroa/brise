@@ -2,7 +2,7 @@
 // 손맛은 키보드/제스처 동사(editVerbs.ts)에서 나온다. 모든 편집은 doc.apply 한 번 = 되돌리기 한 단계.
 import "@xyflow/react/dist/style.css";
 import "./diagram.css";
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
   Background,
   ConnectionMode,
@@ -18,10 +18,9 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import type { DiagramDoc } from "./useDiagramDoc";
-import { addChild, addEdge, byId, clearPos, collapseAll, foldState, toggleFold, expandAll, expandAncestors, edgeStyleOf, isTreeEdgeId, patchEdgeStyle, patchNode, removeEdge, setDir, setEdgeColor, setEdgeLabel, setPos, treeEdgeId, visibleIds, type EdgeStyle, type Shape, type Tone } from "./model";
+import { addChild, addEdge, byId, clearPos, collapseAll, foldState, toggleFold, expandAll, expandAncestors, isTreeEdgeId, patchEdgeStyle, patchNode, removeEdge, setDir, setEdgeLabel, setPos, treeEdgeId, visibleIds, type EdgeStyle, type Shape, type Tone } from "./model";
 import { copySubtrees, detachFromParent, duplicate, patchNodes, pasteClip, pinPasted, removeKeepChildren, removeNodes, setParents, withDescendants, type Clip } from "./multi";
 import { MapContextMenu, type MapMenuState } from "./MapContextMenu";
-import { EdgeBottomContent, EdgeTopContent, MapBubble, NodeBottomContent, NodeTopContent, type BubbleAnchor } from "./MapBubble";
 import { BRANCH_COLORS, TONE_STROKE, branchIndex, flippedIds, layoutFor, sizeOf } from "./treeLayout";
 import { useAttachmentsBase } from "../../lib/attachmentsBase";
 import { commitEdit, keyVerb, type EditState } from "./editVerbs";
@@ -30,7 +29,7 @@ import { t } from "../../i18n/t";
 import type { Proposal } from "./proposal";
 import type { Dir } from "./model";
 import { emitNotice } from "../../lib/invoke";
-import { noteDropTargetProps, registerNoteDropHandler } from "../../lib/noteDrag";
+import { clearChatHover, hoverChat, noteDropTargetProps, registerNoteDropHandler } from "../../lib/noteDrag";
 import { exportFlowPngAttachment, exportFlowPngToFile } from "./flowPng";
 import { reportFallback } from "../../lib/diag";
 import { useConnectionGuard } from "./useConnectionGuard";
@@ -43,10 +42,16 @@ export interface MapCanvasApi {
   viewportEl: () => HTMLElement | null;
   focus: () => void;
   select: (id: string | null) => void;
+  /** 노드 이름 편집을 연다(스케치 변환 직후 첫 빈 노드에 바로 입력 등). */
+  startEdit: (id: string) => void;
   /** 대표 선택 노드(다중이면 마지막) id. */
   selected: () => string | null;
   /** 선택된 노드 전부. */
   selectedIds: () => string[];
+  /** 노드 만들기 — 노드 하나를 골랐으면 그 자식(Tab 과 같은 경로), 아니면 루트(우클릭 "여기에 새 노드"와 같은 경로). 이름 편집 상태로 열린다. */
+  addNode: () => void;
+  /** 선택한 연결선의 이름 편집 입력을 선 중간점에 연다(더블클릭과 같은 입력). */
+  editEdgeLabel: () => void;
   /** 지금 그림 전체를 PNG 로 — 파일(저장 대화상자) 또는 노트 첨부. 안내 토스트까지 이 안에서 낸다. */
   exportPng: (to: "file" | "attach") => Promise<void>;
 }
@@ -76,12 +81,14 @@ interface Props {
   onDropNote?: (info: NoteDropInfo) => void;
   /** AI 유령 제안(수락/거절 대기) — 있으면 제안이 겹쳐 그려진다. */
   ghost?: Proposal | null;
-  /** 홀로 선택한 노드의 선택 버블에 덧붙일 동사(링크 등) — 호출자가 노트 선택기를 쥐고 있어서 위로 올린다. */
-  nodeExtras?: (id: string) => ReactNode;
   /** 노드 검색 중 일치하는 id — 있으면 나머지는 흐리게. */
   highlightIds?: Set<string> | null;
   /** 캔버스에서 Ctrl+F — 검색 열기. */
   onSearchOpen?: () => void;
+  /** 노드를 챗의 맥락으로(메뉴 · 챗 위에 끌어다 놓기) — 없으면 둘 다 없다. */
+  onAddToChat?: (id: string, label: string) => void;
+  /** 노드에 북마크(우클릭 메뉴) — 없으면 항목 없음. */
+  onBookmark?: (id: string, label: string) => void;
   /** 배경 우클릭 메뉴의 "텍스트 패널 열기". */
   onOpenText?: () => void;
   children?: React.ReactNode;
@@ -111,9 +118,9 @@ function handlesFor(down: boolean, fromFlipped: boolean, toFlipped: boolean) {
   return { sourceHandle: left ? "sl" : "sr", targetHandle: left ? "tr" : "tl" };
 }
 
-function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectMany, onSelectEdge, dropId, onDropNote, ghost, nodeExtras, highlightIds, onSearchOpen, onOpenText, children }: Props) {
+function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectMany, onSelectEdge, dropId, onDropNote, ghost, highlightIds, onSearchOpen, onOpenText, onAddToChat, onBookmark, children }: Props) {
   const { d, apply } = doc;
-  const { screenToFlowPosition, fitView, getIntersectingNodes, getNodes, getViewport, setCenter } = useReactFlow();
+  const { screenToFlowPosition, fitView, getIntersectingNodes, getNodes, getViewport, setCenter, setViewport } = useReactFlow();
   const hostRef = useRef<HTMLDivElement>(null);
   useConnectionGuard();
   // 선택은 id 목록이 원본이다. 대표(rep)는 마지막 하나 — 도구줄·AI 호환용. 키 동사(Tab/Enter/F2…)는 단일 선택일 때만 먹는다.
@@ -126,7 +133,7 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
   const [selEdge, setSelEdge] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [fresh, setFresh] = useState<string | null>(null);
-  const [dragging, setDragging] = useState(false);
+  const [, setDragging] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [resetKey, setResetKey] = useState(0);
   const [edgeEdit, setEdgeEdit] = useState<{ id: string; x: number; y: number; value: string } | null>(null);
@@ -365,28 +372,19 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
     follow(id);
   };
 
-  // ── 선택 버블 ───────────────────────────────────────────────────────
-  // 잠금(읽기 전용·유령 제안·폰)·끌기·이름 편집·메뉴가 열린 동안은 안 뜬다.
+  // ── 선택 연결선 이름 편집 자리 ───────────────────────────────────────
+  // 선택 버블은 에디터 도크(DiagramSection)로 흡수됐다 — 캔버스에는 선택 윤곽만 남는다. 여기는 이름 입력을 띄울 선 중간점(흐름 좌표)만 계산한다.
   const shownById = useMemo(() => byId(shown), [shown]);
-  const bubble = ((): { kind: "nodes" | "edge"; anchor: BubbleAnchor } | null => {
-    if (readOnly || dragging || editing || edgeEdit || menu) return null;
+  const edgeMid = (edgeId: string): { x: number; y: number } | null => {
     const box = (id: string) => {
       const p = layout[id];
       const n = shownById.get(id);
       return p && n ? { x: p.x, y: p.y, ...sizeOf(n) } : null;
     };
-    if (selIds.length) {
-      const boxes = selIds.map(box).filter((b): b is NonNullable<ReturnType<typeof box>> => !!b);
-      if (!boxes.length) return null;
-      const x0 = Math.min(...boxes.map((b) => b.x));
-      const x1 = Math.max(...boxes.map((b) => b.x + b.w));
-      return { kind: "nodes", anchor: { cx: (x0 + x1) / 2, top: Math.min(...boxes.map((b) => b.y)), bottom: Math.max(...boxes.map((b) => b.y + b.h)) } };
-    }
-    if (!selEdge) return null;
-    const tree = isTreeEdgeId(selEdge);
-    const ce = tree ? undefined : shown.edges.find((x) => x.id === selEdge);
-    const from = tree ? byId(shown).get(selEdge.slice(2))?.parent : ce?.from;
-    const to = tree ? selEdge.slice(2) : ce?.to;
+    const tree = isTreeEdgeId(edgeId);
+    const ce = tree ? undefined : shown.edges.find((x) => x.id === edgeId);
+    const from = tree ? byId(shown).get(edgeId.slice(2))?.parent : ce?.from;
+    const to = tree ? edgeId.slice(2) : ce?.to;
     const a = from ? box(from) : null;
     const b = to ? box(to) : null;
     if (!a || !b || !from || !to) return null;
@@ -399,15 +397,25 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
     } else {
       [sx, sy, ex, ey] = [a.x + a.w, a.y + a.h / 2, b.x, b.y + b.h / 2];
     }
-    const my = (sy + ey) / 2;
-    return { kind: "edge", anchor: { cx: (sx + ex) / 2, top: my, bottom: my } };
-  })();
-  const setEdgeStyle = (patch: Partial<Record<"dash" | "thick" | "both", boolean>>) => {
-    if (!selEdge) return;
-    const next = patchEdgeStyle(d, selEdge, patch);
-    if (next !== d) apply(next);
+    return { x: (sx + ex) / 2, y: (sy + ey) / 2 };
   };
-
+  const editSelectedEdgeLabel = () => {
+    if (readOnly || !selEdge || isTreeEdgeId(selEdge)) return;
+    const m = edgeMid(selEdge);
+    if (!m) return;
+    const vp = getViewport();
+    const host = hostRef.current?.getBoundingClientRect();
+    openEdgeLabelEdit(selEdge, (host?.left ?? 0) + m.x * vp.zoom + vp.x, (host?.top ?? 0) + m.y * vp.zoom + vp.y);
+  };
+  /** 도크의 "노드 추가" — 한 노드를 골랐으면 그 자식, 아니면 루트. */
+  const addNodeFromDock = () => {
+    if (readOnly) return;
+    if (sel) ctx.addChild(sel);
+    else {
+      const r = addChild(d, undefined);
+      run({ d: r.d, sel: r.id, editing: r.id, fresh: r.id });
+    }
+  };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.target !== hostRef.current) return; // 입력창·버튼의 키는 건드리지 않는다
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -452,9 +460,10 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
       selectIds([]);
       return;
     }
-    if (e.key === "F6" && bubble) {
+    if (e.key === "F6" && (selIds.length || selEdge)) {
+      // 선택 도구는 하단 도크의 맥락 칸에 있다 — 거기 첫 버튼으로(Esc 는 도크가 캔버스로 돌려준다).
       e.preventDefault();
-      hostRef.current?.querySelector<HTMLElement>(".map-bubble button:not([disabled])")?.focus();
+      hostRef.current?.closest(".map-section")?.querySelector<HTMLElement>(".editor-dock-tools button:not([disabled])")?.focus();
       return;
     }
     if (readOnly) return;
@@ -495,17 +504,31 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
     [d, getIntersectingNodes],
   );
 
-  const onNodeDrag = (_: unknown, node: MapFlowNode, group: MapFlowNode[]) => {
+  const dragView = useRef(getViewport());
+  const onNodeDrag = (ev: MouseEvent | React.MouseEvent | TouchEvent | React.TouchEvent, node: MapFlowNode, group: MapFlowNode[]) => {
+    if (onAddToChat && "clientX" in ev && hoverChat(ev.clientX, ev.clientY)) {
+      setDropTarget(null);
+      return;
+    }
     const target = dragTargetOf(node, group);
     setDropTarget((cur) => (cur === target ? cur : target));
   };
 
-  const onNodeDragStop = (_: unknown, node: MapFlowNode, group: MapFlowNode[]) => {
+  const onNodeDragStop = (ev: MouseEvent | React.MouseEvent | TouchEvent | React.TouchEvent, node: MapFlowNode, group: MapFlowNode[]) => {
     bannedRef.current = null;
     setDropTarget(null);
     setDragging(false);
+    const overChat = !!onAddToChat && "clientX" in ev && hoverChat(ev.clientX, ev.clientY);
+    clearChatHover();
     if (readOnly) return;
     const moving = group.length ? group : [node];
+    // 챗 위에 놓았다 — 노드는 제자리(화면도 끌기 전으로), 챗에는 칩. 문서는 바뀌지 않는다.
+    if (overChat) {
+      for (const m of moving) onAddToChat(m.id, byId(d).get(m.id)?.label ?? "");
+      setResetKey((k) => k + 1);
+      void setViewport(dragView.current);
+      return;
+    }
     // 다른 노드 위에 놓으면 묶음 전체가 그 노드의 하위로, 빈 곳에 놓으면 각자 그 자리에 고정(pos) — "자동 정리"가 풀어 준다.
     const target = dragTargetOf(node, moving);
     if (target) {
@@ -562,6 +585,13 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
   const rightDown = useRef<{ x: number; y: number } | null>(null);
   const onHostContextMenu = (ev: React.MouseEvent) => {
     const el = ev.target as HTMLElement;
+    // 메뉴 키·Shift+F10 은 노드가 아니라 포커스된 캔버스 상자로 온다 — 고른 노드 하나의 메뉴를 그 자리에 연다.
+    if (el === ev.currentTarget && rep && selIds.length === 1 && !readOnly) {
+      ev.preventDefault();
+      const r = el.querySelector(`.react-flow__node[data-id="${CSS.escape(rep)}"]`)?.getBoundingClientRect();
+      setMenu({ x: r ? r.left + r.width / 2 : ev.clientX, y: r ? r.bottom : ev.clientY, onNode: true });
+      return;
+    }
     if (!el.classList.contains("react-flow__pane")) {
       // 노드·선·선택 박스·버블·컨트롤 위는 각자의 핸들러가 메뉴를 연다. 어느 것도 안 맡은 자리(버블·컨트롤·접힘 뱃지 등)에서
       // 브라우저 기본 메뉴(뒤로/새로 고침/검사)가 뜨지 않게 막는다 — 입력칸(복사·붙여넣기)만 남긴다.
@@ -650,8 +680,8 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
 
   // ── 바깥 API · 첫 그리기 ─────────────────────────────────────────────
   // 메서드가 낡은 d/readOnly/선택을 닫지 않게 최신 값을 ref 로 읽는다(non-selection 편집 뒤에도 goTo 가 현재 문서를 쓴다).
-  const latest = useRef({ goTo, rep, selIds });
-  latest.current = { goTo, rep, selIds };
+  const latest = useRef({ goTo, rep, selIds, addNodeFromDock, editSelectedEdgeLabel, startEdit: ctxImpl.startEdit });
+  latest.current = { goTo, rep, selIds, addNodeFromDock, editSelectedEdgeLabel, startEdit: ctxImpl.startEdit };
   useEffect(() => {
     if (!apiRef) return;
     apiRef.current = {
@@ -663,8 +693,11 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
         setSel(id);
         setSelEdge(null);
       },
+      startEdit: (id) => latest.current.startEdit(id),
       selected: () => latest.current.rep,
       selectedIds: () => latest.current.selIds,
+      addNode: () => latest.current.addNodeFromDock(),
+      editEdgeLabel: () => latest.current.editSelectedEdgeLabel(),
       exportPng: async (to) => {
         const host = hostRef.current;
         if (!host) return;
@@ -766,6 +799,7 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
             focusHost();
           }}
           onNodeDragStart={(_, node, group) => {
+            dragView.current = getViewport();
             bannedRef.current = withDescendants(d, [node.id, ...group.map((g) => g.id)]);
             setDragging(true);
           }}
@@ -829,63 +863,6 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
             }}
           />
         )}
-        {bubble?.kind === "nodes" && (
-          <MapBubble
-            anchor={bubble.anchor}
-            hostRef={hostRef}
-            testId="map-bubble"
-            topLabel={t("diagram.bubble_shape")}
-            bottomLabel={t("diagram.bubble_node")}
-            top={
-              <NodeTopContent
-                shape={selIds.length === 1 ? (byId(d).get(selIds[0])?.shape ?? undefined) : null}
-                onShape={(shape: Shape | undefined) => apply(patchNodes(d, selIds, { shape }))}
-              />
-            }
-            bottom={
-              <NodeBottomContent
-                count={selIds.length}
-                tone={selIds.length === 1 ? byId(d).get(selIds[0])?.color : undefined}
-                extras={selIds.length === 1 ? nodeExtras?.(selIds[0]) : undefined}
-                onTone={(tone: Tone) => apply(patchNodes(d, selIds, { color: tone === "default" ? undefined : tone }))}
-                onRemove={() => removeSelection()}
-              />
-            }
-          />
-        )}
-        {bubble?.kind === "edge" && selEdge && (
-          <MapBubble
-            anchor={bubble.anchor}
-            hostRef={hostRef}
-            testId="map-bubble"
-            topLabel={t("diagram.bubble_edge")}
-            bottomLabel={t("diagram.bubble_edge_more")}
-            top={
-              <EdgeTopContent
-                style={edgeStyleOf(d, selEdge)}
-                onStyle={setEdgeStyle}
-                onColor={(tone: Tone) => {
-                  const next = setEdgeColor(d, selEdge, tone);
-                  if (next !== d) apply(next);
-                }}
-              />
-            }
-            bottom={
-              <EdgeBottomContent
-                style={edgeStyleOf(d, selEdge)}
-                tree={isTreeEdgeId(selEdge)}
-                onStyle={setEdgeStyle}
-                onLabel={() => {
-                  const a = bubble.anchor;
-                  const vp = getViewport();
-                  const host = hostRef.current?.getBoundingClientRect();
-                  openEdgeLabelEdit(selEdge, (host?.left ?? 0) + a.cx * vp.zoom + vp.x, (host?.top ?? 0) + a.top * vp.zoom + vp.y);
-                }}
-                onRemove={() => removeSelectedEdge(selEdge)}
-              />
-            }
-          />
-        )}
         <MapContextMenu
           menu={menu}
           count={selIds.length}
@@ -905,6 +882,8 @@ function MapCanvasInner({ doc, readOnly, onOpenLink, apiRef, onSelect, onSelectM
           actions={{
             addChild: () => rep && ctx.addChild(rep),
             rename: () => rep && ctx.startEdit(rep),
+            addToChat: onAddToChat && rep ? () => onAddToChat(rep, byId(d).get(rep)?.label ?? "") : undefined,
+            bookmark: onBookmark && rep ? () => onBookmark(rep, byId(d).get(rep)?.label ?? "") : undefined,
             duplicate: duplicateSelection,
             remove: () => removeSelection(),
             removeDeep: () => removeSelection(true),

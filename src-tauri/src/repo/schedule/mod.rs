@@ -449,17 +449,16 @@ fn for_each_isolated<T>(items: &[T], f: impl Fn(&T), on_panic: impl Fn(&T)) {
 /// 표면은 펫 말풍선이 담당한다(펫 말풍선의 노트 열기 경로는 이미 있다: pet_open_main →
 /// pet-open-note → selectNote).
 fn fire(app: &tauri::AppHandle, preset: &str, r: &DueReminder) {
-    use tauri_plugin_notification::NotificationExt;
     let text = crate::repo::pet::schedule_notice_text(preset, &r.title);
 
-    let os_result = app.notification().builder().title(&r.title).body(&text).show();
+    let os_result = crate::commands::notifications::os_notify(app, &r.title, &text);
     // 채팅 말풍선이 떠 있으면 show_notice 가 Ok(false)로 양보한다(기존 정책 유지) — 그건 실패가
     // 아니다. OS 알림도 이 채널도 둘 다 진짜 실패했을 때만(Err) 사용자가 이 발화를 아예 놓친
     // 것이므로 그때만 diag에 남긴다.
     let pet_result = crate::pet_window::show_notice(app, text.clone(), Some(r.note_id.clone()));
     crate::events::emit_desktop_json(
         "app-notice",
-        serde_json::json!({ "text": text, "note_id": r.note_id }),
+        serde_json::json!({ "text": text, "title": r.title, "note_id": r.note_id, "related_date_id": r.related_date_id, "fire_at": r.fire_at }),
     );
     if os_result.is_err() && pet_result.is_err() {
         crate::diag::warn(
@@ -472,11 +471,13 @@ fn fire(app: &tauri::AppHandle, preset: &str, r: &DueReminder) {
 
 /// 습관 알림 — fire() 와 같은 채널(OS 알림 + 펫 말풍선 + app-notice). 열 노트가 없어 note_id 는 없다.
 fn fire_habit(app: &tauri::AppHandle, preset: &str, lang: &str, h: &crate::repo::habits::HabitReminder) {
-    use tauri_plugin_notification::NotificationExt;
     let text = crate::repo::pet::habit_notice_text(preset, lang, &h.title);
-    let os_result = app.notification().builder().title(&h.title).body(&text).show();
+    let os_result = crate::commands::notifications::os_notify(app, &h.title, &text);
     let pet_result = crate::pet_window::show_habit_notice(app, text.clone());
-    crate::events::emit_desktop_json("app-notice", serde_json::json!({ "text": text }));
+    crate::events::emit_desktop_json(
+        "app-notice",
+        serde_json::json!({ "text": text, "title": h.title, "habit_id": h.habit_id, "fire_at": h.fire_at }),
+    );
     if os_result.is_err() && pet_result.is_err() {
         crate::diag::warn("schedule", "habit_delivery_failed", format!("habit_id={}", h.habit_id));
     }

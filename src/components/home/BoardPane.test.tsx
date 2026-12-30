@@ -9,7 +9,7 @@ import { useSearchStore } from "../../stores/search";
 import { useTaxonomyStore } from "../../stores/taxonomy";
 import { t } from "../../i18n/t";
 import type { BoardResult } from "../../lib/commands.gen";
-import type { NoteDropHandler } from "../../lib/noteDrag";
+import { startNoteDrag, type NoteDropHandler } from "../../lib/noteDrag";
 import { pushOverlay } from "../../lib/overlayStack";
 
 const callMock = vi.fn();
@@ -924,21 +924,52 @@ describe("BoardPane (Wave 4)", () => {
     );
   });
 
-  it("pointer-down on expanded card collapses it (drag-start auto-collapse)", async () => {
-    const { getAllByTestId, queryByTestId } = render(<BoardPane />);
-    await waitFor(() => expect(getAllByTestId("board-card").length).toBe(2));
+  describe("펼친 카드의 접힘 — 누르기가 아니라 클릭·실제 드래그 (2026-11-25)", () => {
+    afterEach(() => vi.mocked(startNoteDrag).mockReset());
+    async function expandedCard() {
+      // 이 묶음은 실제 드래그 상태기계가 필요하다 — 파일 기본값(no-op 목)을 진짜로 갈아 끼운다.
+      const actual = await vi.importActual<typeof import("../../lib/noteDrag")>("../../lib/noteDrag");
+      vi.mocked(startNoteDrag).mockImplementation(actual.startNoteDrag);
+      (document as unknown as { elementFromPoint: unknown }).elementFromPoint = () => null;
+      const r = render(<BoardPane />);
+      await waitFor(() => expect(r.getAllByTestId("board-card").length).toBe(2));
+      fireEvent.click(r.getAllByTestId("board-unchecked-badge")[0]);
+      await waitFor(() => expect(r.queryByTestId("board-todo-list")).toBeTruthy());
+      const card = r.getAllByTestId("board-card").find((c) => c.getAttribute("data-note-id") === "n-ip")!;
+      expect(card.getAttribute("data-expanded")).toBe("true");
+      return { ...r, card };
+    }
 
-    fireEvent.click(getAllByTestId("board-unchecked-badge")[0]);
-    await waitFor(() => expect(queryByTestId("board-todo-list")).toBeTruthy());
+    it("pointer-down alone does not collapse; the click that follows does", async () => {
+      const { card } = await expandedCard();
+      fireEvent.pointerDown(card, { button: 0, clientX: 10, clientY: 10 });
+      expect(card.getAttribute("data-expanded")).toBe("true");
+      fireEvent.pointerUp(card, { clientX: 10, clientY: 10 });
+      expect(card.getAttribute("data-expanded")).toBe("true");
+      fireEvent.click(card);
+      await waitFor(() => expect(card.getAttribute("data-expanded")).toBe("false"));
+    });
 
-    const card = getAllByTestId("board-card").find(
-      (c) => c.getAttribute("data-note-id") === "n-ip",
-    )!;
-    expect(card.getAttribute("data-expanded")).toBe("true");
+    it("collapses once a real drag starts, and the click after an in-place drop does not re-expand", async () => {
+      const { card, queryByTestId } = await expandedCard();
+      fireEvent.pointerDown(card, { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 10, clientY: 10 }); // 임계값 안 — 아직 드래그 아님
+      expect(card.getAttribute("data-expanded")).toBe("true");
+      fireEvent.pointerMove(window, { clientX: 40, clientY: 40 });
+      await waitFor(() => expect(card.getAttribute("data-expanded")).toBe("false"));
+      expect(queryByTestId("board-todo-list")).toBeNull();
+      fireEvent.pointerUp(window, { clientX: 40, clientY: 40 });
+      fireEvent.click(card); // 제자리 드롭의 뒤따르는 click — 삼켜져야 한다
+      expect(card.getAttribute("data-expanded")).toBe("false");
+    });
 
-    fireEvent.pointerDown(card, { button: 0, clientX: 10, clientY: 10 });
-    await waitFor(() => expect(card.getAttribute("data-expanded")).toBe("false"));
-    expect(queryByTestId("board-todo-list")).toBeNull();
+    it("the second click of a double-click does not toggle", async () => {
+      const { card } = await expandedCard();
+      fireEvent.click(card, { detail: 1 });
+      await waitFor(() => expect(card.getAttribute("data-expanded")).toBe("false"));
+      fireEvent.click(card, { detail: 2 });
+      expect(card.getAttribute("data-expanded")).toBe("false");
+    });
   });
 
   it("right-click opens the shared note context menu (status change keyboard alt)", async () => {

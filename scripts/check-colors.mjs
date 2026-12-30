@@ -54,7 +54,6 @@ const EXEMPT = {
   "src/lib/appearance.ts": "CANVAS_BASE 등 토큰의 출처 — 여기서 tokens.css 로 흘러 나간다",
   "src/lib/accentPalette.ts": "§4 강조색 팔레트 생성 + DEFAULT_ACCENT — 색이 곧 이 모듈의 입출력",
   "src/lib/skyGradient.ts": "태양 고도별 하늘 색표 — 테마가 아니라 천문 데이터",
-  "src/components/diagram/diagramStyles.ts": "대비비를 검증해 둔 그래프 팔레트",
   "src/plugins/pet/PetSprite.tsx": "스프라이트 색 — 도트 그림의 픽셀 값",
   "src/components/map/WorldMapGL.tsx": "MapLibre GL WebGL 캔버스 페인트 속성 — CSS var()를 읽지 못하는 WebGL 렌더러에 주입",
   // PLAN-2026-10-07-doc-import-export §4 — 내보내기 모달의 종이 미리보기는 srcdoc 로 따로 선 문서다. 앱의 :root 토큰을

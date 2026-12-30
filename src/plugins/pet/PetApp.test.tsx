@@ -21,8 +21,6 @@ function defaultCall(cmd: string) {
       return Promise.resolve({ items: [] });
     case "pet_assets_list":
       return Promise.resolve({ items: [] });
-    case "pet_notifications":
-      return Promise.resolve({ items: [] });
     case "pet_package_asset":
       return Promise.resolve({});
     case "pet_bubble_notice":
@@ -318,5 +316,26 @@ describe("PetApp — 화면 저장 감시 타이머", () => {
       vi.advanceTimersByTime(85_000);
     });
     expect(callMock.mock.calls.some((c) => c[0] === "pet_bubble_notice")).toBe(false);
+  });
+});
+
+describe("PetApp — 앱 알림 거울 말풍선 (AUDIT-2026-11-27 A3)", () => {
+  beforeEach(reset);
+  const spoken = () => callMock.mock.calls.filter((c) => c[0] === "pet_bubble_notice");
+
+  it("말할 종류의 맨 위 알림 하나만, 한 번 말한다 — 일정·제안·진행은 말하지 않는다", async () => {
+    render(<PetApp />);
+    await flush();
+    const notices = [
+      { key: "reminder:n:note:2026-11-27", kind: "reminder", text: "일정" },
+      { key: "s", kind: "suggestion", text: "제안" },
+      { key: "backup-nudge", kind: "backup", title: "백업 권장", text: "백업해 두세요" },
+      { key: "storage-alert", kind: "storage", text: "용량" },
+    ];
+    fire("frame-notices-list", { notices });
+    await flush();
+    fire("frame-notices-list", { notices });
+    await flush();
+    expect(spoken()).toEqual([["pet_bubble_notice", { text: "백업 권장\n백업해 두세요", note_id: null }]]);
   });
 });

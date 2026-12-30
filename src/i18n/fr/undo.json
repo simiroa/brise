@@ -1,5 +1,6 @@
 {
   "action": "Annuler",
+  "done": "Annulé",
   "deleted_named": "« {{name}} » supprimé",
   "link_removed": "Lien « {{name}} » retiré",
   "note_moved": "« {{note}} » déplacé vers « {{folder}} »",

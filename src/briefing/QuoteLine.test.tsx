@@ -91,7 +91,8 @@ describe("QuoteLine — 오늘의 한 문장은 하루 고정 (W11 N5c)", () => 
     let n = 0;
     silentMock.mockImplementation(async () => ({ quote: { note_id: `n${++n}`, title: "T", text: `문장 ${n}` } }));
     const first = render(<QuoteLine />);
-    expect((await screen.findByTestId("brf-quote-text")).textContent).toContain("문장 1");
+    // 소스를 먼저 푼 뒤 뽑는다(PLAN-2026-11-27 B — 여러 소스) — 첫 그림은 "불러오는 중"일 수 있다.
+    await waitFor(() => expect(screen.getByTestId("brf-quote-text").textContent).toContain("문장 1"));
     first.unmount();
     render(<QuoteLine />);
     await waitFor(() => expect(screen.getByTestId("brf-quote-text").textContent).toContain("문장 1"));

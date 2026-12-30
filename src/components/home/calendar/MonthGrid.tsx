@@ -7,12 +7,13 @@
  * for the whole grid, not per cell) mirroring PhraseRow's hover-reveal pattern rather than a
  * per-cell hover state — plain CSS, no re-renders.
  */
-import { memo, useMemo } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CalendarItem } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
 import { IconPlus } from "../../icons";
 import type { CalendarCell } from "../../leftpanel/expanded/calendarGrid";
 import {
+  MAX_CELL_LINES,
   buildMonthDayPlans,
   itemKey,
   spanTrackKey,
@@ -26,6 +27,12 @@ import { forecastDayMap } from "./useMonthForecast";
 import { displayTitle, useFolderColor } from "../../../stores/notes";
 import { RemindBadge } from "./RemindBadge";
 import { dayTone, headerTone, toneColor, recordTint } from "../../../lib/calendarDay";
+
+/** 보이는 줄 하나의 높이 — 막대·칩이 **한 값**을 쓴다(글꼴 배율 --fs 를 탄다). 측정 probe 도 같은 값을 읽어
+ *  줄 수 계산이 렌더와 어긋나지 않는다. 11px 글자 × 1.35 ≈ 14.9px: 옛 막대 14px 보다 살짝 커서 글자가 안 잘린다. */
+const LINE_H = "var(--cal-line-h)";
+/** "+n" 에 title 로 나열할 숨은 항목 제목 수(그 위는 …). */
+const OVERFLOW_TITLES = 5;
 
 /** Per-day precomputed span tracks + visible-line plan — see the dayPlans useMemo below. */
 type DayPlan = DayCellPlan & { trackOf: Map<string, number> };
@@ -103,7 +110,33 @@ export function MonthGrid({
   // component on every pointer move. Neither items nor cells change during a drag, so precompute
   // once here using buildMonthDayPlans with indexed day lookups (only re-runs when the month's
   // data actually changes).
-  const dayPlans = useMemo(() => buildMonthDayPlans(cells, items), [items, cells]);
+  // 줄 수(E3): 칸 높이가 정한다. 정수가 바뀔 때만 state 가 바뀌어 plans·DayCell memo 가 그때만 다시 돈다.
+  const [maxLines, setMaxLines] = useState(MAX_CELL_LINES);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const probeRef = useRef<HTMLDivElement>(null);
+  const measure = useCallback(() => {
+    const body = gridRef.current?.querySelector<HTMLElement>("[data-cal-body]");
+    const probe = probeRef.current;
+    if (!body || !probe) return;
+    const h = body.getBoundingClientRect().height;
+    const line = probe.getBoundingClientRect().height;
+    // 높이 0 = 숨은 탭(display:none)·jsdom — 마지막 값을 유지한다(3 으로 튀지 않게).
+    if (h <= 0 || line <= 0) return;
+    const gap = parseFloat(getComputedStyle(body).rowGap) || 0;
+    // n 줄이 차지하는 높이 = n·line + (n-1)·gap (막대 격자·칩 컬럼·본문 flex 모두 같은 gap). 0.5px 는 소수 반올림 여유.
+    setMaxLines(Math.max(0, Math.floor((h + gap + 0.5) / (line + gap))));
+  }, []);
+  // 첫 측정·주 수 변경(4/5/6주 — 컨테이너 크기가 그대로라 RO 가 안 부른다)은 페인트 전에.
+  useLayoutEffect(measure, [measure, weeks.length]);
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    if (gridRef.current) ro.observe(gridRef.current);
+    if (probeRef.current) ro.observe(probeRef.current); // 글꼴 배율(--fs)이 바뀌면 probe 높이가 바뀐다
+    return () => ro.disconnect();
+  }, [measure]);
+
+  const dayPlans = useMemo(() => buildMonthDayPlans(cells, items, maxLines), [items, cells, maxLines]);
 
   // Record density is relative to the busiest day of the viewed month (same normalisation the
   // sidebar CalendarExpanded uses), so a quiet month still shows its own contour.
@@ -118,8 +151,11 @@ export function MonthGrid({
 
   return (
     <div
+      ref={gridRef}
       data-testid="cal-grid"
       style={{
+        ["--cal-line-h" as string]: "calc(var(--text-xs) * 1.35)",
+        position: "relative",
         flex: 1,
         minHeight: 0,
         display: "grid",
@@ -134,7 +170,17 @@ export function MonthGrid({
         userSelect: "none",
       }}
     >
+      <div ref={probeRef} aria-hidden style={{ position: "absolute", visibility: "hidden", pointerEvents: "none", width: 0, height: LINE_H }} />
       <style>{`
+        /* 칸이 좁으면 날씨 온도 → 기념일·공휴일 글자 순으로 생략(칸 폭 기준 컨테이너 쿼리 — 창이 아니라 칸이 정한다). */
+        .home-cal-day{container-type:inline-size}
+        .home-cal-hdr{padding-inline:var(--space-3)}
+        .home-cal-hdr[data-wx]{padding-inline-end:calc(24px + var(--text-xs) * 3)}
+        @container (max-width: 96px){
+          .home-cal-temp{display:none}
+          .home-cal-hdr[data-wx]{padding-inline-end:calc(14px + var(--space-3) + 8px)}
+        }
+        @container (max-width: 76px){ .home-cal-holiday,.home-cal-mark{display:none} }
         .home-cal-add{opacity:0;transition:opacity var(--dur-fast) ease}
         .home-cal-day:hover .home-cal-add{opacity:1}
         .home-cal-weather{opacity:1;transition:opacity var(--dur-fast) ease}
@@ -192,6 +238,7 @@ export function MonthGrid({
             onQuickCreate={onQuickCreate}
             onOpenNote={onOpenNote}
             onContextMenuDay={onContextMenuDay}
+            overflowInHeader={maxLines <= 0}
             forecastByDay={forecastByDay}
             searchHits={searchHits}
             folderScope={folderScope}
@@ -227,6 +274,7 @@ const DayCell = memo(function DayCell({
   onQuickCreate,
   onOpenNote,
   onContextMenuDay,
+  overflowInHeader,
   forecastByDay,
   searchHits = null,
   folderScope = null,
@@ -249,6 +297,8 @@ const DayCell = memo(function DayCell({
   onQuickCreate: (day: string) => void;
   onOpenNote: (noteId: string) => void;
   onContextMenuDay?: (day: string, e: React.MouseEvent) => void;
+  /** 줄이 하나도 없는 칸(N=0) — "+n" 이 본문 대신 날짜 줄에 얹힌다. */
+  overflowInHeader: boolean;
   forecastByDay: Map<string, { code: number; max: number; min: number }> | null;
   searchHits?: Set<string> | null;
   folderScope?: ReadonlySet<string> | null;
@@ -279,13 +329,25 @@ const DayCell = memo(function DayCell({
   // week-stable trackOf map, so it's hidden consistently across every day it covers), and hidden
   // spans + hidden events fold into a single "+n" overflow count.
   const day = cell.day;
-  const { visibleSpans, visibleEvents, overflow, trackOf } = plan;
+  const { visibleSpans, visibleEvents, overflow, hidden, trackOf } = plan;
+  // "+n": 그 날을 고른다. 이미 고른 날이면 아무것도 안 한다(onPick 은 토글이라 다시 부르면 해제된다).
+  const overflowBtn =
+    overflow > 0 ? (
+      <OverflowButton
+        day={day}
+        n={overflow}
+        hidden={hidden}
+        onOpenDay={() => {
+          if (!isSelected) onPick(day);
+        }}
+      />
+    ) : null;
   const hasRecord = recordCount > 0;
   // Density tint (2026-09-08, ladder shared via lib/calendarDay's recordTint — same 8-38% accent
   // range the sidebar CalendarExpanded uses): only on days that show no chips — a tint under
   // chips is noise, and the dot already marks the axis. Wins over the CSS today-tint (a lighter
   // 4% floor) — today keeps its day-number pill, so nothing is lost.
-  const tint = visibleSpans.length === 0 && visibleEvents.length === 0 ? recordTint(recordCount, maxRecordCount) : null;
+  const tint = visibleSpans.length === 0 && visibleEvents.length === 0 && overflow === 0 ? recordTint(recordCount, maxRecordCount) : null;
 
   // Fast O(1) Map lookup against daily forecast (already indexed)
   const dayForecast = forecastByDay ? (forecastByDay.get(day) ?? null) : null;
@@ -370,6 +432,7 @@ const DayCell = memo(function DayCell({
           <visual.Icon size={14} strokeWidth={1.8} style={{ color: visual.colorVar }} />
           {dayForecast && typeof dayForecast.max === "number" && (
             <span
+              className="home-cal-temp"
               style={{
                 // W16: 2xs→xs (두 칸 상향). 절대배치 오버레이(top/right)라 셀 플로우 높이엔 영향 없음.
                 fontSize: "var(--text-xs)",
@@ -384,12 +447,13 @@ const DayCell = memo(function DayCell({
         </span>
       )}
       <div
+        className="home-cal-hdr"
+        data-wx={visual ? "1" : undefined}
         style={{
           display: "flex",
           alignItems: "center",
           gap: 4,
           flex: "none",
-          padding: "0 var(--space-3)",
         }}
       >
         {(() => {
@@ -414,6 +478,7 @@ const DayCell = memo(function DayCell({
         })()}
         {holidayName && (
           <span
+            className="home-cal-holiday"
             data-testid={`home-cal-holiday-${day}`}
             style={{
               // W16: 공휴일명도 "테이블 글자" — 2xs→xs (두 칸 상향).
@@ -430,6 +495,7 @@ const DayCell = memo(function DayCell({
         )}
         {markLabel && (
           <span
+            className="home-cal-mark"
             data-testid={`home-cal-mark-${day}`}
             style={{
               // 기념일 이름표(PLAN-2026-09-19-calendar-schedule) — 빨간 날이 아니라 칠하지 않고 강조색 글자만.
@@ -484,6 +550,7 @@ const DayCell = memo(function DayCell({
             }}
           />
         )}
+        {overflowInHeader && overflowBtn}
         <button
           type="button"
           className="home-cal-add"
@@ -513,6 +580,7 @@ const DayCell = memo(function DayCell({
         </button>
       </div>
       <div
+        data-cal-body
         style={{
           flex: 1,
           minHeight: 0,
@@ -529,7 +597,7 @@ const DayCell = memo(function DayCell({
               flex: "none",
               display: "grid",
               gridTemplateColumns: "1fr",
-              gridAutoRows: 14,
+              gridAutoRows: LINE_H,
               rowGap: "var(--space-2xs)",
             }}
           >
@@ -555,6 +623,7 @@ const DayCell = memo(function DayCell({
             ))}
           </div>
         )}
+        {(visibleEvents.length > 0 || (overflow > 0 && !overflowInHeader)) && (
         <div
           style={{
             display: "flex",
@@ -576,20 +645,9 @@ const DayCell = memo(function DayCell({
               folderScope={folderScope}
             />
           ))}
-          {overflow > 0 && (
-            <span
-              data-testid={`home-cal-overflow-${day}`}
-              style={{
-                // W16: "+n" 오버플로우 뱃지 — 2xs→xs (두 칸 상향).
-                fontSize: "var(--text-xs)",
-                color: "var(--faint)",
-                fontWeight: 600,
-              }}
-            >
-              {t("home.cal_overflow", { n: overflow })}
-            </span>
-          )}
+          {!overflowInHeader && overflowBtn}
         </div>
+        )}
       </div>
     </div>
   );
@@ -667,7 +725,7 @@ function SpanBarView({
         gridRow: track + 1,
         // W16: 바 높이(14px)/lineHeight(14px)는 고정값 그대로 둔다 — 11px 폰트(xs)는 14px
         // 라인박스 안에 여유 있게 들어간다(글리프 높이 < 라인박스). 2xs→xs (두 칸 상향).
-        height: 14,
+        height: LINE_H,
         fontSize: "var(--text-xs)",
         color: "var(--on-accent)",
         background: color,
@@ -675,7 +733,7 @@ function SpanBarView({
         // 강조보다 세야 한다. 포커스 없음/남의 포커스/내 포커스 세 단은 그다음 우선순위.
         opacity: dim ? 0.35 : focused ? 1 : focusedNoteId ? 0.5 : 0.82,
         padding: showTitle ? "0 6px" : 0,
-        lineHeight: "14px",
+        lineHeight: LINE_H,
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",
@@ -758,7 +816,12 @@ function CellLineView({
         // secondary mark next to the note's own event/span chip — no new inline surface color.
         border: isRelated ? "1px dashed var(--divider)" : undefined,
         borderRadius: "var(--radius-xs)",
-        padding: "1px 5px", /* type-scale-exempt: 월 칸 안 D-day 배지 — 사다리 최소 간격(4px)보다 작아야 칸에 들어간다 */
+        // 높이는 막대와 같은 한 값(LINE_H) — 줄 수 계산이 이 높이를 전제한다. 세로 패딩은 없다(가운데 정렬).
+        height: LINE_H,
+        boxSizing: "border-box",
+        flex: "none",
+        lineHeight: 1.2,
+        padding: "0 5px", /* type-scale-exempt: 월 칸 안 D-day 배지 — 사다리 최소 간격(4px)보다 작아야 칸에 들어간다 */
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",
@@ -786,5 +849,56 @@ function CellLineView({
       </span>
       {line.item.remind && <RemindBadge size={9} noteId={line.item.note_id} />}
     </div>
+  );
+}
+
+/** "+n" — 예산 안의 한 줄(또는 N=0 일 때 날짜 줄의 작은 배지). 누르면 그 날을 고른다. 셀 쪽 드래그·키보드와 다투지 않도록
+ *  pointerdown·keydown 을 여기서 끊는다(keydown 이 셀로 올라가면 Enter/Space 가 onPick 을 한 번 더 부르고 클릭을 막는다). */
+function OverflowButton({
+  day,
+  n,
+  hidden,
+  onOpenDay,
+}: {
+  day: string;
+  n: number;
+  hidden: CalendarItem[];
+  onOpenDay: () => void;
+}) {
+  const titles =
+    hidden.slice(0, OVERFLOW_TITLES).map((i) => displayTitle(i.title)).join(", ") + (hidden.length > OVERFLOW_TITLES ? " …" : "");
+  return (
+    <button
+      type="button"
+      data-testid={`home-cal-overflow-${day}`}
+      title={titles}
+      aria-label={t("home.cal_overflow_label", { n, titles })}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenDay();
+      }}
+      style={{
+        flex: "none",
+        height: LINE_H,
+        boxSizing: "border-box",
+        display: "inline-flex",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        border: "none",
+        background: "transparent",
+        padding: "0 var(--space-1)",
+        marginLeft: "calc(-1 * var(--space-1))",
+        // W16: "+n" 오버플로우 뱃지 — 2xs→xs (두 칸 상향).
+        fontSize: "var(--text-xs)",
+        lineHeight: 1,
+        color: "var(--faint)",
+        fontWeight: 600,
+        cursor: "pointer",
+      }}
+    >
+      {t("home.cal_overflow", { n })}
+    </button>
   );
 }

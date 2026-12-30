@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { List, type ListImperativeAPI } from "react-window";
 import { useNotesStore } from "../../../stores/notes";
-import { useSearchStore } from "../../../stores/search";
+import { filterAxesActive, useFilterAxes, useSearchStore } from "../../../stores/search";
 import { useUiStore } from "../../../stores/ui";
 import { useTrashStore } from "../../../stores/trash";
 import { useArchiveStore } from "../../../stores/archive";
@@ -26,12 +26,15 @@ import { registerFolderDropHandler, registerNoteDragDwellHandler, registerNoteDr
 import { usePendingDelay } from "../../../lib/usePendingDelay";
 import { PendingIndicator } from "../../common/PendingIndicator";
 import { Pill } from "../../common/Pill";
+import { ScrollEdgeNav } from "../../common/ScrollEdgeNav";
 
 import { useFolderWindows } from "./useFolderWindows";
 import { useFavoritesWindow } from "./useFavoritesWindow";
+import { useRecentWindow } from "./useRecentWindow";
+import { useTreeBrainEnabled } from "./useTreeBrainEnabled";
 import { useTreeLoadMore } from "./useTreeLoadMore";
 import { TreeHeaderActions } from "./TreeHeaderActions";
-import { pickableFolders } from "../../../lib/folderScope";
+import { folderDisplayName, pickableFolders } from "../../../lib/folderScope";
 
 /* ── Note tree ── */
 export function NoteTree() {
@@ -145,29 +148,26 @@ export function NoteTree() {
   const searchActive =
     query.trim() !== "" || yearFrom > yearBounds.min || yearTo < yearBounds.max;
 
-  const selectedTags = useSearchStore((s) => s.selectedTags);
-  const tagMode = useSearchStore((s) => s.tagMode);
-  const regionFilter = useSearchStore((s) => s.regionFilter);
-  const statusFilter = useSearchStore((s) => s.statusFilter);
-  const dateRange = useSearchStore((s) => s.dateRange);
-  const matchesTagRegion = useMemo(
-    () => createMatchesTagRegion({ selectedTags, tagMode, regionFilter, statusFilter, dateRange }),
-    [selectedTags, tagMode, regionFilter, statusFilter, dateRange]
-  );
+  const axes = useFilterAxes();
+  const matchesTagRegion = useMemo(() => createMatchesTagRegion(axes), [axes]);
 
   const filteredSearchResults = useMemo(
     () => searchResults.filter(matchesTagRegion),
     [searchResults, matchesTagRegion]
   );
 
-  const tagRegionFilterActive =
-    selectedTags.length > 0 || regionFilter !== null || statusFilter.length > 0 || dateRange !== null;
+  const tagRegionFilterActive = filterAxesActive(axes);
 
   const folderNameById = useMemo(() => {
     const m = new Map<string, string>();
-    for (const f of folders) m.set(f.id, f.name);
+    for (const f of folders) m.set(f.id, folderDisplayName(f, inboxId));
     return m;
-  }, [folders]);
+  }, [folders, inboxId]);
+
+  const inboxLabel = useMemo(() => {
+    const f = inboxId ? folders.find((x) => x.id === inboxId) : undefined;
+    return f ? folderDisplayName(f, inboxId) : t("tree.inbox");
+  }, [folders, inboxId]);
 
   const patchFolder = useNotesStore((s) => s.patchFolder);
   const toggleFolder = useCallback(
@@ -189,27 +189,13 @@ export function NoteTree() {
     [folders, inboxId]
   );
 
-  const filterAxesKey = useMemo(
-    () =>
-      JSON.stringify({
-        tags: selectedTags,
-        tagMode,
-        region: regionFilter,
-        statuses: statusFilter,
-        dateRange,
-      }),
-    [selectedTags, tagMode, regionFilter, statusFilter, dateRange]
-  );
+  const filterAxesKey = useMemo(() => JSON.stringify(axes), [axes]);
 
   const { treePending } = useFolderWindows({
     searchActive,
     openFolderKey,
     filterAxesKey,
-    selectedTags,
-    tagMode,
-    regionFilter,
-    statusFilter,
-    dateRange,
+    axes,
   });
 
   const {
@@ -220,23 +206,23 @@ export function NoteTree() {
     setFavoritesTotal,
     toggleFavorites,
     favoritesOffsets,
-  } = useFavoritesWindow({
-    searchActive,
-    filterAxesKey,
-    selectedTags,
-    tagMode,
-    regionFilter,
-    statusFilter,
-    dateRange,
-  });
+  } = useFavoritesWindow({ searchActive, filterAxesKey, axes });
+
+  const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
+  const aiEnabled = useSettingsStore((s) => Boolean(s.aiEnabled));
+  const rawWikiFolder = useMemo(() => folders.find((f) => f.auto_role === "wiki") ?? null, [folders]);
+  const brainEnabled = useTreeBrainEnabled(workspaceId, aiEnabled, !!rawWikiFolder);
+  const wikiFolder = brainEnabled ? rawWikiFolder : null;
+
+  const {
+    recentOpen,
+    recentNotes,
+    toggleRecent,
+  } = useRecentWindow({ searchActive, filterAxesKey, axes });
 
   const { createOnRowsRendered } = useTreeLoadMore({
     searchActive,
-    selectedTags,
-    tagMode,
-    regionFilter,
-    statusFilter,
-    dateRange,
+    axes,
     favoritesOpen,
     favoriteNotes,
     favoritesTotal,
@@ -244,6 +230,7 @@ export function NoteTree() {
     setFavoritesTotal,
     favoritesOffsets,
     inboxId,
+    wikiFolderId: wikiFolder?.id ?? null,
   });
 
   const filteredByFolder = useMemo(() => {
@@ -251,6 +238,11 @@ export function NoteTree() {
     for (const f of folders) m[f.id] = notesByFolder[f.id] ?? [];
     return m;
   }, [folders, notesByFolder]);
+
+  const wikiNotes = useMemo(
+    () => (wikiFolder ? (filteredByFolder[wikiFolder.id] ?? []) : []),
+    [wikiFolder, filteredByFolder]
+  );
 
   const treeFolders = useMemo(
     () => pickableFolders(folders, inboxId),
@@ -408,6 +400,10 @@ export function NoteTree() {
         inboxId,
         inboxOpen,
         inboxNotes,
+        recentOpen,
+        recentNotes,
+        wikiFolder,
+        wikiNotes,
         draftFolderId,
         isBooting,
         searching,
@@ -428,6 +424,10 @@ export function NoteTree() {
       inboxId,
       inboxOpen,
       inboxNotes,
+      recentOpen,
+      recentNotes,
+      wikiFolder,
+      wikiNotes,
       draftFolderId,
       isBooting,
       searching,
@@ -523,7 +523,8 @@ export function NoteTree() {
 
   // Wave F: Dashboard -> Tree reveal (single-direction)
   const dashboardReveal = useUiStore((s) => s.dashboardReveal);
-  const prevRevealSeqRef = useRef<number | null>(null);
+  // 목록이 없던 사이(챗 탭 등)에 지나간 신호는 다시 재생하지 않는다 — useDashboardReveal 과 같은 규칙.
+  const prevRevealSeqRef = useRef<number | null>(useUiStore.getState().dashboardReveal?.seq ?? null);
   const [revealedNoteId, setRevealedNoteId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -672,6 +673,10 @@ export function NoteTree() {
       inboxOpen,
       inboxCount: inboxNotes.length,
       inboxId,
+      inboxLabel,
+      recentOpen,
+      recentCount: recentNotes.length,
+      onToggleRecent: toggleRecent,
       searchQuery: query,
       onToggleFavorites: toggleFavorites,
       onToggleInbox: toggleInbox,
@@ -707,6 +712,10 @@ export function NoteTree() {
       inboxOpen,
       inboxNotes.length,
       inboxId,
+      inboxLabel,
+      recentOpen,
+      recentNotes.length,
+      toggleRecent,
       query,
       toggleFavorites,
       toggleInbox,
@@ -793,18 +802,30 @@ export function NoteTree() {
           style={{ flex: 1, minHeight: 0, position: "relative", outline: "none" }}
         >
           <PendingIndicator active={showPending} />
-          <List
-            id="brise-search-results"
-            className="scroll scroll--slim"
-            listRef={listRef}
-            rowComponent={TreeListRow}
-            rowCount={rows.length}
-            rowHeight={getRowHeight}
-            rowProps={rowProps}
-            overscanCount={8}
-            onRowsRendered={onRowsRendered}
-            style={{ height: listHeight, width: "100%", opacity: searchActive && searching ? 0.55 : 1 }}
-          />
+          <ScrollEdgeNav
+            axis="y"
+            getScrollEl={() => listWrapRef.current?.querySelector<HTMLElement>("#brise-search-results") ?? null}
+            onJumpStart={() => {
+              const el = listWrapRef.current?.querySelector<HTMLElement>("#brise-search-results");
+              if (el && typeof el.scrollTo === "function") el.scrollTo({ top: 0, behavior: "smooth" });
+              else listRef.current?.scrollToRow({ index: 0, align: "start" });
+            }}
+            deps={[rows.length, listHeight]}
+            style={{ height: "100%", width: "100%" }}
+          >
+            <List
+              id="brise-search-results"
+              className="scroll scroll--slim"
+              listRef={listRef}
+              rowComponent={TreeListRow}
+              rowCount={rows.length}
+              rowHeight={getRowHeight}
+              rowProps={rowProps}
+              overscanCount={8}
+              onRowsRendered={onRowsRendered}
+              style={{ height: listHeight, width: "100%", opacity: searchActive && searching ? 0.55 : 1 }}
+            />
+          </ScrollEdgeNav>
         </div>
         <NoteSelectionBar />
       </div>

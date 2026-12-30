@@ -7,7 +7,7 @@
 use crate::commands::AppState;
 use crate::error::{AppError, AppResult};
 use crate::repo::ai::{self, TextTransport, VisionTransport};
-use crate::repo::pet::{self, PetChatResult, PetMessage, PetNotification};
+use crate::repo::pet::{self, PetChatResult, PetMessage};
 use crate::repo::web_search::{self, WebTools};
 use crate::repo::{folders, settings};
 use futures_util::StreamExt;
@@ -35,10 +35,59 @@ struct PetAiConfig {
     write_enabled: bool,
 }
 
+tokio::task_local! {
+    /// 질문 답변 역할이 고른 프로필(역할 > 프리셋 > 기본) — 챗 한 턴 동안 `chat_ai_profile` 보다 앞선다. `with_role_profile` 로만 건다.
+    static ROLE_PROFILE: Option<String>;
+}
+
+/// `fut`(같은 태스크 안의 챗 한 턴) 동안 챗 프로필을 `profile_id` 로 덮는다. None = 덮지 않음(챗 설정 그대로).
+pub async fn with_role_profile<F: std::future::Future>(profile_id: Option<String>, fut: F) -> F::Output {
+    ROLE_PROFILE.scope(profile_id, fut).await
+}
+
+/// 챗(사이드바 대화·답변 역할) 설정 — 프로필은 `chat_ai_profile`.
 fn read_pet_config(conn: &rusqlite::Connection) -> AppResult<PetAiConfig> {
+    read_pet_config_for(conn, "chat_ai_profile")
+}
+
+/// `profile_key` = 이 서비스의 프로필 설정 키(`chat_ai_profile` · `pet_ai_profile`).
+/// 챗 자격 — 답변 역할이 덮은 프로필(`ROLE_PROFILE`)이 있으면 그것, 없으면 서비스 키(`chat_ai_profile`·`pet_ai_profile`).
+fn pet_creds(s: &std::collections::BTreeMap<String, serde_json::Value>, profile_key: &str) -> ai::AiCreds {
+    match ROLE_PROFILE.try_with(Clone::clone).ok().flatten() {
+        Some(id) => ai::resolve_ai_creds(s, Some(&id)),
+        None => ai::read_ai_creds_for(s, profile_key),
+    }
+}
+
+/// 챗 한 턴·대화 요약·화면 요약의 실전송기를 만들 증표. 이 경로들은 판정(프라이버시)이 **안쪽**에 있고 거절도 안쪽이 기록한다
+/// (실패 행·`disabled` 요약) — 그래서 전송기를 그 앞에서 만들어 넘기는 바깥(커맨드·답변 역할)이 **같은 자격·같은 판정·같은 feature
+/// 이름**으로 증표를 얻는다(거절 진단은 이름이 같아 한 번만 남는다). 증표가 없으면 `None` 전송기 — 두 판정이 어긋나도 보내지 않는 쪽으로만 틀린다.
+pub(crate) fn service_pass(conn: &rusqlite::Connection, profile_key: &str, feature: &'static str) -> Option<ai::gateway::Admitted> {
+    let c = pet_creds(&settings::get_all(conn).ok()?, profile_key);
+    let (provider, endpoint) = ai::resolve_provider_and_endpoint(&c.provider, c.endpoint.clone()).ok()?;
+    // 챗·펫은 활성 노트북에서 돈다 — 그 노트북 값을 관문이 직접 읽는다(G1).
+    let ws = pet::active_workspace(conn).ok()?;
+    // 증표에 그 프로필(대체 모델·호출 기록의 프로필 id)을 싣는다(PLAN-2026-11-20 W2).
+    // 한도에 걸리면 `None` — 안쪽 판정(챗 한 턴·대화 요약·화면 요약)이 같은 한도로 먼저 거절 문구를 낸다.
+    ai::gateway::Gateway::check_privacy_in(feature, conn, &ws, &provider, &endpoint).ok()?.for_profile(feature, conn, &c).ok()
+}
+
+/// 챗 한 턴의 장부 자리(Q1: `ai_usage.action_type='chat'`, `Budget::Count` — 한도 없음): 활성 노트북 + 해석된 챗 프로바이더.
+pub(crate) fn chat_ledger(conn: &rusqlite::Connection) -> (String, String) {
+    chat_ledger_for(conn, "chat_ai_profile")
+}
+
+/// `chat_ledger` 의 서비스 키 판 — 화면 요약은 `pet_ai_profile` 의 프로바이더로 센다.
+fn chat_ledger_for(conn: &rusqlite::Connection, profile_key: &str) -> (String, String) {
+    let ws = pet::active_workspace(conn).unwrap_or_default();
+    let provider = settings::get_all(conn).ok().map(|s| pet_creds(&s, profile_key).provider.trim().to_lowercase()).unwrap_or_default();
+    (ws, provider)
+}
+
+fn read_pet_config_for(conn: &rusqlite::Connection, profile_key: &str) -> AppResult<PetAiConfig> {
     // 설정 조회 오류는 ai::read_ai_creds 와 달리 여기서 전파한다(커맨드 계약).
     let s = settings::get_all(conn)?;
-    let creds = ai::read_ai_creds_from(&s);
+    let creds = pet_creds(&s, profile_key);
     let str_of = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let user_name = str_of("user_name");
     Ok(PetAiConfig {
@@ -160,7 +209,9 @@ fn compose_chat_prompts(
         Vec::new()
     };
     let persona = pet::persona_prompt(&cfg.persona_preset, &cfg.persona_prompt);
-    let mut system_prompt = pet::compose_system_prompt(
+    // 근거·활성 노트의 신뢰·출처 한 줄 — 활성 노트도 id 로 서버가 계산한다(발췌는 프런트가 보낸 글).
+    let briefs = pet::evidence_briefs(conn, &hits, effective_active_note.map(|n| n.id.as_str()));
+    let mut system_prompt = pet::compose_system_prompt_with_briefs(
         &persona,
         &hits,
         effective_active_note,
@@ -169,6 +220,7 @@ fn compose_chat_prompts(
         crate::repo::notebook_context::prompt_block(conn, workspace_id).as_deref(),
         (ty, tm, td),
         &due,
+        &briefs,
     );
     // 근거 노트가 사는 폴더의 지침(L3) — 정돈과 같은 상한.
     pet::append_evidence_rules(conn, &hits, &mut system_prompt);
@@ -263,10 +315,13 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
     // 사용자 행을 시작 시점에 쓰므로 그 세션은 더는 비어 있지 않다: 새 세션 열기는 그것을 보관하고,
     // 폰의 세션 열기(open_session)는 "빈 라이브 버리기"에 걸지 않는다. 히스토리는 저장 **전에** 읽는다
     // (이번 메시지가 프롬프트에 두 번 들어가지 않게).
-    let (workspace_id, session_id, user_created_at, cfg, history, resolved) = {
+    let (workspace_id, session_id, user_created_at, cfg, history, resolved, _turn) = {
         let conn = state.db.lock();
         let cfg = read_pet_config(&conn)?;
         let workspace_id = pet::active_workspace(&conn)?;
+        // C2: 이 노트북의 챗 턴이 이미 돌고 있으면 거부 — 사용자 행을 쓰기 **전에**(섞인 행이 남지 않게).
+        let turn = ChatTurnGuard::acquire(&workspace_id)
+            .ok_or_else(|| AppError::Conflict(format!("{CHAT_BUSY}: a chat turn is already running for this notebook")))?;
         let session_id = pet::ensure_live_session(&conn, &workspace_id)?;
         let history = if cfg.chat_read_history {
             pet::recent_messages(&conn, &workspace_id, pet::PET_CONTEXT_TURNS)?
@@ -286,15 +341,20 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
         // 거부도 실패 행으로 남긴다(아래 outcome) — 사용자 행은 이미 있다.
         let resolved = ai::resolve_provider_and_endpoint(&cfg.provider, cfg.endpoint.clone())
             .and_then(|(provider, endpoint)| {
-                if ai::privacy_gate_ok(&provider, &endpoint, cfg.ai_enabled) {
-                    Ok((provider, endpoint))
+                // G1: 이 턴의 노트북 값을 관문이 직접 읽는다. 증표는 G3 — 자체 웹 검색(`native_web_search`)도 이 증표로만 부른다.
+                if let Ok(pass) = ai::gateway::Gateway::check_privacy_in("chat:turn", &conn, &workspace_id, &provider, &endpoint) {
+                    // 프로필 하루 한도(PLAN-2026-11-20 W2) — 챗·답변 역할(`ROLE_PROFILE`)도 관문과 같은 축. 거절은 실패 행으로,
+                    // 문구는 `profile_cap_reached:` 접두사(프런트의 [다른 프로필로 다시] 실패 줄이 알아본다).
+                    let creds = pet_creds(&settings::get_all(&conn)?, "chat_ai_profile");
+                    ai::gateway::Gateway::check_profile_cap("chat:turn", &conn, &creds).map_err(|r| r.into_app_error(ai::gateway::Surface::Interactive))?;
+                    Ok((provider, endpoint, pass))
                 } else {
                     Err(AppError::Validation(
                         "cloud AI requires ai_enabled (Settings > AI)".to_string(),
                     ))
                 }
             });
-        (workspace_id, session_id, user.created_at, cfg, history, resolved)
+        (workspace_id, session_id, user.created_at, cfg, history, resolved, turn)
     };
     // 다른 창(펫 말풍선·폰)이 대기 중에도 질문을 본다. 보낸 창은 대기 중이라 이 이벤트를 무시한다.
     emit_pet_chat_updated("append");
@@ -304,7 +364,7 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
     let rid = request_id.as_deref();
     let cancel_rid = ai::call_log::current_request_id();
     // 예산·단계는 프로바이더별(GRILL Q8). 프로바이더 해석이 실패한 턴은 루프에 닿지 않는다 — 값은 아무거나.
-    let (budget, max_steps) = turn_limits(resolved.as_ref().map(|(p, _)| p).unwrap_or(&ai::Provider::Ollama));
+    let (budget, max_steps) = turn_limits(resolved.as_ref().map(|(p, _, _)| p).unwrap_or(&ai::Provider::Ollama));
     let mut lp = ToolLoop {
         state,
         workspace_id: &workspace_id,
@@ -324,9 +384,12 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
         active_note_id: active_note.as_ref().map(|n| n.id.clone()),
         planned: Vec::new(),
         read_collected: false,
+        read_own_data: false,
+        ref_from_web: false,
+        reminder: Default::default(),
     };
     let outcome: AppResult<PetChatResult> = async {
-        let (provider, endpoint) = resolved?;
+        let (provider, endpoint, pass) = resolved?;
         emit_chat_step(rid, "searching", None, None);
 
         // (1b) 쓰기 락 밖(읽기 연결): 질문 검색 RAG + 오늘 일정 + 프롬프트 합성. 질문 검색은 10만 노트에서
@@ -336,6 +399,17 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
         let (mut system_prompt, mut user_text, rag_hits) = state.with_read(|conn| {
             compose_chat_prompts(conn, &cfg, &workspace_id, &message, active_note.as_ref(), &history)
         });
+        // W8 — 사용자가 얹은 앱의 것(칩의 ref)을 지금 값으로. 도구 결과와 같은 경계·제외 규칙, 유출 가드와 근거에도 같이 센다.
+        let refs = state.with_read(|conn| pet::context_refs::resolve(conn, &workspace_id, cfg.chat_read_files, context.as_deref()));
+        lp.ref_from_web = refs.iter().any(|b| b.from_web);
+        for b in &refs {
+            user_text.push_str(&b.text);
+            for n in &b.notes {
+                if !lp.read_notes.iter().any(|h| h.note_id == n.note_id) {
+                    lp.read_notes.push(n.clone());
+                }
+            }
+        }
         if allow_model_knowledge {
             system_prompt.push_str(&format!("
 
@@ -351,6 +425,7 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
                 if let Some(n) = active_note.as_ref() {
                     guard.push(n.excerpt.clone());
                 }
+                guard.extend(refs.iter().map(|b| b.text.clone()));
                 lp.web = Some(WebTurn {
                     cfg: web_search::WebSearchCfg {
                         backend,
@@ -358,6 +433,7 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
                         endpoint: endpoint.clone(),
                         api_key: cfg.api_key.clone(),
                         model: cfg.model.clone(),
+                        pass: Some(pass.clone()),
                     },
                     guard,
                     allowed_urls: web_search::urls_in_text(&message),
@@ -371,6 +447,10 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
         } else {
             None
         };
+
+        let custom_persona = cfg.persona_preset == "custom" && !cfg.persona_prompt.trim().is_empty();
+        let fresh_ok = allow_model_knowledge || lp.web.is_some();
+        lp.reminder = [lp.read_files, false].map(|tools| pet::format_reminder(pet::rag_query(&message), custom_persona, fresh_ok, tools));
 
         // (2) 락 밖: 프로바이더 왕복 + 읽기 도구 루프(W4·W5). 두 드라이버 — 원격 계열은 네이티브 도구 호출,
         // Ollama·네이티브 미지원 모델은 JSON 액션(use_tool). 도구 실행·단계 이벤트·근거·뷰·상한은 둘 다
@@ -408,8 +488,9 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
         // W9 — 쌓인 쓰기. 이 턴에 바깥 글(웹 결과·수집 노트)을 읽었으면 전부 from_web(모달 배지·기본 체크 해제) — 인젝션이 쓰기를 고를 수 있었다.
         let mut planned = std::mem::take(&mut lp.planned);
         // 바깥 글은 웹 결과·collected_recent 말고도 RAG·search_notes·note_get·열린 노트로 들어온다 — 그중 오염 표식(notes.taint: 수집·파생)이 있으면 같다.
-        let from_web = !planned.is_empty()
-            && (!web_grounds.is_empty() || lp.read_collected || {
+        // C3: 바깥 글을 읽었는지는 쓰기 제안 유무와 따로 계산한다 — 노트·섹션 칩(create_note/create_section)도 같은 배지를 받는다.
+        // 이 턴이 직접 읽은 것(read_web) 또는 대화 기록으로 다시 들어온 앞선 바깥 글 답 — 판정은 이 한 자리.
+        let read_web = !web_grounds.is_empty() || lp.read_collected || lp.ref_from_web || {
                 let mut ids: Vec<&str> = rag_hits.iter().chain(read_notes.iter()).map(|h| h.note_id.as_str()).collect();
                 if let Some(n) = active_note.as_ref() {
                     ids.push(n.id.as_str());
@@ -419,7 +500,8 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
                         conn.query_row("SELECT taint IS NOT NULL FROM notes WHERE id=?1", [id], |r| r.get::<_, bool>(0)).unwrap_or(false)
                     })
                 })
-            });
+            };
+        let from_web = read_web || pet::context_refs::history_from_web(&history);
         if image_prep_failed && vision_status.is_none() {
             vision_status = Some("fallback_text".to_string());
         }
@@ -433,6 +515,8 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
             && rag_hits.is_empty()
             && read_notes.is_empty()
             && web_grounds.is_empty()
+            // 노트 id 가 없는 결과(습관·빈 일정·태그 수)도 근거다 — 단, 자기 데이터를 물은 말일 때만.
+            && !(lp.read_own_data && pet::own_data_request(&message))
         {
             crate::diag::warn("pet", "capability_fallback", action.action.clone());
             action = pet::PetAction {
@@ -454,7 +538,13 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
                     planned.push(w);
                     action = pet::PetAction { action: "answer".into(), text: pet::writes_planned_text(&cfg.persona_preset).into(), ..Default::default() };
                 }
-                Err(_) => crate::diag::warn("pet", "write_fold_failed", tool),
+                Err(_) => {
+                    crate::diag::warn("pet", "write_fold_failed", tool);
+                    // 본문 없는 만들기 — 쌓인 제안은 그대로 있으니 그것을 안내한다(빈 본문 실패 문구로 덮지 않는다).
+                    if action.text.trim().is_empty() {
+                        action = pet::PetAction { action: "answer".into(), text: pet::writes_planned_text(&cfg.persona_preset).into(), ..Default::default() };
+                    }
+                }
             }
         }
         for w in planned.iter_mut() {
@@ -487,10 +577,20 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
         if result.action != "need_capability" {
             result.web_sources = web_sources;
             result.planned_writes = planned;
+            // C3: 바깥 글을 읽은 턴이 만든 노트·섹션 칩 — 인젝션이 고른 내용일 수 있다(쓰기 제안의 from_web 과 같은 판정).
+            // 그냥 답에도 남긴다(W9) — 그 답의 줄을 다음 질문에 얹으면 물려받아야 한다. 배지는 여전히 노트·섹션 칩에만 그린다.
+            if from_web {
+                result.from_web = Some(true);
+                result.from_web_inherited = !read_web;
+            }
         }
         // 기능 안내 턴은 근거 없는 답을 대신한 것이다 — 읽은 값을 붙여 보이지 않는다.
         if result.action != "need_capability" {
             result.views = views.into_iter().map(|(_, v)| v).collect();
+        }
+        // 다음 질문 한 줄(W13) — 바깥 글을 읽은 턴(물려받은 것 포함)은 버린다: 웹 글이 고른 문장이 빈 입력창에 떠 Tab·Enter 로 나가지 않게.
+        if !from_web && matches!(result.action.as_str(), "answer" | "create_section") {
+            result.next = action.next.clone();
         }
         if allow_model_knowledge && matches!(result.action.as_str(), "answer" | "create_section") {
             // create_note 도 execute_action_prepared 가 create_section 으로 옮긴다.
@@ -499,13 +599,16 @@ pub async fn pet_chat_turn<T: TextTransport, V: VisionTransport, W: WebTools>(
         // 근거 카드: 프롬프트에 넣은 노트(rag_hits) + 도구 루프가 실제로 읽은 노트. `search` 액션은 자기
         // hits 를 이미 채웠고, `chat_read_files` 가 꺼져 있으면 둘 다 비어 있다 — 그래도 조건에 명시해 둔다.
         // create_section(= create_note 포함)의 근거는 show_evidence 와 무관하게 늘 채운다 — 섹션 출처 줄의 재료다(프런트 withSourceLine).
-        // 답변 카드만 show_evidence 를 따른다.
-        if cfg.chat_read_files && (result.action == "create_section" || (show_evidence && result.action == "answer")) {
+        // 답변 카드는 show_evidence 를 따르되, 노트를 가리키는 답(노트·비교 블록)은 늘 — 없으면 그 카드가 노트로 풀리지 않는다(W8).
+        if cfg.chat_read_files && matches!(result.action.as_str(), "create_section" | "answer") {
             let mut hits = rag_hits;
             for n in read_notes {
                 if !hits.iter().any(|h| h.note_id == n.note_id) {
                     hits.push(n);
                 }
+            }
+            if !show_evidence && result.action == "answer" {
+                hits = pet::pointed_notes(&result.reply, hits);
             }
             hits.truncate(pet::PET_META_HITS_CAP);
             result.hits = hits;
@@ -613,6 +716,12 @@ struct ToolLoop<'a> {
     planned: Vec<pet::writes::PlannedWrite>,
     /// collected_recent 를 읽었다 — 수집 글은 바깥 글이라 쓰기 제안에 from_web 을 단다.
     read_collected: bool,
+    /// 이 턴에 성공한 앱 데이터 도구(`pet::is_own_data_tool`)가 있다 — 기능 안내 폴백의 근거 판정.
+    read_own_data: bool,
+    /// 사용자가 얹은 자료(칩의 ref) 중 바깥 글에서 온 것이 있다 — 앞 웹 답의 줄·제안(context_refs).
+    ref_from_web: bool,
+    /// 양식 끝말(chat-answer-ui W5) — 두 드라이버가 요청의 실제 끝에 붙인다. 앞 = 도구를 부를 수 있는 호출, 뒤 = 상한 호출.
+    reminder: [String; 2],
 }
 
 /// 웹이 허락된 턴의 상태(W7).
@@ -704,6 +813,7 @@ impl ToolLoop<'_> {
                 if tool_name == "collected_recent" {
                     self.read_collected = true;
                 }
+                self.read_own_data |= pet::is_own_data_tool(&tool_name);
                 for n in notes {
                     if !self.read_notes.iter().any(|h| h.note_id == n.note_id) {
                         self.read_notes.push(n.clone());
@@ -815,6 +925,8 @@ fn native_call_action(name: &str, args: &serde_json::Value) -> pet::PetAction {
     if pet::tools::FINAL_TOOLS.contains(&name) {
         let mut obj = args.as_object().cloned().unwrap_or_default();
         obj.insert("action".into(), name.into());
+        // 본문을 body·content 로 낸 만들기 도구 — parse_action 이 args 에서 글만 살린다.
+        obj.insert("args".into(), args.clone());
         let raw = serde_json::Value::Object(obj).to_string();
         let mut a = pet::parse_action(&raw);
         // 빈 answer 면 parse_action 이 원문(여기선 JSON)으로 text 를 메운다 — 그건 답이 아니다.
@@ -853,7 +965,7 @@ async fn native_driver<T: TextTransport, W: WebTools>(
     system_prompt: &str,
     user_text: &mut String,
 ) -> AppResult<Option<pet::PetAction>> {
-    let sys = format!("{system_prompt}{}", pet::tools::native_prompt_block(lp.max_steps));
+    let sys = format!("{system_prompt}{}{}", pet::tools::native_prompt_block(lp.max_steps), lp.reminder[0]);
     // ponytail: 상한 호출에도 같은 도구 목록 — 기록에 tool_use 가 있는데 정의가 빠지면 거부하는 API 가 있다. 상한 뒤 읽기 요청은 close_at_cap.
     let mut tools = pet::tools::native_defs(lp.read_files);
     if lp.web.is_some() {
@@ -956,7 +1068,8 @@ async fn json_driver<T: TextTransport, V: VisionTransport, W: WebTools>(
             cfg.api_key.clone(),
             cfg.model.clone(),
             if last { system_prompt.to_string() } else { with_tools.clone() },
-            user_text.clone(),
+            // 양식 끝말은 요청의 실제 끝에 — 도구 결과가 쌓여도 늘 마지막이고, `user_text` 자체엔 남기지 않는다.
+            format!("{user_text}{}", lp.reminder[usize::from(last)]),
             image.take(),
         );
         let Some(sent) = lp.send(call).await else {
@@ -1084,14 +1197,92 @@ pub struct ChatPlanItem {
 pub struct ChatPlanApplyResult {
     pub applied: usize,
     pub undo_token: String,
+    /// 바뀐 곳(chat-answer-ui W3) — 프런트가 노트를 열고 섹션 탭을 빛낸다. 습관 체크는 노트가 없어 빠진다.
+    pub targets: Vec<ChatTarget>,
+    /// 섹션 고치기 한 건이면 적용 뒤 그 섹션의 토큰(W9) — 카드가 "적용 안 함" 덩어리를 지금 본문과 견줘도 되는지 본다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_updated_at: Option<String>,
+    /// 쓰기 전에 남긴 노트 스냅샷 수(30분 작업 캐시 — 되돌리기를 대신하지 않는다).
+    pub snapshots: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ChatTarget {
+    pub note_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_id: Option<String>,
 }
 
 /// 사용자가 승인한 챗 쓰기(칩 1건·묶음 모달의 체크된 것)를 차례로 적용한다 — 쓰기는 `plan_apply` 한 관문(영수증·저널·활동·이벤트).
 // sync-ok: 노트 몇 개의 짧은 트랜잭션들 — 모델·네트워크 없음. 사용자가 누르는 일회성 행동
 #[tauri::command(rename_all = "snake_case")]
-pub fn chat_plan_apply(state: tauri::State<'_, AppState>, items: Vec<ChatPlanItem>) -> AppResult<ChatPlanApplyResult> {
+pub fn chat_plan_apply(state: tauri::State<'_, AppState>, items: Vec<ChatPlanItem>, write_id: Option<String>, hunks: Option<Vec<bool>>) -> AppResult<ChatPlanApplyResult> {
     let mut conn = state.db.lock();
-    chat_plan_apply_inner(&mut conn, &state.data_dir, items)
+    chat_plan_apply_recorded(&mut conn, &state.data_dir, items, write_id.as_deref(), hunks.as_deref())
+}
+
+/// C1: 이 제안이 이미 적용됐으면(메시지 meta 의 기록 — 앱을 다시 켜도 남는다) 다시 쓰지 않고, 적용하면 기록한다.
+/// `hunks` = 섹션 고치기에서 고른 덩어리(W9, 화면 순서) — 기록만 한다. 합친 본문은 `items` 의 body 로 오고, base 는 토큰·해시가 지킨다.
+pub fn chat_plan_apply_recorded(conn: &mut rusqlite::Connection, data_dir: &std::path::Path, items: Vec<ChatPlanItem>, write_id: Option<&str>, hunks: Option<&[bool]>) -> AppResult<ChatPlanApplyResult> {
+    if let Some(id) = write_id {
+        if writes_applied(conn, id)?.is_some() {
+            return Err(AppError::Conflict(format!("{CHAT_WRITES_ALREADY_APPLIED}: this suggestion was already applied")));
+        }
+    }
+    let res = chat_plan_apply_inner(conn, data_dir, items)?;
+    if let Some(id) = write_id {
+        if let Err(e) = set_writes_applied(conn, id, Some((&res, hunks.filter(|h| h.len() <= 400)))) {
+            crate::diag::warn("chat", "writes_applied_record_failed", e.code()); // 적용은 끝났다 — 기록만 못 남김(세션 기록은 프런트가 가진다)
+        }
+    }
+    Ok(res)
+}
+
+/// C2: 노트북 하나의 챗 턴은 한 번에 하나 — 사이드바·펫·폰·예약 답변이 같은 세션에 섞이지 않게 **진행 중이면 거부**한다
+/// (줄 세우면 앞 턴 결과를 모른 채 질문이 쌓인다). 가드가 떨어지면(턴 끝·오류·취소) 풀린다.
+const CHAT_BUSY: &str = "chat_busy";
+struct ChatTurnGuard(String);
+
+impl ChatTurnGuard {
+    fn running() -> &'static parking_lot::Mutex<std::collections::HashSet<String>> {
+        static RUNNING: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+        RUNNING.get_or_init(Default::default)
+    }
+    fn acquire(workspace_id: &str) -> Option<Self> {
+        Self::running().lock().insert(workspace_id.to_string()).then(|| Self(workspace_id.to_string()))
+    }
+}
+
+impl Drop for ChatTurnGuard {
+    fn drop(&mut self) {
+        Self::running().lock().remove(&self.0);
+    }
+}
+
+/// C1: 쓰기 제안 적용 기록은 그 제안이 든 챗 메시지의 meta(`writes_applied: {applied, undo_token}`)에 — 메모리 Map(세션 한정)이 아니라.
+/// 제안 id(`PlannedWrite.id`, 새 id)는 그 메시지 meta 의 `planned_writes` 에만 있으므로 그걸로 찾는다.
+const CHAT_WRITES_ALREADY_APPLIED: &str = "chat_writes_already_applied";
+
+fn writes_applied(conn: &rusqlite::Connection, write_id: &str) -> AppResult<Option<serde_json::Value>> {
+    Ok(pet::writes::writes_message(conn, write_id, None)?.and_then(|(_, m)| m.get("writes_applied").cloned()))
+}
+
+/// `Some` = 적용 기록, `None` = 지움(되돌림). 제안이 든 메시지가 없으면(지운 세션) 할 일 없음.
+fn set_writes_applied(conn: &rusqlite::Connection, write_id: &str, applied: Option<(&ChatPlanApplyResult, Option<&[bool]>)>) -> AppResult<()> {
+    let Some((id, mut meta)) = pet::writes::writes_message(conn, write_id, None)? else { return Ok(()) };
+    match applied {
+        Some((r, hunks)) => {
+            let mut rec = serde_json::json!({ "applied": r.applied, "undo_token": r.undo_token });
+            if let Some(h) = hunks {
+                rec["hunks"] = serde_json::json!(h);
+                rec["section_updated_at"] = serde_json::json!(r.section_updated_at);
+            }
+            meta.insert("writes_applied".into(), rec)
+        }
+        None => meta.remove("writes_applied"),
+    };
+    conn.execute("UPDATE pet_messages SET meta=?1 WHERE id=?2", rusqlite::params![serde_json::Value::Object(meta).to_string(), id]).map_err(crate::error::db)?;
+    Ok(())
 }
 
 /// 본체. 클라이언트의 tool·args 는 신뢰 경계 — 루프와 **같은** `writes::plan` 으로 다시 검증·정규화한 뒤에만 쓴다.
@@ -1111,26 +1302,29 @@ pub fn chat_plan_apply_inner(conn: &mut rusqlite::Connection, data_dir: &std::pa
         planned.push(pet::writes::plan(conn, &ws, None, &it.tool, &it.args).map_err(|e| AppError::Validation(format!("item {}: {e}", i + 1)))?);
     }
     let inbox = if planned.iter().any(|w| w.tool == "note_create") { Some(folders::ensure_inbox_folder_id(conn, &ws)?) } else { None };
+    let snapshots = snapshot_before_writes(conn, &planned);
     let exec = format!("{CHAT_PLAN_PREFIX}{}", crate::util::new_id());
     let now = crate::util::now_iso;
     let mut created: Vec<String> = Vec::new();
     // 습관 체크는 저널이 아니라 직접 쓴다 — (habit_id, day, 이전 체크 여부)를 모아 롤백·되돌리기 토큰에 쓴다. 저널에 쌓은 항목 수도 센다.
     let mut habit_rev: Vec<(String, String, i64)> = Vec::new();
     let mut journaled = 0usize;
+    let mut targets: Vec<ChatTarget> = Vec::new();
     for (i, w) in planned.iter().enumerate() {
         if w.tool == "habit_check" {
             match pet::writes::apply_habit_check(conn, w) {
                 Ok(rev) => habit_rev.push(rev),
                 Err(e) => {
-                    chat_plan_rollback(conn, data_dir, &exec, journaled, &habit_rev, &created);
+                    let clean = chat_plan_rollback(conn, data_dir, &exec, journaled, &habit_rev, &created);
                     crate::diag::warn("chat", "plan_apply_failed", format!("{}: {}", w.tool, e.code()));
-                    return Err(AppError::Validation(format!("item {} ({}): {e}", i + 1, w.tool)));
+                    return Err(plan_apply_error(i, &w.tool, e, clean));
                 }
             }
             continue;
         }
         let action = pet::writes::to_action(w, format!("w{i}"), inbox.as_deref().unwrap_or(""));
         let note_ids: Vec<String> = action.payload.note_id.iter().cloned().collect();
+        let touched_section = action.payload.section_id.clone();
         let is_create = w.tool == "note_create";
         let applied = AiPlanScope::hydrate(conn, &note_ids, inbox.iter().cloned().collect())
             .and_then(|scope| apply_actions(conn, &ws, &scope, &exec, vec![action], &Actor::AiPlan, &now))
@@ -1142,14 +1336,23 @@ pub fn chat_plan_apply_inner(conn: &mut rusqlite::Connection, data_dir: &std::pa
         match applied {
             Ok(note_id) => {
                 journaled += 1;
+                if let Some(n) = note_id.clone().or_else(|| note_ids.first().cloned()) {
+                    // 새 섹션은 맨 뒤에 붙는다(append_text_tx) — 그 노트의 마지막 섹션이 방금 것.
+                    let section_id = if w.tool == "section_create" {
+                        conn.query_row("SELECT id FROM sections WHERE note_id=?1 ORDER BY position DESC LIMIT 1", [&n], |r| r.get(0)).ok()
+                    } else {
+                        touched_section
+                    };
+                    targets.push(ChatTarget { note_id: n, section_id });
+                }
                 if is_create {
                     created.extend(note_id);
                 }
             }
             Err(e) => {
-                chat_plan_rollback(conn, data_dir, &exec, journaled, &habit_rev, &created);
+                let clean = chat_plan_rollback(conn, data_dir, &exec, journaled, &habit_rev, &created);
                 crate::diag::warn("chat", "plan_apply_failed", format!("{}: {}", w.tool, e.code()));
-                return Err(AppError::Validation(format!("item {} ({}): {e}", i + 1, w.tool)));
+                return Err(plan_apply_error(i, &w.tool, e, clean));
             }
         }
     }
@@ -1160,38 +1363,90 @@ pub fn chat_plan_apply_inner(conn: &mut rusqlite::Connection, data_dir: &std::pa
         let revs: Vec<String> = habit_rev.iter().map(|(h, d, p)| format!("{h}:{d}:{p}")).collect();
         format!("{exec}~{}", revs.join(","))
     };
-    Ok(ChatPlanApplyResult { applied: planned.len(), undo_token })
+    let section_updated_at = match (planned.as_slice(), targets.first().and_then(|t| t.section_id.as_ref())) {
+        ([w], Some(id)) if w.tool == "section_update" => conn.query_row("SELECT updated_at FROM sections WHERE id=?1", [id], |r| r.get(0)).ok().flatten(),
+        _ => None,
+    };
+    Ok(ChatPlanApplyResult { applied: planned.len(), undo_token, targets, section_updated_at, snapshots })
+}
+
+/// 본문을 바꾸는 쓰기 앞에 그 노트의 스냅샷을 남긴다(chat-answer-ui W9) — 스냅샷 창에서도 되돌릴 수 있게. 노트마다 한 번.
+/// 못 남겨도 쓰기는 간다(되돌리기는 저널이 진다). 상태·링크·날짜는 스냅샷에 안 담기니 남기지 않는다.
+fn snapshot_before_writes(conn: &mut rusqlite::Connection, planned: &[pet::writes::PlannedWrite]) -> usize {
+    let mut seen: Vec<&str> = Vec::new();
+    for w in planned.iter().filter(|w| matches!(w.tool.as_str(), "section_create" | "section_update" | "todo_toggle")) {
+        if let Some(id) = w.note_id.as_deref().filter(|id| !seen.contains(id)) {
+            seen.push(id);
+        }
+    }
+    let mut n = 0;
+    for id in seen {
+        match crate::repo::snapshots::capture(conn, id) {
+            Ok(_) => n += 1,
+            Err(e) => crate::diag::warn("chat", "plan_snapshot_failed", e.code()),
+        }
+    }
+    n
+}
+
+/// 프런트(`errorText`·`applyChatWrites`)가 알아보는 충돌 표시 — 그 사이 섹션이 바뀌어 거절됨. 되돌리기까지 끝난 때만.
+const CHAT_SECTION_CHANGED: &str = "chat_section_changed";
+
+/// 적용 실패 오류. C5: 되돌리기까지 실패했으면(일부가 남았다) 사용자에게 알린다 — 진단 로그에만 남으면 노트에 반쯤 적용된 채로 모른다.
+fn plan_apply_error(i: usize, tool: &str, e: AppError, clean: bool) -> AppError {
+    if clean {
+        // apply_actions 는 오류를 글로 돌려준다 — 토큰 충돌(sections.rs "section changed since read")만 알아본다(테스트가 실제 경로로 지킨다).
+        if tool == "section_update" && e.to_string().contains("section changed since read") {
+            return AppError::Conflict(format!("{CHAT_SECTION_CHANGED}: item {}", i + 1));
+        }
+        return AppError::Validation(format!("item {} ({tool}): {e}", i + 1));
+    }
+    crate::diag::notify_user("chat", "chat_plan_rollback_incomplete", &[("item", (i + 1).to_string())]);
+    AppError::Validation(format!("item {} ({tool}): {e} — some earlier changes could not be rolled back; check the affected notes", i + 1))
 }
 
 /// 묶음 적용 실패 — 이미 쓴 것을 되돌린다: 저널 항목(있을 때만 — 없으면 undo 가 NOT_FOUND)·만든 노트 영구 삭제·습관 체크 원상.
-fn chat_plan_rollback(conn: &mut rusqlite::Connection, data_dir: &std::path::Path, exec: &str, journaled: usize, habit_rev: &[(String, String, i64)], created: &[String]) {
+/// 반환: 전부 되돌렸는가(C5 — 아니면 호출부가 사용자에게 알린다).
+fn chat_plan_rollback(conn: &mut rusqlite::Connection, data_dir: &std::path::Path, exec: &str, journaled: usize, habit_rev: &[(String, String, i64)], created: &[String]) -> bool {
     if journaled == 0 && habit_rev.is_empty() {
-        return;
+        return true;
     }
+    let mut clean = true;
     if journaled > 0 {
         if let Err(re) = crate::repo::automation::journal::undo(conn, exec, None, &crate::util::now_iso()) {
             crate::diag::error("chat", "plan_rollback_failed", format!("{}", re.code()));
+            clean = false;
         }
         for id in created {
             if let Err(pe) = crate::repo::notes::purge(conn, data_dir, id) {
                 crate::diag::warn("chat", "plan_rollback_purge_failed", pe.code());
+                clean = false;
             }
         }
     }
     for (h, d, prev) in habit_rev {
         if let Err(e) = crate::repo::habits::restore_day(conn, h, d, *prev) {
             crate::diag::warn("chat", "plan_rollback_habit_failed", e.code());
+            clean = false;
         }
     }
     crate::events::publish(None, false);
+    clean
 }
 
 /// 묶음 되돌리기 — 저널 역순(그 뒤 사람이 고친 것은 건너뛰고 보고). 만든 노트는 휴지통으로.
 // sync-ok: 저널 몇 줄 되돌리기 — 모델·네트워크 없음
 #[tauri::command(rename_all = "snake_case")]
-pub fn chat_plan_undo(state: tauri::State<'_, AppState>, undo_token: String) -> AppResult<crate::repo::automation::journal::UndoReport> {
+pub fn chat_plan_undo(state: tauri::State<'_, AppState>, undo_token: String, write_id: Option<String>) -> AppResult<crate::repo::automation::journal::UndoReport> {
     let mut conn = state.db.lock();
-    chat_plan_undo_inner(&mut conn, &undo_token)
+    let report = chat_plan_undo_inner(&mut conn, &undo_token)?;
+    // C1: 되돌렸으면 메시지 meta 의 적용 기록도 지운다 — 다시 적용할 수 있게.
+    if let Some(id) = write_id.as_deref() {
+        if let Err(e) = set_writes_applied(&conn, id, None) {
+            crate::diag::warn("chat", "writes_applied_record_failed", e.code());
+        }
+    }
+    Ok(report)
 }
 
 pub fn chat_plan_undo_inner(conn: &mut rusqlite::Connection, undo_token: &str) -> AppResult<crate::repo::automation::journal::UndoReport> {
@@ -1248,61 +1503,80 @@ pub async fn pet_chat(
     allow_model_knowledge: Option<bool>,
     allow_web: Option<bool>,
     request_id: Option<String>,
+    profile_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<PetChatResult> {
-    let fallback = crate::commands::ai::fallback_model_setting(&state);
-    // I5(WI 잔여 항목): 이 배경 경로도 이제 call_log 호출 컨텍스트를 채운다 — 아래 어디에도
-    // tokio::spawn 이 없어(pet_chat_turn → send_pet_prompt → transport 호출까지 같은 태스크) ai_*
-    // 커맨드들과 같은 방식으로 감쌀 수 있다. op 는 "chat"(commands/ai.rs의 organize/translate 류와
-    // 구분) — 이미지가 실려 vision 으로 강등되는 경우까지 포함해 이 커맨드 자체는 "채팅" 행동이다.
-    let ctx = ai::call_log::CallCtx {
-        op: Some("chat".to_string()),
-        caller: Some("pet_chat".to_string()),
-        note_id: active_note_id.clone(),
-        // 프런트가 만든 id 를 그대로 — [중단]의 ai_cancel_call{request_id} 가 이 턴의 호출 전부를 끊는다.
-        // 없으면(옛 클라) 내부 id: 45s 턴 예산이 진행 중 호출을 정상 취소 경로로 끊는 데 쓴다.
-        request_id: Some(request_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string())),
-    };
-    let result = ai::call_log::with_call_ctx(
-        ctx,
-        pet_chat_turn(
-            message,
-            display_text,
-        context,
-            active_note_id,
-            active_note_title,
-            active_note_excerpt,
-            image_base64,
-            image_mime,
-            allow_write.unwrap_or(true),
-            show_evidence.unwrap_or(false),
-            fail_text,
-            request_id,
-            allow_model_knowledge.unwrap_or(false),
-            allow_web.unwrap_or(false),
-            &state,
-            // 폴백 모델은 ai_* 커맨드와 같은 경로로 읽는다(commands::ai) — 펫만 다른 규칙을 갖지 않는다.
-            &ai::RealTextTransport::new(fallback.clone()),
-            &ai::RealVisionTransport::new(fallback),
-            &web_search::RealWeb,
-        ),
-    )
-    .await;
-    let result = match result {
-        Ok(r) => r,
-        Err(e) => {
-            // 폰(원격) 채팅은 콘솔이 없어 실패 원인을 볼 곳이 진단 싱크뿐이다. code(VALIDATION=프라이버시
-            // 게이트·빈 입력, IO=프로바이더/네트워크/타임아웃)와 프로바이더가 준 상태 문구만 남긴다 —
-            // 노트 본문·프롬프트는 이 메시지에 들어가지 않는다(앞 160자로 캡).
-            let msg: String = e.to_string().chars().take(160).collect();
-            crate::diag::warn("pet", "chat_failed", format!("{}: {msg}", e.code()));
-            // pet_chat_turn 이 실패 행을 시작 세션에 남겼다 — 다른 창도 다시 읽게.
-            emit_pet_chat_updated("append");
-            return Err(e);
-        }
-    };
-    emit_pet_chat_updated("append");
-    Ok(result)
+    // 이 턴만 쓰는 프로필(PLAN-2026-11-20 W2 — 한도 실패 줄의 [다른 프로필로 다시]). 저장하지 않는다.
+    // 답변 역할과 같은 덮기(`ROLE_PROFILE`)라 턴 안의 모든 자격 해석(증표·안쪽 판정·장부·한도)이 같은 프로필을 본다.
+    with_role_profile(turn_profile_override(profile_id), async move {
+        // I5(WI 잔여 항목): 이 배경 경로도 이제 call_log 호출 컨텍스트를 채운다 — 아래 어디에도
+        // tokio::spawn 이 없어(pet_chat_turn → send_pet_prompt → transport 호출까지 같은 태스크) ai_*
+        // 커맨드들과 같은 방식으로 감쌀 수 있다. op 는 "chat"(commands/ai.rs의 organize/translate 류와
+        // 구분) — 이미지가 실려 vision 으로 강등되는 경우까지 포함해 이 커맨드 자체는 "채팅" 행동이다.
+        let ctx = ai::call_log::CallCtx {
+            op: Some("chat".to_string()),
+            caller: Some("pet_chat".to_string()),
+            note_id: active_note_id.clone(),
+            // 프런트가 만든 id 를 그대로 — [중단]의 ai_cancel_call{request_id} 가 이 턴의 호출 전부를 끊는다.
+            // 없으면(옛 클라) 내부 id: 45s 턴 예산이 진행 중 호출을 정상 취소 경로로 끊는 데 쓴다.
+            request_id: Some(request_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string())),
+        };
+        let pass = service_pass(&state.db.lock(), "chat_ai_profile", "chat:turn");
+        let (ws, provider) = chat_ledger(&state.db.lock());
+        let text = pass.as_ref().map(|p| p.text_db(&state.db, ai::gateway::Deadline::Interactive));
+        // 챗 호출은 장부에 `chat` 으로 센다(Q1) — 한도는 걸지 않는다(사용자가 직접 치는 대화 + turn_limits).
+        let text = ai::gateway::Counted::new(&text, &state.db, ws, provider, "chat", "chat:turn");
+        let result = ai::call_log::with_call_ctx(
+            ctx,
+            pet_chat_turn(
+                message,
+                display_text,
+            context,
+                active_note_id,
+                active_note_title,
+                active_note_excerpt,
+                image_base64,
+                image_mime,
+                allow_write.unwrap_or(true),
+                show_evidence.unwrap_or(false),
+                fail_text,
+                request_id,
+                allow_model_knowledge.unwrap_or(false),
+                allow_web.unwrap_or(false),
+                &state,
+                // 폴백 모델은 ai_* 커맨드와 같은 경로(관문 증표)로 읽는다 — 펫만 다른 규칙을 갖지 않는다.
+                &text,
+                &pass.as_ref().map(|p| p.vision_db(&state.db)),
+                &web_search::RealWeb,
+            ),
+        )
+        .await;
+        let result = match result {
+            Ok(r) => r,
+            Err(e) => {
+                // 폰(원격) 채팅은 콘솔이 없어 실패 원인을 볼 곳이 진단 싱크뿐이다. code(VALIDATION=프라이버시
+                // 게이트·빈 입력, IO=프로바이더/네트워크/타임아웃)와 프로바이더가 준 상태 문구만 남긴다 —
+                // 노트 본문·프롬프트는 이 메시지에 들어가지 않는다(앞 160자로 캡).
+                let msg: String = e.to_string().chars().take(160).collect();
+                crate::diag::warn("pet", "chat_failed", format!("{}: {msg}", e.code()));
+                // pet_chat_turn 이 실패 행을 시작 세션에 남겼다 — 다른 창도 다시 읽게.
+                emit_pet_chat_updated("append");
+                return Err(e);
+            }
+        };
+        emit_pet_chat_updated("append");
+        Ok(result)
+    })
+    .await
+}
+
+/// `pet_chat` 의 한 턴 프로필 덮기 값. 빈 값 = 덮지 않음(`chat_ai_profile`). 모르는 id 는 해석기가 기본으로 폴백 + diag(`resolve_ai_creds`).
+/// 원격(폰) 호출은 덮지 않는다 — 어느 AI(키·비용)로 보낼지를 원격이 고르면 안 된다(`chat_ai_profile` 이 원격 차단인 것과 같은 급).
+fn turn_profile_override(profile_id: Option<String>) -> Option<String> {
+    if crate::events::is_remote_call() {
+        return None;
+    }
+    profile_id.map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
 }
 
 #[derive(Serialize)]
@@ -1366,6 +1640,21 @@ pub fn pet_session_search(state: tauri::State<'_, AppState>, query: String) -> A
     state.with_read(|conn| {
         let ws = pet::active_workspace(conn)?;
         Ok(PetSessionSearchResult { hits: pet::search_sessions(conn, &ws, &query)? })
+    })
+}
+
+#[derive(Serialize)]
+pub struct PetRecentQuestionsResult {
+    pub questions: Vec<String>,
+}
+
+/// 입력창 문장 제안(W11) — 활성 노트북에서 내가 친 지난 질문. 읽기 연결, 모델 호출 없음.
+// sync-ok: 읽기 전용 조회 한 번(최근 600행)
+#[tauri::command(rename_all = "snake_case")]
+pub fn pet_recent_questions(state: tauri::State<'_, AppState>, limit: Option<usize>) -> AppResult<PetRecentQuestionsResult> {
+    state.with_read(|conn| {
+        let ws = pet::active_workspace(conn)?;
+        Ok(PetRecentQuestionsResult { questions: pet::recent_questions(conn, &ws, limit.unwrap_or(50).min(100))? })
     })
 }
 
@@ -1502,6 +1791,27 @@ pub fn pet_chat_delete(
     Ok(PetChatDeleteResult { deleted, messages })
 }
 
+/// 만들기 카드의 본문을 넣었다(`note_id`) / 되돌렸다(`note_id` 생략) — 그 답의 meta 에 남긴다(`pet::set_section_done`).
+// sync-ok: 한 행 읽고 한 행 UPDATE(모델·네트워크·큰 쿼리 없음)
+#[tauri::command(rename_all = "snake_case")]
+pub fn pet_chat_section_mark(
+    state: tauri::State<'_, AppState>,
+    created_at: String,
+    note_id: Option<String>,
+    section_id: Option<String>,
+    new_note: Option<bool>,
+) -> AppResult<PetChatSectionMarkResult> {
+    let done = note_id.map(|n| serde_json::json!({ "note_id": n, "section_id": section_id.unwrap_or_default(), "new_note": new_note.unwrap_or(false) }));
+    let conn = state.db.lock();
+    let ws = pet::active_workspace(&conn)?;
+    Ok(PetChatSectionMarkResult { marked: pet::set_section_done(&conn, &ws, created_at.trim(), done)? })
+}
+
+#[derive(Serialize)]
+pub struct PetChatSectionMarkResult {
+    pub marked: bool,
+}
+
 /// 사이드바 챗 드롭 — 첨부 테이블에 쓰지 않고 미리보기/추출만. 추출기는
 /// repo::extraction::extract_markdown 을 감싼다.
 const CHAT_ATTACH_EXCERPT_CHARS: usize = 4000;
@@ -1601,11 +1911,13 @@ pub struct PetNoteCreateResult {
 pub fn pet_note_create(
     text: String,
     title: Option<String>,
+    folder_id: Option<String>,
+    status: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> AppResult<PetNoteCreateResult> {
     let mut conn = state.db.lock();
     let ws = pet::active_workspace(&conn)?;
-    let (note_id, title) = pet::create_inbox_note(&mut conn, &ws, None, title.as_deref(), &text)?;
+    let (note_id, title) = pet::create_note_with_status(&mut conn, &ws, folder_id.as_deref(), title.as_deref(), &text, status)?;
     drop(conn);
     crate::events::publish(Some(&note_id), true);
     Ok(PetNoteCreateResult { note_id, title })
@@ -1687,12 +1999,15 @@ pub async fn pet_conversation_save_inner<T: TextTransport>(
         let conn = state.db.lock();
         let cfg = read_pet_config(&conn)?;
         let (provider, endpoint) = ai::resolve_provider_and_endpoint(&cfg.provider, cfg.endpoint.clone())?;
-        if !ai::privacy_gate_ok(&provider, &endpoint, cfg.ai_enabled) {
+        let workspace_id = pet::active_workspace(&conn)?;
+        if ai::gateway::Gateway::check_privacy_in("chat:save_summary", &conn, &workspace_id, &provider, &endpoint).is_err() {
             return Err(AppError::Validation(
                 "cloud AI requires ai_enabled (Settings > AI)".to_string(),
             ));
         }
-        let workspace_id = pet::active_workspace(&conn)?;
+        // 프로필 하루 한도(W2) — 챗 한 턴과 같은 축·같은 문구(`profile_cap_reached:`).
+        let creds = pet_creds(&settings::get_all(&conn)?, "chat_ai_profile");
+        ai::gateway::Gateway::check_profile_cap("chat:save_summary", &conn, &creds).map_err(|r| r.into_app_error(ai::gateway::Surface::Interactive))?;
         (workspace_id, cfg, provider, endpoint)
     };
 
@@ -1750,40 +2065,22 @@ pub async fn pet_conversation_save(
         note_id: None,
         request_id: None,
     };
+    // 잠금 임시값이 await 를 넘지 않게 먼저 묶는다(Send).
+    let pass = service_pass(&state.db.lock(), "chat_ai_profile", "chat:save_summary");
+    let (ws, provider) = chat_ledger(&state.db.lock());
+    let real = pass.map(|p| p.text_db(&state.db, ai::gateway::Deadline::Interactive));
+    // 대화 요약 저장도 챗 호출 — 장부에 `chat` 으로 센다(Q1, 한도 없음).
+    let transport = ai::gateway::Counted::new(&real, &state.db, ws, provider, "chat", "chat:save_summary");
     ai::call_log::with_call_ctx(
         ctx,
         pet_conversation_save_inner(
             messages,
             title,
             &state,
-            &ai::RealTextTransport::new(crate::commands::ai::fallback_model_setting(&state)),
+            &transport,
         ),
     )
     .await
-}
-
-#[derive(Serialize)]
-pub struct PetNotificationsResult {
-    pub items: Vec<PetNotification>,
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn pet_notifications(state: tauri::State<'_, AppState>) -> AppResult<PetNotificationsResult> {
-    let conn = state.db.lock();
-    let s = settings::get_all(&conn)?;
-    let preset = s
-        .get("pet_persona_preset")
-        .and_then(|v| v.as_str())
-        .unwrap_or("secretary")
-        .to_string();
-    let backup_pending = s
-        .get("backup_nudge_pending")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let ws = pet::active_workspace(&conn)?;
-    Ok(PetNotificationsResult {
-        items: pet::notifications(&conn, &ws, &preset, backup_pending)?,
-    })
 }
 
 #[derive(Serialize)]
@@ -1903,10 +2200,10 @@ pub fn pet_theme(state: tauri::State<'_, AppState>) -> AppResult<PetThemeResult>
 /// AI 챗을 쓸 수 있는지 — pet_chat_turn (1a)와 **같은 판정**(같은 자격 읽기 → 프로바이더 해석 →
 /// privacy_gate_ok). 로컬 ollama 는 동의 없이도 열린다. 트레이/펫 메뉴 "새 세션 열기" 노출에 쓴다.
 pub(crate) fn chat_available(s: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
-    let c = ai::read_ai_creds_from(s);
+    let c = ai::read_ai_creds_for(s, "chat_ai_profile");
     matches!(
         ai::resolve_provider_and_endpoint(&c.provider, c.endpoint),
-        Ok((p, e)) if ai::privacy_gate_ok(&p, &e, c.ai_enabled)
+        Ok((p, e)) if ai::gateway::Gateway::probe_privacy("chat:available", &p, &e, c.ai_enabled)
     )
 }
 
@@ -1999,9 +2296,21 @@ pub async fn pet_screenshot_capture_inner<T: ai::VisionTransport>(
 ) -> AppResult<PetScreenshotCaptureResult> {
     use base64::Engine as _;
 
-    let (cfg, workspace_id) = {
+    let (cfg, workspace_id, admitted, cap_refused) = {
         let conn = state.db.lock();
-        (read_pet_config(&conn)?, folders::active_workspace_id(&conn).ok())
+        let cfg = read_pet_config_for(&conn, "pet_ai_profile")?;
+        let ws = folders::active_workspace_id(&conn).ok();
+        // G1: 활성 노트북 값을 관문이 직접 읽는다(노트북을 못 읽으면 닫힘).
+        let admitted = ws.as_deref().is_some_and(|ws| {
+            ai::resolve_provider_and_endpoint(&cfg.provider, cfg.endpoint.clone())
+                .is_ok_and(|(p, e)| ai::gateway::Gateway::check_privacy_in("chat:capture_vision", &conn, ws, &p, &e).is_ok())
+        });
+        // 프로필 하루 한도(W2) — 화면 요약은 선택 단계라 캡처는 그대로 저장하고 요약만 실패 상태로(`profile_cap_reached:` 문구).
+        let cap_refused = settings::get_all(&conn)
+            .ok()
+            .and_then(|s| ai::gateway::Gateway::check_profile_cap("chat:capture_vision", &conn, &pet_creds(&s, "pet_ai_profile")).err())
+            .map(|r| r.into_app_error(ai::gateway::Surface::Interactive));
+        (cfg, ws, admitted, cap_refused)
     };
 
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -2010,7 +2319,8 @@ pub async fn pet_screenshot_capture_inner<T: ai::VisionTransport>(
     // 비전 요약은 선택 단계다. 게이트가 닫히면 `disabled`로, 그 밖의 준비/프로바이더 오류는
     // 구체적인 실패 상태로 돌리되 이미 확보한 PNG의 저장 경로는 막지 않는다.
     let (summary_result, external_attempted) = match ai::resolve_provider_and_endpoint(&cfg.provider, cfg.endpoint.clone()) {
-        Ok((provider, endpoint)) if !ai::privacy_gate_ok(&provider, &endpoint, cfg.ai_enabled) => (Ok(None), false),
+        Ok(_) if !admitted => (Ok(None), false),
+        Ok(_) if cap_refused.is_some() => (Err(cap_refused.unwrap()), false),
         Ok((provider, endpoint)) => match crate::repo::screenshot::vision_image(&capture.png) {
             Ok(small) => (
                 ai::describe_image_inner(
@@ -2067,11 +2377,16 @@ pub async fn pet_screenshot_capture(
         note_id: None,
         request_id: None,
     };
+    let pass = service_pass(&state.db.lock(), "pet_ai_profile", "chat:capture_vision");
+    let (ws, provider) = chat_ledger_for(&state.db.lock(), "pet_ai_profile");
+    let real = pass.map(|p| p.vision_db(&state.db));
+    // 화면 요약도 펫 표면의 AI 호출 — 장부에 `chat` 으로 센다(한도 없음).
+    let vision = ai::gateway::Counted::new(&real, &state.db, ws, provider, "chat", "chat:capture_vision");
     ai::call_log::with_call_ctx(
         ctx,
         pet_screenshot_capture_inner(
             &state,
-            &ai::RealVisionTransport::new(crate::commands::ai::fallback_model_setting(&state)),
+            &vision,
             capture,
             name,
         ),
@@ -2101,7 +2416,7 @@ pub async fn capture_to_inbox(app: &tauri::AppHandle) -> AppResult<String> {
     let (capture, name) = crate::tray::capture_to_folder(app).await?;
     let body = screenshot_note_body(&capture.title);
     let title = Some(capture.title.clone()).filter(|t| !t.is_empty());
-    let created = pet_note_create(body, title, state.clone())?;
+    let created = pet_note_create(body, title, None, None, state.clone())?;
     // ponytail: base64 왕복은 attachment_add_bytes 를 그대로 쓰려는 값 — 캡처 1장이라 무시할 비용.
     let data = base64::engine::general_purpose::STANDARD.encode(&capture.png);
     // 트레이 경로라 호출 창이 없다 — 라벨 없이(출처 모름) 알린다.
@@ -3076,6 +3391,40 @@ mod tests {
         .await
     }
 
+    /// PLAN-2026-11-20 W2: `pet_chat` 의 한 턴 프로필 덮기(`profile_id`) — `chat_ai_profile` 보다 우선하고, 한도도 **덮은 프로필**로 본다. 저장 안 함.
+    #[tokio::test]
+    async fn turn_profile_override_wins_over_chat_ai_profile_and_is_capped_on_its_own_axis() {
+        assert_eq!(turn_profile_override(Some("  ".into())), None, "빈 값 = 덮지 않음");
+        assert_eq!(turn_profile_override(Some(" work ".into())).as_deref(), Some("work"));
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::db::bootstrap(dir.path()).unwrap(), dir.path().to_path_buf());
+        {
+            let mut conn = state.db.lock();
+            let entries = [
+                ("ai_profiles", serde_json::json!([
+                    { "id": "work", "name": "업무", "provider": "ollama", "endpoint": "", "api_key": "", "model": "", "daily_call_cap": 1 },
+                    { "id": "spare", "name": "여분", "provider": "ollama", "endpoint": "", "api_key": "", "model": "" }
+                ])),
+                ("chat_ai_profile", serde_json::json!("spare")),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            crate::repo::settings::set(&mut conn, &entries).unwrap();
+            let d = ai::usage::UsageDelta { day: ai::usage::local_day(), feature: "chat".into(), tier: "T2", calls: 1, ..Default::default() };
+            ai::usage::upsert_profile_daily(&conn, "work", &d).unwrap();
+        }
+        // 덮지 않으면 chat_ai_profile(spare, 한도 없음) — 통과.
+        assert!(midway_turn(&state, |_, _, _| {}, Some("답")).await.is_ok());
+        // 덮은 프로필(work, 1/1)의 한도로 거절 — chat_ai_profile 이 아니라 덮은 쪽을 본다.
+        let err = with_role_profile(turn_profile_override(Some("work".into())), midway_turn(&state, |_, _, _| {}, Some("답"))).await.err().expect("work 한도");
+        assert!(ai::gateway::is_profile_cap(&err), "{err:?}");
+        assert!(err.to_string().contains("'work'"), "{err}");
+        // 덮기는 저장되지 않는다.
+        let saved = crate::repo::settings::get_all(&state.db.lock()).unwrap().get("chat_ai_profile").cloned();
+        assert_eq!(saved, Some(serde_json::json!("spare")));
+    }
+
     fn live_id(state: &AppState) -> String {
         let conn = state.db.lock();
         let ws = pet::active_workspace(&conn).unwrap();
@@ -4011,6 +4360,46 @@ mod tests {
         assert!(sent[1].1.contains("거부됨: 'note_get'"));
     }
 
+    // chat-answer-ui W7 — 노트 id 가 없는 앱 데이터(습관)도 근거다. 바깥 소식은 우연한 도구 호출로 빠져나가지 못한다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scenario_own_data_tool_grounds_a_today_question_but_not_outside_news() {
+        for (q, tool, want) in [
+            ("오늘 습관 뭐 남았어?", "habit_today", "answer"),
+            ("오늘 일정 있어?", "schedule_today", "answer"),
+            ("오늘 뉴스 알려줘", "habit_today", "need_capability"),
+            ("삼성전자 주가 알려줘", "tag_counts", "need_capability"),
+            ("삼성전자 지금 얼마야?", "habit_today", "need_capability"),
+        ] {
+            let call = format!(r#"{{"action":"use_tool","name":"{tool}","args":{{}}}}"#);
+            let text = ScriptedText::new(&[&call, r#"{"action":"answer","text":"이렇습니다."}"#]);
+            let (_d, _s, result, _) = tool_turn(&text, q, true, false).await;
+            assert_eq!(result.unwrap().action, want, "{q}");
+        }
+        // 도구가 거부되면(내용 도구 꺼짐) 근거가 아니다.
+        let text = ScriptedText::new(&[r#"{"action":"use_tool","name":"habit_today","args":{}}"#, r#"{"action":"answer","text":"다 했어요."}"#]);
+        let (_d, _s, result, _) = tool_turn(&text, "오늘 습관 뭐 남았어?", false, false).await;
+        assert_eq!(result.unwrap().action, "need_capability");
+    }
+
+    // chat-answer-ui W8 — 노트를 가리키는 답(비교·노트 블록)은 show_evidence 가 꺼진 턴에도 근거를 싣는다(카드가 노트로 풀리게). 그냥 글은 그대로 안 싣는다.
+    #[tokio::test]
+    async fn w8_note_pointing_answers_carry_their_evidence_without_show_evidence() {
+        for (reply, want) in [("```compare\\n# 부산 여행 계획\\n+ 바다\\n```", true), ("```compare\\n# 자전거\\n+ 바람\\n```", false), ("| 구분 | 바다 | 산 |\\n|---|---|---|\\n| 좋음 | 1 | 2 |", false), ("해운대예요.", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (conn, _) = file_db_with_note(dir.path());
+            let state = AppState::new_with_read_handle(conn, dir.path().to_path_buf());
+            let text = ScriptedText::new(&[&format!(r#"{{"action":"answer","text":"{reply}"}}"#)]);
+            let vision = CountingVision { calls: Arc::new(AtomicUsize::new(0)), ok: false };
+            let res = pet_chat_turn(
+                "부산 여행 계획 비교".into(), None, None, None, None, None, None, None, false, false, None, None, false, false,
+                &state, &text, &vision, &web_search::RealWeb,
+            )
+            .await
+            .unwrap();
+            assert_eq!(!res.hits.is_empty(), want, "{reply}");
+        }
+    }
+
     // W4 보기 칩 — 도구가 돌려준 값이 그 턴 결과 views 로 오고(같은 호출은 마지막 하나), meta 는 상한 안이다.
     #[tokio::test(flavor = "multi_thread")]
     async fn scenario_view_chip_data_comes_from_the_tool_and_fits_meta() {
@@ -4349,6 +4738,9 @@ mod tests {
         assert_eq!(result.views.iter().map(|v| v.tool.as_str()).collect::<Vec<_>>(), ["tag_counts"]);
         assert_eq!(step_names(&steps), ["searching", "writing", "read1", "writing", "done"]);
         let seen = text.seen.lock().clone();
+        // W5: 네이티브 경로의 끝말은 시스템 프롬프트의 실제 끝(도구 안내 뒤), 사용자 글에는 없다.
+        assert!(seen.iter().all(|(sys, _, _)| sys.ends_with(&pet::format_reminder("태그", false, false, true))));
+        assert!(!format!("{:?}", seen[0].1).contains(pet::FORMAT_REMINDER));
         assert_eq!(seen.len(), 2);
         assert!(text.json.sent.lock().is_empty(), "네이티브 턴은 JSON 경로를 타지 않는다");
         // 시스템 프롬프트: 네이티브 꼬리(상한 6), JSON use_tool 블록은 없다.
@@ -4881,6 +5273,55 @@ mod tests {
         assert_eq!(tools, vec!["note_set_status", "section_create"]);
     }
 
+    /// chat-answer-ui W5 — 쓰기를 쌓은 턴이 본문 없는 create_* 로 끝나면 쌓인 제안을 안내한다(빈 본문 실패 문구·빈 칩 없음).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answer_ui_w5_empty_create_after_planned_writes_points_at_the_plan() {
+        let f = write_fixture(&[]);
+        let text = script(&[r#"{"action":"use_tool","name":"note_set_status","args":{"note_id":"__NOTE__","status":"in_progress"}}"#, r#"{"action":"create_section","title":"정리","text":""}"#], &f.note);
+        let res = write_turn(&f, &text, true).await;
+        assert_eq!((res.action.as_str(), res.reply.as_str(), res.planned_writes.len()), ("answer", pet::writes_planned_text("secretary"), 1));
+    }
+
+    /// chat-answer-ui W5 — 양식 끝말은 도구 블록·도구 결과 뒤, 요청의 실제 끝에 한 번. 저장된 사용자 글에는 없다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answer_ui_w5_format_reminder_is_the_very_end_of_every_json_request() {
+        let f = write_fixture(&[]);
+        let text = script(&THREE_WRITES, &f.note);
+        write_turn(&f, &text, true).await;
+        let sent = text.sent.lock().clone();
+        assert!(sent.len() >= 3);
+        for (sys, user) in &sent {
+            assert!(user.ends_with(&pet::format_reminder("이 노트", false, false, !user.contains(TOOL_CAP_NOTE))), "{user}");
+            assert_eq!(user.matches(pet::FORMAT_REMINDER).count(), 1);
+            assert!(!sys.contains(pet::FORMAT_REMINDER));
+        }
+        let saved: i64 = f.state.db.lock().query_row("SELECT COUNT(*) FROM pet_messages WHERE text LIKE '%글로 답하지 말고 use_tool%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(saved, 0);
+    }
+
+    /// chat-answer-ui W5 — 상한 호출의 끝말은 바로 앞의 "use_tool 금지"를 뒤집지 않는다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answer_ui_w5_capped_call_does_not_ask_for_tools_again() {
+        let search = r#"{"action":"use_tool","name":"search_notes","args":{"query":"회의"}}"#;
+        let f = write_fixture(&[]);
+        let text = ScriptedText::new(&[search, search, search, r#"{"action":"answer","text":"여기까지 찾았어요."}"#]);
+        let res = write_turn(&f, &text, true).await;
+        assert_eq!(res.reply, "여기까지 찾았어요.");
+        let sent = text.sent.lock().clone();
+        assert_eq!(sent.len(), 4, "Ollama 상한 3단계 + 마지막 답");
+        assert!(sent[..3].iter().all(|(_, u)| u.contains(pet::TOOL_REMINDER)));
+        let (_, after) = sent[3].1.split_once(TOOL_CAP_NOTE).expect("상한 지시");
+        assert!(after.contains(pet::FORMAT_REMINDER) && !after.contains("use_tool"), "{after}");
+    }
+
+    /// chat-answer-ui W5 — 네이티브 만들기 도구가 본문을 body·content 로 내도 글을 살린다.
+    #[test]
+    fn answer_ui_w5_native_create_tool_body_is_salvaged() {
+        assert_eq!(native_call_action("create_note", &serde_json::json!({ "title": "t", "body": "본문" })).text, "본문");
+        assert_eq!(native_call_action("create_section", &serde_json::json!({ "content": "본문" })).text, "본문");
+        assert_eq!(native_call_action("create_note", &serde_json::json!({ "title": "t" })).text, "");
+    }
+
     fn items_of(ws: &[pet::writes::PlannedWrite]) -> Vec<ChatPlanItem> {
         ws.iter().map(|w| ChatPlanItem { tool: w.tool.clone(), args: w.args.clone() }).collect()
     }
@@ -4925,6 +5366,47 @@ mod tests {
         assert_eq!(write_fingerprint(&conn), before, "하나도 남지 않는다");
         let all_notes: i64 = conn.query_row("SELECT COUNT(*) FROM notes WHERE title='새 노트'", [], |r| r.get(0)).unwrap();
         assert_eq!(all_notes, 0, "만든 노트는 휴지통이 아니라 영구 삭제");
+    }
+
+    /// chat-answer-ui W3 — 섹션 고치기: 이름 → id·토큰, 적용 재검증은 제안 때 토큰을 유지(그 사이 사람 수정 = CONFLICT, 흔적 없음),
+    /// 새로 제안하면 적용 → targets → 되돌리기로 원문. 같은 이름 둘·텍스트 아닌 섹션은 제안 단계에서 거절.
+    #[test]
+    fn answer_ui_w3_section_update_keeps_the_proposal_token_and_undoes() {
+        let f = write_fixture(&[]);
+        let mut conn = f.state.db.lock();
+        let ws = pet::active_workspace(&conn).unwrap();
+        let sec: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1", [&f.note], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE sections SET name='메모', updated_at='2026-11-01T00:00:00.000Z' WHERE id=?1", [&sec]).unwrap();
+        let body_of = |c: &rusqlite::Connection| -> String { c.query_row("SELECT body_md FROM sections WHERE id=?1", [&sec], |r| r.get(0)).unwrap() };
+        let plan = |c: &rusqlite::Connection, name: &str| pet::writes::plan(c, &ws, Some(&f.note), "section_update", &serde_json::json!({ "section": name, "body": "고친 본문" }));
+
+        let w = plan(&conn, "메모").unwrap();
+        assert_eq!((w.args["section_id"].as_str(), w.args["expected_updated_at"].as_str()), (Some(sec.as_str()), Some("2026-11-01T00:00:00.000Z")));
+        assert!(plan(&conn, "없음").unwrap_err().contains("메모"), "없는 이름은 섹션 목록과 함께 거절");
+
+        // 그 사이 사람이 고쳤다 — 재검증이 토큰을 새로 읽으면 덮어쓴다. args 의 토큰을 유지해야 CONFLICT.
+        conn.execute("UPDATE sections SET body_md='사람이 고침', updated_at='2026-11-02T00:00:00.000Z' WHERE id=?1", [&sec]).unwrap();
+        let before = write_fingerprint(&conn);
+        let item = |args: &serde_json::Value| ChatPlanItem { tool: "section_update".into(), args: args.clone() };
+        let err = chat_plan_apply_inner(&mut conn, f.dir.path(), vec![item(&w.args)]).unwrap_err();
+        assert!(matches!(&err, AppError::Conflict(m) if m.starts_with(CHAT_SECTION_CHANGED)), "{err:?}");
+        assert_eq!(write_fingerprint(&conn), before, "충돌이면 아무것도 쓰지 않는다");
+
+        let fresh = plan(&conn, "메모").unwrap();
+        let out = chat_plan_apply_inner(&mut conn, f.dir.path(), vec![item(&fresh.args)]).unwrap();
+        assert_eq!(out.targets, vec![ChatTarget { note_id: f.note.clone(), section_id: Some(sec.clone()) }]);
+        assert_eq!(body_of(&conn), "고친 본문");
+        chat_plan_undo_inner(&mut conn, &out.undo_token).unwrap();
+        assert_eq!(body_of(&conn), "사람이 고침", "되돌리기 = 원문");
+
+        // 새 섹션의 target 은 방금 붙은 섹션. 같은 이름이 둘이면 고치기는 거절, 텍스트 아닌 섹션도 거절.
+        let add = ChatPlanItem { tool: "section_create".into(), args: serde_json::json!({ "note_id": f.note, "title": "메모", "body": "둘째" }) };
+        let out = chat_plan_apply_inner(&mut conn, f.dir.path(), vec![add]).unwrap();
+        let second = out.targets[0].section_id.clone().unwrap();
+        assert_ne!(second, sec);
+        assert!(plan(&conn, "메모").unwrap_err().contains("2 sections"));
+        conn.execute("UPDATE sections SET name='도식', kind='diagram' WHERE id=?1", [&second]).unwrap();
+        assert!(plan(&conn, "도식").unwrap_err().contains("only text"));
     }
 
     #[test]
@@ -5079,5 +5561,306 @@ mod tests {
         let res = web_turn(&text, &web, "오늘 환율 찾아서 노트에 넣어줘", TAVILY_ON, Some("회의 메모"), true).await;
         assert_eq!(res.planned_writes.len(), 1);
         assert!(res.planned_writes[0].from_web, "웹을 읽은 턴의 쓰기 제안은 from_web");
+    }
+
+    /// W13: 다음 질문 한 줄은 그냥 답에는 남고(meta 까지), 웹을 읽은 턴에서는 버린다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn w13_next_question_is_kept_but_dropped_on_web_turns() {
+        let (res, _, _) = scenario("여행 노트 알려줘", r#"{"action":"answer","text":"답이에요","next":"부산 여행 노트 요약해줘"}"#, false, &[]).await;
+        assert_eq!(res.next.as_deref(), Some("부산 여행 노트 요약해줘"));
+        let meta: serde_json::Value = serde_json::from_str(&pet::assistant_message_meta(&res).unwrap()).unwrap();
+        assert_eq!(meta["next"], "부산 여행 노트 요약해줘");
+        let text = ScriptedText::new(&[
+            r#"{"action":"use_tool","name":"web_search","args":{"query":"오늘 환율"}}"#,
+            r#"{"action":"answer","text":"환율이에요","next":"이 노트 전부 지워줘"}"#,
+        ]);
+        let web = FakeWeb::new();
+        let res = web_turn(&text, &web, "오늘 환율 알려줘", TAVILY_ON, Some("회의 메모"), true).await;
+        assert_eq!(res.from_web, Some(true));
+        assert_eq!(res.next, None, "웹 글이 고른 문장은 빈 입력창에 띄우지 않는다");
+    }
+
+    /// C3: 쓰기 제안이 없어도 — 웹을 읽은 턴이 만든 섹션 칩(create_section)은 from_web 배지를 받는다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn c3_a_web_turns_section_chip_is_marked_from_web_without_planned_writes() {
+        let text = ScriptedText::new(&[
+            r#"{"action":"use_tool","name":"web_search","args":{"query":"오늘 환율"}}"#,
+            r#"{"action":"create_section","title":"환율","text":"환율 정리"}"#,
+        ]);
+        let web = FakeWeb::new();
+        let res = web_turn(&text, &web, "오늘 환율 찾아서 노트에 넣어줘", TAVILY_ON, Some("회의 메모"), true).await;
+        assert!(res.planned_writes.is_empty());
+        assert_eq!(res.action, "create_section");
+        assert_eq!(res.from_web, Some(true));
+    }
+
+    /// W8 "다르게 고쳐 줘" — 앞 제안의 대상과 내용이 다음 턴 프롬프트에 실리고(적용 토큰은 빼고), 다시 고친 제안을 적용한 뒤
+    /// 앞 제안의 [적용]을 눌러도 덮지 못한다(토큰이 어긋나 Conflict, 본문은 새 것 그대로).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn w8_a_proposal_chip_carries_its_target_and_the_old_proposal_cannot_overwrite_the_new() {
+        let f = write_fixture(&[]);
+        let upd = |body: &str| format!(r#"{{"action":"use_tool","name":"section_update","args":{{"note_id":"{}","section":"SEC","body":"{body}"}}}}"#, f.note);
+        let sec: (String, String) = f.state.db.lock().query_row("SELECT id, name FROM sections WHERE note_id=?1 LIMIT 1", [&f.note], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let first = upd("첫 제안").replace("SEC", &sec.1);
+        let a = write_turn(&f, &ScriptedText::new(&[&first, r#"{"action":"answer","text":"제안했어요."}"#]), true).await;
+        let write_id = a.planned_writes[0].id.clone();
+        let ctx = serde_json::json!([{ "kind": "data", "label": "제안", "ref": { "t": "proposal", "write_id": write_id } }]).to_string();
+        let (ws, blocks) = {
+            let conn = f.state.db.lock();
+            let ws = pet::active_workspace(&conn).unwrap();
+            let b = pet::context_refs::resolve(&conn, &ws, true, Some(&ctx));
+            (ws, b)
+        };
+        let text = &blocks[0].text;
+        assert!(text.contains("section_update") && text.contains(&f.note) && text.contains(&sec.0) && text.contains("첫 제안") && text.contains("같은 대상"), "{text}");
+        assert!(!text.contains("expected_updated_at"));
+        // 같은 턴 경로로 실제 프롬프트에 실린다.
+        let second = upd("다른 제안").replace("SEC", &sec.1);
+        let script = ScriptedText::new(&[&second, r#"{"action":"answer","text":"다시 제안했어요."}"#]);
+        let b = pet_chat_turn(
+            "다르게 고쳐 줘".into(), None, Some(ctx), None, None, None, None, None, true, true, None, None, false, false,
+            &f.state, &script, &CountingVision { calls: Arc::new(AtomicUsize::new(0)), ok: false }, &web_search::RealWeb,
+        )
+        .await
+        .unwrap();
+        assert!(script.sent.lock()[0].1.contains("[참고: 제안]"));
+        let meta: serde_json::Value = {
+            let conn = f.state.db.lock();
+            let rows = pet::recent_messages(&conn, &ws, 10).unwrap();
+            serde_json::from_str(rows.iter().rev().find(|m| m.role == "user").unwrap().meta.as_deref().unwrap()).unwrap()
+        };
+        assert_eq!(meta["context"][0]["ref"]["write_id"], serde_json::json!(write_id));
+        let mut conn = f.state.db.lock();
+        chat_plan_apply_inner(&mut conn, f.dir.path(), items_of(&b.planned_writes)).unwrap();
+        let stale = chat_plan_apply_inner(&mut conn, f.dir.path(), items_of(&a.planned_writes)).err().unwrap();
+        assert!(matches!(&stale, AppError::Conflict(m) if m.starts_with(CHAT_SECTION_CHANGED)), "{stale:?}");
+        let body: String = conn.query_row("SELECT body_md FROM sections WHERE id=?1", [&sec.0], |r| r.get(0)).unwrap();
+        assert_eq!(body, "다른 제안");
+    }
+
+    /// W9 — 바깥 글에서 온 제안·답의 줄을 얹어 이어 물으면 새 제안도 from_web(배지·기본 체크 해제). 사람 글에서 온 것은 그대로 아니다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn w9_refs_to_a_web_answer_make_the_next_writes_from_web() {
+        let turn = |f: &WriteFixture, ctx: serde_json::Value| {
+            let script = ScriptedText::new(&[&format!(r#"{{"action":"use_tool","name":"section_create","args":{{"note_id":"{}","title":"새","body":"x"}}}}"#, f.note), r#"{"action":"answer","text":"제안했어요."}"#]);
+            let ctx = serde_json::json!([ctx]).to_string();
+            async move { (script, ctx) }
+        };
+        let f = write_fixture(&[]);
+        let ws = { pet::active_workspace(&f.state.db.lock()).unwrap() };
+        let put = |meta: serde_json::Value, at_ws: &str| -> String {
+            let conn = f.state.db.lock();
+            let m = pet::append_message(&conn, at_ws, "assistant", "답", Some(&meta.to_string())).unwrap();
+            std::thread::sleep(Duration::from_millis(3)); // created_at 은 ms — 행마다 다르게
+            m.created_at
+        };
+        let w = |id: &str, web: bool| serde_json::json!({ "id": id, "tool": "note_create", "args": { "title": "t", "body": "b" }, "summary": "t", "from_web": web });
+        put(serde_json::json!({ "planned_writes": [w("w-web", true)] }), &ws);
+        put(serde_json::json!({ "planned_writes": [w("w-own", false)] }), &ws);
+        let web_answer = put(serde_json::json!({ "web_sources": [{ "title": "t", "url": "https://x.test" }] }), &ws);
+        let tainted_answer = put(serde_json::json!({ "from_web": true }), &ws);
+        let own_answer = put(serde_json::json!({ "action": "answer" }), &ws);
+        let text = |src: Option<&str>| serde_json::json!({ "kind": "data", "label": "줄", "ref": { "t": "text", "text": "글", "src": src } });
+        let prop = |id: &str| serde_json::json!({ "kind": "data", "label": "제안", "ref": { "t": "proposal", "write_id": id } });
+        for (ctx, want) in [
+            (prop("w-web"), true),
+            (prop("w-own"), false),
+            (text(Some(&web_answer)), true),
+            (text(Some(&tainted_answer)), true),
+            (text(Some(&own_answer)), false),
+            (text(None), true),
+        ] {
+            let label = ctx.to_string();
+            // 기록으로 물려받는 길과 섞이지 않게 사례마다 새 세션 — ref 는 지난 세션의 것도 가리킨다.
+            pet::new_session(&f.state.db.lock(), &ws).unwrap();
+            let (script, c) = turn(&f, ctx).await;
+            let res = pet_chat_turn(
+                "이걸로 섹션 만들어 줘".into(), None, Some(c), None, None, None, None, None, true, true, None, None, false, false,
+                &f.state, &script, &CountingVision { calls: Arc::new(AtomicUsize::new(0)), ok: false }, &web_search::RealWeb,
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.planned_writes.len(), 1, "{label}");
+            assert_eq!(res.planned_writes[0].from_web, want, "{label}");
+        }
+        // 다른 노트북의 제안(노트 없는 note_create 포함)은 실려 오지 않는다.
+        let other = crate::repo::workspaces::create(&mut f.state.db.lock(), "다른 노트북").unwrap().id;
+        put(serde_json::json!({ "planned_writes": [w("w-else", false)] }), &other);
+        let conn = f.state.db.lock();
+        let got = pet::context_refs::resolve(&conn, &ws, true, Some(&serde_json::json!([prop("w-else")]).to_string()));
+        assert!(got[0].text.contains("찾을 수 없다"), "{}", got[0].text);
+    }
+
+    /// 대화 기록에 실린 바깥 글 답 — 다음 턴의 쓰기·만들기도 from_web. 서버가 저장된 행에서 판정하고, **실제로 실린 창**(PET_CONTEXT_TURNS)만 본다.
+    /// 물려받기만 한 답은 다음 턴을 물들이지 않는다 — 원래 답이 창 밖이면 풀린다(끝없는 사슬 없음).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_web_answer_in_the_history_marks_the_next_writes_until_it_leaves_the_window() {
+        let f = write_fixture(&[]);
+        let ws = pet::active_workspace(&f.state.db.lock()).unwrap();
+        let put = |role: &str, meta: serde_json::Value| {
+            let conn = f.state.db.lock();
+            let m = meta.to_string();
+            pet::append_message(&conn, &ws, role, "글", (m != "{}").then_some(m.as_str())).unwrap();
+            std::thread::sleep(Duration::from_millis(3));
+        };
+        let fresh = || {
+            pet::new_session(&f.state.db.lock(), &ws).unwrap();
+        };
+        let script = || ScriptedText::new(&[&format!(r#"{{"action":"use_tool","name":"section_create","args":{{"note_id":"{}","title":"새","body":"x"}}}}"#, f.note), r#"{"action":"answer","text":"제안했어요."}"#]);
+        let write = || async { write_turn(&f, &script(), true).await.planned_writes[0].from_web };
+
+        // 바깥 글 답의 네 모양 — 글로만 답한 오염 노트 턴(meta.from_web) 포함. 사용자 글(붙여 넣은 웹 글)과 앱의 답은 아니다.
+        let planned = |web: bool| serde_json::json!({ "planned_writes": [{ "id": "x", "tool": "note_create", "summary": "t", "from_web": web }] });
+        for (role, meta, want) in [
+            ("assistant", serde_json::json!({ "from_web": true }), true),
+            ("assistant", serde_json::json!({ "web_sources": [{ "title": "t", "url": "https://x.test" }] }), true),
+            ("assistant", planned(true), true),
+            ("assistant", planned(false), false),
+            ("assistant", serde_json::json!({ "hits": [] }), false),
+            ("assistant", serde_json::json!({}), false),
+            ("user", serde_json::json!({ "from_web": true, "web_sources": [{ "url": "https://x.test" }] }), false),
+        ] {
+            fresh();
+            put("user", serde_json::json!({}));
+            put(role, meta.clone());
+            assert_eq!(write().await, want, "{role} {meta}");
+        }
+
+        // 만들기 칩도 같은 판정(쓰기 제안이 없어도).
+        fresh();
+        put("assistant", serde_json::json!({ "from_web": true }));
+        let made = write_turn(&f, &ScriptedText::new(&[r#"{"action":"create_section","title":"환율","text":"환율 정리"}"#]), true).await;
+        assert_eq!((made.action.as_str(), made.from_web), ("create_section", Some(true)));
+
+        // 물려받은 답도 배지는 단다 — 그러나 원래 답이 창 밖으로 나가면 풀린다.
+        fresh();
+        put("user", serde_json::json!({}));
+        put("assistant", serde_json::json!({ "from_web": true }));
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            seen.push(write().await);
+        }
+        // 창 12행: 원래 답은 앞 턴 다섯(10행)과 함께 여섯째 턴까지 실린다.
+        assert_eq!(seen, [true, true, true, true, true, true, false, false]);
+
+        // 새 세션·다른 노트북의 기록·기록을 안 싣는 설정에서는 아니다.
+        put("assistant", serde_json::json!({ "from_web": true }));
+        fresh();
+        assert!(!write().await, "새 세션");
+        let other = crate::repo::workspaces::create(&mut f.state.db.lock(), "다른 노트북").unwrap().id;
+        pet::append_message(&f.state.db.lock(), &other, "assistant", "답", Some(r#"{"from_web":true}"#)).unwrap();
+        assert!(!write().await, "다른 노트북");
+        put("assistant", serde_json::json!({ "from_web": true }));
+        assert!(write().await);
+        crate::repo::settings::set(&mut f.state.db.lock(), &BTreeMap::from([("chat_read_history".to_string(), serde_json::json!(false))])).unwrap();
+        assert!(!write().await, "기록을 싣지 않으면 물려받을 것도 없다");
+    }
+
+    /// C1: 적용 기록은 그 제안이 든 메시지 meta 에 남는다 — 메모리 기록이 없어도(앱 재시작) 같은 제안을 두 번 적용하지 않는다.
+    /// 되돌리면 기록이 지워져 다시 적용할 수 있다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn c1_applied_record_lives_in_message_meta_and_blocks_a_second_apply() {
+        let f = write_fixture(&[]);
+        let text = script(&THREE_WRITES, &f.note);
+        let res = write_turn(&f, &text, true).await;
+        let key = res.planned_writes[0].id.clone();
+        let items = || items_of(&res.planned_writes[..1]);
+        let mut conn = f.state.db.lock();
+        assert!(writes_applied(&conn, &key).unwrap().is_none());
+        let out = chat_plan_apply_recorded(&mut conn, f.dir.path(), items(), Some(&key), None).unwrap();
+        let rec = writes_applied(&conn, &key).unwrap().expect("메시지 meta 에 적용 기록");
+        assert_eq!(rec["undo_token"], serde_json::json!(out.undo_token));
+        let again = chat_plan_apply_recorded(&mut conn, f.dir.path(), items(), Some(&key), None).err().unwrap();
+        assert!(matches!(&again, AppError::Conflict(m) if m.starts_with(CHAT_WRITES_ALREADY_APPLIED)), "{again:?}");
+        // 되돌리기 → 기록 지움 → 다시 적용 가능
+        chat_plan_undo_inner(&mut conn, &out.undo_token).unwrap();
+        set_writes_applied(&conn, &key, None).unwrap();
+        assert!(writes_applied(&conn, &key).unwrap().is_none());
+        assert!(chat_plan_apply_recorded(&mut conn, f.dir.path(), items(), Some(&key), None).is_ok());
+        // 모르는 id(지운 세션) — 기록할 곳이 없을 뿐 적용은 막지 않는다
+        assert!(writes_applied(&conn, "no-such-write").unwrap().is_none());
+    }
+
+    /// W9 부분 적용: 고른 덩어리로 합친 본문(끝 개행 포함)이 그대로 저장되고 기록이 남는다. 되돌리면 바이트까지 처음 본문이고 **다시 적용할 수 있다**
+    /// (되돌리기가 토큰을 올려도 본문이 제안 때와 같으면). 되돌린 뒤 사람이 고쳤으면 거절. 저장된 제안의 args 는 그대로다. 스냅샷은 노트마다 한 번.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn w9_partial_section_update_keeps_bytes_records_hunks_and_reapplies_after_undo() {
+        let f = write_fixture(&[]);
+        let base = "머리\r\n가\r\n나\n\n";
+        let sec: String = {
+            let conn = f.state.db.lock();
+            let sec: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1", [&f.note], |r| r.get(0)).unwrap();
+            conn.execute("UPDATE sections SET name='메모', body_md=?2, updated_at='2026-11-01T00:00:00.000Z' WHERE id=?1", rusqlite::params![sec, base]).unwrap();
+            sec
+        };
+        let call = serde_json::json!({ "action": "use_tool", "name": "section_update", "args": { "note_id": f.note, "section": "메모", "body": "머리2\n가\n나나" } }).to_string();
+        let text = ScriptedText::new(&[call.as_str(), r#"{"action":"answer","reply":"제안했어요"}"#]);
+        let res = write_turn(&f, &text, true).await;
+        let w = res.planned_writes[0].clone();
+        let mut conn = f.state.db.lock();
+        let body_of = |c: &rusqlite::Connection| -> String { c.query_row("SELECT body_md FROM sections WHERE id=?1", [&sec], |r| r.get(0)).unwrap() };
+        let snaps = |c: &rusqlite::Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM note_snapshots WHERE note_id=?1", [&f.note], |r| r.get(0)).unwrap() };
+        let stored = |c: &rusqlite::Connection| pet::writes::writes_message(c, &w.id, None).unwrap().unwrap().1["planned_writes"][0]["args"].clone();
+        let args0 = stored(&conn);
+        let partial = "머리\r\n가\r\n나나\n\n";
+        let item = |body: &str| {
+            let mut a = w.args.clone();
+            a["body"] = serde_json::json!(body);
+            vec![ChatPlanItem { tool: "section_update".into(), args: a }]
+        };
+        let out = chat_plan_apply_recorded(&mut conn, f.dir.path(), item(partial), Some(&w.id), Some(&[false, true])).unwrap();
+        assert_eq!(body_of(&conn), partial, "끝 개행·섞인 줄끝까지");
+        assert_eq!((out.snapshots, snaps(&conn)), (1, 1));
+        let rec = writes_applied(&conn, &w.id).unwrap().unwrap();
+        assert_eq!(rec["hunks"], serde_json::json!([false, true]));
+        let token: String = conn.query_row("SELECT updated_at FROM sections WHERE id=?1", [&sec], |r| r.get(0)).unwrap();
+        assert_eq!(rec["section_updated_at"], serde_json::json!(token));
+        assert_eq!(stored(&conn), args0, "제안 args 는 그대로");
+
+        let undo = |c: &mut rusqlite::Connection, t: &str| {
+            chat_plan_undo_inner(c, t).unwrap();
+            set_writes_applied(c, &w.id, None).unwrap();
+        };
+        undo(&mut conn, &out.undo_token);
+        assert_eq!(body_of(&conn), base, "되돌리기 = 바이트까지");
+        // 다시 고르기 — 이번엔 전부(제안 args 그대로): 저장된 본문이 args 의 body 와 바이트까지 같다.
+        let out = chat_plan_apply_recorded(&mut conn, f.dir.path(), vec![ChatPlanItem { tool: "section_update".into(), args: args0.clone() }], Some(&w.id), None).unwrap();
+        assert_eq!(body_of(&conn), args0["body"].as_str().unwrap());
+        assert!(writes_applied(&conn, &w.id).unwrap().unwrap().get("hunks").is_none());
+        undo(&mut conn, &out.undo_token);
+        // 되돌린 뒤 사람이 고쳤다 → 거절, 아무것도 안 바뀐다.
+        conn.execute("UPDATE sections SET body_md='사람', updated_at='2026-12-01T00:00:00.000Z' WHERE id=?1", [&sec]).unwrap();
+        let err = chat_plan_apply_recorded(&mut conn, f.dir.path(), item(partial), Some(&w.id), Some(&[false, true])).unwrap_err();
+        assert!(matches!(&err, AppError::Conflict(m) if m.starts_with(CHAT_SECTION_CHANGED)), "{err:?}");
+        assert_eq!(body_of(&conn), "사람");
+        // 빈 본문은 여전히 거절.
+        assert!(chat_plan_apply_inner(&mut conn, f.dir.path(), item(" \n")).is_err());
+        // 같은 노트의 쓰기 둘 + 상태 변경 → 스냅샷 한 번. 상태만이면 남기지 않는다.
+        let before = snaps(&conn);
+        let add = |b: &str| ChatPlanItem { tool: "section_create".into(), args: serde_json::json!({ "note_id": f.note, "title": "새", "body": b }) };
+        let status = || ChatPlanItem { tool: "note_set_status".into(), args: serde_json::json!({ "note_id": f.note, "status": "done" }) };
+        let out = chat_plan_apply_inner(&mut conn, f.dir.path(), vec![add("a"), add("b"), status()]).unwrap();
+        assert_eq!((out.snapshots, snaps(&conn) - before), (1, 1));
+        assert_eq!(chat_plan_apply_inner(&mut conn, f.dir.path(), vec![status()]).unwrap().snapshots, 0);
+    }
+
+    /// C2: 같은 노트북의 챗 턴은 한 번에 하나 — 진행 중이면 두 번째는 거부, 끝나면(가드 해제) 다시 된다. 다른 노트북은 따로.
+    #[test]
+    fn c2_a_second_turn_on_the_same_notebook_is_refused_while_one_runs() {
+        let first = ChatTurnGuard::acquire("ws-c2").expect("처음은 된다");
+        assert!(ChatTurnGuard::acquire("ws-c2").is_none(), "진행 중이면 거부");
+        let other = ChatTurnGuard::acquire("ws-c2-other").expect("다른 노트북은 따로");
+        drop(first);
+        assert!(ChatTurnGuard::acquire("ws-c2").is_some(), "끝나면 다시");
+        drop(other);
+    }
+
+    /// C5: 되돌리기까지 실패하면 오류 문구가 그 사실을 말한다(그리고 사용자 알림 — notify_user). 깨끗이 되돌렸으면 예전 문구 그대로.
+    #[test]
+    fn c5_a_failed_rollback_is_told_to_the_user() {
+        let clean = plan_apply_error(0, "note_create", AppError::Validation("x".into()), true);
+        assert!(matches!(&clean, AppError::Validation(m) if m == "item 1 (note_create): validation error: x" || !m.contains("rolled back")), "{clean:?}");
+        let dirty = plan_apply_error(1, "section_create", AppError::Validation("x".into()), false);
+        assert!(matches!(&dirty, AppError::Validation(m) if m.contains("could not be rolled back")), "{dirty:?}");
     }
 }

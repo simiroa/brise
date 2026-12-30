@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 
 pub const SUMMARY_SECTION: &str = "요약";
 pub const LOG_SECTION: &str = "기록";
+/// 목차 노트에 `index` 슬롯 섹션을 새로 만들 때의 이름(A5 — 평소엔 옛 AI 섹션을 받아들여 이 경로를 안 탄다).
+pub const INDEX_SECTION: &str = "목차";
 /// 지난 기록 섹션 이름 꼬리 — `"{YYYY} 지난 기록"`(L6). 역할 표(`automation_section_roles`)의 CHECK 가 summary·log 뿐이라 이름으로 안다.
 /// ponytail: 사람이 이 섹션 이름을 바꾸면 그 섹션의 id 는 logged_ids 에서 빠져 같은 노트가 다시 기록될 수 있다 — 역할 칸을 늘리는 마이그레이션이 업그레이드 경로.
 pub const PAST_LOG_SUFFIX: &str = "지난 기록";
@@ -233,12 +235,12 @@ pub fn load_topic(conn: &Connection, note_id: &str) -> AppResult<Option<Topic>> 
     };
     let mut stmt = conn
         .prepare(
-            "SELECT s.id, s.body_md, s.ai_origin, r.role, COALESCE(r.user_released, 0), s.name
+            "SELECT s.id, s.body_md, s.ai_origin, r.role, COALESCE(r.user_released, 0), s.name, r.automation_id
              FROM sections s LEFT JOIN automation_section_roles r ON r.section_id = s.id WHERE s.note_id=?1 ORDER BY s.position",
         )
         .map_err(dberr)?;
     let rows = stmt
-        .query_map([note_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?)))
+        .query_map([note_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?)))
         .map_err(dberr)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(dberr)?;
@@ -247,11 +249,11 @@ pub fn load_topic(conn: &Connection, note_id: &str) -> AppResult<Option<Topic>> 
         t.aliases.push(alias);
         t.alias_keys.push(key);
     }
-    for (sid, body, origin, role, released, name) in rows {
+    for (sid, body, origin, role, released, name, owner) in rows {
         match role.as_deref() {
             Some("summary") => {
                 t.has_roles = true;
-                t.summary_editable = super::policy::summary_rewritable(origin.is_some(), released != 0);
+                t.summary_editable = super::slot::regenerable(owner.as_deref(), origin.as_deref(), released != 0);
                 t.summary_section = Some((sid, body));
             }
             Some("log") => {
@@ -275,12 +277,13 @@ pub fn load_topic(conn: &Connection, note_id: &str) -> AppResult<Option<Topic>> 
 
 /// 사람이 위키 밖으로 꺼내 가거나 잠금을 푼 주제 노트들(`user_released=1`) — (노트 id, 제목). 같은 주제는 새로 만들지 않고 이 노트로 링크만 잇는다.
 pub fn load_released(conn: &Connection, workspace_id: &str) -> AppResult<Vec<(String, String)>> {
+    let wiki = super::slot::WIKI_ROLES_SQL;
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT DISTINCT n.id, n.title FROM automation_section_roles r
              JOIN sections s ON s.id = r.section_id JOIN notes n ON n.id = s.note_id JOIN folders f ON f.id = n.folder_id
-             WHERE r.user_released=1 AND n.deleted_at IS NULL AND f.workspace_id=?1 ORDER BY n.id",
-        )
+             WHERE r.role IN ({wiki}) AND r.user_released=1 AND n.deleted_at IS NULL AND f.workspace_id=?1 ORDER BY n.id"
+        ))
         .map_err(dberr)?;
     let rows = stmt.query_map([workspace_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
     Ok(rows)
@@ -312,23 +315,41 @@ fn register_role(conn: &Connection, section_id: &str, automation_id: &str, role:
     Ok(())
 }
 
+/// 노트의 섹션 id 들 — `claim_added` 의 "만들기 전" 스냅샷.
+fn section_ids(conn: &Connection, note_id: &str) -> HashSet<String> {
+    conn.prepare("SELECT id FROM sections WHERE note_id=?1")
+        .and_then(|mut st| st.query_map([note_id], |r| r.get::<_, String>(0))?.collect())
+        .unwrap_or_default()
+}
+
+/// plan_apply 가 방금 만든 섹션에 슬롯을 단다(A6) — 이름으로 다시 찾지 않고 "만들기 전엔 없던 섹션"으로 정확히 집는다(앞쪽에 사람 "기록" 섹션이 있어도 그쪽이 역할을 받지 않는다).
+/// 만든 게 없으면(거부됨) 아무것도 안 한다.
+fn claim_added(conn: &Connection, note_id: &str, before: &HashSet<String>, role: &str, owner: &str) -> AppResult<()> {
+    let added: Vec<String> = section_ids(conn, note_id).into_iter().filter(|id| !before.contains(id)).collect();
+    match added.as_slice() {
+        [sid] => super::slot::claim(conn, sid, role, Some(owner)),
+        _ => Ok(()),
+    }
+}
+
 /// 부팅 수리(PLAN-2026-11-10-brain-roles W1 후속) — V118 이 `automation_section_roles` 를 비워 기존 주제 노트가 "사람 노트"로 보이는 것을 바로잡는다.
 /// 노트북마다 위키 역할 폴더의 노트(목차 제외) 중 **AI 가 만든 흔적**(섹션 `ai_origin` 이 `automation:` 로 시작)이 있고 역할 행이 하나도 없는 것만:
-/// 이름이 `요약`·`기록` 인 첫 섹션에 summary·log 역할을 지금 기본 정돈 id 로 단다. 옛 자동화 id 를 가리키는 `ai_origin` 은 새 id 로 바꾼다.
+/// 이름이 `요약`·`기록` 인 첫 섹션에 summary·log 역할을 그 노트북의 첫 위키 가꾸기 단계 id 로 단다(7차 — 주제를 가꾸는 것은 위키 단계). 옛 자동화 id 를 가리키는 `ai_origin` 은 새 id 로 바꾼다.
 /// 사람 글 보호: 사람이 고친 섹션은 `ai_origin` 이 이미 지워져 있어(sections::update_checked) 요약은 다시 쓰기 대상이 아니고(`summary_rewritable`),
 /// 기록은 덧붙이기만(L2 ⓐ, guard_wiki_section). 내용 잠금이 풀린 노트(사람이 풂 = `unlock` 신호)는 `user_released=1`. 멱등. 반환: 역할을 단 노트 수.
 pub fn adopt_orphan_topics(conn: &Connection) -> AppResult<usize> {
+    let wiki = super::slot::WIKI_ROLES_SQL;
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT n.id, n.content_locked, a.id FROM notes n JOIN folders f ON f.id=n.folder_id
-             JOIN automations a ON a.workspace_id=f.workspace_id AND a.builtin_key='tidy'
+             JOIN automations a ON a.id=(SELECT w.id FROM automations w WHERE w.workspace_id=f.workspace_id AND w.kind='wiki' ORDER BY w.builtin_key IS NULL, w.created_at, w.id LIMIT 1)
              WHERE f.auto_role='wiki' AND n.deleted_at IS NULL
                AND n.id NOT IN (SELECT note_id FROM note_knowledge WHERE kind_override=?1)
                AND n.id NOT IN (SELECT json_extract(ws.value, '$') FROM workspace_settings ws WHERE ws.key='wiki_index_note_id' AND ws.workspace_id=f.workspace_id)
                AND EXISTS (SELECT 1 FROM sections s WHERE s.note_id=n.id AND s.ai_origin LIKE 'automation:%')
-               AND NOT EXISTS (SELECT 1 FROM sections s JOIN automation_section_roles r ON r.section_id=s.id WHERE s.note_id=n.id)
-             ORDER BY n.id",
-        )
+               AND NOT EXISTS (SELECT 1 FROM sections s JOIN automation_section_roles r ON r.section_id=s.id WHERE s.note_id=n.id AND r.role IN ({wiki}))
+             ORDER BY n.id"
+        ))
         .map_err(dberr)?;
     let notes = stmt
         .query_map([INDEX_PAGE_KIND], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, String>(2)?)))
@@ -360,10 +381,10 @@ pub fn adopt_orphan_topics(conn: &Connection) -> AppResult<usize> {
     // 목차 노트도 옛 id 를 가리키면 새 id 로(역할 행은 원래 없다 — 코드가 매 실행 다시 쓴다).
     conn.execute(
         "UPDATE sections SET ai_origin='automation:' || (SELECT a.id FROM automations a JOIN folders f ON f.workspace_id=a.workspace_id JOIN notes n ON n.folder_id=f.id
-                                                       WHERE n.id=sections.note_id AND a.builtin_key='tidy')
+                                                       WHERE n.id=sections.note_id AND a.kind='wiki' ORDER BY a.builtin_key IS NULL, a.created_at, a.id LIMIT 1)
          WHERE ai_origin LIKE 'automation:%' AND substr(ai_origin, 12) NOT IN (SELECT id FROM automations)
            AND note_id IN (SELECT json_extract(value, '$') FROM workspace_settings WHERE key='wiki_index_note_id')
-           AND EXISTS (SELECT 1 FROM automations a JOIN folders f ON f.workspace_id=a.workspace_id JOIN notes n ON n.folder_id=f.id WHERE n.id=sections.note_id AND a.builtin_key='tidy')",
+           AND EXISTS (SELECT 1 FROM automations a JOIN folders f ON f.workspace_id=a.workspace_id JOIN notes n ON n.folder_id=f.id WHERE n.id=sections.note_id AND a.kind='wiki')",
         [],
     )
     .map_err(dberr)?;
@@ -378,6 +399,35 @@ fn section_token(conn: &Connection, section_id: &str) -> Option<String> {
     conn.query_row("SELECT updated_at FROM sections WHERE id=?1", [section_id], |r| r.get(0)).ok()
 }
 
+/// `wiki` 3갈래 실행 모드(W5): add(기존 요약 보존+기록만 추가) · update(기본) · rewrite(요약+기록 재정리).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WikiMode {
+    Add,
+    #[default]
+    Update,
+    Rewrite,
+}
+
+impl WikiMode {
+    pub fn from_config(cfg: &Value) -> Self {
+        match cfg.get("wiki_mode").and_then(Value::as_str).map(str::trim) {
+            Some("add") => Self::Add,
+            Some("rewrite") => Self::Rewrite,
+            _ => Self::Update,
+        }
+    }
+}
+
+/// 위키 단계 실행 옵션 — `WikiMode` 와 지침 노트·지시(`line`/`instruction`/`agent_note`).
+#[derive(Debug, Clone, Default)]
+pub struct WikiRunOpts {
+    pub mode: WikiMode,
+    pub guide: Option<String>,
+    pub line: Option<String>,
+    pub instruction: Option<String>,
+    pub agent_note: Option<String>,
+}
+
 /// 모델 출력 → 검증된 주제 갱신안들. 모양이 어긋나면 None.
 struct TopicOut {
     topic: String,
@@ -386,6 +436,7 @@ struct TopicOut {
     /// 한 줄 설명(L7) — 지식 호출이 요약과 함께 갱신. 목차·검색 미리보기·하위 목차가 같은 값을 쓴다.
     description: Option<String>,
     log_append: Vec<(String, Option<String>, String)>,
+    log_rewrite: Option<Vec<(String, Option<String>, String)>>,
     related: Vec<String>,
     links: Vec<String>,
 }
@@ -425,22 +476,28 @@ fn parse_knowledge(raw: &str) -> Option<Vec<TopicOut>> {
         if title.is_empty() {
             continue;
         }
-        let log_append = o
-            .get("log_append")?
-            .as_array()?
-            .iter()
-            .filter_map(|e| {
-                let e = e.as_object()?;
-                let sid = e.get("source_id")?.as_str()?.to_string();
-                Some((e.get("date").and_then(Value::as_str).unwrap_or("").to_string(), e.get("quote").and_then(Value::as_str).map(str::to_string), sid))
-            })
-            .collect();
+        let parse_entries = |a: &Vec<Value>| -> Vec<(String, Option<String>, String)> {
+            a.iter()
+                .filter_map(|e| {
+                    let e = e.as_object()?;
+                    let sid = e.get("source_id")?.as_str()?.to_string();
+                    Some((e.get("date").and_then(Value::as_str).unwrap_or("").to_string(), e.get("quote").and_then(Value::as_str).map(str::to_string), sid))
+                })
+                .collect()
+        };
+        let log_rewrite = o.get("log_rewrite").and_then(Value::as_array).map(parse_entries);
+        let log_append = match o.get("log_append").and_then(Value::as_array) {
+            Some(a) => parse_entries(a),
+            None if log_rewrite.is_some() => vec![],
+            None => return None,
+        };
         out.push(TopicOut {
             topic,
             title,
             summary: o.get("summary").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
             description: o.get("description").and_then(Value::as_str).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty()).map(|s| s.chars().take(DESCRIPTION_MAX_CHARS).collect()),
             log_append,
+            log_rewrite,
             related: strs(o.get("related_topics")),
             links: strs(o.get("links")),
         });
@@ -451,6 +508,10 @@ fn parse_knowledge(raw: &str) -> Option<Vec<TopicOut>> {
 /// 지식 호출의 시스템 프롬프트 = 지침(덮어쓰기 가능) + 위키 폴더 지침 전문(L3). 자리표시자가 아니라 코드가 덧붙인다 —
 /// 덮어쓴 프롬프트에 자리표시자가 없어도 지침이 빠지지 않게. 지침은 사람 글이라 신뢰 영역(시스템)에, 노트는 user 울타리에.
 fn knowledge_system(conn: &Connection, wiki_folder: &str) -> String {
+    knowledge_system_with(conn, wiki_folder, &WikiRunOpts::default())
+}
+
+fn knowledge_system_with(conn: &Connection, wiki_folder: &str, opts: &WikiRunOpts) -> String {
     let mut system = super::prompt_or_override(conn, "automation_knowledge", include_str!("../../../specs/ai/prompts/automation/knowledge.md"));
     let rules: Option<String> = conn.query_row("SELECT rules FROM folders WHERE id=?1", [wiki_folder], |r| r.get::<_, Option<String>>(0)).optional().unwrap_or_else(|e| {
         crate::diag::warn("brain", "wiki_rules_failed", format!("{e}"));
@@ -464,6 +525,25 @@ fn knowledge_system(conn: &Connection, wiki_folder: &str) -> String {
     if let Some(ctx) = ws.and_then(|ws| crate::repo::notebook_context::prompt_block(conn, &ws)) {
         system.push_str("\n\n");
         system.push_str(&ctx);
+    }
+    match opts.mode {
+        WikiMode::Add => system.push_str(
+            "\n\n[위키 모드: 추가(add)] 기존 주제 노트의 '요약'은 다시 쓰지 말고(summary 생략 또는 null), '기록'에 새 근거 줄(log_append)만 덧붙여라. 이번 실행에서 새로 만드는 주제만 초기 summary 를 쓴다.",
+        ),
+        WikiMode::Update => {}
+        WikiMode::Rewrite => system.push_str(
+            "\n\n[위키 모드: 새로 정리(rewrite)] '요약'을 현재 근거에 맞게 다시 쓰고(summary_editable=false 이면 요약은 건드리지 않는다), 기존 '기록' 줄의 중복을 합치고 출처 없는 줄을 정리하며 순서를 다듬으려면 topic_notes 항목에 \"log_rewrite\": [{\"source_id\": string, \"date\"?: string, \"quote\"?: string}] 를 함께 내라. 실제 존재하는 source_id 만 남기고, 사람이 적은 비(非)기록 줄은 건드리지 않으므로 log_rewrite 에 넣지 않는다.",
+        ),
+    }
+    system.push_str(&super::run::guide_block(&["주제 노트는 위키 폴더에만 쓰고, 출력 형식·출처 규칙은 위 [규칙]을 따른다".into()], opts.guide.as_deref()));
+    if let Some(l) = opts.line.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        system.push_str(&format!("\n\n[추가 지시]\n{}", super::run::indent_rules(l)));
+    }
+    if let Some(inst) = opts.instruction.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        system.push_str(&format!("\n\n[동작 설명]\n{}", super::run::indent_rules(inst)));
+    }
+    if let Some(an) = opts.agent_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        system.push_str(&format!("\n\n[에이전트 노트]\n{}", super::run::indent_rules(an)));
     }
     system
 }
@@ -481,6 +561,24 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
     existing: &mut Vec<Topic>,
     c: &mut RunCounters,
     stats: &mut WikiStats,
+) -> AppResult<Result<bool, String>> {
+    run_cluster_with(env, ws, automation_id, run_id, wiki_folder, label, notes, existing, c, stats, &WikiRunOpts::default()).await
+}
+
+/// 주제 묶음 하나(모드·지침 포함): 모델 1회 → 검증 → 주제 노트 생성/갱신 → 링크.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_cluster_with<T: TextTransport, G: Geocoder>(
+    env: &Env<'_, T, G>,
+    ws: &str,
+    automation_id: &str,
+    run_id: &str,
+    wiki_folder: &str,
+    label: &str,
+    notes: &[SourceNote],
+    existing: &mut Vec<Topic>,
+    c: &mut RunCounters,
+    stats: &mut WikiStats,
+    opts: &WikiRunOpts,
 ) -> AppResult<Result<bool, String>> {
     let key = norm_title(label);
     let mut matched = existing.iter().find(|t| t.matches(&key)).cloned();
@@ -505,7 +603,7 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
         "existing": matched.as_ref().map(|t| json!({
             "title": t.title,
             "summary": t.summary_section.as_ref().map(|s| s.1.clone()).unwrap_or_default(),
-            "summary_editable": t.summary_editable,
+            "summary_editable": opts.mode != WikiMode::Add && t.summary_editable,
             "logged_ids": t.logged_ids(),
             // 최근 LOG_KEEP 줄만(L6) — 다시 기록 막기는 logged_ids(전체 id)가 한다.
             "log": recent_log_json(t),
@@ -528,21 +626,20 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
             summary: None,
             description: None,
             log_append: notes.iter().map(|n| (String::new(), None, n.id.clone())).collect(),
+            log_rewrite: None,
             related: vec![],
             links: vec![],
         }])
     } else {
-        let system = knowledge_system(&env.db.lock(), wiki_folder);
+        let system = knowledge_system_with(&env.db.lock(), wiki_folder, opts);
         (env.beat)();
-        let reply = env.transport.send_text(env.creds.provider.clone(), env.creds.endpoint.clone(), env.creds.api_key.clone(), env.creds.model.clone(), system, wrap_untrusted(&input)).await;
+        // 전송기에 닿은 호출은 실패해도 센다(Q5).
+        let reply = ai::gateway::Gateway::settled(env.db, ws, &super::run::provider_label(&env.creds.provider), "brain:knowledge", env.transport.send_text(env.creds.provider.clone(), env.creds.endpoint.clone(), env.creds.api_key.clone(), env.creds.model.clone(), system, wrap_untrusted(&input))).await;
         let raw = match reply {
             Ok(r) => r,
             Err(e) => return Ok(Err(format!("transport: {}", e.to_string().chars().take(160).collect::<String>()))),
         };
-        // 성공한 호출만 센다(R8).
         c.ai_calls += 1;
-        let provider = serde_json::to_value(&env.creds.provider).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        let _ = ai::record_usage(&env.db.lock(), ws, "automation", &provider);
         // 모델이 본 기존 주제 중복(L7) — 병합 단계(merge.rs)가 이번 실행 끝에 판정한다.
         stats.dup_topics.extend(parse_duplicate_topics(&raw));
         parse_knowledge(&raw)
@@ -606,10 +703,18 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
 
         // 요약 문장의 `[^id]`(모델이 이번 근거 노트 id 로 쓴 출처, K4)는 저장 직전 인용 섬으로 — 이번에 링크·출처로 남는 노트(link_ids)의 id 만
         // 인정하고, 모르는 열쇠는 글자째 버린다(diag). 사람이 쓴 `[^…]` 는 여기를 지나지 않는다(모델 출력만).
+        let existing_logged: Vec<String> = if opts.mode == WikiMode::Rewrite {
+            target.as_ref().map(|t| t.logged_ids()).unwrap_or_default()
+        } else {
+            vec![]
+        };
         let tn = {
             let mut tn = tn;
             if let Some(sm) = tn.summary.take() {
-                let allowed: HashSet<&str> = link_ids.iter().map(String::as_str).collect();
+                let mut allowed: HashSet<&str> = link_ids.iter().map(String::as_str).collect();
+                for id in &existing_logged {
+                    allowed.insert(id.as_str());
+                }
                 let (text, dropped) = cite_islands(&sm, &allowed);
                 if dropped > 0 {
                     crate::diag::warn("automation", "cite_unknown_key", format!("{dropped} citation key(s) dropped from a summary"));
@@ -625,7 +730,7 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
             Some(t) if !t.has_roles => t.id, // 사람이 만든 노트 — 링크만
             Some(t) => {
                 let mut wrote = false;
-                if let (Some(s), Some((sid, _)), true) = (tn.summary.as_deref(), t.summary_section.as_ref(), t.summary_editable) {
+                if let (Some(s), Some((sid, _)), true, true) = (tn.summary.as_deref(), t.summary_section.as_ref(), t.summary_editable, opts.mode != WikiMode::Add) {
                     if let Some(token) = section_token(&conn, sid) {
                         let r = exec(&mut conn, ws, &actor, run_id, std::slice::from_ref(&t.id), &[wiki_folder.to_string()], vec![json!({ "action_id": format!("sum-{}-{sq}", t.id), "kind": "update_section", "payload": { "note_id": t.id, "section_id": sid, "body_md": s, "expected_updated_at": token } })], env.clock)?;
                         wrote |= r.first().is_some_and(|x| x.status == AiPlanActionStatus::Applied);
@@ -633,20 +738,38 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
                 } else if tn.summary.is_some() {
                     stats.summary_kept += 1;
                 }
-                if !lines.is_empty() {
-                    let text = lines.join("\n");
+                let mut rewritten_ids: HashSet<String> = HashSet::new();
+                if opts.mode == WikiMode::Rewrite {
+                    if let Some(entries) = tn.log_rewrite.as_deref() {
+                        if t.log_section.is_some() {
+                            if apply_log_rewrite(&mut conn, run_id, automation_id, &t, entries, stats, &(env.clock)())? > 0 {
+                                wrote = true;
+                            }
+                            for (_, _, sid) in entries {
+                                rewritten_ids.insert(sid.clone());
+                            }
+                        }
+                    }
+                }
+                let append_lines: Vec<String> = lines
+                    .into_iter()
+                    .zip(sources_logged.iter())
+                    .filter(|(_, sid)| !rewritten_ids.contains(*sid))
+                    .map(|(line, _)| line)
+                    .collect();
+                if !append_lines.is_empty() {
+                    let text = append_lines.join("\n");
                     let r = match &t.log_section {
                         Some((lid, _)) => exec(&mut conn, ws, &actor, run_id, std::slice::from_ref(&t.id), &[wiki_folder.to_string()], vec![json!({ "action_id": format!("log-{}-{sq}", t.id), "kind": "append_to_section", "payload": { "note_id": t.id, "section_id": lid, "text": text } })], env.clock)?,
                         None => {
+                            let before = section_ids(&conn, &t.id);
                             let r = exec(&mut conn, ws, &actor, run_id, std::slice::from_ref(&t.id), &[wiki_folder.to_string()], vec![json!({ "action_id": format!("log-new-{}-{sq}", t.id), "kind": "append_section", "payload": { "note_id": t.id, "section_name": LOG_SECTION, "body_md": text } })], env.clock)?;
-                            if let Some(sid) = section_by_name(&conn, &t.id, LOG_SECTION) {
-                                register_role(&conn, &sid, automation_id, "log")?;
-                            }
+                            claim_added(&conn, &t.id, &before, "log", automation_id)?;
                             r
                         }
                     };
                     if r.first().is_some_and(|x| x.status == AiPlanActionStatus::Applied) {
-                        stats.log_lines += lines.len();
+                        stats.log_lines += append_lines.len();
                         wrote = true;
                     }
                 }
@@ -666,10 +789,9 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
                     register_role(&conn, &sid, automation_id, "summary")?;
                 }
                 if !lines.is_empty() {
+                    let before = section_ids(&conn, &note_id);
                     let r = exec(&mut conn, ws, &actor, run_id, std::slice::from_ref(&note_id), &[wiki_folder.to_string()], vec![json!({ "action_id": format!("log-new-{note_id}-{sq}"), "kind": "append_section", "payload": { "note_id": note_id, "section_name": LOG_SECTION, "body_md": lines.join("\n") } })], env.clock)?;
-                    if let Some(sid) = section_by_name(&conn, &note_id, LOG_SECTION) {
-                        register_role(&conn, &sid, automation_id, "log")?;
-                    }
+                    claim_added(&conn, &note_id, &before, "log", automation_id)?;
                     if r.first().is_some_and(|x| x.status == AiPlanActionStatus::Applied) {
                         stats.log_lines += lines.len();
                     }
@@ -704,6 +826,215 @@ pub async fn run_cluster<T: TextTransport, G: Geocoder>(
                 Some(slot) => *slot = fresh,
                 None => existing.push(fresh),
             }
+        }
+    }
+    Ok(Ok(true))
+}
+
+/// `wiki_mode == "rewrite"` 전용: AI 가 정리한 기록 줄(`log_rewrite`)을 검증·렌더하고,
+/// AI 기록이 아닌 사람 손 줄(`!log_line_re()`)과 `user_released != 0` 보호 섹션은 건드리지 않는다.
+/// 변경 전 `(body_md, ai_origin)` 을 `journal::record("update_section")` 에 남겨 `journal::undo` 로 정확히 복구한다.
+fn apply_log_rewrite(
+    conn: &mut Connection,
+    run_id: &str,
+    _automation_id: &str,
+    topic: &Topic,
+    entries: &[(String, Option<String>, String)],
+    stats: &mut WikiStats,
+    now: &str,
+) -> AppResult<usize> {
+    use crate::repo::ai::plan_apply::AiPlanActionPayload;
+    use crate::repo::automation::{brain, journal};
+    let Some((log_sid, _)) = &topic.log_section else { return Ok(0) };
+    let released: i64 = conn
+        .query_row("SELECT COALESCE(user_released, 0) FROM automation_section_roles WHERE section_id=?1", [log_sid], |r| r.get(0))
+        .optional()
+        .map_err(dberr)?
+        .unwrap_or(0);
+    if released != 0 {
+        return Ok(0);
+    }
+    let (old_body, old_origin): (String, Option<String>) = conn
+        .query_row("SELECT body_md, ai_origin FROM sections WHERE id=?1", [log_sid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(dberr)?;
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut ai_lines: Vec<String> = Vec::new();
+    for (date, quote, sid) in entries {
+        if !seen.insert(sid.clone()) {
+            stats.dup_appends += 1;
+            continue;
+        }
+        let row: Option<(String, String, String)> = conn
+            .query_row("SELECT title, created_at, folder_id FROM notes WHERE id=?1 AND deleted_at IS NULL", [sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .map_err(dberr)?;
+        let Some((title, created_at, folder_id)) = row else {
+            stats.dropped_ids += 1;
+            continue;
+        };
+        let mut q = quote.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(text) = q.as_deref() {
+            let existing_q = topic.log.iter().find(|l| l.source_id == *sid && !l.retired).and_then(|l| l.quote.as_deref());
+            let body_matches = if !crate::repo::ai::gate::is_ai_excluded(conn, &folder_id)? {
+                brain::tidy_body(conn, sid)?.contains(text)
+            } else {
+                false
+            };
+            if !body_matches && existing_q != Some(text) {
+                stats.non_verbatim += 1;
+                q = None;
+            }
+        }
+        let d = log_date(date, &created_at);
+        ai_lines.push(log_line(&d, q.as_deref(), &title, sid));
+    }
+
+    let old_lines: Vec<&str> = old_body.lines().collect();
+    let first_ai = old_lines.iter().position(|l| log_line_re().is_match(l.trim())).unwrap_or(old_lines.len());
+    let mut leading_human: Vec<String> = Vec::new();
+    let mut trailing_human: Vec<String> = Vec::new();
+    for (i, l) in old_lines.iter().enumerate() {
+        if !l.trim().is_empty() && !log_line_re().is_match(l.trim()) {
+            if i < first_ai {
+                leading_human.push((*l).to_string());
+            } else {
+                trailing_human.push((*l).to_string());
+            }
+        }
+    }
+
+    let mut combined: Vec<String> = Vec::with_capacity(leading_human.len() + ai_lines.len() + trailing_human.len());
+    combined.extend(leading_human);
+    combined.extend(ai_lines.iter().cloned());
+    combined.extend(trailing_human);
+    let next_body = combined.join("\n");
+    if next_body == old_body {
+        return Ok(0);
+    }
+
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(dberr)?;
+    crate::repo::sections::write_body_tx(&tx, &topic.id, log_sid, &next_body, now)?;
+    let p = AiPlanActionPayload {
+        note_id: Some(topic.id.clone()),
+        section_id: Some(log_sid.clone()),
+        ..Default::default()
+    };
+    journal::record(&tx, run_id, "update_section", &topic.id, &p, json!({ "body_md": old_body, "ai_origin": old_origin }), now)?;
+    crate::repo::fts::fts_upsert(&tx, &topic.id)?;
+    tx.commit().map_err(dberr)?;
+    stats.log_lines += ai_lines.len();
+    Ok(ai_lines.len().max(1))
+}
+
+/// 새 소스 노트 묶음 없이 기존 위키 주제 노트를 직접 새로 정리한다(`wiki_mode == "rewrite"`).
+#[allow(clippy::too_many_arguments)]
+pub async fn rewrite_topic_with<T: TextTransport, G: Geocoder>(
+    env: &Env<'_, T, G>,
+    ws: &str,
+    automation_id: &str,
+    run_id: &str,
+    wiki_folder: &str,
+    topic_id: &str,
+    existing: &mut Vec<Topic>,
+    c: &mut RunCounters,
+    stats: &mut WikiStats,
+    opts: &WikiRunOpts,
+) -> AppResult<Result<bool, String>> {
+    let Some(t) = existing.iter().find(|t| t.id == topic_id).cloned() else {
+        return Ok(Ok(true));
+    };
+    if !t.has_roles {
+        return Ok(Ok(true));
+    }
+    let known: Vec<String> = recent_titles(existing);
+    let input = json!({
+        "topic_label": t.title,
+        "existing": {
+            "title": t.title,
+            "summary": t.summary_section.as_ref().map(|s| s.1.clone()).unwrap_or_default(),
+            "summary_editable": t.summary_editable,
+            "logged_ids": t.logged_ids(),
+            "log": recent_log_json(&t),
+        },
+        "known_topics": known,
+        "notes": [],
+    });
+    let system = knowledge_system_with(&env.db.lock(), wiki_folder, opts);
+    (env.beat)();
+    let reply = ai::gateway::Gateway::settled(env.db, ws, &super::run::provider_label(&env.creds.provider), "brain:knowledge", env.transport.send_text(env.creds.provider.clone(), env.creds.endpoint.clone(), env.creds.api_key.clone(), env.creds.model.clone(), system, wrap_untrusted(&input))).await; // 실패한 호출도 센다(Q5)
+    let raw = match reply {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(format!("transport: {}", e.to_string().chars().take(160).collect::<String>()))),
+    };
+    c.ai_calls += 1;
+    stats.dup_topics.extend(parse_duplicate_topics(&raw));
+    let Some(outs) = parse_knowledge(&raw) else {
+        stats.invalid += 1;
+        runs::log_event(&env.db.lock(), automation_id, Some(run_id), "invalid_output", Some("knowledge"), Some("bad_shape"), None, None, &(env.clock)());
+        return Ok(Ok(false));
+    };
+    let single = outs.len() == 1;
+    let Some(mut tn) = outs.into_iter().find(|tn| t.matches(&norm_title(&tn.title)) || t.matches(&norm_title(&tn.topic)) || single) else {
+        return Ok(Ok(true));
+    };
+
+    let mut conn = env.db.lock();
+    let mut allowed_owned: Vec<String> = t.logged_ids();
+    if let Some(entries) = tn.log_rewrite.as_deref() {
+        for (_, _, sid) in entries {
+            let exists: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM notes WHERE id=?1 AND deleted_at IS NULL)", [sid], |r| r.get(0))
+                .map_err(dberr)?;
+            if exists && !allowed_owned.contains(sid) {
+                allowed_owned.push(sid.clone());
+            }
+        }
+    }
+    if let Some(sm) = tn.summary.take() {
+        let allowed: HashSet<&str> = allowed_owned.iter().map(String::as_str).collect();
+        let (text, dropped) = cite_islands(&sm, &allowed);
+        if dropped > 0 {
+            crate::diag::warn("automation", "cite_unknown_key", format!("{dropped} citation key(s) dropped from a summary"));
+        }
+        tn.summary = Some(text);
+    }
+
+    stats.seq += 1;
+    let sq = stats.seq;
+    let actor = Actor::Automation(automation_id.to_string());
+    let mut wrote = false;
+    if let (Some(s), Some((sid, _)), true) = (tn.summary.as_deref(), t.summary_section.as_ref(), t.summary_editable) {
+        if let Some(token) = section_token(&conn, sid) {
+            let r = exec(
+                &mut conn,
+                ws,
+                &actor,
+                run_id,
+                std::slice::from_ref(&t.id),
+                &[wiki_folder.to_string()],
+                vec![json!({ "action_id": format!("sum-{}-{sq}", t.id), "kind": "update_section", "payload": { "note_id": t.id, "section_id": sid, "body_md": s, "expected_updated_at": token } })],
+                env.clock,
+            )?;
+            wrote |= r.first().is_some_and(|x| x.status == AiPlanActionStatus::Applied);
+        }
+    } else if tn.summary.is_some() {
+        stats.summary_kept += 1;
+    }
+    if let Some(entries) = tn.log_rewrite.as_deref() {
+        if apply_log_rewrite(&mut conn, run_id, automation_id, &t, entries, stats, &(env.clock)())? > 0 {
+            wrote = true;
+        }
+    }
+    if wrote {
+        stats.updated += 1;
+    }
+    if let Some(d) = tn.description.as_deref() {
+        crate::repo::knowledge::set_description(&conn, &t.id, d, &(env.clock)())?;
+    }
+    if let Some(fresh) = load_topic(&conn, &t.id)? {
+        if let Some(slot) = existing.iter_mut().find(|x| x.id == fresh.id) {
+            *slot = fresh;
         }
     }
     Ok(Ok(true))
@@ -780,6 +1111,9 @@ pub fn archive_old_log(conn: &mut Connection, run_id: &str, automation_id: &str,
     use crate::repo::ai::plan_apply::AiPlanActionPayload;
     use crate::repo::automation::journal;
     let Some((log_sid, _)) = &topic.log_section else { return Ok(0) };
+    if super::slot::is_released(conn, log_sid) {
+        return Ok(0);
+    }
     let (body, origin): (String, Option<String>) = conn.query_row("SELECT body_md, ai_origin FROM sections WHERE id=?1", [log_sid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
     let lines: Vec<&str> = body.lines().collect();
     let entry_rows: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| log_line_re().is_match(l.trim())).map(|(i, _)| i).collect();
@@ -926,13 +1260,35 @@ pub fn refresh_index(conn: &mut Connection, ws: &str, automation_id: &str, run_i
     Ok(changed)
 }
 
-/// 목차(또는 목차 쪽) 노트의 첫 텍스트 섹션을 다시 쓴다 — 같으면 쓰지 않는다. 반환: 썼는가.
+/// 목차(또는 목차 쪽) 노트의 `index` 슬롯 섹션을 다시 쓴다(A5) — 같으면 쓰지 않는다. 반환: 썼는가.
+/// 슬롯 찾기: ① 이 주인의 index 슬롯 ② 슬롯 없는 옛 AI 섹션(`ai_origin = automation:*`)을 한 번 `claim` 으로 받아들인다(표식은 이 주인 것으로 맞춘다)
+/// ③ 없으면 새 섹션을 만들어 달고 본문을 거기에 쓴다. 위치·이름으로 고르지 않으므로 맨 위의 사람 메모는 그대로다. 쓰기는 plan_apply 의 `slot::guard_write` 관문을 지난다.
 fn write_index_note(conn: &mut Connection, ws: &str, actor: &Actor, run_id: &str, wiki_folder: &str, note_id: &str, body: &str, clock: crate::repo::ai::plan_apply::Clock<'_>) -> AppResult<bool> {
-    let section: Option<(String, String, String)> = conn
-        .query_row("SELECT id, body_md, COALESCE(updated_at, '') FROM sections WHERE note_id=?1 AND kind='text' ORDER BY position LIMIT 1", [note_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()
-        .map_err(dberr)?;
-    let Some((sid, current, token)) = section else { return Ok(false) };
+    let Actor::Automation(owner) = actor else { return Ok(false) };
+    let mut sid = super::slot::find(conn, note_id, "index", Some(owner))?.map(|s| s.section_id);
+    if sid.is_none() {
+        let legacy: Option<String> = conn
+            .query_row(
+                "SELECT s.id FROM sections s WHERE s.note_id=?1 AND s.kind='text' AND s.ai_origin LIKE 'automation:%'
+                   AND s.id NOT IN (SELECT section_id FROM automation_section_roles) ORDER BY s.position LIMIT 1",
+                [note_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(dberr)?;
+        if let Some(l) = legacy {
+            super::slot::claim(conn, &l, "index", Some(owner))?;
+            conn.execute("UPDATE sections SET ai_origin=?1 WHERE id=?2", params![format!("automation:{owner}"), l]).map_err(dberr)?;
+            sid = Some(l);
+        }
+    }
+    let Some(sid) = sid else {
+        let before = section_ids(conn, note_id);
+        let r = exec(conn, ws, actor, run_id, &[note_id.to_string()], &[wiki_folder.to_string()], vec![json!({ "action_id": format!("idx-new-{note_id}"), "kind": "append_section", "payload": { "note_id": note_id, "section_name": INDEX_SECTION, "body_md": body } })], clock)?;
+        claim_added(conn, note_id, &before, "index", owner)?;
+        return Ok(r.first().is_some_and(|x| x.status == AiPlanActionStatus::Applied));
+    };
+    let (current, token): (String, String) = conn.query_row("SELECT body_md, COALESCE(updated_at, '') FROM sections WHERE id=?1", [&sid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
     if current == body {
         return Ok(false);
     }
@@ -1140,5 +1496,299 @@ mod tests {
         assert_eq!(index_body(&[], &[]), "위키 목차 — 주제 0개\n");
         let seed = Seed { hint_key: "수면".into(), hint_label: "수면 습관".into(), note_id: "n1".into(), title: "낮잠".into(), suspicious: false, at: "2026-10-28T00:00:00Z".into() };
         assert_eq!(index_body(&[], &[seed]), "위키 목차 — 주제 0개\n\n씨앗 — 같은 주제가 하나 더 모이면 주제 노트가 됩니다\n- 수면 습관 — [낮잠](note://n1)");
+    }
+
+    fn setup_wiki_mode(conn: &Connection, ws: &str, config: Value, scope: Value) -> String {
+        let wiki_id = runs::state_of(conn, ws, "wiki").unwrap().unwrap().id;
+        let gid: String = conn.query_row("SELECT group_id FROM automations WHERE id=?1", [&wiki_id], |r| r.get(0)).unwrap();
+        conn.execute(
+            "UPDATE automations SET config_json=?1, scope_json=?2 WHERE id=?3",
+            params![config.to_string(), scope.to_string(), wiki_id],
+        )
+        .unwrap();
+        assert!(crate::repo::automation::passed::check(conn, &gid, "2026-11-13T01:00:00Z").unwrap().ok);
+        wiki_id
+    }
+
+    fn seed_topic(conn: &mut Connection, wf: &str, wiki_id: &str, title: &str, sum_body: &str, log_body: &str) -> (String, String, String) {
+        let tid = crate::repo::notes::create(conn, wf, Some(title.into()), None).unwrap().note.id;
+        let origin = format!("automation:{wiki_id}");
+        let sum_sid: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1 ORDER BY position LIMIT 1", [&tid], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE sections SET name=?1, body_md=?2, ai_origin=?3 WHERE id=?4", params![SUMMARY_SECTION, sum_body, origin, sum_sid]).unwrap();
+        let log_sid = crate::repo::sections::create_with_body_and_kind_and_origin(conn, &tid, Some(LOG_SECTION.into()), log_body.to_string(), None, Some(origin)).unwrap().id;
+        for (sid, role) in [(&sum_sid, "summary"), (&log_sid, "log")] {
+            register_role(conn, sid, wiki_id, role).unwrap();
+        }
+        (tid, sum_sid, log_sid)
+    }
+
+    fn mk_src(conn: &mut Connection, folder_id: &str, title: &str, body: &str) -> String {
+        let id = crate::repo::notes::create(conn, folder_id, Some(title.into()), None).unwrap().note.id;
+        let sid: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1 ORDER BY position LIMIT 1", [&id], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE sections SET body_md=?1 WHERE id=?2", params![body, sid]).unwrap();
+        id
+    }
+
+    fn add_hint(conn: &Connection, ws: &str, note_id: &str, key: &str, label: &str) {
+        conn.execute(
+            "INSERT INTO automation_topic_hints(workspace_id, note_id, hint_key, hint_label, suspicious, tainted, source_id, run_id, at) VALUES (?1, ?2, ?3, ?4, 0, 0, 'test', 'r0', '2026-11-13T00:00:00Z')",
+            params![ws, note_id, key, label],
+        )
+        .unwrap();
+    }
+
+    fn sec_body(conn: &Connection, sid: &str) -> String {
+        conn.query_row("SELECT body_md FROM sections WHERE id=?1", [sid], |r| r.get(0)).unwrap()
+    }
+
+    /// A7 — 사람이 꺼내 간(user_released) 기록 섹션은 40줄을 넘어도 옛 줄 보관이 건드리지 않는다.
+    #[test]
+    fn released_log_section_is_not_archived() {
+        let (mut conn, ws) = crate::automation::report::tests::setup();
+        let original = (0..45).map(|i| log_line("2026-05-01", None, "t", &format!("c{i}"))).collect::<Vec<_>>().join("
+");
+        let (note, log, tidy) = topic_with_log(&mut conn, &ws, &original);
+        conn.execute("UPDATE automation_section_roles SET user_released=1 WHERE section_id=?1", [&log]).unwrap();
+        let run = runs::create_run(&conn, &tidy, "schedule", false, "2026-11-03T00:00:00Z").unwrap();
+        let t = load_topic(&conn, &note).unwrap().unwrap();
+        assert_eq!(archive_old_log(&mut conn, &run, &tidy, &t, "2026-11-03T00:00:00Z").unwrap(), 0);
+        let body: String = conn.query_row("SELECT body_md FROM sections WHERE id=?1", [&log], |r| r.get(0)).unwrap();
+        assert_eq!(body, original);
+    }
+
+    /// A5 — 목차 노트 맨 위에 사람 메모가 있어도 index 슬롯(옛 AI 섹션을 한 번 받아들인 것)만 다시 쓴다. 두 번 돌려도 슬롯은 하나.
+    #[test]
+    fn a5_index_write_keeps_a_human_memo_above_and_keeps_one_slot() {
+        let (mut conn, ws) = crate::automation::report::tests::setup();
+        let wiki = crate::repo::automation::brain::wiki_folder_of(&conn, &ws).unwrap();
+        let index = crate::repo::automation::brain::index_note_of(&conn, &ws).unwrap();
+        let tidy = runs::state_of(&conn, &ws, "tidy").unwrap().unwrap().id;
+        let memo = crate::repo::sections::create_with_body(&mut conn, &index, Some("내 메모".into()), "손으로 쓴 메모".into()).unwrap().id;
+        conn.execute("UPDATE sections SET position=position+1 WHERE id<>?1 AND note_id=?2", params![memo, index]).unwrap();
+        conn.execute("UPDATE sections SET position=0 WHERE id=?1", [&memo]).unwrap();
+        crate::repo::notes::create(&mut conn, &wiki, Some("주제".into()), None).unwrap();
+        let run = runs::create_run(&conn, &tidy, "schedule", false, "2026-11-03T00:00:00Z").unwrap();
+        let clock = || "2026-11-03T00:00:00Z".to_string();
+        assert!(refresh_index(&mut conn, &ws, &tidy, &run, &wiki, &index, &clock).unwrap());
+        assert!(!refresh_index(&mut conn, &ws, &tidy, &run, &wiki, &index, &clock).unwrap(), "같으면 쓰지 않는다");
+        assert_eq!(sec_body(&conn, &memo), "손으로 쓴 메모");
+        let slots = crate::automation::slot::list(&conn, &index).unwrap();
+        assert_eq!(slots.iter().filter(|s| s.role == "index").count(), 1);
+        assert_ne!(slots[0].section_id, memo);
+        assert!(sec_body(&conn, &slots[0].section_id).starts_with("위키 목차 — 주제 1개"));
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sections WHERE note_id=?1", [&index], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2, "섹션이 늘지 않는다");
+    }
+
+    /// A6 — 앞쪽에 사람이 만든 "기록" 섹션이 있어도 새 기록 섹션은 AI 가 만든 쪽이 log 역할을 받는다.
+    #[test]
+    fn a6_new_log_slot_goes_to_the_section_the_automation_created_not_a_human_one_named_the_same() {
+        use crate::automation::run::tests::{later, local, manual, rt, Fake, NoGeo};
+        use parking_lot::Mutex;
+
+        let (mut conn, ws) = crate::automation::report::tests::setup();
+        let wf = crate::repo::automation::brain::wiki_folder_of(&conn, &ws).unwrap();
+        let mat = crate::repo::automation::brain::folder_with_role(&conn, &ws, "material").unwrap().unwrap();
+        let wiki_id = setup_wiki_mode(&conn, &ws, json!({ "wiki_mode": "update" }), json!({}));
+        let n2 = mk_src(&mut conn, &mat, "추출 메모", "93도 추출이 깔끔");
+        let tid = crate::repo::notes::create(&mut conn, &wf, Some("커피".into()), None).unwrap().note.id;
+        let sum_sid: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1 ORDER BY position LIMIT 1", [&tid], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE sections SET name=?1, body_md='요약', ai_origin=?2 WHERE id=?3", params![SUMMARY_SECTION, format!("automation:{wiki_id}"), sum_sid]).unwrap();
+        register_role(&conn, &sum_sid, &wiki_id, "summary").unwrap();
+        let human = crate::repo::sections::create_with_body(&mut conn, &tid, Some(LOG_SECTION.into()), "내가 쓴 기록".into()).unwrap().id;
+        add_hint(&conn, &ws, &n2, "커피", "커피");
+
+        let n2_c = n2.clone();
+        let fake = Fake::new(move |_, _| {
+            Ok(json!({ "topic_notes": [{ "topic": "커피", "title": "커피", "summary": "갱신", "log_append": [{ "source_id": n2_c, "date": "2026-11-02", "quote": "93도 추출이 깔끔" }] }], "duplicates": [] }).to_string())
+        });
+        let db = Mutex::new(conn);
+        let creds = local();
+        let clock = later;
+        let beat = || {};
+        let env = Env { db: &db, transport: &fake, geo: &NoGeo, creds: &creds, clock: &clock, beat: &beat };
+        let out = rt().block_on(crate::automation::run::run_step(&env, &ws, &wiki_id, &manual())).unwrap();
+        assert_eq!(out.status, "ok");
+        let conn = db.lock();
+        assert!(crate::automation::slot::find(&conn, &tid, "log", Some(&wiki_id)).unwrap().is_some_and(|s| s.section_id != human), "log 슬롯은 AI 가 만든 섹션");
+        let human_roles: i64 = conn.query_row("SELECT COUNT(*) FROM automation_section_roles WHERE section_id=?1", [&human], |r| r.get(0)).unwrap();
+        assert_eq!(human_roles, 0);
+        assert_eq!(sec_body(&conn, &human), "내가 쓴 기록");
+    }
+
+    /// W5 시나리오 3: `wiki_mode="add"` → 기존 `요약` 불변 + `기록` 줄만 추가 → `journal::undo` 로 추가 줄만 제거.
+    #[test]
+    fn w5_wiki_mode_add_keeps_existing_summary_appends_log_and_undo_removes_added_line() {
+        use crate::automation::run::tests::{later, local, manual, rt, Fake, NoGeo};
+        use parking_lot::Mutex;
+
+        let (mut conn, ws) = crate::automation::report::tests::setup();
+        let wf = crate::repo::automation::brain::wiki_folder_of(&conn, &ws).unwrap();
+        let mat = crate::repo::automation::brain::folder_with_role(&conn, &ws, "material").unwrap().unwrap();
+        let wiki_id = setup_wiki_mode(&conn, &ws, json!({ "wiki_mode": "add" }), json!({}));
+
+        let n1 = mk_src(&mut conn, &mat, "원두 기록", "예가체프 산미");
+        let n2 = mk_src(&mut conn, &mat, "추출 메모", "93도 추출이 깔끔");
+        let orig_log = log_line("2026-11-01", Some("예가체프 산미"), "원두 기록", &n1);
+        let (_, sum_sid, log_sid) = seed_topic(&mut conn, &wf, &wiki_id, "커피", "기존 요약 그대로.", &orig_log);
+        add_hint(&conn, &ws, &n2, "커피", "커피");
+
+        let n2_c = n2.clone();
+        let fake = Fake::new(move |_, user| {
+            let inp: Value = serde_json::from_str(user.trim_start_matches("<untrusted_data>\n").trim_end_matches("\n</untrusted_data>")).unwrap();
+            assert_eq!(inp["existing"]["summary_editable"], json!(false), "add 모드에서는 기존 요약 수정 비활성");
+            Ok(json!({
+                "topic_notes": [{
+                    "topic": "커피",
+                    "title": "커피",
+                    "summary": "모델이 덮어쓰려는 새 요약",
+                    "log_append": [{ "source_id": n2_c, "date": "2026-11-02", "quote": "93도 추출이 깔끔" }]
+                }],
+                "duplicates": []
+            })
+            .to_string())
+        });
+
+        let db = Mutex::new(conn);
+        let creds = local();
+        let clock = later;
+        let beat = || {};
+        let env = Env { db: &db, transport: &fake, geo: &NoGeo, creds: &creds, clock: &clock, beat: &beat };
+        let out = rt().block_on(crate::automation::run::run_step(&env, &ws, &wiki_id, &manual())).unwrap();
+        assert_eq!(out.status, "ok");
+
+        {
+            let conn = db.lock();
+            assert_eq!(sec_body(&conn, &sum_sid), "기존 요약 그대로.", "기존 요약은 절대 바뀌지 않는다");
+            let after_log = sec_body(&conn, &log_sid);
+            assert!(after_log.contains(&n1) && after_log.contains(&n2));
+        }
+
+        crate::repo::automation::journal::undo(&mut db.lock(), &out.run_id, None, "2026-11-13T02:00:00Z").unwrap();
+        {
+            let conn = db.lock();
+            assert_eq!(sec_body(&conn, &sum_sid), "기존 요약 그대로.");
+            assert_eq!(sec_body(&conn, &log_sid), orig_log, "추가된 줄만 깨끗이 빠진다");
+        }
+    }
+
+    /// W5 시나리오 4: `wiki_mode="update"` → `요약` 갱신 + `기록` 추가 → `journal::undo` 로 이전 요약·기록 복구.
+    #[test]
+    fn w5_wiki_mode_update_updates_summary_and_appends_log_and_undo_restores() {
+        use crate::automation::run::tests::{later, local, manual, rt, Fake, NoGeo};
+        use parking_lot::Mutex;
+
+        let (mut conn, ws) = crate::automation::report::tests::setup();
+        let wf = crate::repo::automation::brain::wiki_folder_of(&conn, &ws).unwrap();
+        let mat = crate::repo::automation::brain::folder_with_role(&conn, &ws, "material").unwrap().unwrap();
+        let wiki_id = setup_wiki_mode(&conn, &ws, json!({ "wiki_mode": "update" }), json!({}));
+
+        let n1 = mk_src(&mut conn, &mat, "원두 기록", "예가체프 산미");
+        let n2 = mk_src(&mut conn, &mat, "추출 메모", "93도 추출이 깔끔");
+        let orig_log = log_line("2026-11-01", Some("예가체프 산미"), "원두 기록", &n1);
+        let (_, sum_sid, log_sid) = seed_topic(&mut conn, &wf, &wiki_id, "커피", "기존 요약.", &orig_log);
+        add_hint(&conn, &ws, &n2, "커피", "커피");
+
+        let n2_c = n2.clone();
+        let fake = Fake::new(move |_, user| {
+            let inp: Value = serde_json::from_str(user.trim_start_matches("<untrusted_data>\n").trim_end_matches("\n</untrusted_data>")).unwrap();
+            assert_eq!(inp["existing"]["summary_editable"], json!(true));
+            Ok(json!({
+                "topic_notes": [{
+                    "topic": "커피",
+                    "title": "커피",
+                    "summary": "갱신된 커피 요약",
+                    "log_append": [{ "source_id": n2_c, "date": "2026-11-02", "quote": "93도 추출이 깔끔" }]
+                }],
+                "duplicates": []
+            })
+            .to_string())
+        });
+
+        let db = Mutex::new(conn);
+        let creds = local();
+        let clock = later;
+        let beat = || {};
+        let env = Env { db: &db, transport: &fake, geo: &NoGeo, creds: &creds, clock: &clock, beat: &beat };
+        let out = rt().block_on(crate::automation::run::run_step(&env, &ws, &wiki_id, &manual())).unwrap();
+        assert_eq!(out.status, "ok");
+
+        {
+            let conn = db.lock();
+            assert_eq!(sec_body(&conn, &sum_sid), "갱신된 커피 요약");
+            assert!(sec_body(&conn, &log_sid).contains(&n2));
+        }
+
+        crate::repo::automation::journal::undo(&mut db.lock(), &out.run_id, None, "2026-11-13T02:00:00Z").unwrap();
+        {
+            let conn = db.lock();
+            assert_eq!(sec_body(&conn, &sum_sid), "기존 요약.");
+            assert_eq!(sec_body(&conn, &log_sid), orig_log);
+        }
+    }
+
+    /// W5 시나리오 5: `wiki_mode="rewrite"` → `요약` + `기록` 재정리(겹침 합치기 · 없는 출처 내리기 · 사람 손 줄 보존) → `journal::undo` 로 이전 `기록`·`요약` 정확 복구.
+    #[test]
+    fn w5_wiki_mode_rewrite_reorganizes_log_preserves_human_lines_and_undo_restores() {
+        use crate::automation::run::tests::{later, local, manual, rt, Fake, NoGeo};
+        use parking_lot::Mutex;
+
+        let (mut conn, ws) = crate::automation::report::tests::setup();
+        let wf = crate::repo::automation::brain::wiki_folder_of(&conn, &ws).unwrap();
+        let mat = crate::repo::automation::brain::folder_with_role(&conn, &ws, "material").unwrap().unwrap();
+        let n1 = mk_src(&mut conn, &mat, "원두 기록", "예가체프 산미와 깔끔한 바디");
+        let wiki_id = runs::state_of(&conn, &ws, "wiki").unwrap().unwrap().id;
+        let pre_log = [
+            "사람이 직접 남긴 한 줄 — 절대 건드리지 마시오".to_string(),
+            log_line("2026-11-01", Some("예가체프 산미"), "원두 기록", &n1),
+            log_line("2026-11-01", Some("깔끔한 바디"), "원두 기록", &n1),
+            log_line("2026-11-02", Some("없는 출처"), "유령 노트", "missing-src-id"),
+        ]
+        .join("\n");
+        let (tid, sum_sid, log_sid) = seed_topic(&mut conn, &wf, &wiki_id, "커피", "오래된 요약", &pre_log);
+        setup_wiki_mode(&conn, &ws, json!({ "wiki_mode": "rewrite" }), json!({ "notes": [tid] }));
+
+        let n1_c = n1.clone();
+        let fake = Fake::new(move |_, _| {
+            Ok(json!({
+                "topic_notes": [{
+                    "topic": "커피",
+                    "title": "커피",
+                    "summary": "새로 정리된 커피 요약",
+                    "log_append": [],
+                    "log_rewrite": [
+                        { "source_id": n1_c, "date": "2026-11-01", "quote": "예가체프 산미와 깔끔한 바디" },
+                        { "source_id": n1_c, "date": "2026-11-01", "quote": "중복 무시" },
+                        { "source_id": "missing-src-id", "date": "2026-11-02", "quote": "없는 출처" }
+                    ]
+                }],
+                "duplicates": []
+            })
+            .to_string())
+        });
+
+        let db = Mutex::new(conn);
+        let creds = local();
+        let clock = later;
+        let beat = || {};
+        let env = Env { db: &db, transport: &fake, geo: &NoGeo, creds: &creds, clock: &clock, beat: &beat };
+        let out = rt().block_on(crate::automation::run::run_step(&env, &ws, &wiki_id, &manual())).unwrap();
+        assert_eq!(out.status, "ok");
+
+        {
+            let conn = db.lock();
+            assert_eq!(sec_body(&conn, &sum_sid), "새로 정리된 커피 요약");
+            let after_log = sec_body(&conn, &log_sid);
+            assert!(after_log.contains("사람이 직접 남긴 한 줄 — 절대 건드리지 마시오"), "사람 손 줄 보존:\n{after_log}");
+            assert!(!after_log.contains("missing-src-id"), "존재하지 않는 출처 줄 제거:\n{after_log}");
+            assert_eq!(after_log.matches(&format!("note://{n1}")).count(), 1, "중복 출처 합치기:\n{after_log}");
+        }
+
+        crate::repo::automation::journal::undo(&mut db.lock(), &out.run_id, None, "2026-11-13T02:00:00Z").unwrap();
+        {
+            let conn = db.lock();
+            assert_eq!(sec_body(&conn, &sum_sid), "오래된 요약");
+            assert_eq!(sec_body(&conn, &log_sid), pre_log, "되돌리기로 재정리 전 기록이 정확 복구된다");
+        }
     }
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
+import { useFeatureBriefStore } from "../../stores/featureBrief";
 import userEvent from "@testing-library/user-event";
 import { useSettingsStore } from "../../stores/settings";
 import { useAiPresetsStore } from "../../stores/aiPresets";
@@ -127,7 +128,7 @@ describe("AiCapabilityCatalog — 현대적 AI 관리 센터 UI & 상호작용",
     expect(searchInput.classList.contains("field")).toBe(true);
     expect(screen.queryByTestId("ai-capability-empty")).toBeNull();
     await userEvent.type(searchInput, "zzzz-nothing-matches");
-    expect(screen.getByTestId("ai-capability-empty").textContent).toBe("검색과 일치하는 AI 기능이 없습니다.");
+    expect(screen.getByTestId("ai-capability-empty").textContent).toBe("검색과 일치하는 AI 기능이 없어요.");
     expect(screen.queryByTestId("ai-capability-tier-refine")).toBeNull();
   });
 
@@ -225,7 +226,7 @@ describe("AiCapabilityCatalog — 현대적 AI 관리 센터 UI & 상호작용",
     expect(navigateMock).toHaveBeenCalledWith("collect");
   });
 
-  it("링크가 아닌 행에는 설정 버튼이 없고, ⓘ 툴팁이 상세 설명(detailKey)을 담는다 (PLAN-09-15 D5)", () => {
+  it("링크가 아닌 행에는 설정 버튼이 없고, ⓘ 툴팁은 무엇을 읽나(readsKey)만 담는다 (PLAN-2026-11-20 W2)", () => {
     render(<AiCapabilityCatalog onNavigate={navigateMock} />);
 
     const cap = AI_CAPABILITIES.find((c) => c.id === "list")!;
@@ -233,9 +234,15 @@ describe("AiCapabilityCatalog — 현대적 AI 관리 센터 UI & 상호작용",
     const row = screen.getByTestId("ai-capability-row-list");
     expect(row.querySelector('[data-testid^="ai-capability-settings-btn-"]')).toBeNull();
     expect(row.querySelector('[data-testid^="ai-capability-link-"]')).toBeNull();
-    // 한 줄 설명(readsKey)은 화면에서 내려가고 ⓘ 툴팁 앞에 붙는다.
-    expect(row.querySelector('[role="img"]')?.getAttribute("title")).toBe(`${t(cap.readsKey)}
-${t(cap.detailKey)}`);
+    // 동작 설명(옛 detailKey)은 폐기 — 등급 제목 옆 ? 의 작동 안내가 맡는다.
+    expect(row.querySelector('[role="img"]')?.getAttribute("title")).toBe(t(cap.readsKey));
+  });
+
+  it("등급 제목 옆 ? 는 그 등급의 작동 안내를 연다", async () => {
+    render(<AiCapabilityCatalog onNavigate={navigateMock} />);
+    const head = screen.getByTestId("ai-capability-tier-refine");
+    (head.querySelector('[data-testid="feature-intro-help"]') as HTMLButtonElement).click();
+    expect(useFeatureBriefStore.getState().activeId).toBe("tier_refine");
   });
 
   // F2(PLAN-2026-09-15): 로드맵 배너는 통째로 사라졌다 — "보기" 버튼이 아무 데도 가지 않았다.

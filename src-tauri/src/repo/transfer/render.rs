@@ -7,12 +7,71 @@ fn section_body(note_id: &str, s: &Section) -> String {
     if s.kind == "diagram" {
         return diagram_section_md(note_id, &s.body_md);
     }
+    if matches!(s.kind.as_str(), "slide" | "page") {
+        // 앱 밖에서는 레이아웃을 못 그리니 글만 — 제목·문단·목록·표 칸은 마크다운 줄로, 슬라이드는 장별 + 발표자 노트.
+        return html_section_md(&s.kind, &s.body_md);
+    }
     if s.kind == crate::repo::sheet::KIND {
         if let Some(table) = crate::repo::sheet::sheet_to_markdown_table(&s.body_md) {
             return table;
         }
     }
     s.body_md.clone()
+}
+
+/// HTML 계열 섹션(페이지·슬라이드) → 마크다운 내보내기용 글. 레이아웃·색은 버리고 읽는 순서의 글만 남긴다.
+/// 슬라이드는 `## 장 N` + 그 장의 글 + `> 발표자 노트:`(aside.notes). 블록 요소(제목·문단·목록·표 칸)가 하나도 없으면
+/// 평문(`sheet::html_to_text`)으로 물러난다 — 글상자가 div 뿐인 HTML 도 비지 않게.
+pub(crate) fn html_section_md(kind: &str, body_md: &str) -> String {
+    use scraper::{ElementRef, Html, Selector};
+    let block = Selector::parse("h1,h2,h3,p,li,th,td,pre,blockquote").expect("selector");
+    let slide = Selector::parse("section.slide").expect("selector");
+    let notes = Selector::parse("aside.notes").expect("selector");
+    let in_aside = |el: &ElementRef| el.ancestors().filter_map(ElementRef::wrap).any(|a| a.value().name() == "aside");
+    let blocks_of = |root: ElementRef| -> Vec<String> {
+        root.select(&block)
+            .filter(|el| el.select(&block).next().is_none() && !in_aside(el))
+            .filter_map(|el| {
+                let text = el.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    return None;
+                }
+                let prefix = match el.value().name() {
+                    "h1" => "# ",
+                    "h2" => "## ",
+                    "h3" => "### ",
+                    "li" => "- ",
+                    "blockquote" => "> ",
+                    _ => "",
+                };
+                Some(format!("{prefix}{text}"))
+            })
+            .collect()
+    };
+    let doc = Html::parse_fragment(body_md);
+    let out = if kind == "slide" {
+        doc.select(&slide)
+            .filter(|s| !s.ancestors().filter_map(ElementRef::wrap).any(|a| a.value().name() == "section" && a.value().classes().any(|c| c == "slide")))
+            .enumerate()
+            .map(|(i, s)| {
+                let mut part = format!("## 장 {}\n\n{}", i + 1, blocks_of(s).join("\n\n"));
+                if let Some(n) = s.select(&notes).next() {
+                    let text = n.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !text.is_empty() {
+                        part.push_str(&format!("\n\n> 발표자 노트: {text}"));
+                    }
+                }
+                part
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    } else {
+        blocks_of(doc.root_element()).join("\n\n")
+    };
+    if out.trim().is_empty() || (kind == "slide" && !out.contains("## 장")) {
+        return crate::repo::sheet::html_to_text(body_md);
+    }
+    out
 }
 
 /// 관계도 섹션을 마크다운에 싣는 **유일한 자리** — 노트 .md 내보내기(`render_md`)와 미러·OKF·MCP(`render_okf`)가 같이 부른다.
@@ -95,22 +154,19 @@ mod cite_tests {
     }
 }
 
-/// OKF v0.2 노트 렌더(지식 봉투 K3 `knowledge_get` · K5 내보내기·미러 공용 — 렌더러 하나). 머리말 = type·title·description·tags·
-/// generated·verified·status(수명: draft·active·deprecated)·superseded_by·stale_after·sources, 본문 = `render_md` 와 같은 섹션 렌더.
-/// 시트는 표, 마크다운으로 못 그리는 섹션(관계도 등)은 요약 줄 + 앱 링크. 값은 JSON 문자열로 써서 YAML 이 그대로 읽는다.
-pub(crate) fn render_okf(conn: &rusqlite::Connection, detail: &NoteDetail) -> crate::error::AppResult<String> {
+/// OKF 머리말 한 덩이(`---` … `---\n\n`) — `render_okf` 와 노트 맥락 패널의 "AI가 보는 내용"이 같은 렌더러를 쓴다(본문은 안 읽는다).
+pub(crate) fn okf_header(conn: &rusqlite::Connection, id: &str, title: &str, tag_names: &[String], created_at: &str) -> crate::error::AppResult<String> {
     use crate::repo::knowledge;
-    let id = &detail.note.id;
     let k = knowledge::get(conn, id)?;
     let q = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
     let mut fm = String::from("---\n");
     fm.push_str(&format!("type: {}\n", q(&k.kind)));
-    fm.push_str(&format!("title: {}\n", q(&detail.note.title)));
+    fm.push_str(&format!("title: {}\n", q(title)));
     if let Some(d) = &k.description {
         fm.push_str(&format!("description: {}\n", q(d)));
     }
-    fm.push_str(&format!("tags: [{}]\n", detail.note.tag_names.iter().map(|t| q(t)).collect::<Vec<_>>().join(", ")));
-    fm.push_str(&format!("generated: {{ by: {}, at: {} }}\n", q(&k.generated_by), q(k.generated_at.as_deref().unwrap_or(&detail.note.created_at))));
+    fm.push_str(&format!("tags: [{}]\n", tag_names.iter().map(|t| q(t)).collect::<Vec<_>>().join(", ")));
+    fm.push_str(&format!("generated: {{ by: {}, at: {} }}\n", q(&k.generated_by), q(k.generated_at.as_deref().unwrap_or(created_at))));
     let mut stmt = conn.prepare("SELECT verified_by, at FROM note_verifications WHERE note_id=?1 ORDER BY at, id").map_err(crate::error::db)?;
     let ver: Vec<(String, String)> = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(crate::error::db)?.collect::<Result<_, _>>().map_err(crate::error::db)?;
     if !ver.is_empty() {
@@ -143,10 +199,26 @@ pub(crate) fn render_okf(conn: &rusqlite::Connection, detail: &NoteDetail) -> cr
         }
     }
     fm.push_str("---\n\n");
+    Ok(fm)
+}
+
+/// OKF v0.2 노트 렌더(지식 봉투 K3 `knowledge_get` · K5 내보내기·미러 공용 — 렌더러 하나). 머리말 = type·title·description·tags·
+/// generated·verified·status(수명: draft·active·deprecated)·superseded_by·stale_after·sources, 본문 = `render_md` 와 같은 섹션 렌더.
+/// 시트는 표, 마크다운으로 못 그리는 섹션(관계도 등)은 요약 줄 + 앱 링크. 값은 JSON 문자열로 써서 YAML 이 그대로 읽는다.
+pub(crate) fn render_okf(conn: &rusqlite::Connection, detail: &NoteDetail) -> crate::error::AppResult<String> {
+    use crate::repo::knowledge;
+    let id = &detail.note.id;
+    let fm = okf_header(conn, id, &detail.note.title, &detail.note.tag_names, &detail.note.created_at)?;
+    let cites = knowledge::citations(conn, id)?;
     // 마크다운으로 못 그리는 섹션은 요약 줄로 바꾼 사본을 렌더한다(시트는 render_md 가 표로).
     let mut d = detail.clone();
     for s in d.sections.iter_mut().filter(|s| s.kind != "text" && s.kind != "diagram" && s.kind != crate::repo::sheet::KIND) {
-        s.body_md = format!("({} 섹션 — 앱에서 열기: note://{id})", s.kind);
+        // HTML 계열은 글만 뽑아 싣고(레이아웃은 앱에서), 그 밖의 모르는 종류만 자리표시.
+        s.body_md = if matches!(s.kind.as_str(), "slide" | "page") {
+            html_section_md(&s.kind, &s.body_md)
+        } else {
+            format!("({} 섹션 — 앱에서 열기: note://{id})", s.kind)
+        };
     }
     let names = HashMap::new();
     let md = render_md(&d, "", &[], &AttachmentLinks { dir: "", names: &names });
@@ -595,6 +667,21 @@ pub(crate) fn unique_filename(dir: &std::path::Path, base: &str, ext: &str) -> S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn html_section_md_keeps_reading_order_slides_and_notes() {
+        let deck = r#"<style>.x{color:red}</style><section class="slide"><h1>첫 장</h1><p>본문 가</p><ul><li>하나</li></ul><aside class="notes">대본 <b>글</b></aside></section><section class="slide"><div><p>둘째</p></div></section>"#;
+        let md = super::html_section_md("slide", deck);
+        assert!(md.contains("## 장 1\n\n# 첫 장\n\n본문 가\n\n- 하나"), "{md}");
+        assert!(md.contains("> 발표자 노트: 대본 글"), "{md}");
+        assert!(md.contains("## 장 2\n\n둘째"), "{md}");
+        assert!(!md.contains("color:red"), "스타일은 안 나간다");
+        let page = super::html_section_md("page", "<h2>제목</h2><table><tr><td>가</td><td>나</td></tr></table>");
+        assert!(page.starts_with("## 제목"), "{page}");
+        assert!(page.contains("가\n\n나"), "{page}");
+        // 블록 요소가 없으면 평문으로 물러난다
+        assert_eq!(super::html_section_md("page", "<div>그냥 글</div>"), "그냥 글");
+    }
+
     use super::*;
     use crate::models::{NoteSummary, Section};
 

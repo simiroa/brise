@@ -2,9 +2,10 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { emit } from "@tauri-apps/api/event";
 import { call, callSilent, emitNotice } from "../../lib/invoke";
 import { deleteNote } from "../../lib/noteActions";
-import { isBrowser, isMobileViewport } from "../../lib/env";
+import { isBrowser, isPhoneApp } from "../../lib/env";
 import { reportFallback } from "../../lib/diag";
 import { type ChatFailureKind } from "../../lib/chatFailure";
+import { AiProfileSelect } from "../settings/AiProfileSelect";
 import type {
   PetChatHistoryOutput,
   PetChatDeleteOutput,
@@ -34,9 +35,8 @@ import {
   type ChatAttach,
 } from "../../plugins/pet/bridge/petChatContext";
 import { PET_REVIEW_CHAT_PLAN_EVENT } from "../../plugins/pet/bridge/petChatPlan";
-import { applyChatSectionDetailed } from "../../plugins/pet/bridge/petChatSection";
+import { applyChatSectionDetailed, recordChatSectionDone } from "../../plugins/pet/bridge/petChatSection";
 import { useSettingsStore } from "../../stores/settings";
-import { Toggle } from "../settings/Toggle";
 import {
   applyHistory,
   isSessionSwitch,
@@ -48,16 +48,15 @@ import {
 import { DropGhost } from "../attachments/DropGhost";
 import { useFileDropZone } from "../../lib/useFileDropZone";
 import { tileIcon } from "../ai/askAiPresets";
-import { LazyAskAiComposer, LazyChatMarkdown } from "../../lazySurfaces";
+import { LazyChatMemoryExtractModal, LazyChatRichComposer, LazyChatMarkdown } from "../../lazySurfaces";
 import { isVisionKnownNo, modelKeyOf } from "../../lib/chatContext";
 import { chatPresetChipLabel, chatPresetTooltip, chatPresetIcon, chatPresetLabel, chatPresetNeedsInput, composeChatPreset } from "../../lib/chatPreset";
 import { ChatFailureCard } from "./chat/ChatFailureCard";
-import { IconBulletList, IconClose, IconEdit, IconImage, IconRefresh as IconRetry, IconSettings, IconThumbsDown, IconCopy, IconFile, IconNote, IconPaperclip, IconRefresh } from "../icons";
+import { IconBulletList, IconClose, IconImage, IconRefresh as IconRetry, IconSettings, IconThumbsDown, IconCopy, IconFile, IconNote, IconPaperclip, IconRefresh } from "../icons";
 import { ChatMessageMenu, type ChatMenuAction } from "./chat/ChatMessageMenu";
 import { beginLongPress, cancelLongPress, consumeLongPress, moveLongPress } from "../../lib/longPress";
 import { builtinDefault } from "../../stores/aiPrompts";
 import { ChatToolMenu, type ChatToolId } from "./chat/ChatToolMenu";
-import { ChatMemoryExtractModal } from "./chat/ChatMemoryExtractModal";
 import { proposeChatTidy, restoreContextSection, saveChatMemories, type ContextSectionKey, type TidyCandidate } from "../../lib/chatMemoryExtractor";
 import { PromptDialog } from "../PromptDialog";
 import { NotebookContextModal, ReportModal } from "../../lazySurfaces";
@@ -71,8 +70,8 @@ import { useChatSessions } from "./chat/useChatSessions";
 import { ChatStatusLine } from "./chat/ChatStatusLine";
 import { rememberChatExtras, type ChatReportMeta } from "../../plugins/pet/bridge/petChatHistory";
 import { uniqueId } from "../../lib/ids";
+import { useChatInbox } from "../../lib/chatInbox";
 import { registerCollectFromChat } from "../../lib/chatPipeline";
-import { createScheduleFromChat, undoSchedule } from "../../lib/chatSchedule";
 import type { ScheduleAction } from "./chat/chatParts";
 import { ThinkingLoader } from "../common/ThinkingLoader";
 import type { Editor } from "@tiptap/react";
@@ -82,7 +81,7 @@ import { AskAiContextStrip, type CtxListItem } from "../ai/AskAiContextStrip";
 import { InternalNotePicker } from "../attachments/InternalNotePicker";
 import type { BriefingRecentNotesOutput, NoteDetail, RecentWorkNote } from "../../lib/commands.gen";
 import "../../plugins/pet/pet.css";
-import { FeatureIntroOverlay, useFeatureIntro } from "../common/FeatureIntro";
+import { openGuide } from "../../stores/featureBrief";
 import { openSettings } from "../../lib/openSettings";
 
 // "AI 가 기억하는 것" 모달을 여는 버튼 — 의도에 미리 받는다(lazySurfaces).
@@ -143,12 +142,14 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
   const [items, setItems] = useState<ChatItem[]>([]);
   const [draft, setDraft] = useState("");
   // 데스크톱 사이드바 = AskAi 입력 상자(PLAN-2026-10-30 W1-4). 폰은 textarea 유지 — 같은 보내기 로직.
-  const richComposer = !isMobileViewport();
+  const richComposer = !isPhoneApp();
   const [composerDoc, setComposerDoc] = useState<ComposerDoc>([]);
   const composerEditorRef = useRef<Editor | null>(null);
   const [noteCtxOff, setNoteCtxOff] = useState(false);
   const [ctxNotes, setCtxNotes] = useState<CtxNote[]>([]);
   const [notePicker, setNotePicker] = useState(false);
+  // 밖에서 얹은 앱의 것(W8) — 목록은 스토어가 갖는다(챗을 닫았다 열어도 남게).
+  const ctxRefs = useChatInbox((s) => s.refs);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeNoteHead = useNotesStore((s) => s.activeNote?.note);
   const [attaches, setAttaches] = useState<ChatAttach[]>([]);
@@ -179,7 +180,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
   const activeWorkspaceId = useSettingsStore((s) => s.activeWorkspaceId);
   const [extractingMemory, setExtractingMemory] = useState(false);
   // 말풍선 메뉴(W2) — 꾹·우클릭·Shift+F10. sel = 메뉴를 연 순간 그 메시지 안에서 선택돼 있던 글자.
-  const [menu, setMenu] = useState<{ index: number; x: number; y: number; sel?: string } | null>(null);
+  const [menu, setMenu] = useState<{ index: number; x: number; y: number; sel?: string; ask?: HTMLElement } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tauriInsideRef = useRef(false);
@@ -191,10 +192,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     setDraft(text);
     setComposerDoc(text ? [{ t: "text", v: text }] : []);
   }, []);
-  const intro = useFeatureIntro("chat_intro");
   const selectNote = useNotesStore((s) => s.selectNote);
-  const writeEnabled = useSettingsStore((s) => s.chatWriteEnabled);
-  const setWriteEnabled = useSettingsStore((s) => s.setChatWriteEnabled);
   const presetList = useAiPresetsStore((s) => s.list);
   const presetsLoaded = useAiPresetsStore((s) => s.loaded);
   const loadPresets = useAiPresetsStore((s) => s.load);
@@ -204,6 +202,8 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
   const { pending, pendingRef, steps, failure, setFailure, stopped, stopWait, detach, clearTurnUi, send, truncateFrom, regenAt, regenLast, retryFailed } = useChatTurn({
     items, setItems, ctxNotes, setCtxNotes, attaches, setAttaches, noteCtxOff, chatPresets, modelKey, recentAttachRef,
   });
+  // 하루 한도 실패 줄에서 고른 프로필("" = 기본) — 다시 보내는 그 한 턴에만 쓰고 저장하지 않는다.
+  const [capPick, setCapPick] = useState("");
   const { sessions, refreshSessions, startNewSession, newSessionAsk, setNewSessionAsk, openSession, deleteSession } = useChatSessions({ items, setItems, pending, onSwitched: clearTurnUi });
 
   const removeAttach = useCallback((id: string) => {
@@ -273,7 +273,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
 
   useEffect(() => {
     void LazyChatMarkdown.preload(); // 답이 오기 전에 마크다운 렌더러를 받아 둔다
-    if (richComposer) void LazyAskAiComposer.preload(); // 입력 상자(TipTap)도 — 못 받았으면 아래 Suspense 가 자리만 지킨다
+    if (richComposer) void LazyChatRichComposer.preload(); // 입력 상자(TipTap)도 — 못 받았으면 아래 Suspense 가 자리만 지킨다
   }, [richComposer]);
 
   useEffect(() => {
@@ -331,7 +331,8 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
       // 응답 대기 중 다른 곳(트레이·펫 "새 세션 열기", 폰)이 세션을 바꿨다 — 그 답은 Rust 가 시작
       // 세션에 저장하므로(pet_chat_turn) 이 화면에 붙이지 않는다: 취소하지 않고 떼어 낸 뒤 새 라이브를 다시 읽는다
       // (펫 말풍선 PetBubbleApp 과 같은 처리). 이전 세션의 실패·멈춤 줄도 지운다.
-      if (isSessionSwitch(e.payload?.reason)) {
+      const switched = isSessionSwitch(e.payload?.reason);
+      if (switched) {
         if (pendingRef.current) detach();
         clearTurnUi();
       }
@@ -339,7 +340,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
       void callSilent<PetChatHistoryOutput>("pet_chat_history", {})
         .then((res) => {
           if (cancelled || pendingRef.current) return;
-          setItems((prev) => applyHistory(res.messages, prev));
+          setItems((prev) => applyHistory(res.messages, switched ? undefined : prev)); // 다른 세션의 로컬 항목은 넘기지 않는다
         })
         .catch(() => {});
     }).then((un) => {
@@ -410,6 +411,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
       // 결과는 토스트만이 아니라 칩 자리에도 남긴다 — 추가함 · 열기 · 되돌리기. 다시 불러와도 남게 세션 캐시에도 적는다.
       const next = { ...item, sectionInserted: true, sectionDone: done };
       rememberChatExtras(next);
+      await recordChatSectionDone(item.createdAt, done);
       setItems((prev) => prev.map((row) => (row.createdAt === item.createdAt && row.role === item.role ? { ...row, sectionInserted: true, sectionDone: done } : row)));
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -429,6 +431,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
         return; // call() 이 토스트를 띄웠다 — 섹션은 그대로다.
       }
       if (!done.newNote && useNotesStore.getState().activeNote?.note.id === done.noteId) await useNotesStore.getState().selectNote(done.noteId);
+      await recordChatSectionDone(item.createdAt, undefined);
       rememberChatExtras({ ...item, sectionInserted: false, sectionDone: undefined });
       setItems((prev) => prev.map((row) => (row.createdAt === item.createdAt && row.role === item.role ? { ...row, sectionInserted: false, sectionDone: undefined } : row)));
     });
@@ -459,7 +462,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
       if (!done) return;
       await withSectionLock(item, index, async () => {
         try {
-          await undoSchedule(done);
+          await (await import("../../lib/chatSchedule")).undoSchedule(done);
         } catch {
           return; // call() 이 토스트를 띄웠다 — 일정은 그대로다.
         }
@@ -471,6 +474,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     // 띠 → "알림 있는 일정으로": 같은 초안을 일정으로 바꿔 같은 관문을 지난다.
     const draft = action === "as_event" ? { ...item.scheduleDraft, kind: "event" as const, remind: true } : item.scheduleDraft;
     await withSectionLock(item, index, async () => {
+      const { createScheduleFromChat } = await import("../../lib/chatSchedule"); // 부팅 밖(폰 래칫)
       const done = await createScheduleFromChat(draft);
       emitNotice(t("search.chat_sched_added"));
       patch({ scheduleDraft: draft, scheduleDone: done });
@@ -542,7 +546,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
   const submit = (fn: (text: string) => void) => {
     const text = draft.trim();
     const chip = presetChip;
-    if (!text && attaches.length === 0 && !ctxNotes.some((n) => n.active) && !chip) return;
+    if (!text && attaches.length === 0 && !ctxNotes.some((n) => n.active) && !ctxRefs.some((r) => r.active) && !chip) return;
     if (chip && chatPresetNeedsInput(chip) && !text) return;
     setDraftText("");
     setPresetsOpen(false);
@@ -558,6 +562,9 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
       });
       return;
     }
+    // 정적으로 가져오면 폰 시작 번들에 딸려 간다(폰엔 문장 제안이 없다). 데스크톱은 입력 상자가 이미 받아 둔 청크다.
+    // silent-ok: 못 받아도 제안 순서를 한 번 덜 배울 뿐이다.
+    if (richComposer) void import("../../lib/ghostRank").then((m) => m.noteGhost(text, m.GHOST_USED)).catch(() => {});
     fn(text);
   };
 
@@ -633,11 +640,13 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     }
   };
 
-  const openMenu = (index: number, x: number, y: number, el: HTMLElement) => {
+  const openMenu = (index: number, x: number, y: number, el: HTMLElement, at?: EventTarget) => {
     const s = window.getSelection();
     const sel =
       s && !s.isCollapsed && s.anchorNode && el.contains(s.anchorNode) ? s.toString().trim() : "";
-    setMenu({ index, x, y, sel: sel || undefined });
+    // 카드 줄 위에서 열었으면 그 줄의 이어 묻기 아이콘을 메뉴에서도 — 터치엔 올리기(hover)가 없다(W8).
+    const ask = at instanceof Element ? at.closest("[data-chat-ask]")?.querySelector<HTMLElement>("[data-testid=chat-ask]") : null;
+    setMenu({ index, x, y, sel: sel || undefined, ask: ask ?? undefined });
   };
 
   const runMenu = async (action: ChatMenuAction, index: number, sel?: string) => {
@@ -704,7 +713,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     tabIndex: 0,
     onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault();
-      openMenu(i, e.clientX, e.clientY, e.currentTarget);
+      openMenu(i, e.clientX, e.clientY, e.currentTarget, e.target);
     },
     onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (e.target !== e.currentTarget) return;
@@ -717,6 +726,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
       const el = e.currentTarget;
+      const at = e.target;
       const x = e.clientX;
       const y = e.clientY;
       const stop = () => {
@@ -728,7 +738,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
       window.addEventListener("pointermove", moveLongPress);
       window.addEventListener("pointerup", stop);
       window.addEventListener("pointercancel", stop);
-      beginLongPress(() => openMenu(i, x, y, el), undefined, e);
+      beginLongPress(() => openMenu(i, x, y, el, at), undefined, e);
     },
     onClickCapture: (e: React.MouseEvent<HTMLDivElement>) => {
       // 길게 눌러 메뉴가 떴으면 뒤따르는 click 은 삼킨다(칩·링크가 같이 눌리지 않게).
@@ -932,7 +942,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     return -1;
   })();
   const canSend =
-    (chatPresetNeedsInput(presetChip ?? { id: "" }) ? !!draft.trim() : !!draft.trim() || attaches.length > 0 || ctxNotes.some((n) => n.active) || !!presetChip) && !pending;
+    (chatPresetNeedsInput(presetChip ?? { id: "" }) ? !!draft.trim() : !!draft.trim() || attaches.length > 0 || ctxNotes.some((n) => n.active) || ctxRefs.some((r) => r.active) || !!presetChip) && !pending;
 
   const addCtxNote = async (id: string) => {
     if (ctxNotes.some((n) => n.id === id)) return;
@@ -949,20 +959,54 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     }
   };
 
+  // 밖에서 온 노트 칩·글(W8) — 쓰던 글은 지우지 않고 뒤에 붙인다. 보내지는 않는다.
+  const inboxStamp = useChatInbox((s) => `${s.noteIds.join()}|${s.draft}`);
+  useEffect(() => {
+    const { noteIds, draft: add } = useChatInbox.getState().take();
+    for (const id of noteIds) void addCtxNote(id);
+    if (add) fillComposer(draft.trim() ? `${draft.trimEnd()}\n${add}` : add);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 새로 온 것만 꺼낸다(draft 가 바뀔 때마다가 아니라)
+  }, [inboxStamp]);
+
+  // 앱 안 끌기(lib/noteDrag)의 노트 — 칸반 카드·지도·트리 줄을 챗에 놓으면 노트 칩.
+  const addCtxNoteRef = useRef(addCtxNote);
+  addCtxNoteRef.current = addCtxNote;
+  useEffect(() => {
+    if (isBrowser()) return; // 폰엔 끌 것이 없다 — 부팅 번들에도 싣지 않는다(동적 import)
+    let off: (() => void) | undefined;
+    let gone = false;
+    void import("../../lib/noteDrag").then(
+      ({ registerNoteDropHandler }) => {
+        if (gone) return;
+        off = registerNoteDropHandler((noteId, targetId) => {
+          if (targetId.startsWith("chat:")) void addCtxNoteRef.current(noteId);
+        });
+      },
+      (e) => reportFallback("chat", "note_drag_load_failed", String((e as Error)?.message ?? e).slice(0, 80)),
+    );
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+
   // 컨텍스트 줄: 지금 노트(토글) + `/` 로 더한 노트(토글·✕). 파일 첨부는 아래 썸네일 줄이 그대로 맡는다.
   const stripFiles = richComposer ? attaches.filter((a) => a.kind !== "image") : [];
   // 들어갈 수 없는 칩 미리 표시 — 노트는 "파일 읽기" 권한이 꺼져 있으면, 이미지는 이 모델이 못 읽는다고 알려졌으면.
   const noteWarn = chatReadFiles ? undefined : t("search.chat_ctx_warn_note");
   const imageWarn = isVisionKnownNo(modelKey) ? t("search.chat_ctx_warn_image") : undefined;
   const ctxStrip: CtxListItem[] = [
-    ...(activeNoteHead ? [{ ref: { k: "body" } as CtxRef, active: !noteCtxOff, warn: noteCtxOff ? undefined : noteWarn }] : []),
+    ...(activeNoteHead && richComposer ? [{ ref: { k: "body" } as CtxRef, active: !noteCtxOff, warn: noteCtxOff ? undefined : noteWarn }] : []),
     ...ctxNotes.map((n) => ({ ref: { k: "note", id: n.id } as CtxRef, active: n.active, removable: true, warn: n.active ? noteWarn : undefined })),
+    ...ctxRefs.map((r, i) => ({ ref: { k: "section", id: String(i) } as CtxRef /* 챗엔 섹션 참조가 없다 — 이 줄에선 얹은 앱의 것(ctxRefs 의 자리)이다 */, active: r.active, removable: true, warn: r.active && r.ref.t !== "text" ? noteWarn : undefined })),
     // 이미지는 아래 썸네일 줄이 맡고, 파일은 컨텍스트 줄 칩으로 — `@`/`/`/붙여넣기/드롭 모두 같은 자리에 붙는다.
     ...stripFiles.map((a) => ({ ref: { k: "file", name: a.name } as CtxRef, active: true, removable: true })),
   ];
   const describeCtx = (ref: CtxRef) =>
     ref.k === "note"
       ? { label: ctxNotes.find((n) => n.id === ref.id)?.title ?? "" }
+      : ref.k === "section"
+        ? { label: ctxRefs[Number(ref.id)]?.label ?? "" }
       : ref.k === "file"
         ? { label: ref.name }
         : { label: activeNoteHead?.title || t("ai.ctx_item_body") };
@@ -971,10 +1015,12 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
     if (!ref) return;
     if (ref.k === "body") setNoteCtxOff((v) => !v);
     else if (ref.k === "note") setCtxNotes((prev) => prev.map((n) => (n.id === ref.id ? { ...n, active: !n.active } : n)));
+    else if (ref.k === "section") useChatInbox.setState({ refs: ctxRefs.map((r, j) => (j === Number(ref.id) ? { ...r, active: !r.active } : r)) });
   };
   const removeCtx = (i: number) => {
     const ref = ctxStrip[i]?.ref;
     if (ref?.k === "note") setCtxNotes((prev) => prev.filter((n) => n.id !== ref.id));
+    else if (ref?.k === "section") useChatInbox.setState({ refs: ctxRefs.filter((_, j) => j !== Number(ref.id)) });
     else if (ref?.k === "file") {
       const att = stripFiles[i - (ctxStrip.length - stripFiles.length)];
       if (att) removeAttach(att.id);
@@ -1060,6 +1106,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
       ref={rootRef}
       className="pet-chat pet-chat--sidebar"
       data-testid="view-chat"
+      data-note-drop-target="chat:list" // = noteDropTargetProps — lib/noteDrag 를 정적으로 싣지 않으려고 글자로
       style={{
         position: "relative",
         flex: 1,
@@ -1092,7 +1139,6 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
         if (files.length) void addDroppedFiles(files);
       }}
     >
-      {intro.open ? <FeatureIntroOverlay id="chat_intro" onClose={intro.close} /> : null}
       {showDropGhost ? (
         <DropGhost testid="chat-drop-overlay" label={t("search.chat_drop_hint")} />
       ) : null}
@@ -1109,7 +1155,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
         onOpenSettings={isBrowser() ? undefined : () => void openChatSettings()}
         onOpenContext={isBrowser() ? undefined : () => setContextOpen(true)}
         contextIntent={contextIntent}
-        onHelp={intro.show}
+        onHelp={() => openGuide("ai_chat")}
         isToolDisabled={(toolId) => toolDisabled(toolId)}
       />
       <div className="pet-chat__list" ref={listRef}>
@@ -1176,9 +1222,9 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
             }
             extraFooter={
               downFor === i ? (
-                <div className="chat-msg__chips" data-testid="chat-down-reasons">
+                <div className="chat-acts" data-testid="chat-down-reasons">
                   {(["wrong", "no_evidence", "long", "offtopic"] as const).map((r) => (
-                    <button key={r} type="button" className="pet-chip" data-testid={`chat-down-${r}`} onClick={() => void downvote(i, r)}>
+                    <button key={r} type="button" className="chip-btn" data-testid={`chat-down-${r}`} onClick={() => void downvote(i, r)}>
                       {t(`search.chat_down_${r}`)}
                     </button>
                   ))}
@@ -1197,7 +1243,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
             </div>
             <button
               type="button"
-              className="pet-chat__stop-wait"
+              className="icon-btn icon-btn--sm pet-chat__stop-wait"
               data-testid="chat-stop-wait"
               aria-label={t("search.chat_stop_btn")}
               title={t("search.chat_stop_btn")}
@@ -1224,8 +1270,23 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
             step={failure.failedStep ? t("search.chat_step_failed", { step: stepLabel({ step: failure.failedStep }) }) : undefined}
             raw={failure.raw || failure.detail}
             onDismiss={() => setFailure(null)}
+            extra={
+              failure.kind === "profile_cap" ? (
+                <div style={{ padding: "var(--space-1) var(--space-2)" }} data-testid="chat-failure-cap-pick">
+                  <AiProfileSelect value={capPick} onChange={setCapPick} />
+                </div>
+              ) : undefined
+            }
             actions={[
-              failureAction(failure.kind) === "settings"
+              failure.kind === "profile_cap"
+                ? {
+                    id: "retry",
+                    label: t("search.chat_retry_other_profile"),
+                    icon: <IconRetry size={13} strokeWidth={2} />,
+                    disabled: pending,
+                    onClick: () => retryFailed(failure, false, capPick || undefined),
+                  }
+                : failureAction(failure.kind) === "settings"
                 ? { id: "retry", label: t("search.chat_open_settings"), icon: <IconSettings size={13} strokeWidth={2} />, onClick: () => void openProviderSettings() }
                 : {
                     id: "retry",
@@ -1255,7 +1316,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
         />
         </Suspense>
       ) : null}
-      <div className="pet-chat__composer">
+      <div className="pet-chat__composer" data-note-drop-target="chat:composer">
         {(richComposer ? attaches.some((a) => a.kind === "image") : attaches.length > 0) ? (
           <div className="pet-chat__pending" data-testid="chat-pending-attaches">
             {(richComposer ? attaches.filter((a) => a.kind === "image") : attaches).map((a) => (
@@ -1286,15 +1347,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
             ))}
           </div>
         ) : null}
-        <div className="pet-chat__write-line" title={t("search.chat_write_tip")}>
-          <IconEdit size={12} strokeWidth={2} aria-hidden />
-          <span>{t("search.chat_write_allow")}</span>
-          <Toggle checked={writeEnabled} onChange={() => setWriteEnabled(!writeEnabled)} aria-label={t("search.chat_write_allow")} data-testid="chat-write-toggle" />
-        </div>
-        {presetChip && !richComposer ? <div className="askai-ctxstrip">{presetChipEl}</div> : null}
-        {richComposer ? (
-          <AskAiContextStrip items={ctxStrip} describeRef={describeCtx} onToggle={toggleCtx} onRemove={removeCtx} leading={presetChipEl} onExit={focusComposer} />
-        ) : null}
+        <AskAiContextStrip items={ctxStrip} describeRef={describeCtx} onToggle={toggleCtx} onRemove={removeCtx} leading={presetChipEl} onExit={focusComposer} />
         <ChatComposer
           input={
             richComposer ? (
@@ -1309,7 +1362,9 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
                 }}
               >
                 <Suspense fallback={<div className="field askai-composer__editor" aria-busy="true" style={{ minHeight: 36 }} />}>
-                <LazyAskAiComposer
+                <LazyChatRichComposer
+                  items={items}
+                  sessions={sessions}
                   value={composerDoc}
                   onChange={(doc) => setDraft(doc.map((p) => p.v).join(""))}
                   onSubmit={() => {
@@ -1439,13 +1494,15 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
         />
       )}
       {memoryCandidates && (
-        <ChatMemoryExtractModal
-          candidates={memoryCandidates}
-          allowDecision={brainOn}
-          onSave={saveExtractedMemory}
-          onOpenMemory={isBrowser() ? undefined : () => setContextOpen(true)}
-          onClose={() => setMemoryCandidates(null)}
-        />
+        <Suspense fallback={null}>
+          <LazyChatMemoryExtractModal
+            candidates={memoryCandidates}
+            allowDecision={brainOn}
+            onSave={saveExtractedMemory}
+            onOpenMemory={isBrowser() ? undefined : () => setContextOpen(true)}
+            onClose={() => setMemoryCandidates(null)}
+          />
+        </Suspense>
       )}
 
       {menu && items[menu.index] ? (
@@ -1455,6 +1512,7 @@ export function SidebarChat({ onOpenNote }: SidebarChatProps = {}) {
           pending={pending}
           canInsertSection={!!activeNoteHead}
           canDecide={brainOn}
+          ask={menu.ask ? { label: menu.ask.dataset.askLabel ?? "", run: () => menu.ask?.click() } : undefined}
           onAction={(action) => void runMenu(action, menu.index, menu.sel)}
           onClose={() => setMenu(null)}
         />

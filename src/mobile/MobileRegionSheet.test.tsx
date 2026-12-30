@@ -71,6 +71,6 @@ describe("MobileRegionSheet 현재 위치 행", () => {
     getCurrentPosition.mockRejectedValue(new CurrentPositionError("timeout"));
     setup();
     tap();
-    expect(await screen.findByText(/위치를 확인하지 못했습니다\. 잠시/)).toBeTruthy();
+    expect(await screen.findByText(/위치를 확인하지 못했어요. 잠시/)).toBeTruthy();
   });
 });

@@ -54,6 +54,8 @@ export interface ChatPipelineParams {
   allowModelKnowledge?: boolean;
   /** [웹에서 찾기] — 이 턴에 웹 검색·읽기 도구를 허용한다(PLAN-2026-11-02 W7). 켜진 턴만 `allow_web` 를 보낸다. */
   allowWeb?: boolean;
+  /** 이 턴 한 번만 다른 프로필로(하루 한도 실패 줄의 [다른 프로필로 다시]) — 저장된 chat_ai_profile 은 안 바뀐다. 없으면 설정을 따른다. */
+  profileId?: string;
   /** 턴이 끝난 뒤 배경 추출이 낸 기억 후보(저장 없음, L4·R2) — 호출자가 그 턴 말풍선에 "맥락에 추가" 칩으로 붙인다. */
   onMemoryCandidates?: (assistant: ChatItem, texts: string[]) => void;
 }
@@ -81,6 +83,7 @@ export async function runChatPipeline(params: ChatPipelineParams): Promise<ChatP
     context,
     allowModelKnowledge,
     allowWeb,
+    profileId,
   } = params;
 
   try {
@@ -97,6 +100,7 @@ export async function runChatPipeline(params: ChatPipelineParams): Promise<ChatP
       ...(requestId ? { request_id: requestId } : {}),
       ...(allowModelKnowledge ? { allow_model_knowledge: true } : {}),
       ...(allowWeb ? { allow_web: true } : {}),
+      ...(profileId ? { profile_id: profileId } : {}),
       ...(shown ? { display_text: shown } : {}),
       ...(context?.length ? { context: JSON.stringify(context) } : {}),
       ...(ctx ?? {}),
@@ -129,10 +133,12 @@ export async function runChatPipeline(params: ChatPipelineParams): Promise<ChatP
       sectionBody: res.section_body,
       capability: res.capability,
       staleKnowledge: res.stale_knowledge ? true : undefined,
+      next: res.next || undefined,
       views: res.views?.length ? res.views : undefined,
       webSources: res.web_sources?.length ? res.web_sources : undefined,
       // 쓰기 제안(W9) — 여기서 쓰지 않는다. 칩/묶음 모달이 사용자 승인 뒤 chat_plan_apply 로.
       plannedWrites: res.planned_writes?.length ? res.planned_writes : undefined,
+      fromWeb: res.from_web ? true : undefined,
     };
 
     // create_section: 여기서 쓰지 않는다(GRILL 원칙 1 — 쓰기는 사용자가 칩을 눌러야). sectionBody 만 실어 두면 "섹션 넣기" 칩이 뜬다.

@@ -111,6 +111,7 @@ export function ContextMenuShell({
       <div
         ref={ref}
         className={`overlay context-menu-popover fh-host ${className}`.trim()}
+        data-float-layer=""
         role="menu"
         aria-label={ariaLabel}
         data-testid={testId}

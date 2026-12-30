@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { SectionPreview } from "./SectionPreview";
 import { starterBody } from "../diagram/starters";
 import { parseMap } from "../diagram/model";
 import { t } from "../../i18n/t";
+import { registerSectionNavigator } from "../../lib/presetBridge";
 
 const callMock = vi.fn();
 
@@ -48,5 +49,52 @@ describe("SectionPreview — 관계도 분기", () => {
     await waitFor(() => expect(screen.getByTestId("section-preview-diagram")).toBeTruthy());
     expect(container.querySelector('svg[data-testid="diagram-static-svg"]')).toBeNull();
     expect(screen.getByText(t("editor.diagram_count_nodes", { n: 0 }))).toBeTruthy();
+  });
+
+  it("기본 유형명 섹션은 '{{유형}} · {{n}}번째 섹션'으로, 사용자 이름은 그대로 + 탭 머리줄/아이콘 이동 버튼", async () => {
+    const sheetJson = JSON.stringify({ v: 1, rows: 1, cols: 1, cells: {} });
+    const defaultSheetName = t("editor.new_section_sheet");
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "note_get") {
+        return {
+          note: { id: "n1", title: "t" },
+          sections: [
+            { id: "s1", name: "개요", kind: "text", body_md: "intro" },
+            { id: "s2", name: defaultSheetName, kind: "sheet", body_md: sheetJson },
+            { id: "s3", name: "2026 예산", kind: "sheet", body_md: sheetJson },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const navSpy = vi.fn().mockResolvedValue(undefined);
+    const unregister = registerSectionNavigator(navSpy);
+    try {
+      const { rerender } = render(<SectionPreview noteId="n1" sectionId="s2" />);
+      await waitFor(() => expect(screen.getByTestId("section-preview-tab")).toBeTruthy());
+
+      const expectedDefault = t("attachments.preview_section_default_title", { kind: defaultSheetName, n: 2 });
+      expect(screen.getByTestId("section-preview-tab").textContent).toBe(expectedDefault);
+
+      const header = screen.getByTestId("section-preview-header") as HTMLElement;
+      expect(header.style.height).toBe("var(--row-tabs)");
+      expect(header.style.background).toBe("");
+
+      const tab = screen.getByTestId("section-preview-tab") as HTMLElement;
+      expect(tab.style.boxShadow).toBe("inset 0 -2px 0 var(--accent)");
+
+      const goBtn = screen.getByTestId("section-preview-go-to") as HTMLButtonElement;
+      expect(goBtn.textContent).toBe("");
+      expect(goBtn.getAttribute("title")).toBe(t("attachments.go_to_section"));
+      expect(goBtn.getAttribute("aria-label")).toBe(t("attachments.go_to_section"));
+      fireEvent.click(goBtn);
+      expect(navSpy).toHaveBeenCalledWith("s2");
+
+      rerender(<SectionPreview noteId="n1" sectionId="s3" />);
+      await waitFor(() => expect(screen.getByTestId("section-preview-tab").textContent).toBe("2026 예산"));
+    } finally {
+      unregister();
+    }
   });
 });

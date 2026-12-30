@@ -29,11 +29,24 @@ pub(crate) fn find_or_merge_day_note(
     folder_id: &str,
     title: &str,
 ) -> AppResult<Option<(String, String, String)>> {
-    let rows = load_candidates(conn, workspace_id, folder_id, title)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(dberr)?;
+    let result = find_or_merge_day_note_tx(&tx, workspace_id, folder_id, title)?;
+    tx.commit().map_err(dberr)?;
+    Ok(result)
+}
+
+/// 줄 단위 수집은 조회·병합부터 선점과 본문 반영까지 같은 쓰기 잠금을 유지한다.
+pub(super) fn find_or_merge_day_note_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    folder_id: &str,
+    title: &str,
+) -> AppResult<Option<(String, String, String)>> {
+    let rows = load_candidates(tx, workspace_id, folder_id, title)?;
     if rows.len() <= 1 {
         return Ok(rows.into_iter().next());
     }
-    merge_duplicates(conn, rows)
+    merge_duplicates(tx, rows)
 }
 
 /// 제목이 같은 노트마다 "첫 섹션"(position 최소) 하나씩 — 오래된 순(동률이면 id 오름차순).
@@ -62,7 +75,7 @@ fn load_candidates(
 }
 
 /// `rows`는 오래된 순으로 2개 이상 — `rows[0]`을 생존자로 삼아 병합한다.
-fn merge_duplicates(conn: &mut Connection, rows: Vec<(String, String, String)>) -> AppResult<Option<(String, String, String)>> {
+fn merge_duplicates(tx: &rusqlite::Transaction<'_>, rows: Vec<(String, String, String)>) -> AppResult<Option<(String, String, String)>> {
     let survivor_id = rows[0].0.clone();
     let survivor_section_id = rows[0].1.clone();
 
@@ -96,21 +109,16 @@ fn merge_duplicates(conn: &mut Connection, rows: Vec<(String, String, String)>) 
     };
 
     let now = crate::util::now_iso();
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) // 첫 문장이 읽기(write_body_tx 판정) — 승격 실패 방지
-        .map_err(dberr)?;
-    crate::repo::sections::write_body_tx(&tx, &survivor_id, &survivor_section_id, &final_body, &now)?;
-    crate::repo::fts::fts_upsert(&tx, &survivor_id)?;
+    crate::repo::sections::write_body_tx(tx, &survivor_id, &survivor_section_id, &final_body, &now)?;
+    crate::repo::fts::fts_upsert(tx, &survivor_id)?;
     // 나머지는 소프트 삭제 — notes::delete의 핵심(deleted_at + fts_delete)만 재사용한다.
     // activity_log는 남기지 않는다: 사용자가 지운 게 아니라 동기화 수렴이 자동으로 합친
     // 것이라, "삭제" 활동 줄로 보이면 오해를 산다(notes::delete가 남기는 KIND_DELETE와는
     // 다른 자세 — ponytail: 병합은 흔치 않은 이벤트라 별도 활동 종류를 새로 만들 만큼은 아니다).
     for (note_id, _, _) in rows.iter().skip(1) {
         tx.execute("UPDATE notes SET deleted_at=?1 WHERE id=?2", params![now, note_id]).map_err(dberr)?;
-        crate::repo::fts::fts_delete(&tx, note_id)?;
+        crate::repo::fts::fts_delete(tx, note_id)?;
     }
-    tx.commit().map_err(dberr)?;
-
     Ok(Some((survivor_id, survivor_section_id, final_body)))
 }
 

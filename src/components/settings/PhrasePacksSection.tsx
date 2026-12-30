@@ -1,33 +1,36 @@
 /**
- * Settings › 브리핑: select / turn off the phrase pack shown in the briefing window header (src/briefing/QuoteLine.tsx).
- * Lived on Settings › 대시보드 until 2026-10-19, when the quote left the dashboard header (GRILL-2026-10-19 R4).
- * Lists bundled packs + user packs from app data dir (phrase_packs/*.json).
- * With AI on, "AI로 생성" writes a new user pack from a topic (PhrasePackAiModal below).
+ * Settings › 브리프 · 문구 — 문구 **소스 여럿**을 고른다(PLAN-2026-11-27 B, lib/phraseSources.ts). 소스 = 번들 팩(읽기 전용) · AI 로 만든
+ * JSON 팩(읽기 전용) · **문구 노트**(시트 섹션 하나가 문구/출처 표 — 노트처럼 만들고 고친다) · 내 노트 인용.
+ * 각 행은 문구 수와 첫 몇 줄을 펼쳐 볼 수 있다(옛 드롭다운은 내용을 못 봤다). 읽기 전용 팩은 **노트로 복제** — 선택이 복제본으로
+ * 옮겨 간다(원본은 꺼진 채 목록에 남는다, B 그릴 2026-11-26). 새 문구 노트·AI 생성은 '브리프 문구' 폴더에 노트를 만든다.
+ * 노트를 열면 본 창에서 열린다(requestOpenNoteInMain).
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSettingsStore } from "../../stores/settings";
 import { t } from "../../i18n/t";
 import { SectionHeader } from "./SectionHeader";
-import { SettingsRow } from "./SettingsRow";
-import { Badge } from "./Badge";
-import { IconAi, IconCode, IconQuote } from "../icons";
-import { IconAction } from "./IconAction";
+import { Toggle } from "./Toggle";
+import { SettingsExpandButton, useSingleOpen } from "./SettingsExpand";
+import { IconAi, IconCode, IconCopy, IconExternalLink, IconPlus, IconQuote, IconSearch } from "../icons";
+import { parseAiPhraseItems, loadAllPhrasePacks, type PhraseItem, type PhrasePack } from "../../lib/phrasePacks";
 import {
-  PHRASE_PACK_OFF,
-  loadAllPhrasePacks,
-  parseAiPhraseItems,
-  type PhraseItem,
-  type PhrasePack,
-} from "../../lib/phrasePacks";
-import { Select } from "../Select";
+  NOTE_QUOTES_PACK_ID,
+  createPhraseNote,
+  effectivePhraseSources,
+  listPhraseFolderNotes,
+  loadNotePhrasePack,
+  noteIdOfSource,
+  noteSourceId,
+} from "../../lib/phraseSources";
 import { ModalShell } from "../ModalShell";
-import { call } from "../../lib/invoke";
 import { ensureAiAskGate, useAiStore } from "../../stores/ai";
 import { reportFallback } from "../../lib/diag";
-import type { PhrasePackSaveOutput } from "../../lib/commands.gen";
-import { SettingsCard } from "./SettingsCard";
+import { requestOpenNoteInMain } from "../../lib/openNoteInMain";
+import { anchorId } from "./settingsAnchor";
+import { InternalNotePicker } from "../attachments/InternalNotePicker";
+import "./phraseSources.css";
 
-/** 팩 목록 — 실패해도 번들 선택지(끄기·노트 명언)로 계속 고를 수 있으니 토스트 없이 진단에만 남긴다. */
+/** 팩 목록 — 실패해도 노트 소스·내 노트 인용으로 계속 고를 수 있으니 토스트 없이 진단에만 남긴다. */
 function loadPacksOrEmpty(): Promise<PhrasePack[]> {
   return loadAllPhrasePacks().catch((e: unknown) => {
     reportFallback("phrase_packs", "load_failed", String((e as { message?: string })?.message ?? e).slice(0, 120));
@@ -35,88 +38,188 @@ function loadPacksOrEmpty(): Promise<PhrasePack[]> {
   });
 }
 
-/** `disabled` — 브리핑이 꺼져 있을 때(문구는 브리핑 창 머리줄에만 뜬다). 행이 조작을 막고 이유를 툴팁으로. */
-export function PhrasePacksSection({ disabled, disabledReason }: { disabled?: boolean; disabledReason?: string } = {}) {
-  const phrasePackId = useSettingsStore((s) => s.phrasePackId);
-  const setPhrasePackId = useSettingsStore((s) => s.setPhrasePackId);
-  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
-  const [packs, setPacks] = useState<PhrasePack[]>([]);
-  const [aiOpen, setAiOpen] = useState(false);
+interface SourceRow {
+  id: string;
+  name: string;
+  kind: "note-quotes" | "bundled" | "user" | "note";
+  /** 문구(내 노트 인용은 없음). null = 아직 읽는 중. */
+  items: PhraseItem[] | null;
+}
 
+/** 문구 소스 목록 — 브리프 블록 표의 "오늘의 한 문장" 줄을 펼친 자리(PLAN-2026-11-27-brief-blocks-table W2). `disabled` = 그 블록이 꺼짐. */
+export function PhraseSourcesPanel({ disabled, disabledReason }: { disabled?: boolean; disabledReason?: string } = {}) {
+  const legacyPackId = useSettingsStore((s) => s.phrasePackId);
+  const rawSources = useSettingsStore((s) => s.phraseSources);
+  const setPhraseSources = useSettingsStore((s) => s.setPhraseSources);
+  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
+  const selected = useMemo(() => effectivePhraseSources(rawSources, legacyPackId), [rawSources, legacyPackId]);
+  const [packs, setPacks] = useState<PhrasePack[]>([]);
+  const [notes, setNotes] = useState<Map<string, PhrasePack | null>>(new Map());
+  const [folderNoteIds, setFolderNoteIds] = useState<string[]>([]);
+  const { open, toggle } = useSingleOpen<string>();
+  const [busy, setBusy] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [pickOpen, setPickOpen] = useState(false);
+
+  const reload = useCallback(async () => {
+    const [p, inFolder] = await Promise.all([loadPacksOrEmpty(), listPhraseFolderNotes()]);
+    setPacks(p);
+    setFolderNoteIds(inFolder.map((n) => n.id));
+  }, []);
   useEffect(() => {
-    let cancelled = false;
-    void loadPacksOrEmpty().then((list) => {
-      if (!cancelled) setPacks(list);
+    void reload();
+  }, [reload]);
+
+  // 노트 소스 = 고른 노트 + '브리프 문구' 폴더의 노트. 각각 시트를 읽어 수·미리보기를 얻는다.
+  const noteIds = useMemo(
+    () => [...new Set([...selected.map(noteIdOfSource).filter((x): x is string => !!x), ...folderNoteIds])],
+    [selected, folderNoteIds],
+  );
+  useEffect(() => {
+    let alive = true;
+    void Promise.all(noteIds.map(async (id) => [id, await loadNotePhrasePack(id)] as const)).then((pairs) => {
+      if (alive) setNotes(new Map(pairs));
     });
     return () => {
-      cancelled = true;
+      alive = false;
     };
-  }, []);
+  }, [noteIds]);
 
-  const openAiModal = async () => {
-    if (await ensureAiAskGate()) setAiOpen(true);
+  const rows: SourceRow[] = [
+    { id: NOTE_QUOTES_PACK_ID, name: t("settings.phrase_pack_note_quotes"), kind: "note-quotes", items: [] },
+    ...noteIds.map((id) => {
+      const p = notes.get(id);
+      return { id: noteSourceId(id), name: p?.name ?? "…", kind: "note" as const, items: notes.has(id) ? (p?.items ?? []) : null };
+    }),
+    ...packs.map((p) => ({ id: p.id, name: p.name, kind: p.origin === "user" ? ("user" as const) : ("bundled" as const), items: p.items })),
+  ];
+
+  const setOn = (id: string, on: boolean) =>
+    void setPhraseSources(on ? [...selected.filter((x) => x !== id), id] : selected.filter((x) => x !== id));
+
+  /** 읽기 전용 팩 → 문구 노트. 선택은 원본에서 복제본으로 옮긴다. */
+  const duplicate = async (row: SourceRow) => {
+    if (busy || !row.items?.length) return;
+    setBusy(true);
+    try {
+      const noteId = await createPhraseNote(row.name, row.items);
+      const id = noteSourceId(noteId);
+      await setPhraseSources([...selected.filter((x) => x !== row.id), id]);
+      await reload();
+    } catch { // silent-ok: call() 이 이미 토스트를 띄웠다
+      // call() 이 토스트를 띄웠다
+    } finally {
+      setBusy(false);
+    }
   };
 
-  // Saved pack is already selected by the modal — just refresh the option list so it has a label.
-  const handleSaved = async () => {
-    setAiOpen(false);
-    setPacks(await loadPacksOrEmpty());
+  const createBlank = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const noteId = await createPhraseNote(t("settings.phrase_source_new_title"), []);
+      await setPhraseSources([...selected, noteSourceId(noteId)]);
+      await reload();
+      void requestOpenNoteInMain(noteId); // 빈 표 — 바로 채우러 간다
+    } catch { // silent-ok: call() 이 이미 토스트를 띄웠다
+      // call() 이 토스트를 띄웠다
+    } finally {
+      setBusy(false);
+    }
   };
 
-  // PLAN-2026-09-15 §4 대시보드: 고른 팩이 사용자 제작이면 Select 옆에 accent 배지.
-  const selectedIsUser = packs.find((p) => p.id === phrasePackId)?.origin === "user";
+  const kindLabel = (k: SourceRow["kind"]) =>
+    t(k === "note" ? "settings.phrase_source_kind_note" : k === "user" ? "settings.phrase_source_kind_user" : k === "bundled" ? "settings.phrase_source_kind_bundled" : "settings.phrase_source_kind_note_quotes");
 
   return (
-    <SettingsCard
-      title={t("settings.phrase_packs")}
-      hint={t("settings.phrase_packs_hint")}
-      icon={<IconQuote size={14} strokeWidth={2} />}
-      anchor="phrase_packs"
-      testId="settings-phrase-packs"
-    >
-      <SettingsRow
-        anchor="phrase_pack_active"
-        label={t("settings.phrase_pack_active")}
-        disabled={disabled}
-        disabledReason={disabledReason}
-        control={
-          <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-          {selectedIsUser && (
-            <span data-testid="settings-phrase-pack-user-badge">
-              <Badge tone="accent">{t("settings.dashboard_badge_user_pack")}</Badge>
-            </span>
-          )}
-          <Select
-            testid="settings-phrase-pack-select"
-            value={phrasePackId}
-            onChange={(v) => void setPhrasePackId(v)}
-            ariaLabel={t("settings.phrase_pack_active")}
-            options={[
-              { value: PHRASE_PACK_OFF, label: t("settings.phrase_pack_off") },
-              { value: "bundled:note-quotes", label: t("settings.phrase_pack_note_quotes") },
-              ...packs.map((p) => ({
-                value: p.id,
-                label: p.origin === "user" ? `${p.name} (${t("settings.phrase_pack_user")})` : p.name,
-              })),
-            ]}
-          />
+    <>
+      <div id={anchorId("phrase_sources")} className="phrase-sources" data-testid="settings-phrase-sources" aria-disabled={disabled || undefined} title={disabled ? disabledReason : undefined}>
+        {selected.length === 0 && <div className="phrase-sources-empty">{t("settings.phrase_source_none")}</div>}
+        {rows.map((r) => {
+          const on = selected.includes(r.id);
+          const expanded = open === r.id;
+          const count = r.kind === "note-quotes" ? null : r.items === null ? "…" : t("settings.phrase_source_count", { n: r.items.length });
+          return (
+            <div key={r.id} className="phrase-source" data-testid={`phrase-source-${r.id}`} data-on={on || undefined}>
+              <div className="phrase-source-row">
+                <Toggle checked={on} onChange={(v) => setOn(r.id, v)} disabled={disabled} aria-label={r.name} data-testid={`phrase-source-toggle-${r.id}`} />
+                <SettingsExpandButton className="phrase-source-name" open={expanded} disabled={r.kind === "note-quotes"} onToggle={() => toggle(r.id)}>
+                  <span className="phrase-source-title">{r.name}</span>
+                </SettingsExpandButton>
+                <span className="phrase-source-meta">
+                  {kindLabel(r.kind)}
+                  {count ? ` · ${count}` : ""}
+                </span>
+                {(r.kind === "bundled" || r.kind === "user") && (
+                  <button type="button" className="btn btn-sm" data-testid={`phrase-source-dup-${r.id}`} disabled={busy || !r.items?.length} onClick={() => void duplicate(r)} title={t("settings.phrase_source_duplicate_hint")}>
+                    <IconCopy size={12} aria-hidden />
+                    {t("settings.phrase_source_duplicate")}
+                  </button>
+                )}
+                {r.kind === "note" && (
+                  <button type="button" className="btn btn-sm" data-testid={`phrase-source-open-${r.id}`} onClick={() => void requestOpenNoteInMain(noteIdOfSource(r.id)!)}>
+                    <IconExternalLink size={12} aria-hidden />
+                    {t("settings.phrase_source_open")}
+                  </button>
+                )}
+              </div>
+              {expanded && (
+                <ul className="phrase-source-preview" data-testid={`phrase-source-preview-${r.id}`}>
+                  {(r.items ?? []).slice(0, 5).map((it, i) => (
+                    <li key={i}>
+                      “{it.text}”{it.source ? <span className="phrase-source-by"> — {it.source}</span> : null}
+                    </li>
+                  ))}
+                  {r.items && r.items.length === 0 && <li className="phrase-source-by">{t("settings.phrase_source_empty_sheet")}</li>}
+                  {r.items && r.items.length > 5 && <li className="phrase-source-by">{t("settings.phrase_source_more", { n: r.items.length - 5 })}</li>}
+                </ul>
+              )}
+            </div>
+          );
+        })}
+        <div className="phrase-sources-actions">
+          <button type="button" className="btn" data-testid="phrase-source-new" disabled={busy || disabled} onClick={() => void createBlank()}>
+            <IconPlus size={14} aria-hidden />
+            {t("settings.phrase_source_new")}
+          </button>
+          <button type="button" className="btn" data-testid="phrase-source-pick" disabled={disabled} onClick={() => setPickOpen(true)}>
+            <IconSearch size={14} aria-hidden />
+            {t("settings.phrase_source_pick")}
+          </button>
           {aiEnabled && (
-            <IconAction
-              icon={<IconAi size={16} />}
-              label={t("settings.phrase_pack_ai_btn")}
-              titleOverride={t("settings.phrase_pack_ai_row")}
-              size="lg"
+            <button
+              type="button"
+              className="btn"
               data-testid="settings-phrase-pack-ai-btn"
-              onClick={() => void openAiModal()}
-            />
+              disabled={disabled}
+              onClick={() => void ensureAiAskGate().then((ok) => ok && setAiOpen(true))}
+            >
+              <IconAi size={14} aria-hidden />
+              {t("settings.phrase_pack_ai_btn")}
+            </button>
           )}
-          </div>
-        }
-      />
-      {aiOpen && (
-        <PhrasePackAiModal onClose={() => setAiOpen(false)} onSaved={() => void handleSaved()} />
+        </div>
+      </div>
+      {pickOpen && (
+        <InternalNotePicker
+          onCancel={() => setPickOpen(false)}
+          onPick={(noteId) => {
+            setPickOpen(false);
+            setOn(noteSourceId(noteId), true);
+          }}
+        />
       )}
-    </SettingsCard>
+      {aiOpen && (
+        <PhrasePackAiModal
+          onClose={() => setAiOpen(false)}
+          onSaved={async (noteId) => {
+            setAiOpen(false);
+            await setPhraseSources([...selected, noteSourceId(noteId)]);
+            await reload();
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -142,9 +245,8 @@ function buildPhrasePrompt(topic: string, uiLang: string): string {
  * phrase_packs/, editable by hand. Add in-modal editing when users actually ask to tweak
  * before saving rather than after.
  */
-function PhrasePackAiModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+function PhrasePackAiModal({ onClose, onSaved }: { onClose: () => void; onSaved: (noteId: string) => void }) {
   const uiLang = useSettingsStore((s) => s.uiLang);
-  const setPhrasePackId = useSettingsStore((s) => s.setPhrasePackId);
   const generateFromPrompt = useAiStore((s) => s.generateFromPrompt);
 
   const [topic, setTopic] = useState("");
@@ -182,14 +284,9 @@ function PhrasePackAiModal({ onClose, onSaved }: { onClose: () => void; onSaved:
     if (items.length === 0 || saving) return;
     setSaving(true);
     try {
-      const res = await call<PhrasePackSaveOutput>("phrase_pack_save", {
-        // Backend caps the name at 80 chars — clip here so a rambling topic is a save, not a toast.
-        name: trimmedTopic.slice(0, 80),
-        items,
-      });
-      await setPhrasePackId(res.id);
-      onSaved();
-    } catch {
+      // 결과는 문구 노트로 만든다(B4) — 만든 뒤에도 노트처럼 고칠 수 있다. 옛 phrase_pack_save(JSON 팩)는 쓰지 않는다.
+      onSaved(await createPhraseNote(trimmedTopic.slice(0, 80), items));
+    } catch { // silent-ok: call() 이 이미 토스트를 띄웠다
       /* call() already toasted */
     } finally {
       setSaving(false);

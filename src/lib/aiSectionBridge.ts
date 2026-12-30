@@ -1,5 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import type { Section } from "./commands.gen";
+import type { SectionKind } from "./sectionKind";
 import { emitNotice } from "./invoke";
 import { t } from "../i18n/t";
 import { useNotesStore, isNoteContentLocked } from "../stores/notes";
@@ -41,7 +42,7 @@ type SectionInserter = (
   name: string,
   body_md: string,
   targetNoteId: string,
-  kind?: "text" | "diagram" | "sheet",
+  kind?: SectionKind,
   aiOrigin?: string,
 ) => Promise<Section | null>;
 
@@ -127,7 +128,7 @@ export function insertAiSection(
   name: string,
   body_md: string,
   targetNoteId: string,
-  kind?: "text" | "diagram" | "sheet",
+  kind?: SectionKind,
   opts?: { postProcess?: boolean; aiOrigin?: string; renameOnInsert?: boolean },
 ): Promise<Section | null> {
   // 내용잠금: 이 함수가 AI 텍스트/다이어그램 결과가 노트에 들어가는 유일한 지점이므로(docs/AI.md

@@ -78,7 +78,7 @@ fn go(w: &World, f: &Fake) -> String {
     let clock = || (Utc::now() + Duration::hours(1)).to_rfc3339();
     let beat = || {};
     let env = Env { db: &w.state.db, transport: f, geo: &Geo, creds: &creds, clock: &clock, beat: &beat };
-    let out = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(run_tidy(&env, &w.ws, &RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None })).unwrap();
+    let out = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(run_tidy(&env, &w.ws, &RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None })).unwrap();
     out.run_id
 }
 
@@ -113,14 +113,21 @@ fn l2_human_edits_keep_log_appends_flowing_stop_summary_updates_and_resume_on_ha
     // 다음 실행: 기록엔 줄이 붙고(사람 글 불변·사람 표시 유지), 요약은 update 0회.
     let n = add_note(&w, "산책", "점심 산책");
     let run = go(&w, &fake("요약 v2"));
+    // 주제 노트를 쓰는 것은 위키 단계의 실행이다(분류 실행과 따로).
+    let wiki_run = {
+        let conn = w.state.db.lock();
+        common::chain_runs(&conn, &run).into_iter()
+            .find(|id| conn.query_row("SELECT a.kind='wiki' FROM automation_runs r JOIN automations a ON a.id=r.automation_id WHERE r.id=?1", [id], |r| r.get::<_, bool>(0)).unwrap())
+            .unwrap()
+    };
     let (_, log_v2, log_origin) = section(&w, &topic, "기록");
     assert!(log_v2.starts_with(&human_log), "사람이 쓴 기록은 그대로:\n{log_v2}");
     assert!(log_v2.contains(&format!("note://{n}")), "새 줄이 덧붙었다:\n{log_v2}");
     assert_eq!(log_origin, None, "덧붙여도 사람 글 표시는 유지");
     let (_, sum_v2, sum_origin) = section(&w, &topic, "요약");
     assert_eq!((sum_v2.as_str(), sum_origin), ("내가 고친 요약", None));
-    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_journal WHERE run_id=?1 AND kind='update_section' AND note_id=?2", [&run, &topic]), 0, "요약 update 0회");
-    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_journal WHERE run_id=?1 AND kind='append_to_section' AND note_id=?2", [&run, &topic]), 1);
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_journal WHERE run_id=?1 AND kind='update_section' AND note_id=?2", [&wiki_run, &topic]), 0, "요약 update 0회");
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_journal WHERE run_id=?1 AND kind='append_to_section' AND note_id=?2", [&wiki_run, &topic]), 1);
 
     // [AI에게 다시 맡기기] → 다음 실행부터 요약 갱신 재개, 멈춘 주제 0.
     assert_eq!(report::resume_summary(&w.state.db.lock(), &topic).unwrap(), 1);

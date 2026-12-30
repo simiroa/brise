@@ -3,6 +3,7 @@ import { useAiPresetsStore, visiblePresets, isActionSlot } from "../../stores/ai
 import { CUSTOM_KINDS, type AskAiKind, type CustomAiActionKind } from "../../stores/aiPrompts";
 import { t } from "../../i18n/t";
 import { Select } from "../Select";
+import { AiProfileSelect } from "../settings/AiProfileSelect";
 import { IconPlus, IconClose, IconArrowUp, IconArrowDown, IconEye } from "../icons";
 
 // PresetList mode="manage" 의 "AI 액션" 탭 (PLAN-2026-08-30 §3 W4) — 원래 설정 > AI 의
@@ -311,6 +312,15 @@ export function AiActionEditor({ autoAdd, initialId }: { autoAdd?: AiActionAutoA
               </span>
             ))}
           </div>
+
+          {/* 사용할 AI — 이 프리셋을 실행할 AI 프로필(PLAN-2026-11-11 W2). 모델을 부르지 않는 template·tool 에는 없고,
+              metadata 는 정리 제안 경로(organizeCurrentNote → buildAiArgs)라 프리셋 id 가 안 실려 가므로 숨긴다(ponytail: 그 경로가 presetId 를 받게 되면 연다). */}
+          {!isTemplate && !isTool && selected.kind !== "metadata" && (
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", marginBottom: "var(--space-3)" }} data-testid="ai-action-profile">
+              <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)", flex: "none" }}>{t("settings.ai_profile_select_label")}</span>
+              <AiProfileSelect value={selected.profile_id ?? ""} onChange={(id) => void updateItem(selected.id, { profile_id: id })} />
+            </div>
+          )}
 
           {/* tool 항목은 프롬프트가 아닌 전용 실행기이므로 읽기 전용 안내 상자 표시 */}
           {isTool ? (

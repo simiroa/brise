@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
-import { insertImageAtPos, insertImagesAtRange } from "./insertImageAtPos";
+import { insertImageAtPos, insertImagesAtPos, insertImagesAtRange } from "./insertImageAtPos";
+import { createMarkdownEditor } from "../../lib/mdSerialize";
 
 // 실제 Editor 없이도 검증되는 두 분기만: docSize 클램프, isDestroyed 가드. 노드 삽입의 실제
 // 렌더/저장 왕복은 imageExtension.test.ts / EditorPanel 통합 경로가 이미 덮는다.
@@ -81,5 +82,89 @@ describe("insertImagesAtRange", () => {
         { type: "image", attrs: { alt: "second.png", relPath: "attachments/second.png", width: "40%" } },
       ],
     );
+  });
+});
+
+function paragraphsWithImages(ed: Editor) {
+  const json = ed.getJSON();
+  return (json.content ?? []).map((blk) => ({
+    type: blk.type,
+    images: ((blk.content ?? []) as { type?: string; attrs?: { alt?: string } }[])
+      .filter((n) => n.type === "image")
+      .map((n) => n.attrs?.alt),
+  }));
+}
+
+describe("multi-image batch & adjacent-paragraph insertion (real TipTap, W3 Q2)", () => {
+  it("insertImagesAtPos puts all dropped images in a SINGLE paragraph in order", () => {
+    const ed = createMarkdownEditor("", true);
+    try {
+      insertImagesAtPos(
+        ed,
+        [
+          { name: "a.png", rel_path: "a.png" },
+          { name: "b.png", rel_path: "b.png" },
+          { name: "c.png", rel_path: "c.png" },
+        ],
+        1,
+      );
+      expect(paragraphsWithImages(ed)).toEqual([
+        { type: "paragraph", images: ["a.png", "b.png", "c.png"] },
+      ]);
+    } finally {
+      ed.destroy();
+    }
+  });
+
+  it("insertImageAtPos at the doc/block boundary beside an existing image snaps into that paragraph", () => {
+    const ed = createMarkdownEditor("![one](one.png){width=40%}", true);
+    try {
+      insertImageAtPos(ed, { name: "two.png", rel_path: "two.png" }, ed.state.doc.content.size);
+      expect(paragraphsWithImages(ed)).toEqual([
+        { type: "paragraph", images: ["one", "two.png"] },
+      ]);
+    } finally {
+      ed.destroy();
+    }
+  });
+
+  it("insertImagesAtPos wraps multi-image drops into ONE new paragraph even after a non-paragraph block (<hr>)", () => {
+    const ed = createMarkdownEditor("intro\n\n---", true);
+    try {
+      insertImagesAtPos(
+        ed,
+        [
+          { name: "a.png", rel_path: "a.png" },
+          { name: "b.png", rel_path: "b.png" },
+        ],
+        ed.state.doc.content.size,
+      );
+      expect(paragraphsWithImages(ed).pop()).toEqual({
+        type: "paragraph",
+        images: ["a.png", "b.png"],
+      });
+    } finally {
+      ed.destroy();
+    }
+  });
+
+  it("insertImagesAtRange at a collapsed caret after an existing image keeps all 3 in ONE paragraph", () => {
+    const ed = createMarkdownEditor("![one](one.png){width=40%}", true);
+    try {
+      const end = ed.state.doc.content.size;
+      insertImagesAtRange(
+        ed,
+        [
+          { name: "two.png", rel_path: "two.png" },
+          { name: "three.png", rel_path: "three.png" },
+        ],
+        { from: end, to: end },
+      );
+      expect(paragraphsWithImages(ed)).toEqual([
+        { type: "paragraph", images: ["one", "two.png", "three.png"] },
+      ]);
+    } finally {
+      ed.destroy();
+    }
   });
 });

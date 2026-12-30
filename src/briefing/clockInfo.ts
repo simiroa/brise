@@ -1,7 +1,8 @@
 /** 날짜·시계 카드의 부가 정보 — 순수 함수(로컬 달력 기준). */
+import { hhmm } from "../lib/dateUtils";
 
 /** 로컬 시각 "HH:MM". */
-export const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+export { hhmm };
 
 /** 올해 N일째(1월 1일 = 1). 일광절약 전환일에도 어긋나지 않게 UTC 로 센다. */
 export function dayOfYear(d: Date): number {

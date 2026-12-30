@@ -1,3 +1,5 @@
 # 프롬프트 SSOT — 모델에 바이트 그대로 나간다(TS ?raw · Rust include_str!). core.autocrlf=true 체크아웃에서도
 # CRLF 로 풀리지 않게 고정한다. 동일성 테스트: src/stores/aiPromptFiles.test.ts (PLAN-2026-10-08 §7 W0)
 specs/ai/prompts/** text eol=lf
+# include_str! 로 바이너리에 그대로 들어간다 — CRLF 로 체크아웃되면 머리말(---\nname:) 판정 테스트가 깨진다.
+src-tauri/src/commands/agent_skill.md text eol=lf

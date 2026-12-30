@@ -1,0 +1,7 @@
+{
+  "hint": "Tap a cell to edit its value. Add rows or columns on the desktop.",
+  "edit_cell": "{{cell}} value",
+  "placeholder": "Value or =formula",
+  "save": "Save",
+  "save_failed": "Could not save the value"
+}

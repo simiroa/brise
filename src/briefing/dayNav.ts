@@ -7,6 +7,7 @@
  */
 import { MIN_SLOT_MIN, SNAP_MIN } from "../components/home/calendarLayout";
 import type { HourlyForecast } from "../lib/weather";
+import { pad2 } from "../lib/dateUtils";
 
 /* ───────────────────────── 쓸어넘기기 ───────────────────────── */
 
@@ -112,7 +113,7 @@ export function rainOnset(hourly: HourlyForecast | null, nowHour: number): strin
       if (wet) return null; // 지금 오는 비는 아이콘이 이미 말한다.
       continue;
     }
-    if (wet) return `${String(h).padStart(2, "0")}:00`;
+    if (wet) return `${pad2(h)}:00`;
   }
   return null;
 }

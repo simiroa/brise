@@ -1,0 +1,23 @@
+{
+  "stat_streak": "Streak",
+  "stat_week": "This week",
+  "stat_month": "This month",
+  "stat_lifetime": "All time",
+  "stat_days": "{{n}}d",
+  "edit_btn": "Edit",
+  "skip_today": "Skip today",
+  "longpress_hint": "Long-press to fix a value",
+  "value_title": "{{title}} · Fix value",
+  "value_days": "Day",
+  "value_zero": "Set to 0",
+  "value_clear": "Clear check",
+  "value_done": "Done",
+  "value_undone": "Not done",
+  "value_target": "Goal {{n}}",
+  "value_input": "{{title}} count",
+  "grid_prev": "Previous 6 weeks",
+  "grid_next": "Next 6 weeks",
+  "cell_delta": "{{day}} {{delta}}",
+  "cell_hint_count": "Tap for +1, long-press for −1",
+  "cell_hint_check": "Tap to mark done, long-press to clear"
+}

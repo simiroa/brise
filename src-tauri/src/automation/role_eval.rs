@@ -196,6 +196,7 @@ fn seed(sc: &Scenario) -> Seeded {
         let id = crate::repo::automation::def::save(&conn, &inp, "2026-11-10T00:00:00Z").unwrap_or_else(|e| panic!("{}: role {}: {e}", sc.id, r.name));
         super::roles::set_enabled(&conn, &id, true).unwrap();
         conn.execute("UPDATE automations SET trial_left=?1 WHERE id=?2", rusqlite::params![r.trial, id]).unwrap();
+        super::run::tests::pass_group_of(&conn, &id); // 사람이 [정리·검사]를 누른 것(X1)
         if r.scope != "source" {
             batch_roles.push(id);
         }
@@ -206,6 +207,12 @@ fn seed(sc: &Scenario) -> Seeded {
         let id = crate::repo::notes::create(&mut conn, &f, Some(n.title.clone()), None).unwrap();
         crate::repo::sections::update(&mut conn, &id.sections[0].id, None, Some(n.body.clone()), None).unwrap();
         apply_note_meta(&mut conn, &id.note.id, n);
+        if n.folder.is_some() {
+            // 원천 밖 노트 = 전부터 있던 노트(따로 도는 역할의 대상) — 그룹 규칙 "최근 7일 안에 사람이 고친 노트 건너뜀"(Y 계약 기본값)에 걸리지 않게 한 달 전으로.
+            let old = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            conn.execute("UPDATE notes SET created_at=?2, updated_at=?2 WHERE id=?1", rusqlite::params![id.note.id, old]).unwrap();
+            conn.execute("UPDATE sections SET updated_at=?2 WHERE note_id=?1", rusqlite::params![id.note.id, old]).unwrap();
+        }
         ids.insert(n.key.clone(), id.note.id);
     }
     Seeded { db: Mutex::new(conn), ws, ids, batch_roles }
@@ -220,7 +227,7 @@ async fn run_case<T: TextTransport>(sc: &Scenario, fx: &Seeded, t: &T, creds: &C
     let clock = later;
     let beat = || {};
     let env = Env { db: &fx.db, transport: t, geo: &NoGeo, creds, clock: &clock, beat: &beat };
-    let req = RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None };
+    let req = RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None };
     run::run_tidy(&env, &fx.ws, &req).await.unwrap();
     for id in &fx.batch_roles {
         super::roles::run_batch(&env, &fx.ws, id, None, "manual").await.unwrap();
@@ -316,7 +323,7 @@ fn role_eval_real() {
     let model = env("BRISE_EVAL_MODEL");
     let creds = Creds { provider: p, endpoint, api_key: (!key.is_empty()).then_some(key), model: (!model.is_empty()).then_some(model), ai_enabled: true };
     let only: Vec<String> = env("BRISE_EVAL_ONLY").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-    let t = ai::RealTextTransport::new(None);
+    let t = ai::gateway::Gateway::eval_text();
     let mut rows = vec![];
     for sc in load_all().into_iter().filter(|s| only.is_empty() || only.contains(&s.id)) {
         if !sc.real {

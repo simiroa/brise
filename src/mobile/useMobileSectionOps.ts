@@ -5,6 +5,7 @@
  */
 import { useNotesStore, renameSection as renameSectionInStore } from "../stores/notes";
 import type { Section } from "../lib/commands.gen";
+import type { SectionKind } from "../lib/sectionKind";
 import { call, emitNotice } from "../lib/invoke";
 import { withSectionTokenRefresh } from "../lib/sectionTokens";
 import { patchSectionBodyCache } from "../lib/sectionBodyCache";
@@ -16,7 +17,12 @@ import { createBudgetSheetJson } from "../components/sheet/sheetStarter";
 import { t } from "../i18n/t";
 import type { MobileBodyEditor } from "./useMobileBodyEditor";
 
-export function useMobileSectionOps(ed: MobileBodyEditor) {
+let localSecSeq = 0;
+
+export function useMobileSectionOps(
+  ed: MobileBodyEditor,
+  queueDraft?: { isActive: () => boolean; syncLiveEditorToStore: () => void; scheduleSave: () => void },
+) {
   const { sectionRef, flushRef } = ed;
 
   // K2 (W6): section-strip long-press actions — rename / move forward / move backward / delete.
@@ -43,8 +49,14 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
   // 충돌하지 않는다(D2②). 스토어 쪽은 실패를 삼키고 null 을 주므로, 시트가 열린 채 남도록 여기서 던진다.
   const renameSection = async (id: string, name: string) => {
     await flushRef.current();
-    const current = useNotesStore.getState().activeNote?.sections.find((s) => s.id === id)?.name ?? "";
+    const n = useNotesStore.getState().activeNote;
+    const current = n?.sections.find((s) => s.id === id)?.name ?? "";
     if (name.trim() === current) return;
+    if (queueDraft?.isActive() && n) {
+      patchSections(n.sections.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
+      queueDraft.scheduleSave();
+      return;
+    }
     if ((await renameSectionInStore(id, current, name)) === null) throw new Error("section rename failed");
   };
 
@@ -57,8 +69,13 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
     if (idx < 0 || swapIdx < 0 || swapIdx >= ids.length) return; // already at the boundary — sheet disables the button too
     await flushRef.current();
     [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
-    await withSectionTokenRefresh(n.note.id, ids, () => call("section_reorder", { note_id: n.note.id, ordered_ids: ids }));
     const byId = new Map(n.sections.map((s) => [s.id, s]));
+    if (queueDraft?.isActive()) {
+      patchSections(ids.map((sid, pos) => ({ ...byId.get(sid)!, position: pos })));
+      queueDraft.scheduleSave();
+      return;
+    }
+    await withSectionTokenRefresh(n.note.id, ids, () => call("section_reorder", { note_id: n.note.id, ordered_ids: ids }));
     patchSections(ids.map((sid) => byId.get(sid)!));
   };
 
@@ -78,6 +95,18 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
       return;
     }
     await flushRef.current();
+    if (queueDraft?.isActive()) {
+      const n2 = useNotesStore.getState().activeNote;
+      if (!n2) return;
+      const deletedIdx = n2.sections.findIndex((s) => s.id === id);
+      const nextSections = n2.sections.filter((s) => s.id !== id).map((s, pos) => ({ ...s, position: pos }));
+      patchSections(nextSections);
+      queueDraft.scheduleSave();
+      if (sectionRef.current?.id === id && nextSections.length > 0) {
+        ed.showSection(nextSections[Math.min(deletedIdx, nextSections.length - 1)]);
+      }
+      return;
+    }
     await call("section_delete", { id }); // CONFLICT (last section) surfaces via call()'s own toast
     const n2 = useNotesStore.getState().activeNote;
     if (!n2) return;
@@ -99,13 +128,31 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
     name: string,
     body_md: string,
     targetNoteId: string,
-    kind?: "text" | "diagram" | "sheet",
+    kind?: SectionKind,
   ) => {
     // P0-3: 지금 섹션의 대기분을 먼저 보내고, 그 저장이 실패했으면 새 섹션으로 옮기지 않는다 — 옮기면 실패한 본문이 화면에서
     // 사라진다(실패 배너가 떠 있다). 초안이면 prepareAiInsertNoteId 가 노트를 만들기 전에 본문부터 가야 한다.
     // 내용 잠금 — 데스크톱 useSectionActions 와 같은 첫 방어선(서버 관문은 repo::sections::ensure_unlocked).
     if (useNotesStore.getState().activeNote?.note.content_locked) {
       emitNotice(t("editor.content_locked_tooltip"));
+      return;
+    }
+    if (queueDraft?.isActive()) {
+      queueDraft.syncLiveEditorToStore();
+      const n = useNotesStore.getState().activeNote;
+      if (!n) return;
+      const resolvedKind: SectionKind = kind ?? "text";
+      const body = resolvedKind === "diagram" ? diagramBody(body_md) : body_md;
+      const newSec: Section = {
+        id: `qsec-local-${++localSecSeq}`,
+        name,
+        body_md: body,
+        position: n.sections.length,
+        kind: resolvedKind,
+      };
+      patchSections([...n.sections, newSec]);
+      queueDraft.scheduleSave();
+      ed.showSection(newSec, { clearUneditable: false });
       return;
     }
     await flushRef.current();
@@ -149,6 +196,11 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
     if (noteId) void insertSection(t("editor.new_section_sheet"), createBudgetSheetJson(), noteId, "sheet");
   };
   /** 템플릿 → the SAME insertSection(name, source, "diagram") the AI diagram action uses. */
+  /** 페이지(HTML 계열) — 시작 본문은 starterBody 와 같은 한 곳(데스크톱 시작 서식)에서 받는다. */
+  const addHtmlSection = (kind: SectionKind, name: string, body: string) => {
+    const noteId = activeNoteId();
+    if (noteId) void insertSection(name, body, noteId, kind);
+  };
   const addDiagramSection = (name: string, source: string) => {
     const noteId = activeNoteId();
     if (noteId) return insertSection(name, source, noteId, "diagram");
@@ -167,6 +219,12 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
   // AI 가 통째로 바꾼 본문의 쓰기 — 화면(다시 마운트된 편집기)은 이미 새 본문을 쥐어 편집기 쪽 flush 가 다시 보내지 못하므로,
   // 실패하면 실패 집합에 재전송 함수와 함께 남긴다(나가기 차단 + [다시 시도]). 충돌·사라진 섹션은 게이트가 쥔다.
   const writeReplaced = async (id: string, body_md: string): Promise<void> => {
+    if (queueDraft?.isActive()) {
+      const n = useNotesStore.getState().activeNote;
+      if (n) patchSections(n.sections.map((s) => (s.id === id ? { ...s, body_md } : s)));
+      queueDraft.scheduleSave();
+      return;
+    }
     await useNotesStore.getState().updateSectionBody(id, body_md);
     patchSectionBodyCache(id, body_md);
     if (isSectionGated(id)) return;
@@ -198,6 +256,7 @@ export function useMobileSectionOps(ed: MobileBodyEditor) {
     addTextSection,
     addSheetSection,
     addDiagramSection,
+    addHtmlSection,
     replaceDiagramSource,
     replaceSheetSource,
   };

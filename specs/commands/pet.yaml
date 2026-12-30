@@ -21,13 +21,14 @@ commands:
       image_base64: "string?"             # 턴 한정 1장. raw base64 또는 data URL. 히스토리에 바이트 없음
       image_mime: "string?"               # image/jpeg|png|webp|gif. 없으면 data URL/디코드로 추론
       display_text: "string?"             # 유저 행 meta.display_text. 비면 저장하지 않음
-      context: "string?"                  # 그 턴에 붙은 칩 목록(JSON 배열 문자열 [{kind:preset|note|file|image,label,state?}]). 유저 행 meta.context 로 정규화(≤12개, 라벨 80자). 본문 없음
+      context: "string?"                  # 그 턴에 붙은 칩 목록(JSON 배열 문자열 [{kind:preset|note|file|image|data,label,state?,ref?}] — ref(W8) 는 보내는 순간 서버가 앱에서 읽는다(repo::pet::context_refs)). 유저 행 meta.context 로 정규화(≤12개, 라벨 80자). 본문 없음
       allow_write: "boolean?"             # false 면 create_note 도 DB에 쓰지 않음. 생략=true. 실효=클라 AND chat_write_enabled
       show_evidence: "boolean?"           # true 면 action=answer 에 프롬프트에 넣은 근거 노트를 hits 로. 생략=false
       fail_text: "string?"                # 실패 시 시작 세션에 남길 어시스턴트 행 문구(i18n, meta {"failed":true}). 생략=백엔드 기본 문구
       allow_model_knowledge: "boolean?"   # true 면 신선도 질문도 학습 지식으로 답한다(기능 안내 [일단 응답하기]) — 계약에 "최신 아님" 고지 강제, 결과 stale_knowledge. 생략=false
       allow_web: "boolean?"               # W7 — 이 턴에 웹 검색·읽기 도구(web_search·web_read)를 허락([웹에서 찾기]). 갈래 없음 → need_capability{search_unconfigured}, 꺼짐 → {web_off}. 생략=false
       request_id: "string?"               # 프런트가 만든 턴 id. chat-step 이벤트에 실리고, [중단]=ai_cancel_call{request_id}. 생략=이벤트 없음
+      profile_id: "string?"               # PLAN-2026-11-20 W2: 이 턴만 쓸 AI 프로필(한도 실패 줄의 [다른 프로필로 다시]). chat_ai_profile 보다 우선, 저장 안 함. 모르는 id = 기본. 원격 호출은 무시
     output:
       reply: string                       # 말풍선에 그대로 렌더할 텍스트
       action: "'answer'|'create_note'|'create_section'|'search'|'propose_plan'|'need_capability'"
@@ -35,18 +36,20 @@ commands:
       note_title: "string?"               # action=create_note 일 때만
       section_title: "string?"            # action=create_section — 앱이 새 섹션으로 넣을 제목
       section_body: "string?"             # action=create_section — 본문. meta 에는 넣지 않음(8KB)
-      hits: "PetSearchHit[]"              # action=search: 그 질의의 검색 결과. action=answer + show_evidence: 근거로 주입한 노트(chat_read_files 켜짐일 때만). 그 외 빈 배열
+      hits: "PetSearchHit[]"              # action=search: 그 질의의 검색 결과. action=answer + (show_evidence 또는 노트를 가리키는 답 = ```notes·```compare 블록): 근거로 주입한 노트(chat_read_files 켜짐일 때만). 그 외 빈 배열
       plan_kind: "'fill_note'|'rename_plan'|'prune_plan'?"  # action=propose_plan 일 때만
       plan_id: "string?"                  # 검토 칩이 들고 다닐 임시 id. DB에 계획을 쓰지 않는다
       vision_status: "'used'|'fallback_text'?"              # 이미지 없을 때 생략. 비전 불가면 텍스트+힌트
       user_created_at: "string?"          # 턴 시작 시 저장한 user 행 created_at
       capability: "string?"               # action=need_capability — 없는 기능 종류("realtime"·"search_unconfigured"·"web_off"). 프런트가 현지화 문구·대안 칩을 고른다
       stale_knowledge: "boolean?"         # allow_model_knowledge 로 답한 턴 — "최신 아님" 배지
+      next: "string?"                     # W13 — 모델이 낸 다음 질문 한 줄(2~80자). 빈 입력창 문장 제안. 바깥 글을 읽은 턴엔 생략
       views: "PetChatView[]?"             # 이 턴에 읽기 도구가 돌려준 값(보기 칩, W4) — 도구 결과 그대로, 같은 호출은 마지막 하나. 없으면 생략
       web_sources: "PetWebSource[]?"      # 이 턴에 web_search/web_read 로 쓴 웹 출처(중복 제거·≤8). create_section 출처 줄의 재료(W7). 없으면 생략
       planned_writes: "PlannedWrite[]?"   # W9 — 모델이 쓰기 도구로 쌓은 제안(실행 안 됨, ≤10). 1건 = 칩, 2건↑ = 묶음 모달 → chat_plan_apply. 클라 allow_write AND chat_write_enabled 일 때만 도구가 제공된다. 없으면 생략
+      from_web: "boolean?"                # PLAN-2026-11-17 C3 — 바깥 글(웹·수집/오염 노트)을 읽은 턴의 create_note/create_section 칩. 없으면 생략
       assistant_created_at: "string?"     # append_message 가 저장한 assistant 행 created_at
-    errors: [VALIDATION, IO]              # VALIDATION: 빈 메시지 / 프라이버시 게이트 거부, IO: 프로바이더
+    errors: [VALIDATION, IO, CONFLICT]    # VALIDATION: 빈 메시지 / 프라이버시 게이트 거부, IO: 프로바이더, CONFLICT: 이 노트북의 챗 턴이 이미 도는 중(chat_busy, C2)
     notes: |
       보통 한 번의 왕복으로 끝난다(스트리밍 없음). 읽기 도구 루프(PLAN-2026-10-30-chat-agent W3·W4):
       - 모델이 {"action":"use_tool","name","args"} 를 내면 repo::pet::tools 가 집행한다. 허용 =
@@ -110,21 +113,29 @@ commands:
          창은 자기 응답을 덮어쓰지 않도록 이벤트를 무시한다.
 
   chat_plan_apply:
-    http: false                         # ai_apply_plan 과 같은 판단 — 승인된 쓰기 관문은 로컬 IPC 만
+    http: true                          # PLAN-2026-12-02 B1 — 폰은 **한 건만**(원격 가드 remote_policy::remote_chat_plan_apply_error, 묶음은 400). 8종 tool 전부 되돌리기 있음. ai_apply_plan 은 http:false 유지
     input:
-      items: "ChatPlanItem[]"           # 승인한 항목만(순서대로). tool ∈ note_create·section_create·note_set_status·todo_toggle·attachment_add_link·schedule_add
-    output: { applied: integer, undo_token: string }
+      items: "ChatPlanItem[]"           # 승인한 항목만(순서대로). tool ∈ note_create·section_create·section_update·note_set_status·todo_toggle·attachment_add_link·schedule_add·habit_check
+      write_id: "string|omit"           # PLAN-2026-11-17 C1 — 제안 묶음의 첫 PlannedWrite.id. 주면 그 메시지 meta 에 writes_applied 를 남기고, 이미 있으면 CONFLICT(chat_writes_already_applied)
+      hunks: "boolean[]|omit"           # chat-answer-ui W9 — 섹션 고치기에서 고른 덩어리(화면 순서). 기록만(writes_applied.hunks + section_updated_at), 합친 본문은 items 의 body
+    output: { applied: integer, undo_token: string, targets: "ChatTarget[]", section_updated_at: "string?", snapshots: integer }
     errors: [VALIDATION, NOT_FOUND, CONFLICT]
     notes: |
+      targets(chat-answer-ui W3) = 바뀐 노트·섹션(새 섹션은 그 노트의 마지막 섹션, section_update 는 그 섹션, 습관은 없음) — 적용 뒤
+      노트를 열고 섹션 탭을 빛내는 재료. section_update 는 정규화 args 의 expected_updated_at(제안 때 읽은 토큰)을 그대로 써서
+      그 사이 사람이 고쳤으면 CONFLICT(`chat_section_changed`)로 거절된다. 예외 하나: 본문이 제안 때와 바이트까지 같으면(args.base_sha =
+      그 본문의 sha256 앞 16자 — 되돌리기·스냅샷 복원은 토큰만 올린다) 지금 토큰으로 쓴다.
+      본문을 바꾸는 쓰기(section_create·section_update·todo_toggle) 앞에 노트마다 note_snapshot 하나(snapshots = 남긴 수, 30분 캐시).
       PLAN-2026-11-02 W9 쓰기 묶음. 각 항목을 루프와 **같은** repo::pet::writes::plan 으로 다시 검증·정규화한 뒤(클라 args 는 신뢰 경계)
       plan_apply 한 관문으로 쓴다(CreateNote→받은편지함·AppendSection·SetMeta status·TodoToggle·AddLink·AddDate, 섹션 ai_origin "chat").
       저장된 chat_write_enabled=false 면 VALIDATION. 한 항목이라도 실패하면 앞서 적용한 것을 저널로 역순 되돌리고 이 실행이 만든
       노트는 영구 삭제한 뒤 그 오류를 돌려준다. undo_token = 실행 id("chat-plan:" 접두, 30일 저널).
 
   chat_plan_undo:
-    http: false
+    http: true   # PLAN-2026-12-02 B1 — 폰 단건 적용의 되돌리기 토스트
     input:
       undo_token: string                # chat_plan_apply 가 돌려준 값만("chat-plan:" 접두가 아니면 VALIDATION)
+      write_id: "string|omit"           # C1 — 주면 그 메시지 meta 의 writes_applied 를 지운다(다시 적용 가능)
     output: UndoReport
     errors: [VALIDATION, NOT_FOUND]
     notes: |
@@ -170,6 +181,16 @@ commands:
       활성 노트북의 pet_messages 본문 LIKE 검색. 대화 기록 화면(드롭다운·모두 보기) 전용 — 사이드바 검색은 노트만 찾고
       이 커맨드와 섞지 않는다. 읽기 전용(읽기 연결, 쓰기 락 없음). 본문을 전부 훑되 일치한 줄 중 최근 800개까지만 모은다. 누르면 pet_session_open. 펫 창 allowlist 에는 넣지 않는다.
       ponytail: LIKE 스캔 — 대화가 아주 많아지면 pet_messages FTS5 로.
+
+  pet_recent_questions:
+    http: false   # 데스크톱 사이드바 입력창의 문장 제안(chat-answer-ui W11)만 — 폰·펫 창은 쓰지 않는다
+    input:
+      limit: "integer|omit=50"            # 최대 100
+    output:
+      questions: "string[]"               # 최근 것부터, 중복 없이. 한 줄 2~80자
+    notes: |
+      활성 노트북의 대화에서 사용자가 **친 글**만 — 프리셋·예약 실행으로 합성된 글(display_text·preset 칩)은 빼고, 첨부 발췌가 붙은 글은 앞의 친 부분만.
+      실패한 턴의 질문도 나온다. 최근 600행만 훑는다. 읽기 연결, 모델 호출 없음. 펫 창 allowlist 에는 넣지 않는다.
 
   pet_session_new:
     http: true
@@ -238,6 +259,20 @@ commands:
       user면 다음 assistant, assistant면 이전 user 일 때만 짝으로 같이 지운다.
       성공 후 "pet-chat-updated" ({ reason: "delete" }) 를 emit 한다.
 
+  pet_chat_section_mark:
+    http: true                            # 폰 챗도 만들기 카드를 넣고 되돌린다
+    input:
+      created_at: string                  # 그 어시스턴트 답의 created_at
+      note_id: "uuid?"                    # 넣은 노트. 생략 = 되돌림(기록 지움)
+      section_id: "string?"               # 받은편지함 메모로 만들었으면 빈 문자열
+      new_note: "boolean?"
+    output:
+      marked: boolean                     # false = 그 답이 없다(지운 대화)
+    errors: [NOT_FOUND]
+    notes: |
+      만들기 카드(create_section)의 본문을 넣은 기록을 그 답의 meta.section_done 에 남긴다 — 앱을 다시 켜도 카드가
+      "추가함 · 열기 · 되돌리기"이고 두 번 들어가지 않는다(chat-answer-ui W7, 쓰기 제안의 writes_applied 와 같은 자리).
+
   pet_chat_read_attach:
     http: false   # path는 데스크톱 파일 드롭이 준 로컬 OS 경로 — 원격 클라이언트엔 의미 없음
     input:
@@ -260,12 +295,15 @@ commands:
     input:
       text: string                        # 메모 본문 (필수)
       title: "string|omit=본문 첫 줄"
+      folder_id: "string|omit=인박스"      # 이 노트북 폴더가 아니면(지워짐 등) 인박스로 폴백 + diag 기록
+      status: "string|omit=상태 없음"       # note_set_status 와 같은 값. 틀린 값이면 노트는 만들고 상태만 빼며 diag 기록
     output: { note_id: string, title: string }
     errors: [VALIDATION]                  # 빈 본문
     notes: |
       AI 를 전혀 타지 않는 직접 저장 경로("메모로 저장" 버튼 · 받아쓰기 메모) — 오프라인에서도
       동작해야 한다. 폴더는 repo::folders::ensure_inbox_folder_id(모바일 빠른 메모와 같은 규약).
       펫 창은 풀 부팅을 안 해 프론트의 ensureInboxId(스토어)를 쓸 수 없어 서버측 미러를 재사용한다.
+      브리핑 빠른 노트 카드(PLAN-2026-11-26 W3)도 이 명령 하나를 쓴다 — 위치·상태만 더 넘긴다.
 
   pet_conversation_save:
     http: true
@@ -280,18 +318,6 @@ commands:
       "대화 정리" 두 섹션을 하나의 트랜잭션으로 생성하며 각 섹션에 기록 시각·출처·메시지 수를
       자동 주입한다. AI 호출 실패/빈 응답이면 노트를 만들지 않는다. 원문은 최대 100,000자,
       메시지는 최대 200개이며 AI 요약 요청은 비용 보호를 위해 별도 상한을 적용한다.
-
-  pet_notifications:
-    http: false
-    input: {}
-    output:
-      items: "PetNotification[]"
-    notes: |
-      AI 호출 0 · 템플릿 문구(페르소나 톤 변형)만. 소스 2종:
-      (a) 리마인드 도래 — repo::dashboard 의 핀 판정(is_pinned)과 **같은** 규칙:
-          remind=1 AND 종료일이 연·월·일 풀 정밀도 AND 오늘보다 과거 AND status != 'done'.
-      (b) 백업 넛지 — settings.backup_nudge_pending(ReminderBell 백업 알림과 같은 조건).
-      펫 프론트가 ~5분 간격으로 폴링한다(푸시 채널을 새로 만들지 않는다).
 
   pet_open_main:
     http: false
@@ -620,6 +646,7 @@ shared_types:
   # W9 — args 는 도구별 정규화 모양(note_id 확정). summary = 한 줄(본문 없음). from_web = 그 턴에 웹·수집 글을 읽었다.
   PlannedWrite: "{ id: string, tool: string, args: any, summary: string, note_id?: string, note_title?: string, from_web: boolean }"
   ChatPlanItem: "{ tool: string, args: any }"
+  ChatTarget: "{ note_id: string, section_id?: string }"
   # frames/cycle_ms 는 PNG 스프라이트 시트일 때만 실린다(GIF/APNG/WebP 는 스스로 움직인다).
   PetAsset: "{ mood: string, kind: string, frames?: number, cycle_ms?: number, data_url: string }"
   # dialect: codex-v1 | codex-v2 | idle-image. clips 는 행 단위 재생 정보. 없는 클립은 idle 폴백.
@@ -630,5 +657,3 @@ shared_types:
   # preview = 마지막 메시지 앞 80자. live = closed_at IS NULL.
   PetSessionHit: "{ session_id: string, match_count: integer, snippets: string[] }"
   PetSessionSummary: "{ id: string, title: string, live: boolean, created_at: string, closed_at?: string, message_count: integer, preview: string }"
-  # kind: 'reminder' | 'backup' — note_id 는 reminder 일 때만.
-  PetNotification: "{ kind: string, note_id?: string, text: string }"

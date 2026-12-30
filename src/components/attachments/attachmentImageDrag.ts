@@ -71,6 +71,7 @@ export function startAttachmentImageDrag(e: React.PointerEvent, attachment: Atta
         return;
       }
       ghost = makeGhost(attachment.name);
+      // z-ok: 드래그 고스트(--z-drag)
       document.body.appendChild(ghost);
       document.body.style.cursor = "grabbing";
       document.body.style.userSelect = "none";

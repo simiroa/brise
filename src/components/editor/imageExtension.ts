@@ -107,10 +107,10 @@ export const BriseImage = Image.extend({
           // Width-related styles only — border-radius lives once in tokens.css
           // (`.ProseMirror img` / `.brise-image-img`) so renderHTML never nukes/duplicates CSS.
           const w = attributes.width || formatImageWidth(IMAGE_WIDTH_DEFAULT);
-          // Same absolute cap as ImageNodeView's live display (--editor-img-max, tokens.css) —
-          // keeps ghost-preview/export sizing consistent with the real editor.
+          // Q2 (2026-12-19 W3): inline-block + border-box inner padding so preview/HTML export keep
+          // percentage-width images side-by-side in one paragraph just like ImageNodeView.
           return {
-            style: `width: ${w}; max-width: min(100%, var(--editor-img-max)); height: auto; display: block;`,
+            style: `width: ${w}; max-width: min(100%, var(--editor-img-max)); height: auto; display: inline-block; vertical-align: top; box-sizing: border-box; padding: 4px 6px 4px 0;`,
           };
         },
       },

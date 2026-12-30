@@ -45,6 +45,26 @@ commands:
       board·calendar·timeline/pet/schedule 가 직접 호출하는 저수준 경로)는 이 두 설정을 전혀 보지
       않는다 — 영향 범위는 이 커맨드(및 그 유일한 경유지 create_today_default) 하나뿐이다.
 
+  note_create_queued:
+    input:
+      id: uuid                            # 폰이 만든 노트 id — 같은 id 로 다시 와도 노트는 하나(멱등)
+      workspace_id: "uuid?|omit=활성 노트북"  # 폰이 적을 때의 노트북 — 올리는 순간 PC 의 활성 노트북이 아니다. 없는 노트북이면 활성 노트북
+      folder_id: "uuid?|omit=인박스"       # 없거나 이 노트북 폴더가 아니면 인박스
+      title: "string|omit=Untitled Note"
+      created_at: "timestamp?|omit=지금"   # 폰이 적은 시각(RFC3339) — 노트 created_at 에 그대로 남는다
+      body_md: "string|omit=빈 본문"        # 첫 섹션 본문(sections 가 없을 때의 단일 본문 — 둘 다 오면 VALIDATION)
+      sections: "QueuedSection[]|omit=body_md 한 섹션"  # 여러 섹션(배열 순서 = 섹션 순서, 1..20). 첫 섹션이 노트와 함께 서고 나머지는 같은 트랜잭션
+      year: "integer|omit=오늘(로컬) 연도"
+      month: "integer(1..12)?|omit=오늘(로컬) 월"
+      day: "integer(1..31)?|omit=오늘(로컬) 일"
+    output: { note_id: uuid, created: boolean }   # created=false → 이미 있어서 아무것도 쓰지 않았다
+    errors: [VALIDATION]                  # id 가 uuid 아님 / created_at 이 RFC3339 아님 / 연·월·일 범위 / sections 와 body_md 동시 / sections 개수 / 잘못된 kind
+    notes: |
+      폰 대기열 올리기(docs/PLAN-2026-11-28-mobile-restart.md §3.3, W2) 전용 — 셸(코틀린)이 PC 가 보일 때 부른다.
+      존재 판정은 id 하나(휴지통 노트도 "있음"): 이미 있으면 본문·제목을 건드리지 않는다 → 응답만 놓친 재시도가 그사이
+      PC 에서 고친 내용을 덮어쓰지 못한다. 날짜 해석·첫 섹션 이름은 note_create 와 같은 코드. 첨부는 노트가 선 **뒤에**
+      POST /api/v1/notes/{id}/attachments 로 올린다(x-upload-id = 첨부 id).
+
   note_get:
     input:  { id: uuid }
     output: NoteDetail
@@ -96,10 +116,10 @@ commands:
     notes: deleted_at 해제 + FTS 재색인(fts_upsert). id 미존재 시 NOT_FOUND(휴지통 여부 무관).
 
   note_purge:                       # Trash: 완전 삭제(휴지통 비우기) — 구 note_delete 의 하드 삭제
-    input:  { id: uuid }
+    input:  { id: uuid, trash_workspace_id: "uuid?" }
     output: { deleted: boolean }
-    errors: [NOT_FOUND]
-    notes: CASCADE로 하위 콘텐츠 삭제, FTS 행 삭제, internal 링크 정리, 첨부 파일은 커밋 후 정리
+    errors: [NOT_FOUND, CONFLICT]
+    notes: trash_workspace_id가 있으면 해당 노트북의 휴지통에 남은 노트만 삭제. CASCADE로 하위 콘텐츠 삭제, FTS 행 삭제, internal 링크 정리, 첨부 파일은 커밋 후 정리
 
   note_trash_list:                  # Trash: 휴지통 화면 데이터 소스
     input:  { workspace_id: "uuid|omit=active" }
@@ -169,10 +189,15 @@ commands:
       include_archived: "boolean|omit=false"
       tags: "string[]?"             # 태그 (tag_mode 로 OR/AND 선택, createMatchesTagRegion 과 동일). 빈 배열/omit=축 비활성
       tag_mode: "'or'|'and'|omit=or"
-      # omit=필터 없음. JSON: {kind:"none"} | {kind:"region", name:string}
+      # 이 태그 중 하나라도 가진 노트를 뺀다. 태그 없는 노트는 남는다. tags 와 겹치면 VALIDATION (PLAN-2026-11-23-filter-axes)
+      exclude_tags: "string[]?"
+      # omit=필터 없음. JSON: {kind:"none"} | {kind:"region", name:string}, 둘 다 exclude?:boolean
+      # (true = 뒤집기: none → 지역 있는 노트, region → 그 지역이 아닌 노트 — 지역 없는 노트는 남는다)
       # (codegen cannot express the tagged union cleanly — see commands.gen.ts NoteQueryRegion)
       region: "json?"
       statuses: "string[]?"         # 상태 OR — 내장 키 또는 workspace_statuses.id
+      # 이 상태인 노트를 뺀다. 상태 없는 노트는 남는다. statuses 와 겹치면 VALIDATION
+      exclude_statuses: "string[]?"
       # omit=필터 없음. JSON: {kind:"has"} | {kind:"none"} |
       # {kind:"bbox", min_lat, max_lat, min_lng, max_lng}
       coords: "json?"
@@ -200,7 +225,9 @@ commands:
         include_archived: "아카이브된 노트 포함 여부"
         tags: "필터링할 태그 목록"
         tag_mode: "태그 결합 모드 ('or' 또는 'and')"
+        exclude_tags: "이 태그 중 하나라도 가진 노트를 결과에서 뺄 태그 목록"
         statuses: "상태 필터 목록 (내장 키 'in_progress'|'exported'|'done' 또는 사용자 정의 상태 id)"
+        exclude_statuses: "결과에서 뺄 상태 목록 (상태 없는 노트는 남음)"
         sort: "정렬 순서"
         offset: "건너뛸 개수"
         limit: "가져올 최대 개수. 결과 크기를 줄이기 위해 필요한 만큼 작은 값을 넘기십시오 (최대 1000)"
@@ -208,7 +235,8 @@ commands:
     notes: |
       사이드바 뷰 상태 전체를 받아 해당 창(offset/limit)과 total 만 반환한다.
       구현된 축: folder / year / updated(기록 축 범위) / created(기록 축 범위) / favourites /
-      tags(OR/AND) / region(단일) / statuses(OR) / coords(has|none|bbox). 축 간 AND. 지도
+      tags(OR/AND) / region(단일) / statuses(OR) / coords(has|none|bbox). 축 간 AND. 태그·상태·지역은
+      제외도 받는다 — 값 없는 노트는 제외에 걸리지 않는다(NULL 규칙, repo/note_query.rs 머리). 지도
       마커는 bbox 로 뷰포트만 요청(전역 마커 금지). query(텍스트 검색)만 아직 예약. 경량 요약
       (tag_names=[], has_image=false). soft-delete 제외. 검색 결과 캡·trigram·tag_counts
       집계는 건드리지 않는다.
@@ -256,6 +284,15 @@ commands:
     output: { is_favorite: boolean }
     errors: [NOT_FOUND]
 
+  note_mark_opened:                # 열람 기록(GRILL E1, V126) — 편집기에서 3초 넘게 띄운 노트
+    input:  { id: uuid }
+    output: { ok: boolean }
+    errors: []
+    notes: |
+      notes.last_opened_at 을 지금으로 — 최댓값으로만 쓴다(더 늦은 기록을 덮지 않음 = 동기화 합치기 규칙). updated_at 은 건드리지 않고 이벤트도 없다.
+      없는 노트면 아무것도 안 하고 ok(no-op). 트리 지나침·미리보기·AI/자동화 읽기는 부르지 않는다(프런트 편집기 타이머만).
+      세컨드 브레인 조건 field 'opened' 가 읽는다(기록 없는 노트는 고친 날로 대신). 내보내기·번들에는 싣지 않는다.
+
   note_toggle_content_lock:        # 더보기 메뉴 "내용잠금" — note_toggle_favorite와 동일한 구조.
     input:  { id: uuid }
     output: { content_locked: boolean }
@@ -270,6 +307,12 @@ commands:
     input:  { id: uuid, tag_names: "string[]" }
     output: { tag_names: "string[]" }
     errors: [NOT_FOUND, VALIDATION]   # 공백/중복 태그명 정규화 후 검증
+    agent:
+      kind: write
+      description: "노트의 태그 목록을 설정한다(전체 교체이므로 기존 태그를 유지하려면 note_get 으로 먼저 읽어 합쳐서 넘긴다)."
+      args:
+        id: "대상 노트 id"
+        tag_names: "노트에 적용할 최종 태그 이름 배열"
     notes: FTS upsert
 
   note_set_region:                # Wave 12: 노트 지역(region) — 전용 커맨드로 분리(note_update 미포함)
@@ -308,7 +351,7 @@ commands:
       키 유효성은 프론트 팔레트(src/lib/noteIcons.ts)가 보장 — 서버는 자유 문자열로 저장한다.
 
   note_set_location:              # Wave 6a: 노트 좌표(lat/lng) 설정/해제 — 전용 커맨드
-    input:  { id: uuid, lat: "integer|null", lng: "integer|null" } # null = 해제.
+    input:  { id: uuid, lat: "number|null", lng: "number|null" } # null = 해제.
     output: NoteSummary
     errors: [NOT_FOUND, VALIDATION]   # lat in -90..90, lng in -180..180, 둘 다 설정되거나 둘 다 null
     notes: |
@@ -321,9 +364,9 @@ commands:
   # repo::notes::set_event_precision/set_event_end/set_schedule Rust 함수 자체는 여전히 존재한다 —
   # 이 세 커맨드 말고도 여러 테스트 픽스처가 대표 행을 세팅하는 내부 헬퍼로 계속 호출한다.
 
-  note_related:                   # Wave 7 (P30) + 신호 확장: 에디터 하단 "관련 노트" 스트립 데이터 소스
+  note_related:                   # Wave 7 (P30) + 신호 확장 + W1a(2026-12-14): 에디터 하단 "관련 노트" 스트립 데이터 소스
     input:  { id: uuid, limit: "integer|omit=5" }
-    output: { notes: "NoteSummary[]" }
+    output: { notes: "NoteSummary[]", reasons: "{ note_id: string, backlinks: integer, shared_attachments: integer, shared_tags: integer }[]" }
     errors: [NOT_FOUND]
     agent:
       kind: read
@@ -332,26 +375,21 @@ commands:
         id: "기준 노트 id"
         limit: "가져올 최대 개수. 결과 크기를 줄이기 위해 필요한 만큼 작은 값을 넘기십시오"
     notes: |
-      같은 워크스페이스 내에서만 후보를 찾고 자기 자신은 제외. 단일 SQL로 4개 신호를 합산한
-      score desc, 동점 시 updated_at desc 로 정렬 — repo/notes.rs::related 참조. 신호는 교체가
-      아니라 가산(기존 태그/연도 신호는 그대로 유지)이며 가중치 서열대로 상위 신호가 하위 신호를
-      압도하도록 설계됐다:
-        score = backlink_count*100                     # 최상위: 다른 노트가 나를 internal
-                                                         # 첨부(kind='internal', url=대상 note id)로
-                                                         # 언급(백링크)
-              + (event_date_match ? 30 : 0)             # 중간: 사건 날짜(year/month/day 배지)
-                                                         # 완전 일치 — 정밀도가 둘 다 day 면 y/m/d
-                                                         # 전부, 아니면 공유된 정밀도까지만 비교
-              + shared_attachment_count*15              # 중간: attachments.content_hash(V24)가
-                                                         # 같은 첨부 공유 (hash NULL 인 첨부는 제외)
-              + shared_tag_count*10                     # 하위(기존): 공유 태그 수
-              + max(0, 10 - abs(year_diff)/10)          # 하위(기존): 연도 근접
-      컷오프(HAVING score > 0): 4개 신호 전부 0(백링크 없음, 사건 날짜 불일치, 공유 첨부 없음,
-      공유 태그 0개이고 연도차 100년 이상)이면 score는 정확히 0이 되어 결과에서 제외된다 —
-      "채워 넣기용"으로 무관한 노트를 반환하지 않는다. limit보다 적게, 혹은 0개 반환되는 것은
-      정상 동작이며 UI는 빈 목록을 처리한다. 응답 셰이프는 바뀌지 않는다(NoteSummary[] 그대로,
-      점수 자체는 노출하지 않고 정렬 순서로만 반영).
+      같은 노트북 안에서만 후보를 찾고 자기 자신은 제외. 단일 SQL 로 신호를 합산한 score desc,
+      동점 시 updated_at desc 로 정렬 — repo/notes/mod.rs::related_with_reasons 참조.
+        score = (백링크 양방향 합)*100                 # 다른 노트가 나를, 또는 내가 다른 노트를
+                                                         # internal 첨부(kind='internal', url=note id)로 언급
+              + (event_date_match ? 30 : 0)             # 사건 날짜 일치(정밀도는 공유된 정밀도까지만 비교)
+              + shared_attachment_count*15              # attachments.content_hash(V24) 공유 (NULL 제외)
+              + shared_tag_count*10                     # 공유 태그 수
+              + max(0, 10 - abs(year_diff)/10)          # 연도 근접
+      후보 자격(HAVING): 강한 신호 — 백링크·공유 첨부·공유 태그 — 중 하나 이상이 있어야 한다.
+      같은 날짜·연도 근접은 순위 가산점일 뿐 단독으로 후보를 만들지 못한다. 그래서 무관한 노트에는
+      결과가 0개이고, limit 보다 적게 반환되는 것이 정상이다(UI 는 빈 목록을 처리한다).
+      검색 제외 폴더·상속 제외 폴더(검색과 같은 술어)의 노트와 휴지통 노트도 후보가 아니다.
       (Wave 4) note_related_exclusions 테이블에 있는 제외 쌍은 계산에서 배제한다.
+      응답: `notes` 모양은 그대로(펫 도구·원격 소비자 호환). `reasons` 는 notes 와 같은 순서·길이이며
+      후보별로 실제 일치한 근거의 개수만 싣는다(점수 자체는 노출하지 않는다) — 필드 추가만.
 
   note_related_exclude:
     input: { id_1: uuid, id_2: uuid }
@@ -504,11 +542,13 @@ commands:
     errors: [NOT_FOUND]
 
   folder_set_rules:
+    http: false                       # 레드팀 X1(AUDIT-2026-11-30) — 폴더 지침은 정돈·위키·AI 정리 프롬프트에 [폴더 지침]으로 실린다. 원격 토큰이 쓰면 영구 프롬프트 인젝션(설정 키 ai_internal_instructions 와 같은 급)
     input:  { id: uuid, rules: "string|null" }  # null/빈 문자열 = 폴더 규칙 없음. 노트 AI 정리가 상속
     output: Folder
     errors: [NOT_FOUND, VALIDATION]  # 4096자 초과면 VALIDATION
 
   folder_set_exclusions:            # 폴더 단위 일괄 제외 — search_excluded: 전역 검색(search_notes)
+    http: false                     # 레드팀 X2(AUDIT-2026-11-30) — 원격이 ai_excluded 를 끄면 비공개 폴더가 AI 경로로 들어온다(원격 ai_enabled 차단과 같은 급)
     input:  { id: uuid, search_excluded: boolean, ai_excluded: boolean }  # 노출 차단(트리/그래프는 그대로 보임).
     output: Folder                  # ai_excluded: AI 정리(ai_organize_note)와 에이전트 스캔(폴더/노트북)의
     errors: [NOT_FOUND, VALIDATION] # 입력 후보에서 이 폴더의 노트를 제외. 하위 폴더는 부모 제외를 상속(Folder.effective_*).
@@ -519,6 +559,15 @@ commands:
   note_region_add:
     input: { note_id: uuid, name: string, lat: "number", lng: "number", position: integer }
     output: { id: uuid }
+    agent:
+      kind: write
+      description: "노트에 지역(경유지)과 위도·경도 좌표를 추가한다."
+      args:
+        note_id: "대상 노트 id"
+        name: "지역 또는 장소 이름"
+        lat: "위도(실수, 예 37.5665)"
+        lng: "경도(실수, 예 126.9780)"
+        position: "경유지 순서(0부터 시작하는 정수)"
     notes: |
       Wave 4 / D4: 경유지 삽입. notes.region+lat/lng 는 대표 지역으로 유지하고, 여기 행은
       순서 있는 경유지(waypoints)다. lat/lng 는 f64/number(i64 금지 — 위경도 소수부 절단).
@@ -590,6 +639,23 @@ commands:
       label: "string?"
     output: { id: uuid }
     errors: [NOT_FOUND, VALIDATION]
+    agent:
+      kind: write
+      description: "노트에 날짜·기간·일정(알림·반복 포함) 행을 추가한다."
+      args:
+        note_id: "대상 노트 id"
+        year: "시작 연도(필수, 음수 가능=기원전)"
+        month: "시작 월(1..12, 선택)"
+        day: "시작 일(1..31, month 필요, 선택)"
+        end_year: "종료 연도(기간일 때, 선택)"
+        end_month: "종료 월(선택)"
+        end_day: "종료 일(선택)"
+        start_time: "시작 시각(HH:MM, 선택)"
+        end_time: "종료 시각(HH:MM, 선택)"
+        remind: "일정 알림 사용 여부(기본 false)"
+        remind_offset_min: "알림 사전 오프셋 분(선택)"
+        rrule: "반복 규칙(예 FREQ=WEEKLY;BYDAY=MO, 선택)"
+        label: "날짜/일정 라벨(선택)"
     notes: |
       노트에 새 행 추가 — 정밀도 사다리 전체를 받는다(year 필수, 나머지는 전부 선택).
       position 은 서버가 이 노트의 관련 날짜 중 MAX+1 로 정한다(next_position, 항상 맨 뒤에
@@ -777,6 +843,36 @@ commands:
       AI·에이전트·프로세스가 만든 노트에만 매기고 사람이 쓴 노트는 "authored". 화면에 칩으로 띄우지 않는다(R7) —
       더보기 메뉴의 [확인]·수명 바꾸기와 대체 링크 줄만 이걸 읽는다.
 
+  note_context_get:
+    input:  { note_id: uuid }
+    output: NoteContext
+    errors: [NOT_FOUND]   # 없거나 휴지통인 노트
+    agent:
+      kind: read
+      description: "노트의 지식 맥락(작성 주체·출처 수·검증 상태·신선도·세컨드 브레인 처리 이력·AI 제외 여부)을 조회한다."
+      args:
+        note_id: "조회할 노트 id"
+    notes: |
+      "노트 맥락" 패널(더보기)용 읽기 전용 조립 — 새 표·쓰기 없음. 봉투 + 작성 주체·외부 여부(knowledge::external_origin 한 곳)·출처 수 +
+      검증(확인 뒤 바뀜·AI 수정됨) + 시점 + 처리 이력(note_trace 최근 30줄, 되돌릴 수 있으면 undoable — 되돌리기는 brain_run_undo(run_id, [note_id]))
+      + 문제 신호 코드 + AI 가 보는 OKF 머리말(본문 제외, AI 제외 폴더면 null·ai_excluded=true). 지표는 점수로 합치지 않는다.
+
+  note_ai_brief:
+    input:  { note_id: uuid }
+    output: "string|null"
+    errors: []
+    notes: |
+      AI·보고서가 보는 출처 한 줄(`note_context::ai_brief` — 챗 근거·정돈·HTML 데이터 블록과 같은 관문). 예: "출처: 외부 수집 · 미확인 · 3개월 전 기준".
+      알릴 게 없는 평범한 노트·AI 제외 폴더·없는 노트는 null. 읽기 전용, 노트 글·제목은 담지 않는다.
+
+  note_ai_points:
+    input:  { note_id: uuid }
+    output: "string|null"
+    errors: []
+    notes: |
+      AI·보고서가 보는 포인트 한 줄(`note_context::ai_points` — 챗 note_get·정돈·HTML 카탈로그와 같은 관문). 예: "포인트: 매출(시트)=1,200; 결론(글)=끊어짐".
+      최대 8개·값 40자. 포인트 없음·AI 제외 폴더·없는 노트는 null. 읽기 전용, 저장된 last 만(시트 계산은 프런트 몫).
+
   note_verify:
     input:  { note_id: uuid, verified: boolean }
     output: NoteKnowledge
@@ -852,7 +948,7 @@ commands:
     agent:
       kind: write
       description: |
-        Brise 받은편지함에 새 메모 하나를 남긴다(이 표면의 유일한 쓰기). 다음 세컨드 브레인 정돈이 분류한다 — 위키나 다른 폴더에
+        Brise '정리 전' 폴더에 새 메모 하나를 남긴다(이 표면의 유일한 쓰기). 다음 세컨드 브레인 정돈이 분류한다 — 위키나 다른 폴더에
         직접 쓰지 않는다. client 는 너의 이름(예 claude-code, 영문·숫자·.-_ 32자 이내). 같은 이름으로 하루 50건까지.
       args:
         client: "에이전트 이름(영문·숫자·.-_, 32자 이내)"
@@ -863,8 +959,16 @@ commands:
       DROP_DAILY_CAP=50(repo/okf.rs). 원격 호출이면 기존 원격 쓰기 알림(remote-note-write)이 그대로 간다.
 
 shared_types:
+  # note_create_queued 의 섹션 입력(폰 대기열) — kind 는 섹션 kind 화이트리스트(text|diagram|sheet), 배열 순서가 섹션 순서.
+  QueuedSection: "{ kind: string, title?: string, body: string }"
   # 지식 봉투(K1) — repo/knowledge.rs::NoteKnowledge / NoteCitation 1:1.
   NoteKnowledge: "{ note_id: uuid, kind: string, description: string|null, lifecycle: string, superseded_by: uuid|null, superseded_by_title: string|null, stale_after: timestamp|null, generated_by: string, generated_at: timestamp|null, trust: string, verified_at: timestamp|null, changed_since_verify: boolean }"
+  # 노트 맥락 패널(PLAN-2026-12-06-note-context 웨이브 2) — repo/note_context.rs::NoteContext 1:1.
+  NoteContextOrigin: "{ author_kind: string, generated_by: string, model: string|null, external: string|null, source_count: integer, source_url_count: integer }"
+  NoteContextVerification: "{ trust: string, verified_at: timestamp|null, changed_since_verify: boolean, ai_edited_after_verify: boolean }"
+  NoteContextFreshness: "{ generated_at: timestamp|null, verified_at: timestamp|null, stale_after: timestamp|null, basis_at: timestamp|null }"
+  NoteContextTrace: "{ at: timestamp, automation_id: string|null, automation_name: string|null, action: string, reason: string, n: integer, run_id: string|null, undoable: boolean }"
+  NoteContext: "{ knowledge: NoteKnowledge, origin: NoteContextOrigin, verification: NoteContextVerification, freshness: NoteContextFreshness, trace: NoteContextTrace[], signals: string[], ai_view: string|null, ai_excluded: boolean }"
   NoteCitation: "{ id: uuid, key: string, resource: string, title: string|null, author: string|null, last_modified: string|null, created_at: timestamp }"
   # folder_files 전용 뷰 셰이프 — repo/folders.rs::NoteFiles 1:1 (gen-commands.mjs는 인라인
   # "[{...}]" 배열 리터럴을 튜플 타입으로 오해석하므로 반드시 이름 있는 shared_type을 거친다).

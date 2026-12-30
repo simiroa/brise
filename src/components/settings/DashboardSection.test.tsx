@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { useSettingsStore } from "../../stores/settings";
 import { SettingsAnchorContext } from "./settingsAnchor";
 import { DashboardSection } from "./DashboardSection";
@@ -29,17 +29,19 @@ describe("DashboardSection — 한 페이지", () => {
     useSettingsStore.setState({ briefingEnabled: true, briefingWhen: "launch", phrasePackId: "off" } as never);
   });
 
-  it("서브탭 없이 탭 구성 → 카드 구역 → 문구 → 자동으로 열기 → 목표·습관 순서, 문구는 브리핑이 꺼져도 잠기지 않는다", async () => {
+  it("서브탭 없이 탭 구성 → 블록 표(문구는 '오늘의 한 문장' 줄 안) → 자동으로 열기 → 목표·습관 순서, 문구는 브리핑이 꺼져도 잠기지 않는다", async () => {
     useSettingsStore.setState({ briefingEnabled: false } as never);
     render(<DashboardSection />);
     expect(screen.queryByRole("radiogroup")).toBeNull();
+    fireEvent.click(screen.getByTestId("brief-block-hero_phrase-expand"));
     await waitFor(() => expect(phraseLib.loadAllPhrasePacks).toHaveBeenCalled());
-    const order = ["settings-dashboard-tabs", "briefing-cards-card", "settings-phrase-packs", "briefing-schedule-card", "briefing-habits-section"].map((id) => screen.getByTestId(id));
+    expect(screen.getByTestId("briefing-cards-card").contains(screen.getByTestId("settings-phrase-sources"))).toBe(true);
+    const order = ["settings-dashboard-tabs", "briefing-cards-card", "briefing-schedule-card", "briefing-habits-section"].map((id) => screen.getByTestId(id));
     for (let i = 1; i < order.length; i += 1) {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     expect(screen.queryByTestId("settings-dashboard-mini-preview")).toBeNull();
-    expect(screen.getByTestId("settings-phrase-packs").querySelector("[aria-disabled='true']")).toBeNull();
+    expect(screen.getByTestId("settings-phrase-sources").getAttribute("aria-disabled")).toBeNull();
     // 마스터 스위치가 자동 열기 카드의 첫 행이고, 꺼지면 아래 행이 막힌다.
     const sched = screen.getByTestId("briefing-schedule-card");
     expect(sched.contains(screen.getByTestId("briefing-enabled-toggle"))).toBe(true);

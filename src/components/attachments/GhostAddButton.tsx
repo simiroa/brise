@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useMenuPos, useDismiss } from "../../lib/ui";
+import { useMenuPos, useDismiss, popoverRoot } from "../../lib/ui";
 import { IconPlus } from "../icons";
 
 export interface GhostAddItem {
@@ -12,7 +12,7 @@ export interface GhostAddItem {
 
 /**
  * W22 ⑥: 첨부 탭 고스트 + — 클릭(또는 Enter/Space, 버튼 네이티브 동작)으로 포털 오버레이를
- * 띄운다. 선례 SheetToolbar.tsx의 FormatPicker와 동일한 골격(createPortal + .overlay +
+ * 띄운다. 선례 SheetDock.tsx의 FormatPicker와 동일한 골격(createPortal + .overlay +
  * useMenuPos + useDismiss).
  */
 export function GhostAddButton({ items, label }: { items: GhostAddItem[]; label: string }) {
@@ -90,7 +90,7 @@ export function GhostAddButton({ items, label }: { items: GhostAddItem[]; label:
               </button>
             ))}
           </div>,
-          document.body,
+          popoverRoot(btnRef.current),
         )}
     </>
   );

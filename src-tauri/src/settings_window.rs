@@ -1,6 +1,6 @@
 //! 설정 창(#/settings). 생성·포커스·왜 OS 창인지는 `aux_window.rs` 참고.
 
-use crate::aux_window::{ensure_owned_window_at, AuxWindowSpec};
+use crate::aux_window::{ensure_window_owned_by, AuxWindowSpec};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub const SETTINGS_LABEL: &str = "settings";
@@ -50,7 +50,10 @@ pub fn navigate_payload(page: &str, anchor: Option<&str>) -> serde_json::Value {
 
 /// 이미 있으면 앞으로 가져온다(idempotent). `page` 가 있으면 그 페이지로 연다 — 새 창은 URL 쿼리로,
 /// 이미 열린 창은 `settings-navigate` 이벤트로(열린 창의 URL 은 바꾸지 않는다: 새로고침이 된다).
-pub fn ensure_settings_window<R: Runtime>(app: &AppHandle<R>, page: Option<&str>, anchor: Option<&str>) -> tauri::Result<()> {
+/// `owner` = 연 창의 라벨(설정 창이 그 창에 붙는다 — 브리프 창에서 열면 본 창이 따라 올라오지 않는다). 없으면 본 창.
+/// ponytail: 소유자는 만들 때 한 번 정해진다 — 이미 떠 있는 설정 창을 다른 창에서 부르면 처음 소유자를 그대로 쓴다
+/// (본 창 소유면 본 창이 함께 올라온다). 문제가 되면 소유자가 다를 때 닫고 다시 만든다.
+pub fn ensure_settings_window<R: Runtime>(app: &AppHandle<R>, page: Option<&str>, anchor: Option<&str>, owner: Option<&str>) -> tauri::Result<()> {
     let page = valid_page(page);
     let valid = valid_anchor(anchor);
     if anchor.is_some_and(|a| !a.is_empty()) && valid.is_none() {
@@ -63,7 +66,7 @@ pub fn ensure_settings_window<R: Runtime>(app: &AppHandle<R>, page: Option<&str>
             crate::diag::warn("settings_window", "navigate_emit_failed", &e.to_string());
         }
     }
-    ensure_owned_window_at(app, &SPEC, &settings_url(page, anchor))
+    ensure_window_owned_by(app, &SPEC, &settings_url(page, anchor), owner.unwrap_or(crate::aux_window::MAIN_LABEL))
 }
 
 #[cfg(test)]

@@ -192,11 +192,12 @@ export function usePresetEntries({
 
   const applySheetKind = (id: string) => async (landing?: "new-note" | "new-section") => {
     unhoverRow(id);
-    const { createBudgetSheetJson, createEmptySheetJson, createScheduleSheetJson, createTrackerSheetJson } = await import("../sheet/sheetStarter");
+    const { createBudgetSheetJson, createEmptySheetJson, createPhrasesSheetJson, createScheduleSheetJson, createTrackerSheetJson } = await import("../sheet/sheetStarter");
     let bodyMd = createEmptySheetJson();
     if (id === "budget") bodyMd = createBudgetSheetJson();
     else if (id === "sheet_schedule") bodyMd = createScheduleSheetJson();
     else if (id === "sheet_tracker") bodyMd = createTrackerSheetJson();
+    else if (id === "sheet_phrases") bodyMd = createPhrasesSheetJson();
     void applySheetPreset({
       title: null,
       bodyMd,
@@ -236,7 +237,7 @@ export function usePresetEntries({
           ? applyDiagramKind(id)
           : id.startsWith("sheet") || id === "budget"
           ? applySheetKind(id)
-          : () => applyBuiltin(id as Exclude<BuiltinPresetId, "ai" | "diagram" | "diagram_mindmap" | "diagram_sequence" | "sheet" | "budget" | "sheet_schedule" | "sheet_tracker">),
+          : () => applyBuiltin(id as Exclude<BuiltinPresetId, "ai" | "diagram" | "diagram_mindmap" | "diagram_sequence" | "sheet" | "budget" | "sheet_schedule" | "sheet_tracker" | "sheet_phrases">),
       onMake: manage
         ? (landing: "new-note" | "new-section") => {
             if (id === "blank" && landing === "new-section") {

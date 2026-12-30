@@ -1,6 +1,7 @@
-import { IconPaperclip, IconArrowUp, IconFolder, IconAlignLeft, IconCheck, IconHistory } from "../icons";
+import { IconPaperclip, IconArrowUp, IconAlignLeft, IconCheck, IconHistory } from "../icons";
 import { t } from "../../i18n/t";
 import { Select } from "../Select";
+import { folderOptions, type FolderLike } from "../../lib/folderOptions";
 import type { AskAiWhere } from "../../stores/aiPrompts";
 import type { WhereOption } from "./askAiDispatch";
 
@@ -24,7 +25,7 @@ export interface AskAiActionBarProps {
   onFormat?: (f: OutputFormat) => void;
   formatFixed?: boolean;
   folderId: string | null;
-  folders: { id: string; name: string }[];
+  folders: readonly FolderLike[];
   onFolder: (id: string) => void;
   attachedCount: number;
   onAttach: () => void;
@@ -104,11 +105,10 @@ export function AskAiActionBar(p: AskAiActionBarProps) {
           )}
           {p.where === "note" && (
             <>
-              <IconFolder size={12} strokeWidth={1.8} className="askai-actionbar__icon" />
               <Select
                 value={p.folderId ?? ""}
                 onChange={p.onFolder}
-                options={p.folders.map((f) => ({ value: f.id, label: f.name }))}
+                options={folderOptions(p.folders)}
                 ariaLabel={t("ai.where_folder")}
                 testid="askai-folder"
                 className="btn btn--sm"

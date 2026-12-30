@@ -7,6 +7,7 @@ import {
   ATTACHMENT_AUDIO_EXTS,
   UNRENDERABLE_IMAGE_EXTS,
   SECTION_IMPORT_EXTS,
+  LEGACY_OFFICE_EXTS,
   SECTION_TEXT_IMPORT_EXTS,
   DOC_IMPORT_HTML_EXTS,
   canPromoteAttachment,
@@ -37,8 +38,15 @@ describe("fileKinds — 드롭 3갈래 확장자 분류", () => {
     for (const ext of ["md", "txt", "docx", "pdf", "hwpx", "pptx", "csv", "tsv", "xlsx"]) {
       expect(SECTION_IMPORT_EXTS.has(ext)).toBe(true);
     }
+    expect(SECTION_IMPORT_EXTS.has("html")).toBe(true); // 페이지 섹션으로 — 첨부가 아니다
+    expect(SECTION_IMPORT_EXTS.has("htm")).toBe(true);
+    expect(SECTION_IMPORT_EXTS.has("hwp")).toBe(false); // 변환기가 없어 첨부로만(미리보기는 DocPreview)
     expect(SECTION_IMPORT_EXTS.has("png")).toBe(false);
     expect(SECTION_IMPORT_EXTS.has("zip")).toBe(false);
+  });
+
+  it("변환 경로 없는 옛 오피스 형식은 가져오기 대상이 아니다", () => {
+    for (const ext of LEGACY_OFFICE_EXTS) expect(SECTION_IMPORT_EXTS.has(ext)).toBe(false);
   });
 
   it("서식형 가져오기(doc_import_html)는 hwpx·docx 이고, 실패 시 후퇴할 텍스트 가져오기의 부분집합이다", () => {

@@ -16,7 +16,7 @@
 
 use super::CollectCtx;
 use crate::error::{db as dberr, AppResult};
-use crate::repo::ai::{self, RealTextTransport, TextTransport};
+use crate::repo::ai::{self, TextTransport};
 use crate::repo::collect::CollectSource;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -144,9 +144,9 @@ async fn summarize_with_transport<T: TextTransport>(
     run_id: Option<&str>,
 ) -> AppResult<()> {
     // a. 짧은 커넥션 — 크레덴셜 + 노트 본문만 읽고 바로 닫는다(락 규율).
-    let (provider_str, endpoint, api_key, model, ai_enabled, context) = {
+    let (provider_str, endpoint, api_key, model, pass, context) = {
         let conn = conn_factory()?;
-        let creds = ai::read_ai_creds(&conn);
+        let creds = ai::read_ai_creds_for_conn(&conn, "collect_ai_profile");
         let body: Option<String> = conn
             .query_row(
                 "SELECT body_md FROM sections WHERE note_id = ?1 ORDER BY position LIMIT 1",
@@ -167,19 +167,21 @@ async fn summarize_with_transport<T: TextTransport>(
         }
         let Some(context) = extract_prompt_context(&body) else { return Ok(()) }; // 줄 0개
         // 기기 하루 모델 호출 상한(`brain_daily_call_cap`)을 브레인 역할과 공유한다(W6 — 비용 상한 하나, GRILL Q3). 닿으면 건너뛰고 진단에 남긴다.
-        let cap = crate::repo::settings::get_all(&conn)?.get("brain_daily_call_cap").and_then(|v| v.as_i64()).unwrap_or(200);
-        let used = crate::repo::automation::runs::calls_today(&conn, &crate::util::today_local_iso())?;
+        let cap = ai::budget::cap(&conn)?;
+        let used = ai::budget::used_today(&conn)?;
         if used >= cap {
             crate::diag::warn("collect", "summary_daily_cap", format!("source {}: {used}/{cap} model calls today — summary skipped", source.id));
             return Ok(());
         }
-        (creds.provider, creds.endpoint, creds.api_key, creds.model, creds.ai_enabled, context)
+        // G1: 판정은 **그 소스의 노트북** 값으로(활성 노트북이 아니라) — 관문이 직접 읽는다.
+        let pass = summary_pass(&conn, &source.workspace_id);
+        (creds.provider, creds.endpoint, creds.api_key, creds.model, pass, context)
     }; // conn 드롭 — 이후 AI 호출 동안 어떤 conn도 들고 있지 않는다.
 
     let Ok((provider, ep)) = ai::resolve_provider_and_endpoint(&provider_str, endpoint) else {
         return Ok(());
     };
-    if !ai::privacy_gate_ok(&provider, &ep, ai_enabled) {
+    if pass.is_none() {
         return Ok(()); // 게이트 닫힘 — 자동 백그라운드 작업이라 조용히 스킵(에러로 표면화 안 함)
     }
 
@@ -193,15 +195,17 @@ async fn summarize_with_transport<T: TextTransport>(
         .and_then(|v| v.get("prompt").and_then(|p| p.as_str()).map(str::to_string));
     let sys_prompt = summary_system_prompt(custom_prompt.as_deref());
     let provider_name = crate::automation::run::provider_label(&provider);
-    let json = transport
-        .send_json(provider, ep, api_key, model_opt, sys_prompt, context, summary_schema())
-        .await?;
-    // 호출 한 번 = 기기 상한 하나(ai_usage 'automation') + 이 실행 기록의 모델 호출 수.
+    // 호출 한 번 = 기기 상한 하나(ai_usage 'automation', 실패해도 센다 — Q5) + 이 실행 기록의 모델 호출 수(성공만).
+    let json = ai::gateway::Gateway::settled_open(
+        conn_factory,
+        &source.workspace_id,
+        &provider_name,
+        "collect:summary",
+        transport.send_json(provider, ep, api_key, model_opt, sys_prompt, context, summary_schema()),
+    )
+    .await?;
     {
         let conn = conn_factory()?;
-        if let Err(e) = crate::repo::ai::record_usage(&conn, &source.workspace_id, "automation", &provider_name) {
-            crate::diag::warn("collect", "summary_usage_failed", format!("source {}: {e}", source.id));
-        }
         if let Some(run) = run_id {
             conn.execute("UPDATE automation_runs SET ai_calls = ai_calls + 1 WHERE id = ?1", [run]).map_err(dberr)?;
         }
@@ -251,6 +255,14 @@ fn upsert_summary_block(
     Ok(())
 }
 
+/// 수집 요약의 실전송기 증표 — `summarize_with_transport` 의 판정(같은 프로필·같은 feature)과 같다. 없으면 `None` 전송기(보내지 않음).
+fn summary_pass(conn: &Connection, workspace_id: &str) -> Option<ai::gateway::Admitted> {
+    let c = ai::read_ai_creds_for_conn(conn, "collect_ai_profile");
+    let (provider, ep) = ai::resolve_provider_and_endpoint(&c.provider, c.endpoint.clone()).ok()?;
+    // 프로필 하루 한도에 걸리면 `None` — 배경 작업이라 조용히 건너뛴다(진단은 관문이 하루 1회).
+    ai::gateway::Gateway::check_privacy_in("collect:summary", conn, workspace_id, &provider, &ep).ok()?.for_profile("collect:summary", conn, &c).ok()
+}
+
 /// `collect::run_one`이 부르는 실제 진입점 — `RealTextTransport` + `ctx.rt.block_on`으로 네트워크
 /// 호출을 감싼다. 실패는 전부 삼킨다: 노트 자체는 이미 성공적으로 ingest됐고, 이건 그 위에 얹는
 /// 자동 후처리일 뿐이라 실패해도 소스의 last_error를 더럽히지 않는다(§2.4 "실패는 조용히 스킵").
@@ -261,7 +273,14 @@ pub(crate) fn maybe_summarize(
     note_id: &str,
     run_id: Option<&str>,
 ) {
-    let transport = RealTextTransport::background();
+    // 판정(조용히 건너뜀)은 안쪽(`summarize_with_transport`)에 있다 — 같은 자격·같은 노트북 판정으로 증표를 먼저 얻어야 실전송기가 나온다.
+    let transport = match conn_factory() {
+        Ok(conn) => summary_pass(&conn, &source.workspace_id).map(|p| p.text(&conn, ai::gateway::Deadline::Background)),
+        Err(e) => {
+            crate::diag::warn("collect", "summary_post_process_failed", format!("source {}: db open: {e}", source.id));
+            return;
+        }
+    };
     // 효율 탭 기능 이름 — 스레드를 갈아탄 뒤라 block_on 안에서 건다(task-local 은 스레드를 못 넘는다).
     let call_ctx = crate::repo::ai::call_log::CallCtx { op: Some("collect:summary".into()), caller: None, note_id: Some(note_id.to_string()), request_id: None };
     let fut = crate::repo::ai::call_log::with_call_ctx(call_ctx, summarize_with_transport(&conn_factory, source, note_id, &transport, run_id));
@@ -346,6 +365,12 @@ mod tests {
 
     /// 테스트 전용 소스 — collect_sources 행 없이 CollectSource 구조체만 필요한 필드로 직접 만든다
     /// (repo::collect.rs의 is_due 테스트들과 같은 패턴).
+    /// 판정이 **소스의 노트북** 값을 읽으므로(G1) 실제로 있는 노트북(활성)을 소스에 둔다.
+    fn test_source_in(dir: &std::path::Path, post_process: &str, post_process_model: Option<&str>) -> CollectSource {
+        let conn = crate::db::open(&crate::db::db_path(dir)).unwrap();
+        CollectSource { workspace_id: crate::repo::folders::active_workspace_id(&conn).unwrap(), ..test_source(post_process, post_process_model) }
+    }
+
     fn test_source(post_process: &str, post_process_model: Option<&str>) -> CollectSource {
         CollectSource {
             id: "src1".into(),
@@ -429,13 +454,69 @@ mod tests {
             crate::repo::settings::set(&mut conn, &entries).unwrap();
         }
         let note_id = bootstrap_note(dir.path(), "- 첫 프롬프트\n- 두번째 프롬프트");
-        let source = test_source("summary", None);
+        let source = test_source_in(dir.path(), "summary", None);
         let transport = RecordingText::new("A", "B", "C");
 
         summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
 
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "원격 provider + ai_enabled=false면 게이트가 닫혀 있어야 한다");
         assert_eq!(section_body(dir.path(), &note_id), "- 첫 프롬프트\n- 두번째 프롬프트");
+    }
+
+    /// PLAN-2026-11-20 W2: 수집 요약의 프로필이 하루 한도를 다 썼으면 배경 작업이라 조용히 건너뛴다(전송기 0회·본문 그대로).
+    #[tokio::test]
+    async fn profile_daily_cap_skips_the_background_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+            let entries = std::collections::BTreeMap::from([("ai_main_daily_call_cap".to_string(), serde_json::json!(1))]);
+            crate::repo::settings::set(&mut conn, &entries).unwrap();
+            let d = ai::usage::UsageDelta { day: ai::usage::local_day(), feature: "chat".into(), tier: "T2", calls: 1, ..Default::default() };
+            ai::usage::upsert_profile_daily(&conn, "main", &d).unwrap();
+        }
+        let note_id = bootstrap_note(dir.path(), "- 첫 프롬프트
+- 두번째 프롬프트");
+        let source = test_source_in(dir.path(), "summary", None);
+        let conn = crate::db::open(&crate::db::db_path(dir.path())).unwrap();
+        assert!(summary_pass(&conn, &source.workspace_id).is_none(), "한도에 닿으면 증표 없음");
+        let transport = RecordingText::new("A", "B", "C");
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(section_body(dir.path(), &note_id), "- 첫 프롬프트
+- 두번째 프롬프트");
+        // 한도를 올리면 다시 통과(같은 판정이 증표를 낸다).
+        let mut conn = conn;
+        crate::repo::settings::set(&mut conn, &std::collections::BTreeMap::from([("ai_main_daily_call_cap".to_string(), serde_json::json!(0))])).unwrap();
+        assert!(summary_pass(&conn, &source.workspace_id).is_some());
+    }
+
+    /// G1 음성: 활성 노트북 B 는 ai_enabled=true, 소스의 노트북 A 는 false, 클라우드 → 전송기 0회.
+    /// 예전엔 판정에 활성 노트북 값을 넘겨 A 의 프롬프트가 클라우드로 나갔다.
+    #[tokio::test]
+    async fn the_sources_notebook_decides_not_the_active_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = {
+            let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+            let mut entries = std::collections::BTreeMap::new();
+            entries.insert("ai_provider".to_string(), serde_json::json!("openai"));
+            entries.insert("ai_enabled".to_string(), serde_json::json!(true)); // 활성 B
+            crate::repo::settings::set(&mut conn, &entries).unwrap();
+            crate::repo::workspaces::create(&mut conn, "A").unwrap().id // 설정 행 없음 = ai_enabled 기본 false
+        };
+        let note_id = {
+            let mut conn = crate::db::open(&crate::db::db_path(dir.path())).unwrap();
+            crate::repo::pet::create_inbox_note(&mut conn, &a, None, Some("A note"), "- 첫 프롬프트
+- 두번째 프롬프트").unwrap().0
+        };
+        let source = CollectSource { workspace_id: a, ..test_source("summary", None) };
+        let transport = RecordingText::new("A", "B", "C");
+        summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "대상 노트북 A 가 꺼져 있으면 활성 B 가 켜져 있어도 보내지 않는다");
+        // 바깥(maybe_summarize)이 쓰는 증표도 같은 판정
+        let conn = crate::db::open(&crate::db::db_path(dir.path())).unwrap();
+        assert!(summary_pass(&conn, &source.workspace_id).is_none());
+        let b = crate::repo::folders::active_workspace_id(&conn).unwrap();
+        assert!(summary_pass(&conn, &b).is_some(), "B 는 켜져 있다");
     }
 
     #[tokio::test]
@@ -449,7 +530,7 @@ mod tests {
             crate::repo::settings::set(&mut conn, &entries).unwrap();
         }
         let note_id = bootstrap_note(dir.path(), "그냥 평문, 프롬프트 줄 아님");
-        let source = test_source("summary", None);
+        let source = test_source_in(dir.path(), "summary", None);
         let transport = RecordingText::new("A", "B", "C");
 
         summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
@@ -468,7 +549,7 @@ mod tests {
             crate::repo::settings::set(&mut conn, &entries).unwrap();
         }
         let note_id = bootstrap_note(dir.path(), "- 첫 프롬프트\n- 두번째 프롬프트");
-        let source = test_source("summary", None);
+        let source = test_source_in(dir.path(), "summary", None);
         let transport = RecordingText::new("A", "B", "C");
 
         summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();
@@ -489,7 +570,7 @@ mod tests {
             crate::repo::settings::set(&mut conn, &entries).unwrap();
         }
         let note_id = bootstrap_note(dir.path(), "- 첫 프롬프트");
-        let source = test_source("summary", None);
+        let source = test_source_in(dir.path(), "summary", None);
         let transport = FencedJsonText(
             "```json\n{\"goal\":\"A\",\"recurring\":\"B\",\"unresolved\":\"C\"}\n```".to_string(),
         );
@@ -512,7 +593,7 @@ mod tests {
             crate::repo::settings::set(&mut conn, &entries).unwrap();
         }
         let note_id = bootstrap_note(dir.path(), "- 첫 프롬프트");
-        let source = test_source("summary", None);
+        let source = test_source_in(dir.path(), "summary", None);
 
         let first = RecordingText::new("A", "B", "C");
         summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &first, None).await.unwrap();
@@ -545,7 +626,7 @@ mod tests {
             crate::repo::settings::set(&mut conn, &entries).unwrap();
         }
         let note_id = bootstrap_note(dir.path(), "- 첫 프롬프트");
-        let source = test_source("summary", None);
+        let source = test_source_in(dir.path(), "summary", None);
 
         let first = RecordingText::new("A", "B", "C");
         summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &first, None).await.unwrap();
@@ -570,7 +651,7 @@ mod tests {
             crate::repo::settings::set(&mut conn, &entries).unwrap();
         }
         let note_id = bootstrap_note(dir.path(), "- 첫 프롬프트");
-        let source = test_source("summary", Some("override-model"));
+        let source = test_source_in(dir.path(), "summary", Some("override-model"));
         let transport = RecordingText::new("A", "B", "C");
 
         summarize_with_transport(&conn_factory(dir.path()), &source, &note_id, &transport, None).await.unwrap();

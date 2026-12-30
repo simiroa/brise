@@ -23,7 +23,7 @@ export function BriefTab({ active }: { active: boolean }) {
   const eveningEnabled = useSettingsStore((s) => s.briefingEveningEnabled);
   const eveningTime = useSettingsStore((s) => s.briefingEveningTime);
   const mode = briefModeFor(now, { enabled, eveningEnabled, eveningTime });
-  // 달력 상세·D-day 표지가 보낸 "이 날로 열어라" 신호 — 보이는 동안에만 넘긴다(숨은 브리프는 N1 로 동결, 보이게 되면 받는다).
+  // 달력 D-day 표지가 보낸 "이 날로 열어라" 신호 — 보이는 동안에만 넘긴다(숨은 브리프는 N1 로 동결, 보이게 되면 받는다).
   const req = useUiStore((s) => s.briefPickDay);
   const onPickConsumed = useCallback(() => useUiStore.getState().clearBriefPickDay(), []);
   return <Brief host="tab" mode={mode} isActiveKeyGate={active} active={active} onOpenNote={onOpenNote} pickRequest={active ? req : null} onPickConsumed={onPickConsumed} />;

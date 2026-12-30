@@ -1,0 +1,12 @@
+{
+  "limit": 80,
+  "keys": {
+    "ai.meta_follow_guidance": "prompt — 모델에 보내는 지시문, 화면 문구 아님",
+    "common.diag_notice_brain_cap_near": "진단·복구 알림 — 복구 절차라 길이가 정당(AUDIT-2026-11-20 범위 밖)",
+    "common.diag_notice_db_connection_lost": "진단·복구 알림 — 복구 절차라 길이가 정당(AUDIT-2026-11-20 범위 밖)",
+    "common.diag_notice_db_restored_from_backup": "진단·복구 알림 — 복구 절차라 길이가 정당(AUDIT-2026-11-20 범위 밖)",
+    "common.diag_notice_swap_recovery_failed": "진단·복구 알림 — 복구 절차라 길이가 정당(AUDIT-2026-11-20 범위 밖)",
+    "onboarding.done_dev_greeting": "온보딩 마지막 개발자 인사(의도한 긴 문장)",
+    "settings.preview_body": "글꼴 미리보기 샘플 문단"
+  }
+}

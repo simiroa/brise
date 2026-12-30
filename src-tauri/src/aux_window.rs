@@ -14,7 +14,7 @@
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 /// 본 창 라벨 — tauri.conf.json 의 windows[0] 에 label 이 없으면 Tauri 가 "main" 을 쓴다.
-const MAIN_LABEL: &str = "main";
+pub(crate) const MAIN_LABEL: &str = "main";
 
 /// 고정 창(설정/이력/AI 히스토리)은 `'static` 리터럴을 그대로 넘긴다. 라벨·제목이 런타임에 정해지는
 /// 창(섹션 분리 창 `section-<id>`, section_window.rs)은 빌려 온 `&str` 을 넘긴다 — 그래서 수명 인자다.
@@ -51,7 +51,13 @@ pub fn ensure_owned_window_placed<R: Runtime>(
     url: &str,
     position: Option<(f64, f64)>,
 ) -> tauri::Result<()> {
-    ensure_window_placed(app, spec, url, position, true, true)
+    ensure_window_placed(app, spec, url, position, Some(MAIN_LABEL), true)
+}
+
+/** 소유자를 고른다 — 설정 창처럼 **연 창**에 붙어야 하는 경우(브리프 창에서 열면 본 창이 따라 올라오지 않게, 2026-11-26).
+ *  소유 창이 활성화되면 Windows 는 소유자 무리를 함께 앞으로 올린다 — 소유자가 본 창이면 본 창이 설정 뒤에 튀어나온다. */
+pub fn ensure_window_owned_by<R: Runtime>(app: &AppHandle<R>, spec: &AuxWindowSpec<'_>, url: &str, owner: &str) -> tauri::Result<()> {
+    ensure_window_placed(app, spec, url, None, Some(owner), true)
 }
 
 /// 브리프 창처럼 본 창에 종속되지 않는 독립 OS 보조 창:
@@ -61,7 +67,7 @@ pub fn ensure_standalone_window_at<R: Runtime>(
     spec: &AuxWindowSpec<'_>,
     url: &str,
 ) -> tauri::Result<()> {
-    ensure_window_placed(app, spec, url, None, false, false)
+    ensure_window_placed(app, spec, url, None, None, false)
 }
 
 /// 보조 창 빌더 공통 루프 — owned(main 창 소유 관계)와 skip_taskbar(작업표시줄 표시 여부)를 매개변수화.
@@ -70,7 +76,7 @@ pub fn ensure_window_placed<R: Runtime>(
     spec: &AuxWindowSpec<'_>,
     url: &str,
     position: Option<(f64, f64)>,
-    owned: bool,
+    owner: Option<&str>,
     skip_taskbar: bool,
 ) -> tauri::Result<()> {
     if let Some(win) = app.get_webview_window(spec.label) {
@@ -109,9 +115,9 @@ pub fn ensure_window_placed<R: Runtime>(
     // URL 로 이동조차 하지 않았다(창은 뜨는데 about:blank 인 채로 흰 화면 — CDP 로 확인,
     // 2026-08-14). `owner()` 는 z-order 소유 관계만 맺는다.
     #[cfg(windows)]
-    if owned {
-        if let Some(main) = app.get_webview_window(MAIN_LABEL) {
-            builder = builder.owner(&main)?;
+    if let Some(label) = owner {
+        if let Some(w) = app.get_webview_window(label) {
+            builder = builder.owner(&w)?;
         }
     }
 

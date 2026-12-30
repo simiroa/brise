@@ -8,6 +8,9 @@ import { SettingsCard } from "./SettingsCard";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
 import { useUpdateStatus } from "./updateStatus";
+import { anchorId } from "./settingsAnchor";
+import { parseReleaseNotes } from "../../lib/releaseNotes";
+import "./productUpdate.css";
 
 /**
  * 일반 페이지 맨 위 제품·업데이트 카드 (PLAN-2026-10-24 D2). 예전엔 레일 하단의 [업데이트][자동] 칩
@@ -27,6 +30,11 @@ export function ProductUpdateCard() {
   const install = useUpdateStatus((s) => s.install);
   const updateCheckAuto = useSettingsStore((s) => s.updateCheckAuto);
   const setUpdateCheckAuto = useSettingsStore((s) => s.setUpdateCheckAuto);
+  // 설치 뒤 변경 내용 — 앱 알림 "v… 로 업데이트했어요"의 [변경 사항 보기]가 여기로 온다(lib/updateNotice.ts). [확인] = 보관값 비움(알림도 같은 값을 본다).
+  const pendingRaw = useSettingsStore((s) => s.releaseNotesPending);
+  const setPending = useSettingsStore((s) => s.setReleaseNotesPending);
+  const installed = parseReleaseNotes(pendingRaw);
+  const installedNotes = installed && appVersion !== "" && installed.version === appVersion ? installed.notes : null;
 
   useEffect(() => {
     if (browser) return;
@@ -113,6 +121,17 @@ export function ProductUpdateCard() {
         }
         control={<div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>{controls}</div>}
       />
+      {!browser && installedNotes && (
+        <div id={anchorId("update_notes")} data-testid="settings-update-installed-notes" className="settings-update-installed">
+          <div className="settings-update-installed-head">
+            <span>{t("settings.update_notes_installed_title", { version: appVersion })}</span>
+            <button type="button" className="btn btn-sm" data-testid="settings-update-installed-ok" onClick={() => void setPending("")}>
+              {t("settings.update_notes_installed_ok")}
+            </button>
+          </div>
+          <div className="settings-update-installed-body">{installedNotes}</div>
+        </div>
+      )}
       {!browser && phase === "available" && notes && (
         <div
           data-testid="settings-update-notes"

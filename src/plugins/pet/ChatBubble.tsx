@@ -75,14 +75,14 @@ export function ChatBubble({
         <span className="pet-chat__vision-hint">{labels.visionFallback}</span>
       ) : null}
       {item.noteId ? (
-        <button type="button" className="pet-chip" onClick={() => onOpenNote(item.noteId as string)}>
+        <button type="button" className="btn btn--sm pet-bubble__act" onClick={() => onOpenNote(item.noteId as string)}>
           {item.noteTitle || labels.openNote}
         </button>
       ) : null}
       {item.sectionBody && !item.sectionInserted ? (
         <button
           type="button"
-          className="pet-chip pet-chip--plan"
+          className="btn btn-primary btn--sm pet-bubble__act"
           data-testid="chat-insert-section"
           onClick={() => onOpenPlan?.(item)}
         >
@@ -92,7 +92,7 @@ export function ChatBubble({
       {onOpenPlan && (item.planKind || item.planId) && !item.sectionBody ? (
         <button
           type="button"
-          className="pet-chip pet-chip--plan"
+          className="btn btn-primary btn--sm pet-bubble__act"
           data-testid="chat-plan-chip"
           onClick={() => onOpenPlan(item)}
         >

@@ -33,6 +33,9 @@ import {
   type MarkdownTokenizer,
 } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import { BriseHighlight, BriseListItem, BriseUnderline } from "../components/editor/markdownCompat";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { Markdown } from "@tiptap/markdown";
 import { TableRow } from "@tiptap/extension-table";
 import {
@@ -41,7 +44,6 @@ import {
   BriseTableHeader,
   setTableMarkdownExtensions,
 } from "../components/editor/tableColwidth";
-import Highlight from "@tiptap/extension-highlight";
 import { TextStyle } from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
 import Typography from "@tiptap/extension-typography";
@@ -54,7 +56,7 @@ import TaskItem from "@tiptap/extension-task-item";
 import { BriseImage } from "../components/editor/imageExtension";
 import {
   BriseHeading,
-  BriseParagraph,
+  BriseInlineParagraph,
   ParagraphFormatCommands,
   setParagraphFormatMarkdownExtensions,
 } from "../components/editor/paragraphFormat";
@@ -341,6 +343,122 @@ export const BriseTextStyle = TextStyle.extend({
 });
 
 /**
+ * 포인트 마크(PLAN-2026-12-07-points P1) — 글에서 "직접 찍은 구절"의 위치. 안정 id 가 본문 안에 같이 산다(undo·동기화·가져오기 따라 이동):
+ *   `<span data-point="<id>"><찍은 글></span>`
+ * 첨부 행(kind='bookmark')의 url 은 "<section_id>#pt-<id>" — 이 span 을 id 로 찾는다. span 이 사라지면 끊어짐(값 = 첨부 이름).
+ * BriseFootnote·BriseDateMark 와 같은 모양(HTML 섬, spanIslandMarkdown 로 안쪽을 마크다운으로 읽는다). 라이브는 PointMark(.extend).
+ */
+function pointIdsIn(content: Fragment): Set<string> {
+  const ids = new Set<string>();
+  content.descendants((n) => {
+    for (const m of n.marks) if (m.type.name === "point") ids.add(String(m.attrs.id));
+  });
+  return ids;
+}
+
+/**
+ * 붙여넣은 글의 포인트 마크를 벗긴다 — 같은 id 가 둘이 되면 이동이 두 곳을 한 번에 고르고, 첨부 행 없는 마크는 지울 수 없다.
+ * 남기는 경우 둘: 에디터 안에서 끌어 옮기기, 그리고 **이 섹션에서 잘라낸 것**을 원본이 없는 상태에서 붙이기(= 이동).
+ * 잘라낸 기억은 본문을 새로 칠하면(preventUpdate — 섹션·노트 전환) 지운다: 첨부 행은 원래 섹션을 가리키므로 다른 곳에서는 못 산다.
+ * ponytail: 끌기를 시작한 뒤에 Ctrl 을 눌러 복사로 바꾸면 id 가 남는다(view.dragging.move 는 시작 시점 값).
+ */
+function pointPastePlugin(): Plugin<Set<string>> {
+  const key = new PluginKey<Set<string>>("brisePointPaste");
+  const plugin: Plugin<Set<string>> = new Plugin<Set<string>>({
+    key,
+    state: {
+      init: () => new Set<string>(),
+      apply(tr, cut, old) {
+        if (tr.getMeta("preventUpdate")) return new Set<string>();
+        return tr.getMeta("uiEvent") === "cut" ? new Set([...cut, ...pointIdsIn(old.selection.content().content)]) : cut;
+      },
+    },
+    props: {
+      transformPasted(slice, view) {
+        if (view.dragging?.move) return slice;
+        const cut = key.getState(view.state);
+        const here = pointIdsIn(view.state.doc.content);
+        const keep = (id: string) => !!cut?.has(id) && !here.has(id);
+        const strip = (content: Fragment): Fragment => {
+          const out: PMNode[] = [];
+          content.forEach((n) =>
+            out.push(n.isInline ? n.mark(n.marks.filter((m) => m.type.name !== "point" || keep(String(m.attrs.id)))) : n.copy(strip(n.content))),
+          );
+          return Fragment.fromArray(out);
+        };
+        return new Slice(strip(slice.content), slice.openStart, slice.openEnd);
+      },
+    },
+  });
+  return plugin;
+}
+
+export const BrisePoint = Mark.create({
+  name: "point",
+  // 다른 마크(형광펜·굵게…)보다 바깥으로 직렬화되게 순위를 올린다 — 안쪽이면 `==<span data-point>…</span>==` 로 저장되고,
+  // 그 모양은 다시 읽을 때 형광펜이 풀려 글자 "==" 가 된다. 바깥이면 `<span data-point>==…==</span>`(섬 안쪽을 마크다운으로 읽음)이라 왕복된다.
+  priority: 1000,
+  inclusive: false,
+  addAttributes() {
+    return {
+      id: {
+        default: null as string | null,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-point"),
+        renderHTML: (attributes: { id?: string | null }) => {
+          if (!attributes.id) return {};
+          return { "data-point": attributes.id };
+        },
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-point]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", mergeAttributes(HTMLAttributes), 0];
+  },
+  addProseMirrorPlugins() {
+    return [pointPastePlugin()];
+  },
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  renderMarkdown: (node: any, h: any) => {
+    const content = h.renderChildren(node);
+    const id = node.attrs?.id as string | null | undefined;
+    if (id) {
+      const safe = String(id).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      return `<span data-point="${safe}">${content}</span>`;
+    }
+    return content;
+  },
+  ...spanIslandMarkdown({ tokenName: "pointSpan", mark: "point", attr: "data-point", toAttrs: spanIdAttrs }),
+});
+
+/** 본문(body_md)에서 포인트 span 의 글 — 순수 함수(열려 있지 않은 섹션도). span 이 없으면 null(= 끊어짐). */
+export function findPointText(body: string, id: string): string | null {
+  const safe = id.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const open = `<span data-point="${safe}">`;
+  const at = body.indexOf(open);
+  if (at < 0) return null;
+  const from = at + open.length;
+  const close = findSpanClose(body, from);
+  if (close < 0) return null;
+  const inner = body.slice(from, close).replace(/<[^>]+>/g, "").replace(/\\(.)/g, "$1").replace(/==(?=\S)([^=\n]+?)==/g, "$1").replace(/[*_~`]/g, "");
+  return decodeHtmlEntities(inner).replace(/\s+/g, " ").trim();
+}
+
+/** 포인트 span 을 벗긴다(안쪽 글은 그대로). 없으면 null. 포인트 삭제의 본문 정리 — 열려 있지 않은 섹션도 문자열로. */
+export function unwrapPointSpan(body: string, id: string): string | null {
+  const safe = id.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const open = `<span data-point="${safe}">`;
+  const at = body.indexOf(open);
+  if (at < 0) return null;
+  const from = at + open.length;
+  const close = findSpanClose(body, from);
+  if (close < 0) return null;
+  return body.slice(0, at) + body.slice(from, close) + body.slice(close + "</span>".length);
+}
+
+/**
  * 출처 인용(지식 봉투 K4, 2026-11-03 오너 결정) — 인라인 atom 노드. body_md 에는 비어 있는 HTML 섬으로만 산다:
  *   `<span data-cite="<note_citations.key>"></span>`
  * 이 모양만 노드로 읽는다 — 사용자가 직접 쓴 `[^…]` 는 정의 줄 짝이 있든 없든 **전부 글자 그대로**(데이터를 바꾸지 않는다,
@@ -409,6 +527,8 @@ export function markdownSchemaExtensions(opts: {
   /** §W3a — optional so existing callers of this function don't break. Defaults to the headless
    *  BriseDateMark (live editors pass their own wire-compatible DateMark, same idiom as footnote). */
   date?: AnyExtension;
+  /** 포인트 마크 — 생략하면 헤드리스 BrisePoint(라이브·프리뷰는 PointMark, 같은 모양). */
+  point?: AnyExtension;
   tableRenderWrapper?: boolean;
   typography?: boolean;
   codeBlock?: AnyExtension;
@@ -416,8 +536,10 @@ export function markdownSchemaExtensions(opts: {
   citation?: AnyExtension;
 }): Extensions {
   return [
-    StarterKit.configure({ codeBlock: false, link: false, heading: false, paragraph: false }),
-    BriseParagraph,
+    StarterKit.configure({ codeBlock: false, link: false, heading: false, paragraph: false, listItem: false, underline: false }),
+    BriseListItem,
+    BriseUnderline,
+    BriseInlineParagraph,
     BriseHeading,
     ParagraphFormatCommands,
     Markdown,
@@ -431,7 +553,7 @@ export function markdownSchemaExtensions(opts: {
     TableRow,
     BriseTableHeader,
     BriseTableCell,
-    Highlight,
+    BriseHighlight,
     BriseTextStyle,
     Color,
     ...(opts.typography ? [Typography] : []),
@@ -450,6 +572,7 @@ export function markdownSchemaExtensions(opts: {
     BriseImage.configure({ inline: true, allowBase64: false }),
     opts.footnote,
     opts.date ?? BriseDateMark,
+    opts.point ?? BrisePoint,
     opts.citation ?? BriseCitation,
   ];
 }

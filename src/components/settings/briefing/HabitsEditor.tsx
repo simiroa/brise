@@ -5,7 +5,7 @@ import { t } from "../../../i18n/t";
 import { TableSection } from "../TableSection";
 import { SettingsTable, SettingsTableRow } from "../SettingsTable";
 import { IconAction } from "../IconAction";
-import { IconArrowDown, IconArrowUp, IconEdit, IconPlus, IconSmile, IconTrash } from "../../icons";
+import { IconArrowDown, IconArrowUp, IconEdit, IconPlus, IconSmile, IconTrash, IconUndo } from "../../icons";
 import { Badge } from "../Badge";
 import { PromptDialog } from "../../PromptDialog";
 import { weekdayShortLabels } from "../../home/dateFmt";
@@ -13,7 +13,8 @@ import { useSettingsStore } from "../../../stores/settings";
 import { reportFallback } from "../../../lib/diag";
 import { habitColorCss } from "../../../lib/ui";
 import type { Habit, HabitListOutput } from "../../../lib/commands.gen";
-import { ALL_DAYS, asTimeOfDay, HabitForm, type TimeOfDay } from "./HabitForm";
+import { ALL_DAYS, asTimeOfDay, HabitForm, TOD_LABEL } from "./HabitForm";
+import { setHabitArchived } from "../../../briefing/habitActions";
 import { isoLocal } from "../../../lib/dateUtils";
 
 /**
@@ -29,12 +30,6 @@ import { isoLocal } from "../../../lib/dateUtils";
  * 저장 실패는 call() 토스트 하나로 알리고, 폼 아래 오류 줄은 클라이언트 검증 문구만 보여준다.
  */
 
-const TOD_LABEL: Record<TimeOfDay, string> = {
-  any: "settings.briefing_habit_time_any",
-  morning: "settings.briefing_habit_time_morning",
-  evening: "settings.briefing_habit_time_evening",
-};
-
 /** 목록의 기한 글자 — "~11.30", 올해가 아니면 연도까지. */
 const shortDeadline = (iso: string, nowIso: string) => `~${iso.slice(0, 4) === nowIso.slice(0, 4) ? iso.slice(5) : iso}`.replace(/-/g, ".");
 
@@ -44,6 +39,7 @@ export function HabitsEditor() {
   const nowIso = isoLocal(new Date());
 
   const [habits, setHabits] = useState<Habit[]>([]);
+  const [archived, setArchived] = useState<Habit[]>([]); // 보관함(B2) — 기록은 남아 있고 [되살리기]로 원래 자리에 돌아온다
   const [formFor, setFormFor] = useState<{ habit: Habit | null } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Habit | null>(null);
   const alive = useRef(true);
@@ -56,8 +52,10 @@ export function HabitsEditor() {
 
   const load = useCallback(async () => {
     try {
-      const r = await call<HabitListOutput>("habit_list", {});
-      if (alive.current) setHabits(r.habits ?? []);
+      const [r, a] = await Promise.all([call<HabitListOutput>("habit_list", {}), call<HabitListOutput>("habit_list_archived", {})]);
+      if (!alive.current) return;
+      setHabits(r.habits ?? []);
+      setArchived(a.habits ?? []);
     } catch (e) {
       reportFallback("briefing", "habit_list_failed", String((e as Error)?.message ?? e).slice(0, 120));
     }
@@ -74,6 +72,15 @@ export function HabitsEditor() {
       await call("habit_delete", { id: h.id });
     } catch {
       if (alive.current) setHabits(prev); // 롤백 — call() 이 이미 토스트를 띄웠다
+    }
+  };
+
+  const restore = async (h: Habit) => {
+    try {
+      await setHabitArchived(h.id, false);
+      await load();
+    } catch {
+      // silent-ok: call() 이 토스트를 띄웠다 — 목록은 그대로
     }
   };
 
@@ -199,6 +206,28 @@ export function HabitsEditor() {
           </SettingsTableRow>
         ))}
       </SettingsTable>
+
+      {archived.length > 0 && (
+        <SettingsTable columns="minmax(140px, 1fr) 112px" bodyTestId="habit-archived-list" header={<div>{t("settings.briefing_habit_archived_section", { n: archived.length })}</div>}>
+          {archived.map((h, i) => (
+            <SettingsTableRow key={h.id} isLast={i === archived.length - 1} data-testid={`habit-archived-row-${h.id}`}>
+              <span style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", minWidth: 0, color: "var(--muted)" }}>
+                {h.icon && <span aria-hidden>{h.icon}</span>}
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.title}</span>
+              </span>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <IconAction
+                  icon={<IconUndo size={14} />}
+                  label={t("settings.briefing_habit_restore")}
+                  size="sm"
+                  data-testid={`habit-restore-${h.id}`}
+                  onClick={() => void restore(h)}
+                />
+              </div>
+            </SettingsTableRow>
+          ))}
+        </SettingsTable>
+      )}
 
       {formFor && (
         <HabitForm key={formFor.habit?.id ?? "new"} habit={formFor.habit} onClose={() => setFormFor(null)} onSaved={load} />

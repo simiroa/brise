@@ -43,11 +43,21 @@ describe("OnboardingConnectStep", () => {
     expect(screen.queryByTestId("onboarding-connect-lan")).toBeNull();
   });
 
-  it("renders the app-install card visibly disabled", async () => {
+  it("APK 가 없는 빌드에서는 앱 설치를 약속하지 않고 브라우저로 여는 길만 안내한다", async () => {
     render(<OnboardingConnectStep />);
     const appCard = await screen.findByTestId("onboarding-connect-app-install");
-    expect(appCard.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getByText("Coming soon")).toBeTruthy();
+    expect(appCard.getAttribute("aria-disabled")).toBeNull();
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("shell_install_info"));
+    expect(appCard.textContent).toMatch(/Open in browser/);
+    expect(appCard.textContent).not.toMatch(/Install the app|install the app/);
+  });
+
+  it("APK 가 있는 빌드에서는 안내 페이지에서 앱을 설치하면 연결된다고 안내한다", async () => {
+    callMock.mockImplementation((cmd: string) => Promise.resolve(cmd === "shell_install_info" ? { available: true } : idleStatus));
+    render(<OnboardingConnectStep />);
+    const appCard = await screen.findByTestId("onboarding-connect-app-install");
+    await waitFor(() => expect(appCard.textContent).toMatch(/Install the app there/));
+    expect(appCard.textContent).not.toMatch(/Coming soon/);
   });
 
   it("starting the connection calls the enable command from the visible primary button (no toggle needed first)", async () => {

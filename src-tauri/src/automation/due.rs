@@ -113,20 +113,75 @@ fn ymd(d: NaiveDate) -> crate::repo::dashboard::dateord::NaiveYmd {
     crate::repo::dashboard::dateord::NaiveYmd { y: d.year() as i64, m: d.month(), d: d.day() }
 }
 
-/// `[from, to]` 의 슬롯(날짜 + 시각), 오름차순. 창은 370일 이하로만 부른다 — 매일 규칙이 OCCURRENCE_CAP(400)에 걸리면 **오래된** 쪽이 남는다.
-fn rrule_slots(rrule: &str, time: &str, start: &str, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDateTime> {
-    use crate::repo::schedule::{parse_hhmm_min, rrule as rr};
-    let (Ok(parts), Some(min), Ok(seed)) = (rr::parse(rrule), parse_hhmm_min(time), NaiveDate::parse_from_str(start, "%Y-%m-%d")) else {
+/// `[from, to]` 의 규칙 날짜, 오름차순. 창은 370일 이하로만 부른다 — 매일 규칙이 OCCURRENCE_CAP(400)에 걸리면 **오래된** 쪽이 남는다.
+fn rrule_dates(rrule: &str, start: &str, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+    use crate::repo::schedule::rrule as rr;
+    let (Ok(parts), Ok(seed)) = (rr::parse(rrule), NaiveDate::parse_from_str(start, "%Y-%m-%d")) else {
         return vec![];
     };
-    let at = NaiveTime::from_hms_opt((min / 60) as u32, (min % 60) as u32, 0).unwrap_or_default();
     let naive = |d: crate::repo::dashboard::dateord::NaiveYmd| NaiveDate::from_ymd_opt(i32::try_from(d.y).ok()?, d.m, d.d);
-    rr::expand(&parts, ymd(seed), ymd(from), ymd(to)).0.into_iter().filter_map(naive).map(|d| d.and_time(at)).collect()
+    rr::expand(&parts, ymd(seed), ymd(from), ymd(to)).0.into_iter().filter_map(naive).collect()
 }
 
 /// 지금 이전(같은 순간 포함)의 가장 최근 슬롯 — 규칙이 틀렸거나 슬롯이 없으면 None.
 pub fn rrule_latest_slot(rrule: &str, time: &str, start: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
-    rrule_slots(rrule, time, start, now.date() - Duration::days(370), now.date()).into_iter().rev().find(|t| *t <= now)
+    let min = crate::repo::schedule::parse_hhmm_min(time)?;
+    rrule_dates(rrule, start, now.date() - Duration::days(370), now.date()).into_iter().rev().map(|d| at_time(d, min)).find(|t| *t <= now)
+}
+
+/// 조용한 시간 `"HH:MM-HH:MM"`(설정 `brain_quiet_hours`) → (시작 분, 끝 분). 빈 문자열·틀린 값·같은 두 시각 = 끔(None). 시작 > 끝이면 자정을 넘는다.
+pub fn parse_quiet(s: &str) -> Option<(i64, i64)> {
+    let (a, b) = s.split_once('-')?;
+    let (a, b) = (crate::repo::schedule::parse_hhmm_min(a.trim())?, crate::repo::schedule::parse_hhmm_min(b.trim())?);
+    (a != b).then_some((a, b))
+}
+
+/// `t` 가 조용한 시간 안이면 그 창의 끝(자정을 넘는 창의 밤 쪽이면 다음 날 끝), 아니면 None.
+fn quiet_end(t: NaiveDateTime, (s, e): (i64, i64)) -> Option<NaiveDateTime> {
+    use chrono::Timelike;
+    let m = (t.hour() * 60 + t.minute()) as i64;
+    let inside = if s < e { m >= s && m < e } else { m >= s || m < e };
+    if !inside {
+        return None;
+    }
+    let day = if s > e && m >= s { t.date() + Duration::days(1) } else { t.date() };
+    Some(at_time(day, e))
+}
+
+/// 사용자 반복 트리거(X2 계약) `{rrule, time?, times?[], start, interval_hours?, quiet?}` 의 지금 이전 가장 최근 슬롯.
+/// 하루 슬롯 = `interval_hours` 가 있으면 00:00 부터 N시간마다, 아니면 `times`(있으면 `time` 보다 우선), 아니면 `time` 하나.
+/// 조용한 시간(`quiet_window`, 트리거 `quiet` 가 켜졌을 때만) 안의 슬롯 — 시각은 창 끝으로 미루고, 간격은 건너뛴다.
+/// `quiet` 가 없으면: `times`·`interval_hours` 를 쓰는 트리거(새 칩)는 켜짐, 옛 `{time}` 하나짜리는 꺼짐(없는 칸 = 지금 동작 — 03:00 예약이 07:00 으로 밀리지 않게).
+pub fn repeat_latest_slot(trigger: &serde_json::Map<String, serde_json::Value>, start: &str, quiet_window: Option<(i64, i64)>, now: NaiveDateTime) -> Option<NaiveDateTime> {
+    use crate::repo::schedule::parse_hhmm_min;
+    let s = |k: &str| trigger.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+    let interval = trigger.get("interval_hours").and_then(|v| v.as_i64()).filter(|h| (1..=23).contains(h));
+    let times: Vec<i64> = trigger.get("times").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|t| t.as_str().and_then(parse_hhmm_min)).collect()).unwrap_or_default();
+    let minutes: Vec<i64> = match interval {
+        Some(h) => (0..24 * 60).step_by(h as usize * 60).collect(),
+        None if !times.is_empty() => times,
+        None => vec![parse_hhmm_min(s("time"))?],
+    };
+    let new_style = interval.is_some() || trigger.contains_key("times");
+    let quiet = trigger.get("quiet").and_then(|v| v.as_bool()).unwrap_or(new_style);
+    let window = quiet_window.filter(|_| quiet);
+    // 끝으로 미룬 슬롯은 하루 안쪽으로만 밀린다 — 규칙 날짜 마지막 셋이면 지금 이전 가장 최근 슬롯을 놓치지 않는다.
+    let dates = rrule_dates(s("rrule"), start, now.date() - Duration::days(370), now.date());
+    let mut best: Option<NaiveDateTime> = None;
+    for d in dates.iter().rev().take(3) {
+        for &m in &minutes {
+            let slot = at_time(*d, m);
+            let slot = match window.and_then(|w| quiet_end(slot, w)) {
+                Some(_) if interval.is_some() => continue,
+                Some(end) => end,
+                None => slot,
+            };
+            if slot <= now && best.is_none_or(|b| slot > b) {
+                best = Some(slot);
+            }
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -205,5 +260,54 @@ mod tests {
         assert_eq!(rrule_latest_slot("FREQ=DAILY", "08:00", "2020-01-01", dt("2026-11-02 08:30")), Some(dt("2026-11-02 08:00")), "오래된 시작일도 가장 최근 슬롯");
         assert_eq!(rrule_latest_slot("nope", "08:00", "2026-10-05", dt("2026-11-02 08:30")), None);
         assert_eq!(rrule_latest_slot("FREQ=DAILY", "25:00", "2026-10-05", dt("2026-11-02 08:30")), None);
+    }
+
+    fn trig(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().cloned().unwrap()
+    }
+    const QUIET: Option<(i64, i64)> = Some((23 * 60, 7 * 60));
+
+    /// X2 — 하루 여러 시각 · 요일 묶음(평일/주말 BYDAY) · 옛 `{time}` 하나는 조용한 시간을 안 본다(지금 동작).
+    #[test]
+    fn repeat_slots_cover_multiple_times_and_byday_presets() {
+        let t = trig(serde_json::json!({ "rrule": "FREQ=DAILY", "time": "09:00", "times": ["09:00", "18:00"] }));
+        let at = |now: &str| repeat_latest_slot(&t, "2026-11-01", QUIET, dt(now));
+        assert_eq!(at("2026-11-10 12:00"), Some(dt("2026-11-10 09:00")));
+        assert_eq!(at("2026-11-10 18:00"), Some(dt("2026-11-10 18:00")));
+        assert_eq!(at("2026-11-11 08:00"), Some(dt("2026-11-10 18:00")), "다음 날 첫 시각 전엔 어제 마지막");
+        // 2026-11-14 = 토, 11-16 = 월.
+        let weekdays = trig(serde_json::json!({ "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "times": ["10:00"] }));
+        assert_eq!(repeat_latest_slot(&weekdays, "2026-11-01", QUIET, dt("2026-11-15 12:00")), Some(dt("2026-11-13 10:00")), "주말엔 금요일 것");
+        let weekend = trig(serde_json::json!({ "rrule": "FREQ=WEEKLY;BYDAY=SA,SU", "times": ["10:00"] }));
+        assert_eq!(repeat_latest_slot(&weekend, "2026-11-01", QUIET, dt("2026-11-16 12:00")), Some(dt("2026-11-15 10:00")));
+        let legacy = trig(serde_json::json!({ "rrule": "FREQ=DAILY", "time": "03:00" }));
+        assert_eq!(repeat_latest_slot(&legacy, "2026-11-01", QUIET, dt("2026-11-10 04:00")), Some(dt("2026-11-10 03:00")), "옛 모양은 미루지 않는다");
+        let legacy_quiet = trig(serde_json::json!({ "rrule": "FREQ=DAILY", "time": "03:00", "quiet": true }));
+        assert_eq!(repeat_latest_slot(&legacy_quiet, "2026-11-01", QUIET, dt("2026-11-10 04:00")), Some(dt("2026-11-09 07:00")), "명시하면 미룬다");
+    }
+
+    /// X2 — 조용한 시간: 시각 목록은 창 끝으로 미루고(자정 넘는 창 · 안 넘는 창), 간격은 건너뛴다, quiet:false · 빈 설정 = 끔.
+    #[test]
+    fn quiet_hours_defer_times_and_skip_intervals_across_midnight() {
+        let t = trig(serde_json::json!({ "rrule": "FREQ=DAILY", "times": ["23:30", "12:00"] }));
+        let at = |now: &str, w| repeat_latest_slot(&t, "2026-11-01", w, dt(now));
+        assert_eq!(at("2026-11-10 23:45", QUIET), Some(dt("2026-11-10 12:00")), "23:30 은 내일 07:00 으로");
+        assert_eq!(at("2026-11-11 06:59", QUIET), Some(dt("2026-11-10 12:00")));
+        assert_eq!(at("2026-11-11 07:00", QUIET), Some(dt("2026-11-11 07:00")), "미룬 슬롯");
+        assert_eq!(at("2026-11-10 23:45", None), Some(dt("2026-11-10 23:30")), "설정이 꺼지면 그대로");
+        let off = trig(serde_json::json!({ "rrule": "FREQ=DAILY", "times": ["23:30"], "quiet": false }));
+        assert_eq!(repeat_latest_slot(&off, "2026-11-01", QUIET, dt("2026-11-10 23:45")), Some(dt("2026-11-10 23:30")));
+        // 자정을 안 넘는 창(13:00-14:00).
+        let lunch = trig(serde_json::json!({ "rrule": "FREQ=DAILY", "times": ["13:30"] }));
+        assert_eq!(repeat_latest_slot(&lunch, "2026-11-01", parse_quiet("13:00-14:00"), dt("2026-11-10 13:45")), Some(dt("2026-11-09 14:00")));
+        assert_eq!(repeat_latest_slot(&lunch, "2026-11-01", parse_quiet("13:00-14:00"), dt("2026-11-10 14:00")), Some(dt("2026-11-10 14:00")));
+        // 간격 3시간: 00·03·06(조용 — 건너뜀) 09·12·15·18·21, 23:00 이후 없음.
+        let every = trig(serde_json::json!({ "rrule": "FREQ=DAILY", "interval_hours": 3 }));
+        assert_eq!(repeat_latest_slot(&every, "2026-11-01", QUIET, dt("2026-11-10 08:00")), Some(dt("2026-11-09 21:00")), "밤 슬롯은 건너뛴다");
+        assert_eq!(repeat_latest_slot(&every, "2026-11-01", QUIET, dt("2026-11-10 10:00")), Some(dt("2026-11-10 09:00")));
+        assert_eq!(repeat_latest_slot(&every, "2026-11-01", None, dt("2026-11-10 08:00")), Some(dt("2026-11-10 06:00")), "끄면 밤에도");
+        assert_eq!(parse_quiet(""), None);
+        assert_eq!(parse_quiet("07:00-07:00"), None);
+        assert_eq!(parse_quiet("23:00-07:00"), Some((1380, 420)));
     }
 }

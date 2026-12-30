@@ -51,18 +51,52 @@ pub fn load_workspace(conn: &Connection, id: &str) -> AppResult<Workspace> {
         .ok_or_else(|| AppError::NotFound(format!("workspace not found: {id}")))
 }
 
+/// 노트북 표시 순서 — 사용자가 옮긴 position 먼저, 한 번도 안 옮긴(NULL) 노트북은 만든 순으로 뒤에(V134).
+/// "첫 노트북" 폴백(삭제 뒤 활성·active_workspace_id 해석)도 같은 순서를 본다.
+pub(crate) const ORDER: &str = "position IS NULL, position, created_at";
+
+/// 노트북 순서 바꾸기 — ids 의 인덱스가 곧 position. 모르는 id 는 무시, 목록에 없는 노트북은 현재 순서대로 뒤에
+/// (habits::reorder 와 같은 계약).
+pub fn reorder(conn: &Connection, ids: &[String]) -> AppResult<()> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT id FROM workspaces ORDER BY {ORDER}"))
+        .map_err(dberr)?;
+    let existing: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .map_err(dberr)?
+        .collect::<Result<_, _>>()
+        .map_err(dberr)?;
+    let known: std::collections::HashSet<&String> = existing.iter().collect();
+    let mut seen = std::collections::HashSet::new();
+    let order: Vec<&String> = ids
+        .iter()
+        .filter_map(|id| known.get(id).copied())
+        .chain(existing.iter())
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let tx = conn.unchecked_transaction().map_err(dberr)?;
+    for (i, id) in order.iter().enumerate() {
+        tx.execute(
+            "UPDATE workspaces SET position=?1 WHERE id=?2 AND position IS NOT ?1",
+            params![i as i64, id],
+        )
+        .map_err(dberr)?;
+    }
+    tx.commit().map_err(dberr)
+}
+
 /// 전체 워크스페이스 + 활성 id (settings.active_workspace_id 폴백 반영).
 pub fn list(conn: &Connection) -> AppResult<(Vec<Workspace>, String)> {
     let active_id = folders::active_workspace_id(conn)?;
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT w.id, w.name, w.created_at,
                     (SELECT COUNT(*) FROM folders f WHERE f.workspace_id = w.id),
                     (SELECT COUNT(*) FROM notes n JOIN folders f ON f.id = n.folder_id
                      WHERE f.workspace_id = w.id AND n.deleted_at IS NULL),
                     w.bg_image_path, w.icon
-             FROM workspaces w ORDER BY w.created_at",
-        )
+             FROM workspaces w ORDER BY {ORDER}"
+        ))
         .map_err(dberr)?;
     let workspaces: Vec<Workspace> = stmt
         .query_map([], row_to_workspace)
@@ -186,6 +220,14 @@ pub fn delete(conn: &mut Connection, data_dir: &std::path::Path, id: &str) -> Ap
     for nid in &note_ids {
         crate::repo::fts::fts_delete(&tx, nid)?;
     }
+    // 슬롯 행(주인 NULL 인 이름표 — automations CASCADE 가 못 닿는다)은 섹션 소속 노트북 기준으로 먼저 지운다.
+    tx.execute(
+        "DELETE FROM automation_section_roles WHERE section_id IN (
+           SELECT s.id FROM sections s JOIN notes n ON n.id=s.note_id JOIN folders f ON f.id=n.folder_id WHERE f.workspace_id=?1
+           UNION SELECT t.id FROM section_trash t JOIN notes n ON n.id=t.note_id JOIN folders f ON f.id=n.folder_id WHERE f.workspace_id=?1)",
+        [id],
+    )
+    .map_err(dberr)?;
     tx.execute("DELETE FROM workspaces WHERE id=?1", [id])
         .map_err(dberr)?;
     // G2: 이 워크스페이스만 직접 삭제 대상 — CASCADE 로 함께 사라지는 folders/workspace_regions/
@@ -195,7 +237,7 @@ pub fn delete(conn: &mut Connection, data_dir: &std::path::Path, id: &str) -> Ap
     if was_active {
         let remaining: String = tx
             .query_row(
-                "SELECT id FROM workspaces ORDER BY created_at LIMIT 1",
+                &format!("SELECT id FROM workspaces ORDER BY {ORDER} LIMIT 1"),
                 [],
                 |r| r.get(0),
             )
@@ -305,4 +347,44 @@ pub fn clear_bg_image(conn: &mut Connection, data_dir: &Path, id: &str) -> AppRe
         }
     }
     load_workspace(conn, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(conn: &Connection) -> Vec<String> {
+        list(conn).unwrap().0.into_iter().map(|w| w.name).collect()
+    }
+
+    #[test]
+    fn reorder_sets_order_and_new_notebooks_go_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::bootstrap(dir.path()).unwrap();
+        let seed = names(&conn); // 시드 노트북(들) — 만든 순이 맨 앞
+        let a = create(&mut conn, "A").unwrap();
+        let b = create(&mut conn, "B").unwrap();
+        assert_eq!(names(&conn)[seed.len()..], ["A", "B"]);
+
+        // 모르는 id·중복은 무시, 목록에 없는 노트북(시드)은 현재 순서대로 뒤로
+        reorder(&conn, &[b.id.clone(), "nope".into(), a.id.clone(), b.id.clone()]).unwrap();
+        let got = names(&conn);
+        assert_eq!(got[..2], ["B", "A"]);
+        assert_eq!(got[2..], seed[..]);
+
+        // 한 번도 안 옮긴 새 노트북은 맨 뒤
+        create(&mut conn, "C").unwrap();
+        assert_eq!(names(&conn).last().map(String::as_str), Some("C"));
+
+        // "첫 노트북" 폴백도 같은 순서 — 활성 노트북을 지우면 맨 위(B)로
+        crate::repo::folders::active_workspace_id(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('active_workspace_id', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(&a.id).unwrap()],
+        )
+        .unwrap();
+        delete(&mut conn, dir.path(), &a.id).unwrap();
+        assert_eq!(list(&conn).unwrap().1, b.id);
+    }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { addChild, emptyDiagram } from "./model";
+import { addChild, addPoint, emptyDiagram } from "./model";
 import { useDiagramDoc } from "./useDiagramDoc";
 import type { Section } from "../../lib/commands.gen";
 
@@ -31,5 +31,19 @@ describe("useDiagramDoc starter marker", () => {
     expect(result.current.d.starter).toBe("concept");
     act(() => result.current.apply(addChild(result.current.d, undefined, "X").d));
     expect(result.current.d.starter).toBeUndefined();
+  });
+});
+
+describe("useDiagramDoc 포인트", () => {
+  it("포인트를 찍기 전의 편집을 undo·redo 해도 위치 기록이 남는다", () => {
+    const { result } = renderHook(() => useDiagramDoc({ id: "s3", body_md: "" } as Section));
+    const a = addChild(emptyDiagram(), undefined, "A");
+    act(() => result.current.apply(a.d));
+    act(() => result.current.apply(addPoint(result.current.d, "q1", a.id), { silent: true }));
+    act(() => result.current.undo());
+    expect(result.current.d.nodes).toHaveLength(0);
+    expect(result.current.d.points?.map((p) => p.id)).toEqual(["q1"]);
+    act(() => result.current.redo());
+    expect(result.current.d.points).toHaveLength(1);
   });
 });

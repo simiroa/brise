@@ -9,9 +9,9 @@ commands:
     output: { settings: "map<string, json>" }   # 미설정 키는 기본값 채워서 반환
 
   settings_set:                                 # http:true (기본) — 단, sync_* 키는 예외
-    input:  { entries: "map<string, json>" }    # 부분 업데이트 (제공 키만)
+    input:  { entries: "map<string, json>", expected_workspace_id: "uuid?" }    # 지정 시 노트북 변경은 CONFLICT
     output: { ok: boolean }
-    errors: [VALIDATION]                        # 알려지지 않은 키(허용 목록 밖) / 타입·범위 위반
+    errors: [VALIDATION, CONFLICT]              # 알려지지 않은 키 / 타입·범위 위반 / 활성 노트북 변경
     notes: |
       http:false로 표시하지 않는다(설정 CRUD는 원격 클라이언트에 유용) — 대신 sync_enabled/
       sync_token/sync_port(sync_* 접두사 전부)는 POST /api/v1/invoke 핸들러가 entries를 검사해

@@ -14,7 +14,7 @@ import { useSettingsStore } from "./settings";
 // this direction adds no cycle.
 import { usePresetsStore } from "./presets";
 import { t } from "../i18n/t";
-import { makeFieldFlush } from "../lib/noteAutosave";
+import { createFieldAutosave } from "../lib/noteAutosave";
 import { markSnapshotDirty } from "../lib/noteSnapshots";
 import { reportFallback } from "../lib/diag";
 import {
@@ -65,6 +65,9 @@ export function isNoteBodyEmpty(sections: { body_md: string }[]): boolean {
 
 export const displayTitle = displayTitleOf;
 
+/** 본문 저장 한 번의 결과 — "held": 충돌 게이트가 본문을 쥐고 있고 서버에는 안 갔다. */
+export type SectionSaveResult = "saved" | "held" | "failed";
+
 export interface NotesActiveSlice {
   activeNote: NoteDetail | null;
   activeDraft: boolean;
@@ -81,13 +84,15 @@ export interface NotesActiveSlice {
   bumpAttachmentRevision: () => void;
   discardDraft: () => void;
   ensureMaterialized: () => Promise<string | null>;
-  updateSectionBody: (id: string, body_md: string) => Promise<void>;
+  /** 비초안 노트에서는 reject 하지 않는다(DiagramSection·useSheetState 가 기댄다) — 실패는 결과 값으로. 초안은 ensureMaterialized 가 던진다. */
+  updateSectionBody: (id: string, body_md: string) => Promise<SectionSaveResult>;
   /** D2②: 열린 충돌. 해결(resolveSaveConflict)·충돌 섹션의 성공 저장·노트 전환 때 null. */
   saveConflict: SaveConflict | null;
   /** D2② 충돌 해결 — "copy": 이 기기의 본문을 같은 노트의 새 섹션으로 남기고 노트를 다시 읽는다.
    *  "overwrite": 서버 토큰을 새로 읽어 이 기기의 본문으로 덮는다. 본문은 에디터가 아니라 충돌 게이트가
    *  쥔 값(lib/sectionTokens.ts)이다 — 먼저 flushAll() 로 마지막 편집을 거기 모은다. 성공하면 true. */
-  resolveSaveConflict: (mode: "copy" | "overwrite") => Promise<boolean>;
+  resolveSaveConflict: (mode: "copy" | "overwrite" | "reload") => Promise<boolean>;
+  /** "reload"(폰 W4 "새로 받기"): 사본 없이 내 본문을 버리고 서버 최신을 받는다 — 호출자가 사본을 따로 남겼거나 사용자가 버리기로 정했을 때만. */
   /** 창이 닫힐 때 열린 충돌의 본문을 사본 섹션으로 남긴다(노트 전환 때와 같은 경로). 호출자가 먼저 flushAll. */
   preserveConflictOnClose: () => Promise<boolean>;
   /** Applies a preset's title/body onto the CURRENT note when it's an existing (materialized)
@@ -106,6 +111,7 @@ export interface NotesActiveSlice {
     landing?: import("../lib/presetBridge").PresetLanding,
   ) => Promise<string | null>;
   selectNote: (id: string) => Promise<void>;
+  selectNoteWithResult: (id: string) => Promise<"opened" | "failed" | "superseded">;
   newNote: (folderId?: string) => Promise<void>;
   toggleFavorite: () => Promise<void>;
   /** 더보기 메뉴 "내용잠금" — toggleFavorite와 정확히 같은 구조(같은 draft/materialized 두 갈래).
@@ -153,21 +159,21 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
   set,
   get
 ) => {
-  const scheduleTitleFlush = makeFieldFlush(set, get, "title", "note.save_title_failed");
-  const scheduleYearFlush = makeFieldFlush(set, get, "year", "note.save_year_failed");
+  const fields = createFieldAutosave(set, get);
 
   let materializePromise: Promise<string | null> | null = null;
   let selectNoteSeq = 0;
-  const saveChains = new Map<string, Promise<void>>();
+  const saveChains = new Map<string, Promise<SectionSaveResult>>();
 
   // D2② 본문 저장 한 번 — updateSectionBody 의 줄(saveChains) 안에서만 부른다. 절대 reject 하지 않는다
   // (DiagramSection·useSheetState 가 "updateSectionBody 는 reject 하지 않는다"에 기댄다).
-  const sendSectionBody = async (id: string, body_md: string): Promise<void> => {
+  const sendSectionBody = async (id: string, body_md: string): Promise<SectionSaveResult> => {
     if (isSectionGated(id)) {
       // 충돌(또는 사라진 섹션)이 열려 있다 — 보내지 않고 최신 본문만 쥔다. 실패 상태 유지.
-      if (hasConflictBody(id)) holdConflictBody(id, body_md);
+      const held = hasConflictBody(id);
+      if (held) holdConflictBody(id, body_md);
       set({ savedState: "failed" });
-      return;
+      return held ? "held" : "failed";
     }
     const expected = getSectionToken(id);
     try {
@@ -177,12 +183,13 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
       );
       setSectionToken(id, r.section_updated_at);
       set({ savedState: "saved" });
-      useUiStore.getState().notifySectionSaved(id);
+      useUiStore.getState().notifySectionSaved(id, body_md);
       // section_update bumps the note's updated_at server-side, and updated_at is a filter
       // axis (advanced-search dateRange chip, CalendarExpanded's record histogram + day list)
       // — route through the same chokepoint as every other mutation so those stay live.
       const noteId = get().activeNote?.note.id;
       if (noteId) get().patchNoteSummary(noteId, { updated_at: r.updated_at });
+      return "saved";
     } catch (e) {
       const code = (e as { code?: string } | null)?.code;
       if (expected && code === "CONFLICT") {
@@ -206,7 +213,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
             reportFallback("section-save", "saved_into_trash");
             emitNotice(t("editor.saved_into_trash"));
             set({ savedState: "saved" });
-            return;
+            return "saved";
           } catch {
             // call() 이 토스트했다 — 아래 사라진 섹션 처리로.
           }
@@ -232,6 +239,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         }
       }
       set({ savedState: "failed" });
+      return expected && code === "CONFLICT" ? "held" : "failed";
     }
   };
 
@@ -564,10 +572,8 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         const newSections = [...n.sections];
         newSections[0].body_md = body_md;
         set({ activeNote: { ...n, sections: newSections }, activeBodyEmpty: isNoteBodyEmpty(newSections) });
-        if (body_md.trim().length > 0) {
-          await get().ensureMaterialized();
-        }
-        return;
+        if (body_md.trim().length > 0 && !(await get().ensureMaterialized())) return "failed";
+        return "saved";
       }
       // activeBodyEmpty only — never patch activeNote.sections here. EditorPanel's note-load
       // effect calls editor.commands.setContent() on any new activeNote reference; doing that on
@@ -588,8 +594,9 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
       // 나가면 앞 저장이 올린 토큰과 어긋나 자기 자신과 충돌한다 — 토큰은 보낼 차례가 왔을 때 읽는다.
       const run = (saveChains.get(id) ?? Promise.resolve()).then(() => sendSectionBody(id, body_md));
       saveChains.set(id, run);
-      await run;
+      const result = await run;
       if (saveChains.get(id) === run) saveChains.delete(id);
+      return result;
     },
 
     saveConflict: null,
@@ -602,13 +609,15 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
       // 디바운스 대기분까지 게이트로 모은다 — 게이트가 열려 있으니 서버로는 안 나가고 본문만 쌓인다.
       await flushAll();
       const held = heldConflictBodies();
-      if (mode === "copy") {
-        try {
-          await copyHeldConflictBodies(c.noteId, held);
-        } catch {
-          // call() 이 토스트했다. 사본이 없으면 다시 불러오지 않는다 — 내 본문의 유일한 사본이 게이트에 있다.
-          // ponytail: 여러 섹션 중 일부만 복사된 뒤 실패하면 재시도가 앞 사본을 한 번 더 만든다(중복이지 유실 아님).
-          return false;
+      if (mode === "copy" || mode === "reload") {
+        if (mode === "copy") {
+          try {
+            await copyHeldConflictBodies(c.noteId, held);
+          } catch {
+            // call() 이 토스트했다. 사본이 없으면 다시 불러오지 않는다 — 내 본문의 유일한 사본이 게이트에 있다.
+            // ponytail: 여러 섹션 중 일부만 복사된 뒤 실패하면 재시도가 앞 사본을 한 번 더 만든다(중복이지 유실 아님).
+            return false;
+          }
         }
         const heldIds = held.map(([id]) => id);
         // 다시 읽기 전에 에디터 캐시를 비운다(게이트가 열려 있어 reloadActive 는 이 섹션들을 건너뛴다).
@@ -620,8 +629,8 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         runBodyCacheDiscardHooks(heldIds);
         clearConflictBodies();
         set({ saveConflict: null, savedState: "saved" });
-        // 내 글이 어디로 갔는지 알린다(감사 M-19) — 안 알리면 "내 글이 사라졌다"로 보인다.
-        emitNotice(t("editor.conflict_copied", { name: t("editor.conflict_copy_name") }));
+        // 내 글이 어디로 갔는지 알린다(감사 M-19) — 안 알리면 "내 글이 사라졌다"로 보인다. reload 는 호출자가 알린다.
+        if (mode === "copy") emitNotice(t("editor.conflict_copied", { name: t("editor.conflict_copy_name") }));
         return true;
       }
       let detail: NoteDetail;
@@ -724,29 +733,33 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
       return null;
     },
 
-    selectNote: async (id) => {
+    selectNote: async (id) => { await get().selectNoteWithResult(id); },
+    selectNoteWithResult: async (id) => {
       get().discardDraft();
-      if (get().loadingNoteId === id) return;
+      if (get().loadingNoteId === id) return "superseded";
+      const seq = ++selectNoteSeq;
       // Set before the flushAll() await (not after) — closes the window where EditorPanel's
       // eager empty-state draft effect (fires when activeNote/loadingNoteId/activeTabId are all
       // null/false, e.g. right after discardDraft() above) could otherwise race this switch and
       // spin up a competing draft while this note is still loading.
       set({ loadingNoteId: id });
       await flushAll();
-      if (!(await preserveConflictOnLeave(id))) {
+      if (seq !== selectNoteSeq) return "superseded";
+      const preserved = await preserveConflictOnLeave(id);
+      if (seq !== selectNoteSeq) return "superseded";
+      if (!preserved) {
         set({ loadingNoteId: null }); // 사본을 못 남겼으면 머문다 — 충돌 배너가 그대로 있다.
-        return;
+        return "failed";
       }
-      const seq = ++selectNoteSeq;
       try {
-        const detail = await call<NoteDetail>("note_get", { id });
-        if (seq !== selectNoteSeq) return;
+        const detail = fields.restore(await call<NoteDetail>("note_get", { id }));
+        if (seq !== selectNoteSeq) return "superseded";
         seedSectionTokens(detail.sections);
         set({
           activeNote: detail,
           activeDraft: false,
           loadingNoteId: null,
-          savedState: "saved",
+          savedState: noteHasSaveFailure(id, detail.sections.map((s) => s.id)) ? "failed" : "saved",
           activeBodyEmpty: isNoteBodyEmpty(detail.sections),
         });
         // Bug fix: id-only opens (dashboard board/calendar/timeline/map, search, note:// links)
@@ -757,9 +770,11 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         // backstop for when loadTree() later wholesale-replaces noteIndex.
         get().mergeNoteSummaries([detail.note]);
         useTabsStore.getState().pushTab(id);
+        return "opened";
       } catch {
-        if (seq !== selectNoteSeq) return;
+        if (seq !== selectNoteSeq) return "superseded";
         set({ loadingNoteId: null });
+        return "failed";
       }
     },
 
@@ -785,7 +800,8 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         // clipboard-image-paste path for the concrete repro this closes.
         await flushAll();
         const before = get().activeNote?.attachments;
-        const detail = await call<NoteDetail>("note_get", { id });
+        const detail = fields.restore(await call<NoteDetail>("note_get", { id }), true);
+        if (get().activeNote?.note.id !== id) return;
         // D2②: 서버에서 바뀐 섹션(토큰이 움직였다)은 에디터 캐시를 버린다 — 안 그러면 낡은 본문이 다시
         // 그려지고 방금 받은 새 토큰으로 다음 타이핑이 원격 편집을 덮는다. 위 flushAll 로 이 기기의 미저장
         // 편집은 이미 저장됐거나(토큰이 따라 움직였다 → 여기 안 걸린다) 충돌 게이트에 있다(제외) — 버려지는
@@ -1001,7 +1017,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         savedState: "saving",
       });
       get().patchNoteSummary(n.note.id, { title });
-      scheduleTitleFlush(title, n.note.id);
+      fields.schedule(n.note.id, "title", title, n.note.title);
     },
 
     setNoteYear: (year) => {
@@ -1022,7 +1038,7 @@ export const createNotesActiveSlice: StateCreator<NotesState, [], [], NotesActiv
         savedState: "saving",
       });
       get().patchNoteSummary(n.note.id, { year });
-      scheduleYearFlush(year, n.note.id);
+      fields.schedule(n.note.id, "year", year, n.note.year);
     },
   };
 };

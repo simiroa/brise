@@ -116,10 +116,10 @@ const WEATHER_MOD: Record<string, { sat: number; light: number }> = {
   "home.weather_partly_cloudy": { sat: 0.85, light: 0.97 },
   "home.weather_overcast": { sat: 0.55, light: 0.9 },
   "home.weather_fog": { sat: 0.3, light: 1.06 },
-  "home.weather_rain": { sat: 0.6, light: 0.78 },
-  "home.weather_showers": { sat: 0.55, light: 0.72 },
+  "home.weather_rain": { sat: 0.42, light: 0.74 },
+  "home.weather_showers": { sat: 0.42, light: 0.7 },
   "home.weather_thunder": { sat: 0.5, light: 0.62 },
-  "home.weather_snow": { sat: 0.45, light: 1.14 },
+  "home.weather_snow": { sat: 0.35, light: 0.8 },
   "home.weather_unknown": { sat: 1, light: 1 },
 };
 
@@ -172,7 +172,44 @@ const TONE_VARS: Record<SkyTone, Record<string, string>> = {
   },
 };
 
-function css([r, g, b]: RGB): string {
+// ── 글자 대비 보증 ────────────────────────────────────────────────────────────
+// 평균 휘도로 톤만 고르면 중간 밝기 하늘(골든아워·흐린 낮·비)에서 어느 잉크로도 4.5:1 이 안 나왔다(실측 2.3~4.4).
+// 두 잉크 각각에 대해 "가장 나쁜 스톱 위의 흐린(muted) 글자가 4.5:1 이 되는 최소 스크림 농도"를 구해 더 약한 쪽을 쓴다.
+const INK: Record<SkyTone, RGB> = { light: [244, 246, 247], dark: [34, 40, 44] };
+const SCRIM_RGB: Record<SkyTone, RGB> = { light: [8, 12, 18], dark: [255, 255, 255] };
+const SCRIM_BASE: Record<SkyTone, number> = { light: 0.2, dark: 0.22 };
+const MUTED_ALPHA = 0.72; // --on-sky-muted 의 불투명도(작은 글자가 쓰는 쪽 = 가장 나쁜 경우)
+const SCRIM_MAX = 0.62;
+const mixRgb = (a: RGB, b: RGB, t: number): RGB => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+const contrastRatio = (a: RGB, b: RGB): number => {
+  const [x, y] = [relativeLuminance(a), relativeLuminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+};
+/** 이 톤·스크림 농도에서 세 스톱 중 가장 나쁜 muted 글자 대비. */
+export function worstContrast(palette: SkyPalette, tone: SkyTone, scrimAlpha: number): number {
+  return Math.min(
+    ...palette.map((stop) => {
+      const bg = mixRgb(stop, SCRIM_RGB[tone], scrimAlpha);
+      return contrastRatio(mixRgb(bg, INK[tone], MUTED_ALPHA), bg);
+    }),
+  );
+}
+function scrimNeeded(palette: SkyPalette, tone: SkyTone): number {
+  for (let a = SCRIM_BASE[tone]; a <= SCRIM_MAX + 1e-9; a += 0.02) if (worstContrast(palette, tone, a) >= 4.5) return a;
+  return SCRIM_MAX;
+}
+export function pickInk(palette: SkyPalette): { tone: SkyTone; scrim: string } {
+  const pref = toneForPalette(palette);
+  const other: SkyTone = pref === "light" ? "dark" : "light";
+  const [ap, ao] = [scrimNeeded(palette, pref), scrimNeeded(palette, other)];
+  // 선호 톤이 4.5 를 못 만들거나(최대 농도) 다른 톤이 확실히 약한 스크림으로 되면 바꾼다.
+  const tone = ao + 0.06 < ap ? other : pref;
+  const a = tone === pref ? ap : ao;
+  const [r, g, b] = SCRIM_RGB[tone];
+  return { tone, scrim: `rgba(${r},${g},${b},${a.toFixed(2)})` };
+}
+
+export function css([r, g, b]: RGB): string {
   return `rgb(${Math.round(r)} ${Math.round(g)} ${Math.round(b)})`;
 }
 
@@ -191,8 +228,8 @@ export function skyStyle(opts: {
     ? solarElevation(opts.loc.lat, opts.loc.lng, opts.date)
     : fallbackElevation(opts.date);
   const palette = applyWeather(paletteForElevation(elevation), opts.weatherCode);
-  const tone = toneForPalette(palette);
-  const vars = { ...TONE_VARS[tone] };
+  const { tone, scrim } = pickInk(palette);
+  const vars = { ...TONE_VARS[tone], "--sky-scrim": scrim };
   const gradient = `linear-gradient(180deg, ${css(palette[0])} 0%, ${css(palette[1])} 58%, ${css(palette[2])} 100%)`;
   const background = `linear-gradient(var(--sky-scrim), var(--sky-scrim)), ${gradient}`;
   return { elevation, background, tone, vars, palette };

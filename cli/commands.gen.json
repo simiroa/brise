@@ -92,22 +92,7 @@
           "required": true
         },
         {
-          "name": "provider",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "endpoint",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "api_key",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "model",
+          "name": "profile_id",
           "type": "string",
           "required": false
         },
@@ -133,22 +118,7 @@
           "required": false
         },
         {
-          "name": "provider",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "endpoint",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "api_key",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "model",
+          "name": "profile_id",
           "type": "string",
           "required": false
         },
@@ -217,22 +187,7 @@
           "required": false
         },
         {
-          "name": "provider",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "endpoint",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "api_key",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "model",
+          "name": "profile_id",
           "type": "string",
           "required": false
         },
@@ -284,22 +239,7 @@
           "required": true
         },
         {
-          "name": "provider",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "endpoint",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "api_key",
-          "type": "string",
-          "required": false
-        },
-        {
-          "name": "model",
+          "name": "profile_id",
           "type": "string",
           "required": false
         },
@@ -307,6 +247,32 @@
           "name": "request_id",
           "type": "string",
           "required": false
+        }
+      ]
+    },
+    "attachment_add_bookmark": {
+      "group": "attachments",
+      "doc": "chart 참조와 같은 모양의 **참조**다. 앵커는 Rust 에게 불투명 문자열 — 프런트가 정한다: 포인트 `pt-<안정 id>`(글 data-point 마크 · 시트 SheetDoc.points · 관계도 DiagramV2.points 가 위치를 든다, 포인트 W1) · 페이지 `",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "section_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "anchor",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
         }
       ]
     },
@@ -637,6 +603,52 @@
         }
       ]
     },
+    "briefing_block_create": {
+      "group": "briefing",
+      "doc": "repo::briefing::block_create. ① 검증을 전부 먼저 — 실패면 쓰기 0(받은편지함도 만들지 않는다). ② 받은편지함은 서버측 folders::ensure_inbox_folder_id(멱등, 노트북당 하나 — 수집·펫·모바일과 같은 규약). ③ notes::crea",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "day",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "start_time",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "end_time",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "folder_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "memo",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "remind_offset_min",
+          "type": "integer",
+          "required": false
+        }
+      ]
+    },
     "briefing_note_quote": {
       "group": "briefing",
       "doc": "repo::briefing::note_quote. 후보 = 그 노트북의 살아 있는 노트(삭제·보관 제외, search_excluded 폴더 제외) 중 최근 수정 2000개(ponytail: 10만 노트 전체 무작위 정렬 회피 — 천장·업그레이드는 코드 주석). 그 안에서 무작위 순서로 ",
@@ -690,12 +702,67 @@
         }
       ]
     },
+    "briefing_resume": {
+      "group": "briefing",
+      "doc": "repo::briefing::resume. 마지막 작업 = 활동 기록 사람 행(HUMAN_ONLY_SQL)이 보관 창(7일) 안일 때만(kind last_work). 창 밖·활동 없음·자동 정돈 행뿐이면 notes.updated_at 으로 kind recent_change — \"마지막 ",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "folder_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
     "calendar_marks_list": {
       "group": "calendar_marks",
       "doc": "repo::calendar_marks::list",
       "args": [
         {
           "name": "workspace_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "chat_plan_apply": {
+      "group": "pet",
+      "doc": "targets(chat-answer-ui W3) = 바뀐 노트·섹션(새 섹션은 그 노트의 마지막 섹션, section_update 는 그 섹션, 습관은 없음) — 적용 뒤",
+      "args": [
+        {
+          "name": "items",
+          "type": "array",
+          "item": "json",
+          "required": true
+        },
+        {
+          "name": "write_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "hunks",
+          "type": "array",
+          "item": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "chat_plan_undo": {
+      "group": "pet",
+      "doc": "저널 역순 되돌리기(automation::journal::undo) — 만든 노트 → 휴지통, 섹션 → 삭제, 상태·체크 → 이전 값, 링크·날짜 → 삭제.",
+      "args": [
+        {
+          "name": "undo_token",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "write_id",
           "type": "string",
           "required": false
         }
@@ -954,27 +1021,6 @@
         }
       ]
     },
-    "folder_set_exclusions": {
-      "group": "notes",
-      "doc": "VALIDATION(`folder_ai_role:`): ai_excluded 를 **켤 때** 자기나 하위 폴더에 역할(auto_role)이 있으면 거부.",
-      "args": [
-        {
-          "name": "id",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "search_excluded",
-          "type": "boolean",
-          "required": true
-        },
-        {
-          "name": "ai_excluded",
-          "type": "boolean",
-          "required": true
-        }
-      ]
-    },
     "folder_set_icon": {
       "group": "notes",
       "doc": "",
@@ -1018,22 +1064,6 @@
         },
         {
           "name": "parent_id",
-          "type": "string",
-          "required": false
-        }
-      ]
-    },
-    "folder_set_rules": {
-      "group": "notes",
-      "doc": "",
-      "args": [
-        {
-          "name": "id",
-          "type": "string",
-          "required": true
-        },
-        {
-          "name": "rules",
           "type": "string",
           "required": false
         }
@@ -1100,6 +1130,11 @@
           "name": "id",
           "type": "string",
           "required": true
+        },
+        {
+          "name": "source_note_id",
+          "type": "string",
+          "required": false
         }
       ]
     },
@@ -1136,6 +1171,97 @@
         {
           "name": "count",
           "type": "integer",
+          "required": false
+        }
+      ]
+    },
+    "habit_create": {
+      "group": "habits",
+      "doc": "position = 이 노트북 기존 습관 중 MAX+1(맨 뒤 append).",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "icon",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "hue",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "weekday_mask",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "time_of_day",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "target_per_week",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "target_per_month",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "ends_on",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "remind_at",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "count_target",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "count_dir",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "count_unit",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "count_period",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "remind_days_before",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "starts_on",
+          "type": "string",
           "required": false
         }
       ]
@@ -1182,6 +1308,54 @@
         }
       ]
     },
+    "habit_list_archived": {
+      "group": "habits",
+      "doc": "repo::habits::list_archived",
+      "args": [
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "habit_set_archived": {
+      "group": "habits",
+      "doc": "repo::habits::set_archived — archived_at 만 바꾼다(이미 보관이면 처음 시각 유지). habit_update 는 아이콘·목표를 통째 교체해",
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "archived",
+          "type": "boolean",
+          "required": true
+        }
+      ]
+    },
+    "habit_skip": {
+      "group": "habits",
+      "doc": "repo::habits::skip — habit_skips 표(v135). 건너뛴 날은 쉬는 요일과 같은 판정: 7일·평생 분모에서 빠지고 연속은 끊지도 더하지도 않으며",
+      "args": [
+        {
+          "name": "habit_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "day",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "skipped",
+          "type": "boolean",
+          "required": true
+        }
+      ]
+    },
     "habit_today": {
       "group": "habits",
       "doc": "repo::habits::today — week() 한 판정(due_today)을 그대로 요약. 기한이 지난 습관은 빠진다.",
@@ -1193,6 +1367,102 @@
         },
         {
           "name": "day",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "habit_update": {
+      "group": "habits",
+      "doc": "title·weekday_mask·archived 는 제공된 필드만 반영, icon/hue/target_per_week/ends_on 은 항상 보낸 값으로 교체 —",
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "icon",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "hue",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "weekday_mask",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "archived",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "time_of_day",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "target_per_week",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "target_per_month",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "ends_on",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "remind_at",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "count_target",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "count_dir",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "count_unit",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "count_period",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "remind_days_before",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "starts_on",
           "type": "string",
           "required": false
         }
@@ -1320,6 +1590,44 @@
         }
       ]
     },
+    "live_view_read": {
+      "group": "live_view",
+      "doc": "데이터 블록(view: sheet|section|video, K6) 은 note_id 가 있어야 읽고 같은 노트의 섹션·첨부만 — tool = sheet_block|section_block|video_block, 값 계산·그리기는 프런트(시트 수식 엔진·차트 렌더러).",
+      "args": [
+        {
+          "name": "source",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "note_ai_brief": {
+      "group": "notes",
+      "doc": "AI·보고서가 보는 출처 한 줄(`note_context::ai_brief` — 챗 근거·정돈·HTML 데이터 블록과 같은 관문). 예: \"출처: 외부 수집 · 미확인 · 3개월 전 기준\".",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "note_ai_points": {
+      "group": "notes",
+      "doc": "AI·보고서가 보는 포인트 한 줄(`note_context::ai_points` — 챗 note_get·정돈·HTML 카탈로그와 같은 관문). 예: \"포인트: 매출(시트)=1,200; 결론(글)=끊어짐\".",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
     "note_archive": {
       "group": "notes",
       "doc": "archived_at 를 세팅한다. delete()와 달리 FTS 행을 지우지 않는다(fts_delete 미호출) —",
@@ -1364,6 +1672,17 @@
         }
       ]
     },
+    "note_context_get": {
+      "group": "notes",
+      "doc": "\"노트 맥락\" 패널(더보기)용 읽기 전용 조립 — 새 표·쓰기 없음. 봉투 + 작성 주체·외부 여부(knowledge::external_origin 한 곳)·출처 수 +",
+      "args": [
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
     "note_cover_image": {
       "group": "dashboard",
       "doc": "First image attachment (position ASC). rel_path is the *thumbnail* path",
@@ -1387,6 +1706,63 @@
         {
           "name": "title",
           "type": "string",
+          "required": false
+        },
+        {
+          "name": "year",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "month",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "day",
+          "type": "integer",
+          "required": false
+        }
+      ]
+    },
+    "note_create_queued": {
+      "group": "notes",
+      "doc": "폰 대기열 올리기(docs/PLAN-2026-11-28-mobile-restart.md §3.3, W2) 전용 — 셸(코틀린)이 PC 가 보일 때 부른다.",
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "folder_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "body_md",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "sections",
+          "type": "array",
+          "item": "json",
           "required": false
         },
         {
@@ -1669,14 +2045,30 @@
         }
       ]
     },
-    "note_purge": {
+    "note_mark_opened": {
       "group": "notes",
-      "doc": "CASCADE로 하위 콘텐츠 삭제, FTS 행 삭제, internal 링크 정리, 첨부 파일은 커밋 후 정리",
+      "doc": "notes.last_opened_at 을 지금으로 — 최댓값으로만 쓴다(더 늦은 기록을 덮지 않음 = 동기화 합치기 규칙). updated_at 은 건드리지 않고 이벤트도 없다.",
       "args": [
         {
           "name": "id",
           "type": "string",
           "required": true
+        }
+      ]
+    },
+    "note_purge": {
+      "group": "notes",
+      "doc": "trash_workspace_id가 있으면 해당 노트북의 휴지통에 남은 노트만 삭제. CASCADE로 하위 콘텐츠 삭제, FTS 행 삭제, internal 링크 정리, 첨부 파일은 커밋 후 정리",
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "trash_workspace_id",
+          "type": "string",
+          "required": false
         }
       ]
     },
@@ -1752,12 +2144,24 @@
           "required": false
         },
         {
+          "name": "exclude_tags",
+          "type": "array",
+          "item": "string",
+          "required": false
+        },
+        {
           "name": "region",
           "type": "json",
           "required": false
         },
         {
           "name": "statuses",
+          "type": "array",
+          "item": "string",
+          "required": false
+        },
+        {
+          "name": "exclude_statuses",
           "type": "array",
           "item": "string",
           "required": false
@@ -1908,7 +2312,7 @@
     },
     "note_related": {
       "group": "notes",
-      "doc": "같은 워크스페이스 내에서만 후보를 찾고 자기 자신은 제외. 단일 SQL로 4개 신호를 합산한",
+      "doc": "같은 노트북 안에서만 후보를 찾고 자기 자신은 제외. 단일 SQL 로 신호를 합산한 score desc,",
       "args": [
         {
           "name": "id",
@@ -2288,6 +2692,11 @@
           "name": "request_id",
           "type": "string",
           "required": false
+        },
+        {
+          "name": "profile_id",
+          "type": "string",
+          "required": false
         }
       ]
     },
@@ -2334,6 +2743,32 @@
         }
       ]
     },
+    "pet_chat_section_mark": {
+      "group": "pet",
+      "doc": "만들기 카드(create_section)의 본문을 넣은 기록을 그 답의 meta.section_done 에 남긴다 — 앱을 다시 켜도 카드가",
+      "args": [
+        {
+          "name": "created_at",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "note_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "section_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "new_note",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
     "pet_conversation_save": {
       "group": "pet",
       "doc": "대화 종료 후 사용자가 저장을 확인했을 때 호출한다. 서버가 먼저 AI에 구조화 요약",
@@ -2362,6 +2797,16 @@
         },
         {
           "name": "title",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "folder_id",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "status",
           "type": "string",
           "required": false
         }
@@ -2512,6 +2957,11 @@
         {
           "name": "limit",
           "type": "integer",
+          "required": false
+        },
+        {
+          "name": "scope",
+          "type": "string",
           "required": false
         }
       ]
@@ -2684,6 +3134,11 @@
           "name": "entries",
           "type": "json",
           "required": true
+        },
+        {
+          "name": "expected_workspace_id",
+          "type": "string",
+          "required": false
         }
       ]
     },

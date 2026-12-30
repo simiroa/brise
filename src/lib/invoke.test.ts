@@ -86,6 +86,48 @@ describe("invoke.ts — window close", () => {
     await closeHandler!({ preventDefault: () => {} });
   });
 
+  it("keeps the window open on cancel and closes only after a successful field retry", async () => {
+    const message = vi.fn().mockResolvedValueOnce("Cancel").mockResolvedValueOnce("Yes");
+    vi.doMock("@tauri-apps/plugin-dialog", () => ({ message }));
+    try {
+      const saves = await import("./sectionSaveFailures");
+      const key = saves.fieldFailureKey("A", "title");
+      saves.markSaveFailed(key, async () => saves.clearSaveFailed(key), { noteId: "A", discard: vi.fn() });
+      await import("./invoke");
+      await closeHandler!({ preventDefault: () => {} });
+      expect(invokeMock).not.toHaveBeenCalledWith("window_close_confirmed", undefined);
+      expect(saves.failedFieldNoteCount()).toBe(1);
+      await closeHandler!({ preventDefault: () => {} });
+      expect(saves.failedFieldNoteCount()).toBe(0);
+      expect(invokeMock).toHaveBeenCalledWith("window_close_confirmed", undefined);
+    } finally {
+      vi.doUnmock("@tauri-apps/plugin-dialog");
+    }
+  });
+
+  it("a failed close retry stays open and explicit discard only drops the pending note fields", async () => {
+    const message = vi.fn().mockResolvedValueOnce("Yes").mockResolvedValueOnce("No");
+    vi.doMock("@tauri-apps/plugin-dialog", () => ({ message }));
+    try {
+      const saves = await import("./sectionSaveFailures");
+      const discard = vi.fn();
+      for (const field of ["title", "year"]) {
+        saves.markSaveFailed(saves.fieldFailureKey("A", field), async () => {}, { noteId: "A", discard });
+      }
+      saves.markSaveFailed("section");
+      await import("./invoke");
+      await closeHandler!({ preventDefault: () => {} });
+      expect(invokeMock).not.toHaveBeenCalledWith("window_close_confirmed", undefined);
+      expect(saves.failedFieldNoteCount()).toBe(1);
+      await closeHandler!({ preventDefault: () => {} });
+      expect(discard).toHaveBeenCalledTimes(2);
+      expect(saves.hasSaveFailed("section")).toBe(true);
+      expect(invokeMock).toHaveBeenCalledWith("window_close_confirmed", undefined);
+    } finally {
+      vi.doUnmock("@tauri-apps/plugin-dialog");
+    }
+  });
+
   it("main label: saves geometry then calls window_close_confirmed, never hide()", async () => {
     winMock.label = "main";
     await import("./invoke");

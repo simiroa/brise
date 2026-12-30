@@ -2,7 +2,7 @@
   "note_tree": "Note Tree",
   "search_results": "Search Results",
   "favorites": "Favorites",
-  "inbox": "Inbox",
+  "inbox": "Unsorted",
   "n_notes": "{{n}} notes",
   "n_folders": "{{n}} folders",
   "add_folder": "New folder",
@@ -22,8 +22,12 @@
   "notes_fallback": "Notes",
   "empty_workspace": "No notes yet. Add a folder with + above, then create a note.",
   "backup_nudge_message": "This update rewrites older notes' text formatting the next time you edit them. Consider making a backup first.",
+  "backup_nudge_title": "Backup recommended",
   "parent_folder": "Parent folder",
   "parent_folder_none": "None (top level)",
   "parent_folder_has_children": "A folder that has subfolders can't be placed inside another folder",
-  "folder_excluded_inherited": "excluded by parent folder"
+  "folder_excluded_inherited": "excluded by parent folder",
+  "folders_section": "Folders",
+  "recent": "Recent",
+  "wiki": "Wiki"
 }

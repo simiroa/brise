@@ -8,10 +8,11 @@ commands:
       year_to: "integer?"         # inclusive, year_from <= year_to (동일 연도 검색 허용), 생략 시 연도 상한 제한 없음
       workspace_id: "uuid|omit=active"
       limit: "integer?|omit=500"  # 기본 500 (SEARCH_RESULT_CAP)
+      scope: "'all'|'title'|'body'|omit=all"  # 키워드가 걸리는 열 — title=제목, body=본문+출처, all=+태그(PLAN-2026-11-23-filter-axes W7)
     output:
       results: "NoteSummary[]"    # year 오름차순 정렬
       total: integer
-    errors: [VALIDATION]          # year_from > year_to
+    errors: [VALIDATION]          # year_from > year_to · 모르는 scope
     agent:
       kind: read
       description: |
@@ -22,6 +23,7 @@ commands:
         year_to: "사건 연도 상한 (포함, 생략 시 제한 없음)"
         workspace_id: "조회할 노트북 id"
         limit: "가져올 최대 결과 개수. 결과 크기와 토큰 절약을 위해 필요한 만큼 작은 값(예: 10~20)을 권장합니다 (상한 500)"
+        scope: "검색할 열 ('all' 전체 · 'title' 제목만 · 'body' 본문과 출처만, 생략 시 all)"
     notes: |
       query가 비어있지 않으면 notes_fts MATCH (title/body/source_body/tag_names 전체 컬럼),
       결과를 year BETWEEN으로 교집합. 흐름 상세: service/search.yaml

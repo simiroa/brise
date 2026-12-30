@@ -25,13 +25,16 @@ import {
   type YearRange,
 } from "./layout";
 import { TimelineBrush, type BrushHitTick } from "./Brush";
+import { SegmentedControl } from "../../common/SegmentedControl";
 import { ModalShell } from "../../ModalShell";
 import { useSearchStore } from "../../../stores/search";
 import { useTaxonomyStore } from "../../../stores/taxonomy";
+import { pad2 } from "../../../lib/dateUtils";
 
 export interface TimelineHeaderBarProps {
   view: YearRange;
   fullRange: YearRange;
+  today?: number;
   tickStep: number;
   isZoomed: boolean;
   fitRange: YearRange | null;
@@ -54,6 +57,7 @@ export interface TimelineHeaderBarProps {
 export const TimelineHeaderBar = memo(function TimelineHeaderBar({
   view,
   fullRange,
+  today,
   tickStep,
   isZoomed,
   fitRange,
@@ -100,20 +104,24 @@ export const TimelineHeaderBar = memo(function TimelineHeaderBar({
 
   const isYearActive = tickStep >= 1 - 1e-9;
   const isMonthActive = !isYearActive && tickStep >= 1 / 12 - 1e-9;
-  const isDayActive = !isYearActive && !isMonthActive;
+  const activeScale: "year" | "month" | "day" = isYearActive
+    ? "year"
+    : isMonthActive
+      ? "month"
+      : "day";
 
   return (
     <>
-      {/* 한 줄: [읽기 전용 보기 readout + 기간 필터] | 미니맵 브러시 | [배율 · 점프] */}
+      {/* 한 줄: [기간 칩] [미니맵] [연 · 월 · 일] [오늘 · 맞춤] */}
       <div
         className="timeline-header-wrap"
         data-testid="timeline-range"
         style={{
           flex: "none",
           display: "grid",
-          gridTemplateColumns: "1fr minmax(260px, 520px) 1fr",
+          gridTemplateColumns: "minmax(0, 1fr) minmax(220px, 480px) auto",
           alignItems: "center",
-          gap: "var(--space-4)",
+          gap: "var(--space-3)",
           padding: "var(--space-2) 0 var(--space-3)",
         }}
       >
@@ -123,7 +131,8 @@ export const TimelineHeaderBar = memo(function TimelineHeaderBar({
             alignItems: "center",
             gap: "var(--space-2)",
             minWidth: 0,
-            flexWrap: "wrap",
+            flexWrap: "nowrap",
+            overflow: "hidden",
           }}
         >
           <RangeControl
@@ -192,6 +201,7 @@ export const TimelineHeaderBar = memo(function TimelineHeaderBar({
           trackRef={brushTrackRef}
           full={fullRange}
           view={view}
+          today={today}
           width={brushW}
           marks={minimapMarks}
           hitTicks={searchTicks}
@@ -204,84 +214,29 @@ export const TimelineHeaderBar = memo(function TimelineHeaderBar({
             display: "flex",
             alignItems: "center",
             justifyContent: "flex-end",
-            flexWrap: "wrap",
+            flexWrap: "nowrap",
             gap: "var(--space-2)",
             minWidth: 0,
           }}
         >
-          {/* Scale preset buttons: Year / Month / Day — L1 responsive degradation (WORKORDER-2026-08-23 §3.3 ④) */}
-          <div
+          {/* 연 · 월 · 일 — 공용 SegmentedControl (W8 Q12) */}
+          <SegmentedControl<"year" | "month" | "day">
+            compact
             className="timeline-scale-presets"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "var(--space-2xs)",
-              border: "none",
-              borderRadius: "var(--radius-sm)",
-              background: "transparent",
-              padding: 0,
-              height: 28,
-              boxSizing: "border-box",
+            testId="timeline-scale-control"
+            ariaLabel={t("home.timeline_scale")}
+            value={activeScale}
+            onChange={(next) => {
+              if (next === "year") zoomToYear();
+              else if (next === "month") zoomToMonth();
+              else zoomToDay();
             }}
-          >
-            <button
-              type="button"
-              data-testid="timeline-scale-year"
-              onClick={zoomToYear}
-              title={t("search.timeline_zoom_year")}
-              className="icon-glow"
-              style={{
-                ...scaleBtnStyle,
-                background: "transparent",
-                color: isYearActive ? "var(--accent)" : "var(--muted)",
-                opacity: isYearActive ? 1 : 0.7,
-                filter: isYearActive
-                  ? "drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 60%, transparent))"
-                  : "none",
-                fontWeight: isYearActive ? 600 : 400,
-              }}
-            >
-              {t("search.timeline_zoom_year")}
-            </button>
-            <button
-              type="button"
-              data-testid="timeline-scale-month"
-              onClick={zoomToMonth}
-              title={t("search.timeline_zoom_month")}
-              className="icon-glow"
-              style={{
-                ...scaleBtnStyle,
-                background: "transparent",
-                color: isMonthActive ? "var(--accent)" : "var(--muted)",
-                opacity: isMonthActive ? 1 : 0.7,
-                filter: isMonthActive
-                  ? "drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 60%, transparent))"
-                  : "none",
-                fontWeight: isMonthActive ? 600 : 400,
-              }}
-            >
-              {t("search.timeline_zoom_month")}
-            </button>
-            <button
-              type="button"
-              data-testid="timeline-scale-day"
-              onClick={zoomToDay}
-              title={t("search.timeline_zoom_day")}
-              className="icon-glow"
-              style={{
-                ...scaleBtnStyle,
-                background: "transparent",
-                color: isDayActive ? "var(--accent)" : "var(--muted)",
-                opacity: isDayActive ? 1 : 0.7,
-                filter: isDayActive
-                  ? "drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 60%, transparent))"
-                  : "none",
-                fontWeight: isDayActive ? 600 : 400,
-              }}
-            >
-              {t("search.timeline_zoom_day")}
-            </button>
-          </div>
+            options={[
+              { value: "year", label: t("search.timeline_zoom_year"), title: t("search.timeline_zoom_year"), testId: "timeline-scale-year" },
+              { value: "month", label: t("search.timeline_zoom_month"), title: t("search.timeline_zoom_month"), testId: "timeline-scale-month" },
+              { value: "day", label: t("search.timeline_zoom_day"), title: t("search.timeline_zoom_day"), testId: "timeline-scale-day" },
+            ]}
+          />
 
           {/* 좁아지면 접히는 쪽은 오늘/맞춤이다 — 브러시가 대신할 수 있는 "점프"이기 때문.
               연/월/일은 남긴다: 배율은 그 밖에 휠 줌뿐이라 접으면 대체 수단이 사라진다. */}
@@ -328,10 +283,10 @@ export const TimelineHeaderBar = memo(function TimelineHeaderBar({
  */
 export function formatViewBound(frac: number, step: number): string {
   const p = fractionalYearToDate(frac);
-  const mm = String(p.month).padStart(2, "0");
+  const mm = pad2(p.month);
   if (step >= 1 - 1e-9) return String(Math.round(frac));
   if (step >= 1 / 12 - 1e-9) return `${p.year}-${mm}`;
-  return `${p.year}-${mm}-${String(p.day).padStart(2, "0")}`;
+  return `${p.year}-${mm}-${pad2(p.day)}`;
 }
 
 /**
@@ -452,20 +407,4 @@ const zoomBtnStyle: CSSProperties = {
   alignItems: "center",
   justifyContent: "center",
   transition: "color var(--dur-fast) ease, filter var(--dur-fast) ease, opacity var(--dur-fast) ease",
-};
-
-const scaleBtnStyle: CSSProperties = {
-  border: "none",
-  background: "transparent",
-  borderRadius: "var(--radius-xs)",
-  padding: "var(--space-2xs) 8px",
-  height: 22,
-  color: "var(--muted)",
-  fontSize: "var(--text-xs)",
-  cursor: "pointer",
-  whiteSpace: "nowrap",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  transition: "background var(--dur-fast) ease, color var(--dur-fast) ease",
 };

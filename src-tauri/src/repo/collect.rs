@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn brain_rows_are_invisible_to_the_collect_view() {
         let mut conn = test_conn();
-        crate::repo::automation::def::ensure_definitions(&conn, "ws1", &now_iso()).unwrap();
+        crate::repo::automation::def::seed_defaults(&conn, "ws1", &now_iso()).unwrap();
         let tidy: String = conn.query_row("SELECT id FROM automations WHERE builtin_key='tidy'", [], |r| r.get(0)).unwrap();
         assert!(list(&conn, "ws1").unwrap().is_empty());
         assert!(get(&conn, &tidy).unwrap().is_none());
@@ -647,12 +647,12 @@ mod tests {
         assert!(find_due(&c2, &now_iso(), &now_iso()).unwrap().iter().any(|d| d.id == s.id));
     }
 
-    /// 수집 소스만 있는 노트북에 부팅 재시드가 브레인 기본 역할을 심지 않는다(브레인 첫 켜기 카드가 그대로 — W6).
+    /// 수집 소스만 있는 노트북에 부팅이 브레인 기본 역할을 심지 않는다(브레인 첫 켜기 카드가 그대로 — W6, 7차 Z2: 부팅 재심기 자체가 없다).
     #[test]
-    fn reseed_does_not_give_a_collect_only_notebook_brain_roles() {
+    fn boot_does_not_give_a_collect_only_notebook_brain_roles() {
         let conn = test_conn();
         create(&conn, "ws1", "rss", "A", FEED).unwrap();
-        crate::repo::automation::def::reseed_builtins(&conn, &now_iso()).unwrap();
+        crate::automation::registry::sync_kinds(&conn).unwrap();
         let brain: i64 = conn
             .query_row("SELECT COUNT(*) FROM automations a JOIN automation_kinds k ON k.id=a.kind WHERE a.workspace_id='ws1' AND k.surface='brain'", [], |r| r.get(0))
             .unwrap();

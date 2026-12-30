@@ -198,7 +198,7 @@ export function EditorSection() {
               <input
                 type="text"
                 className="field"
-                style={{ flex: 1, minWidth: 0, textAlign: "right" }}
+                style={{ flex: 1, minWidth: 0 }}
                 // 비워두면 쓰이는 이름 — Rust default_section_name_for_lang 과 같은 문자열(UI 언어별).
                 placeholder={t("note.default_section_name")}
                 maxLength={40}

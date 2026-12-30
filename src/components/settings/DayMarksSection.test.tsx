@@ -391,7 +391,7 @@ describe("DayMarksSection — 공휴일·기념일 표 (PLAN-2026-09-19-calendar
     expect(callMock).toHaveBeenCalledWith("calendar_fetch_ics", { url: "webcal://calendar.example.org/kr.ics" });
     await waitFor(() => expect(noticeMock).toHaveBeenCalled());
     const msg = String(noticeMock.mock.calls[noticeMock.mock.calls.length - 1][0]);
-    expect(msg).toContain("1개를 불러왔습니다");
+    expect(msg).toContain("1개를 불러왔어요");
     expect(msg).toContain("시각이 있는 일정 1개는 건너뜀");
   });
 
@@ -420,7 +420,7 @@ describe("DayMarksSection — 공휴일·기념일 표 (PLAN-2026-09-19-calendar
     fireEvent.change(screen.getByTestId("day-marks-import-url"), { target: { value: "https://x.test/a.ics" } });
     fireEvent.click(screen.getByTestId("day-marks-import-submit"));
     const err = await screen.findByTestId("day-marks-import-error");
-    expect(err.textContent).toContain("캘린더를 받아오지 못했습니다");
+    expect(err.textContent).toContain("캘린더를 받아오지 못했어요");
     expect(calls("calendar_source_save")).toHaveLength(0);
   });
 

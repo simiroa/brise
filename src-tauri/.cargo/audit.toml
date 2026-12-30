@@ -12,4 +12,17 @@ ignore = [
   # glib 0.18.5 (unsound) — tauri → tray-icon/gtk 경유, 리눅스 GTK 백엔드 전용. 윈도우·맥 빌드엔 없고
   # 우리 코드는 glib::VariantStrIter 를 쓰지 않는다. 해소 조건: tauri 가 gtk-rs 0.20+ 로 올릴 때.
   "RUSTSEC-2024-0429",
+  # zip 8.6.0 — rhwp 0.9.3(및 rhwp-pdf-import-backend) 이 `office_oxide = "=0.1.9"` 을 정확히 고정하고,
+  # office_oxide 0.1.9 가 `zip = { version = "8.6", default-features = false, features = ["deflate"] }` 만
+  # 사용한다(우리 직접 의존성은 zip 9.9.0). 검증 결과 office_oxide 0.1.9 는 `ZipArchive::extract`·
+  # `ZipStreamReader`·AES·레거시 Shrink/Reduce/Implode 디코더를 컴파일·호출하지 않으므로 아래 8건은
+  # 우리 빌드에 도달하지 않는다. 해소 조건: rhwp 가 office_oxide 를 `=0.1.9` 이후(zip >=9.0.5)로 올릴 때.
+  "RUSTSEC-2026-0367", # ZipArchive::extract SUID/SGID 보존
+  "RUSTSEC-2026-0368", # ZipArchive::extract 심볼릭 링크 탈출
+  "RUSTSEC-2026-0369", # ZipStreamReader/ZipArchive::extract 심볼릭 링크 권한 적용
+  "RUSTSEC-2026-0429", # ZipArchive::extract 대형 심볼릭 링크 abort
+  "RUSTSEC-2026-0545", # AES 인증 태그 미검증 (default-features=false 로 미포함)
+  "RUSTSEC-2026-0546", # ZipArchive::extract 절대/연쇄 심볼릭 링크 탈출
+  "RUSTSEC-2026-0547", # 레거시 Shrink/Reduce/Implode 사전 할당 (default-features=false 로 미포함)
+  "RUSTSEC-2026-0548", # ZipStreamReader 로컬 헤더 이름 불일치
 ]

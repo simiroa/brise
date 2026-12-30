@@ -9,7 +9,10 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { BoardNote, BoardTodoItem } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
 import { formatEventBadge } from "../../titlebar/eventDate";
-import { startNoteDrag } from "../../../lib/noteDrag";
+import { consumeDragClick, startNoteDrag } from "../../../lib/noteDrag";
+import { beginLongPress, cancelLongPress, consumeLongPress } from "../../../lib/longPress";
+import { afterPressGlow, PRESS_HOLD_MS, pressFxEnd, pressFxStart } from "../../../lib/pressFx";
+import { prefetchBoardPreview } from "./BoardCardPreview";
 import { displayTitle } from "../../../stores/notes";
 import { useSettingsStore } from "../../../stores/settings";
 import { IconCheckboxEmpty, IconCaret } from "../../icons";
@@ -98,7 +101,7 @@ export const BoardCard = memo(function BoardCard({
 
   return (
     <div
-      className="board-card"
+      className="board-card press-fx"
       data-testid="board-card"
       data-note-id={note.id}
       data-status={columnStatus ?? NO_STATUS_TARGET}
@@ -107,10 +110,13 @@ export const BoardCard = memo(function BoardCard({
       data-selected={selected ? "true" : undefined}
       role="button"
       tabIndex={0}
-      // 한 번 클릭 = 고르고 펼침/접기(2026-11-10 오너), Ctrl/Cmd = 토글·Shift = 범위 선택(펼치지 않음), 두 번 클릭 = 열기.
+      // 한 번 클릭 = 고르고 펼침/접기(2026-11-10 오너), Ctrl/Cmd = 토글·Shift = 범위 선택(펼치지 않음), 두 번 클릭·길게 누르기 = 열기.
       // 모두 전파를 막는다 — BoardPane 의 빈 곳 클릭(선택 해제)으로 올라가지 않게.
       onClick={(e) => {
         e.stopPropagation();
+        // 드래그를 제자리에 놓았거나 길게 눌러 열었을 때 뒤따르는 click 은 삼킨다. 두 번째 click(더블클릭)은 토글하지 않는다 —
+        // 첫 click 이 이미 펼쳤고, 이어 onDoubleClick 이 연다(펼쳤다 접히는 깜빡임 방지).
+        if (consumeDragClick() || consumeLongPress() || e.detail > 1) return;
         const mods = { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey };
         onSelect(note.id, mods);
         if (!mods.toggle && !mods.range) onToggleExpand(note.id);
@@ -143,9 +149,39 @@ export const BoardCard = memo(function BoardCard({
           e.preventDefault();
           return;
         }
-        // Spec §3.2: collapse expanded card as soon as drag starts.
-        onDragStartCollapse(note.id);
-        startNoteDrag(e, note.id, dragLabel ?? title);
+        // 체크박스·배지 버튼의 누름은 카드 제스처가 아니다(자기 click 만 처리).
+        if ((e.target as Element).closest("button, input, label, [data-no-press]")) return;
+        // 누르기만 해선 접지 않는다 — 접힘은 클릭(onClick)이나 임계값을 넘겨 실제 드래그가 시작될 때(Spec §3.2)만.
+        // 누르는 순간 미리보기를 미리 읽는다(펼침 뒤 도착해 높이가 튀지 않게). 길게 누르면 열기, 드래그가 시작되면
+        // 길게 누르기는 noteDrag 가 취소한다(lib/noteDrag ↔ lib/longPress 한 관문).
+        if (!expanded) prefetchBoardPreview(note.id);
+        pressFxStart(e, PRESS_HOLD_MS);
+        beginLongPress(
+          () => {
+            pressFxEnd(true);
+            afterPressGlow(() => onOpen(note.id));
+          },
+          PRESS_HOLD_MS,
+          e,
+        );
+        startNoteDrag(e, note.id, dragLabel ?? title, {
+          onDragStart: () => {
+            pressFxEnd();
+            onDragStartCollapse(note.id);
+          },
+        });
+      }}
+      onPointerUp={() => {
+        cancelLongPress();
+        pressFxEnd();
+      }}
+      onPointerLeave={() => {
+        cancelLongPress();
+        pressFxEnd();
+      }}
+      onPointerCancel={() => {
+        cancelLongPress();
+        pressFxEnd();
       }}
       style={{
         // Dashboard search dim (owner decision): keep the card's column position, just fade it —

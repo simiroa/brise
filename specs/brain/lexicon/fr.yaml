@@ -1,0 +1,656 @@
+# Brise Second Brain Actions en langage naturel — Lexique (fr) — PLAN 2026-11-13 §1.1~§1.4, §1.7, §4
+{
+  "locale": "fr",
+  "conjugation_roots": {
+    "hada": {
+      "dict_suffix": "",
+      "stem_suffix": "",
+      "inflected_prefix": ""
+    },
+    "neunda": {
+      "dict_suffix": "",
+      "stem_suffix": ""
+    },
+    "nda": {
+      "dict_suffix": "",
+      "stem_suffix": ""
+    }
+  },
+  "endings": {
+    "terminal": [
+      "s'il vous plaît",
+      "."
+    ],
+    "connective": [
+      "et ensuite",
+      "puis",
+      "et",
+      ", puis"
+    ]
+  },
+  "verbs": {
+    "summarize": {
+      "kind": "summarize",
+      "wiki_mode": null,
+      "canonical": "résumer",
+      "stems": [
+        "résum",
+        "raccourci",
+        "condens",
+        "synthétis"
+      ],
+      "synonyms": [
+        "raccourcir",
+        "condenser",
+        "synthétiser",
+        "extraire l'essentiel",
+        "résumer brièvement"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "rewrite": {
+      "kind": "rewrite",
+      "wiki_mode": null,
+      "canonical": "réécrire",
+      "stems": [
+        "réécri",
+        "révis",
+        "peaufin",
+        "relir"
+      ],
+      "synonyms": [
+        "réviser",
+        "peaufiner",
+        "retoucher",
+        "relire",
+        "mettre en forme"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "tidy": {
+      "kind": "tidy",
+      "wiki_mode": null,
+      "canonical": "classer",
+      "stems": [
+        "class",
+        "catégoris",
+        "trier par dossier",
+        "ranger"
+      ],
+      "synonyms": [
+        "catégoriser",
+        "trier par dossier",
+        "organiser par dossier",
+        "ranger",
+        "mettre à sa place"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "par dossier"
+      ],
+      "split_heads": [
+        "classer",
+        "catégoriser",
+        "organiser",
+        "ranger"
+      ]
+    },
+    "move": {
+      "kind": "move",
+      "wiki_mode": null,
+      "canonical": "déplacer",
+      "stems": [
+        "déplac",
+        "envoy",
+        "transfér",
+        "archiv"
+      ],
+      "synonyms": [
+        "envoyer",
+        "transférer",
+        "archiver"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "meta": {
+      "kind": "meta",
+      "wiki_mode": null,
+      "canonical": "ajouter des étiquettes",
+      "stems": [
+        "ajouter des étiquette",
+        "attacher des étiquette",
+        "étiquet",
+        "appliquer des libellé"
+      ],
+      "synonyms": [
+        "étiqueter",
+        "attacher des étiquettes",
+        "appliquer des étiquettes",
+        "ajouter des libellés",
+        "attacher des libellés"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "des étiquettes",
+        "étiquettes",
+        "des libellés",
+        "libellés"
+      ],
+      "split_heads": [
+        "ajouter",
+        "attacher"
+      ]
+    },
+    "wiki_add": {
+      "kind": "wiki",
+      "wiki_mode": "add",
+      "canonical": "ajouter aux notes de sujet",
+      "stems": [
+        "ajouter aux notes de sujet",
+        "compléter les notes de sujet",
+        "ajouter au wiki",
+        "complét"
+      ],
+      "synonyms": [
+        "compléter les notes de sujet",
+        "compléter",
+        "empiler dans les notes de sujet",
+        "rassembler dans les notes de sujet",
+        "garder dans les notes de sujet",
+        "ajouter au wiki"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "aux notes de sujet",
+        "au wiki"
+      ],
+      "split_heads": [
+        "ajouter",
+        "compléter",
+        "empiler",
+        "rassembler",
+        "garder"
+      ]
+    },
+    "wiki_update": {
+      "kind": "wiki",
+      "wiki_mode": "update",
+      "canonical": "mettre à jour les notes de sujet",
+      "stems": [
+        "mettre à jour les notes de sujet",
+        "actualiser les notes de sujet",
+        "refléter dans les notes de sujet",
+        "entretenir le wiki",
+        "mettre dans le wiki",
+        "transformer en wiki"
+      ],
+      "synonyms": [
+        "actualiser les notes de sujet",
+        "refléter dans les notes de sujet",
+        "entretenir comme wiki",
+        "mettre dans le wiki",
+        "transformer en wiki"
+      ],
+      "ambiguous_synonyms": [
+        {
+          "form": "organiser dans le wiki",
+          "notice": "Lu comme mise à jour — utilisez 'réorganiser les notes de sujet' pour réécrire les résumés et journaux existants"
+        },
+        {
+          "form": "organiser en wiki",
+          "notice": "Lu comme mise à jour — utilisez 'réorganiser les notes de sujet' pour réécrire les résumés et journaux existants"
+        }
+      ],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "les notes de sujet",
+        "dans le wiki",
+        "en wiki"
+      ],
+      "split_heads": [
+        "mettre à jour",
+        "entretenir",
+        "actualiser",
+        "refléter",
+        "mettre",
+        "faire",
+        "organiser"
+      ]
+    },
+    "wiki_rewrite": {
+      "kind": "wiki",
+      "wiki_mode": "rewrite",
+      "canonical": "réorganiser les notes de sujet",
+      "stems": [
+        "réorganiser les notes de sujet",
+        "reconstruire les notes de sujet",
+        "réorganiser depuis le début",
+        "restructurer les notes de sujet",
+        "réorganiser le wiki"
+      ],
+      "synonyms": [
+        "réorganiser depuis le début",
+        "organiser à nouveau",
+        "repartir de zéro et organiser",
+        "restructurer les notes de sujet",
+        "réorganiser le wiki"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "les notes de sujet",
+        "le wiki"
+      ],
+      "split_heads": [
+        "réorganiser",
+        "organiser à nouveau",
+        "réorganiser depuis le début",
+        "repartir de zéro et organiser",
+        "restructurer"
+      ]
+    },
+    "lint": {
+      "kind": "lint",
+      "wiki_mode": null,
+      "canonical": "inspecter",
+      "stems": [
+        "inspect",
+        "vérifi",
+        "contrôl",
+        "examin",
+        "trouver les liens cassé"
+      ],
+      "synonyms": [
+        "vérifier",
+        "contrôler",
+        "examiner",
+        "trouver les liens cassés"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [],
+      "split_heads": []
+    },
+    "report": {
+      "kind": "report",
+      "wiki_mode": null,
+      "canonical": "regrouper en rapport",
+      "stems": [
+        "regrouper en rapport",
+        "faire un rapport",
+        "écrire un rapport",
+        "compiler un rapport",
+        "regrouper en une note"
+      ],
+      "synonyms": [
+        "faire un rapport",
+        "écrire un rapport",
+        "compiler un rapport",
+        "regrouper en une note"
+      ],
+      "ambiguous_synonyms": [],
+      "contextual_synonyms": [],
+      "split_prefixes": [
+        "en rapport",
+        "un rapport",
+        "en une note"
+      ],
+      "split_heads": [
+        "regrouper",
+        "faire",
+        "écrire"
+      ]
+    }
+  },
+  "ambiguous_verbs": [
+    "organiser",
+    "corriger",
+    "faire",
+    "traiter",
+    "mettre",
+    "rassembler"
+  ],
+  "particles": {
+    "object": ["le", "la", "les"],
+    "subject": ["le", "la", "les"],
+    "topic": ["quant à"],
+    "direction": ["vers", "dans"],
+    "conjunction": ["et", "avec"],
+    "locative": ["dans", "de"],
+    "genitive": ["de"],
+    "guide_suffixes": [
+      "selon",
+      "suivant",
+      "d'après",
+      "comme"
+    ],
+    "dest_suffixes": [
+      "mettre dans",
+      "placer dans",
+      "enregistrer dans",
+      "déplacer vers",
+      "envoyer vers",
+      "garder dans"
+    ]
+  },
+  "conds": {
+    "separators": ["·", ",", "et"],
+    "fields": {
+      "created": ["Créée", "créée"],
+      "edited": ["Modifiée", "modifiée"],
+      "opened": ["Ouverte", "ouverte"],
+      "event": ["Date d'événement dans la note"]
+    },
+    "refs": {
+      "event": ["l'événement de la note"],
+      "created": ["la création"]
+    },
+    "units": {
+      "day": ["{{n}} jours"],
+      "day_1": ["{{n}} jour"],
+      "week": ["{{n}} semaines"],
+      "week_1": ["{{n}} semaine"],
+      "month": ["{{n}} mois"],
+      "month_1": ["{{n}} mois"]
+    },
+    "types": {
+      "clip": ["des clips web"],
+      "voice": ["des mémos vocaux"],
+      "image": ["des notes image"]
+    },
+    "patterns": {
+      "date_before": ["{{field}} il y a plus de {{amount}}"],
+      "date_before_from": ["{{field}} plus de {{amount}} avant {{ref}}"],
+      "date_within": ["{{field}} dans les {{amount}}"],
+      "date_within_from": ["{{field}} à moins de {{amount}} de {{ref}}"],
+      "date_after": ["{{field}} dans plus de {{amount}}"],
+      "date_after_from": ["{{field}} plus de {{amount}} après {{ref}}"],
+      "tag_has": ["étiquetées « {{value}} »"],
+      "tag_not": ["sans l'étiquette « {{value}} »"],
+      "type_is": ["qui sont {{what}}"],
+      "type_not": ["qui ne sont pas {{what}}"],
+      "link_none": ["vers lesquelles aucune note ne renvoie"],
+      "link_atleast": ["liées depuis au moins {{n}} autres notes"],
+      "status_is": ["dont l'état kanban est « {{status}} »"],
+      "status_not": ["dont l'état kanban n'est pas « {{status}} »"],
+      "fav_is": ["en favoris"],
+      "fav_not": ["hors favoris"],
+      "title_has": ["dont le titre contient « {{value}} »"],
+      "title_not": ["dont le titre ne contient pas « {{value}} »"],
+      "len_lt": ["de moins de {{n}} lignes"],
+      "len_gt": ["de plus de {{n}} lignes"]
+    }
+  },
+  "scope": {
+    "prev_tokens": ["résultat précédent", "résultat antérieur"],
+    "same_place_tokens": ["sur place", "dossier d'origine"],
+    "folder_word": "dossier",
+    "note_word": "note",
+    "new_phrases": [
+      "nouvelles notes",
+      "notes nouvellement arrivées",
+      "notes entrantes",
+      "nouvelle note"
+    ],
+    "changed_phrases": [
+      "notes modifiées",
+      "notes mises à jour",
+      "notes changées",
+      "notes éditées"
+    ],
+    "all_phrases": []
+  },
+  "vague_words": [
+    "parfaitement",
+    "jusqu'au bout",
+    "automatiquement",
+    "continuellement",
+    "autant que possible"
+  ],
+  "when": {
+    "frequencies": {
+      "daily": ["chaque jour", "tous les jours"],
+      "weekday": ["chaque jour ouvré", "jours ouvrés"],
+      "weekend": ["chaque week-end", "week-ends"],
+      "weekly": ["chaque semaine", "hebdomadaire"],
+      "monthly": ["chaque mois", "mensuel"]
+    },
+    "weekdays": {
+      "mon": ["lundi", "lun"],
+      "tue": ["mardi", "mar"],
+      "wed": ["mercredi", "mer"],
+      "thu": ["jeudi", "jeu"],
+      "fri": ["vendredi", "ven"],
+      "sat": ["samedi", "sam"],
+      "sun": ["dimanche", "dim"]
+    },
+    "month_end": ["dernier jour du mois", "fin du mois"],
+    "arrive_phrases": [
+      "quand une nouvelle note arrive",
+      "quand de nouvelles notes arrivent"
+    ],
+    "after_suffixes": [
+      "se termine",
+      "finit",
+      "après"
+    ],
+    "manual_phrases": [
+      "uniquement lors d'une exécution manuelle",
+      "manuellement uniquement"
+    ],
+    "time_tails": []
+  },
+  "notify": {
+    "channels": {
+      "chat": [
+        "dans le chat une fois terminé",
+        "dans le chat",
+        "vers le chat"
+      ],
+      "report": [
+        "regrouper dans le rapport quotidien",
+        "dans le rapport quotidien",
+        "au rapport",
+        "dans le rapport"
+      ],
+      "silent": [
+        "ne pas notifier",
+        "silencieusement",
+        "aucune notification"
+      ],
+      "fail": [
+        "seulement en cas d'échec",
+        "en cas d'échec"
+      ],
+      "approve": [
+        "quand une approbation est requise",
+        "approbation est requise"
+      ]
+    },
+    "unsupported_hints": {
+      "en notification toast": "chat",
+      "notification toast": "chat",
+      "kakao": "chat",
+      "kakaotalk": "chat",
+      "slack": "chat",
+      "email": "rapport quotidien",
+      "mail": "rapport quotidien"
+    },
+    "mixed_notify_triggers": [
+      "me prévenir",
+      "m'informer",
+      "notifier"
+    ]
+  },
+  "assumed": {
+    "times": {
+      "matin": "09:00",
+      "midi": "12:00",
+      "soir": "18:00",
+      "après le travail": "18:00",
+      "nuit": "22:00",
+      "aube": "03:00"
+    },
+    "schedules": {
+      "une fois par semaine": "chaque semaine lun",
+      "hebdomadaire": "chaque semaine lun",
+      "une fois par mois": "chaque mois 1",
+      "mensuel": "chaque mois 1"
+    }
+  },
+  "question_presets": {
+    "max_questions_per_check": 3,
+    "always_show_same_folder_in_dest": true,
+    "items": {
+      "Q-dest": {
+        "ask_template": "Où placer {artifact} ?",
+        "default_options": [
+          "Même dossier que la source (ne pas déplacer)",
+          "Créer un nouveau dossier…"
+        ],
+        "escape_option": "Je vais modifier moi-même",
+        "same_folder_option": "Même dossier que la source (ne pas déplacer)",
+        "loop_warning": "⚠ Risque de boucle"
+      },
+      "Q-cands": {
+        "ask_template": "Parmi quels dossiers choisir ?",
+        "default_options": [
+          "Tous les dossiers du carnet",
+          "Les 3 recommandés uniquement",
+          "Choisir manuellement…",
+          "Laisser sur place en cas de doute"
+        ],
+        "escape_option": "Laisser sur place en cas de doute",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-guide": {
+        "ask_template": "Quelle consigne utiliser pour {verb} ?",
+        "default_options": [
+          "Créer une nouvelle note de consigne (brouillon IA)",
+          "Sans consigne (le format peut varier)"
+        ],
+        "escape_option": "Sans consigne (le format peut varier)",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-what": {
+        "ask_template": "Que faut-il conserver ?",
+        "default_options": [
+          "Décisions et tâches uniquement",
+          "Trois lignes clés",
+          "Tout de manière équilibrée",
+          "Écrire manuellement"
+        ],
+        "escape_option": "Écrire manuellement",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-tag": {
+        "ask_template": "Selon quel critère ajouter des étiquettes ?",
+        "default_options": [
+          "Nom du projet",
+          "Sujet",
+          "Personne",
+          "Liste d'étiquettes prédéfinie…"
+        ],
+        "escape_option": "Je vais modifier moi-même",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-scope": {
+        "ask_template": "Quelles notes examiner ?",
+        "default_options": [
+          "Nouvelles notes uniquement",
+          "Notes modifiées uniquement",
+          "Toutes les notes"
+        ],
+        "escape_option": "Toutes les notes",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-often": {
+        "ask_template": "À quelle fréquence exécuter ?",
+        "default_options": [
+          "Chaque semaine",
+          "Chaque jour (actuel)",
+          "Uniquement lors d'une exécution manuelle"
+        ],
+        "escape_option": "Chaque jour (actuel)",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-folder": {
+        "ask_template": "Le dossier « {target} » n'existe pas — lequel vouliez-vous dire ?",
+        "default_options": [
+          "Créer le nouveau dossier « {target} »",
+          "Je vais modifier moi-même"
+        ],
+        "escape_option": "Je vais modifier moi-même",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-note": {
+        "ask_template": "La note « {target} » n'existe pas",
+        "default_options": [
+          "Créer la nouvelle note « {target} »",
+          "Retirer la consigne"
+        ],
+        "escape_option": "Retirer la consigne",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-split": {
+        "ask_template": "Diviser cette ligne en étapes distinctes ?",
+        "default_options": [
+          "Garder sur une seule ligne et modifier moi-même"
+        ],
+        "escape_option": "Garder sur une seule ligne et modifier moi-même",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-end": {
+        "ask_template": "Jusqu'où continuer ?",
+        "default_options": [
+          "Autant que défini par la consigne",
+          "Exécuter une fois et arrêter",
+          "Jusqu'à 10 éléments"
+        ],
+        "escape_option": "Exécuter une fois et arrêter",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-verb": {
+        "ask_template": "Que vouliez-vous dire par « {target} » ?",
+        "default_options": [
+          "Résumer",
+          "Classer par dossier",
+          "Mettre à jour les notes de sujet",
+          "Je vais modifier moi-même"
+        ],
+        "escape_option": "Je vais modifier moi-même",
+        "same_folder_option": null,
+        "loop_warning": null
+      },
+      "Q-free": {
+        "ask_template": "Impossible de comprendre l'action souhaitée",
+        "default_options": [],
+        "escape_option": "Modifier la ligne directement puis revérifier",
+        "same_folder_option": null,
+        "loop_warning": null
+      }
+    }
+  }
+}

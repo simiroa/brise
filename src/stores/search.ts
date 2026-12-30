@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { call, callSilent } from "../lib/invoke";
 import { reportFallback } from "../lib/diag";
 import type { NoteSummary } from "../lib/commands.gen";
@@ -77,8 +78,12 @@ export function normalizeFilterMode(raw: unknown): YearFilterMode {
 }
 
 // null = 지역 필터 비활성. {kind:"none"} = region이 없는 노트만. {kind:"region", name} =
-// region === name인 노트만 (단일 선택 — 동시에 여러 지역을 고를 수 없다).
-export type RegionFilter = { kind: "none" } | { kind: "region"; name: string } | null;
+// region === name인 노트만 (단일 선택 — 동시에 여러 지역을 고를 수 없다). `exclude: true` 면 뒤집는다 —
+// none 은 "지역이 있는 노트", region 은 "그 지역이 아닌 노트"(경유지 포함, 지역 없는 노트는 남는다 — note_query 와 같은 규칙).
+export type RegionFilter =
+  | { kind: "none"; exclude?: boolean }
+  | { kind: "region"; name: string; exclude?: boolean }
+  | null;
 
 // §2.8 HANDOFF-calendar-onboarding.md: Advanced-search date-range chips ("최근 7일/30일/올해").
 // Record axis (notes.updated_at) — NOT the year (event axis) slider above, a different filter
@@ -87,6 +92,11 @@ export type RegionFilter = { kind: "none" } | { kind: "region"; name: string } |
 // so a session left open overnight keeps querying yesterday's "last 7 days" — see noteQuery.ts's
 // resolveDateRange, which re-resolves at every query-build call instead.
 export type DateRangeKey = "last7" | "last30" | "thisYear";
+/** search_notes 의 scope — 제목 · 본문(+출처) · 전체(+태그). */
+export type SearchScope = "all" | "title" | "body";
+/** 칩(이름으로 저장 — 위 이유) 또는 직접 고른 날짜(filter-axes W4, YYYY-MM-DD, 한쪽만 있어도 된다).
+ * 직접 고른 날짜는 고정 창이라 그대로 저장한다. 판정은 같은 UTC 하루 규칙(lib/dateRange.ts). */
+export type DateRange = DateRangeKey | { from?: string; to?: string };
 
 // 연도 필터 범위는 note_year_histogram 집계에서 도출한다 (Wave A-4: 코퍼스 평탄화 제거).
 // 문서가 없으면 생성일(올해) 기준의 중립 범위로 폴백한다.
@@ -162,8 +172,11 @@ interface SearchState {
   tagMode: "or" | "and";
   regionFilter: RegionFilter;
   statusFilter: string[];
+  /** 제외 축(filter-axes W2) — 이 값을 가진 노트를 뺀다. 값이 없는 노트는 남는다. 포함 쪽과 겹치지 않게 스토어가 지킨다. */
+  excludedTags: string[];
+  excludedStatuses: string[];
   /** Advanced-search date-range chip (record axis) — see DateRangeKey. null = axis inactive. */
-  dateRange: DateRangeKey | null;
+  dateRange: DateRange | null;
   /**
    * 폴더 하나로 좁히는 필터(PLAN-2026-11-08-brief-tab W9) — 대시보드 달력·타임라인·지역·관계·칸반이 읽는다. 폴더 트리가 이미 폴더로
    * 나뉘어 있으므로 사이드바 트리·`isSearchFiltered`·서버 질의에는 관여하지 않는다(축 개수에 넣지 않음). 다시 누르면 해제.
@@ -171,7 +184,10 @@ interface SearchState {
    * 폴더 여러 개 동시 선택이 필요하면 집합으로 바꾸고 소비처 비교만 `has()` 로 고친다.
    */
   folderFilter: string | null;
+  /** true = 고른 폴더(와 하위)를 **뺀** 나머지(filter-axes W6). folderFilter 가 null 이면 뜻이 없다(남아 있어도 무해). */
+  folderFilterExclude: boolean;
   toggleFolderFilter: (folderId: string) => void;
+  setFolderFilterExclude: (exclude: boolean) => void;
   searchResults: NoteSummary[];
   /** search_notes 가 예약됐거나 비행 중 — "0건" 과 "아직 모름" 을 가른다(L-4). */
   searching: boolean;
@@ -185,6 +201,9 @@ interface SearchState {
   matchIds: string[];
   /** Parallel flattened-list row indices for react-window scrollToRow. */
   matchRowIndices: number[];
+  /** 키워드가 걸리는 열(filter-axes W7) — 검색 방식이지 필터 축이 아니라 축 개수·초기화·프리셋에 넣지 않는다. */
+  searchScope: SearchScope;
+  setSearchScope: (s: SearchScope) => void;
   setQuery: (q: string) => void;
   setYearRange: (from: number, to: number) => void;
   setFilterMode: (m: YearFilterMode) => void;
@@ -196,13 +215,20 @@ interface SearchState {
    */
   selectTag: (name: string, additive: boolean) => void;
   clearTagFilter: () => void;
+  /** 넣으면 포함 쪽(selectedTags)에서 뺀다 — 반대도 같다(selectTag). */
+  toggleExcludedTag: (name: string) => void;
+  setTagMode: (m: "or" | "and") => void;
   setRegionFilter: (f: RegionFilter) => void;
   toggleStatusFilter: (key: string) => void;
   clearStatusFilter: () => void;
+  toggleExcludedStatus: (key: string) => void;
   /** Selecting the currently-active chip clears it — same undo-with-the-same-gesture rule
    * as selectTag (§2.8 HANDOFF). Raw setter — the component passes `null` on re-click of the
    * already-active chip, same pattern as setRegionFilter. */
-  setDateRangeFilter: (key: DateRangeKey | null) => void;
+  setDateRangeFilter: (key: DateRange | null) => void;
+  /** 축 묶음 + 폴더를 한 번에 바꾼다(filter-axes W5) — 프리셋 불러오기와 resetAllFilters(빈 묶음)가 같이 쓴다.
+   * 빠진 필드는 기본값(canonicalPresetAxes). 검색어·연도는 건드리지 않는다. */
+  applyFilterAxes: (axes: Partial<PresetAxes>) => void;
   /** Clear every filter axis (query/year/tags/region/status/dateRange/folder) — single source for the
    * SearchBox reset badge, FilterModal footer, and (formerly) LeftPanel's inline onResetFilters. */
   resetAllFilters: () => void;
@@ -234,6 +260,73 @@ interface SearchState {
   clearRecentSearches: () => void;
 }
 
+/**
+ * 노트를 좁히는 필터 축 묶음(PLAN-2026-11-23-filter-axes W0) — 조회 호출자·검색 결과 후처리가 이 묶음을 통째로 주고받는다.
+ * 축을 더할 때 여기에만 넣으면 `{...axes}` 로 넘기는 호출자는 모두 따라온다. 연도(사건 축)·폴더(대시보드 전용)는 별도.
+ */
+export type FilterAxes = Pick<
+  SearchState,
+  "selectedTags" | "tagMode" | "excludedTags" | "regionFilter" | "statusFilter" | "excludedStatuses" | "dateRange"
+>;
+
+/** 프리셋이 담는 것 = 축 묶음 + 폴더. 검색어·연도는 넣지 않는다(연도 범위는 노트북마다 다르다). */
+export type PresetAxes = FilterAxes & { folderFilter: string | null; folderFilterExclude: boolean };
+export type FilterPreset = { id: string; name: string; axes: Partial<PresetAxes> };
+export const FILTER_PRESET_MAX = 20;
+export const FILTER_PRESET_NAME_MAX = 40;
+
+/** 빠진 필드를 기본값으로 채운 완전한 묶음 — 적용(applyFilterAxes)과 "지금 이 프리셋인가" 비교가 같은 규칙을 쓴다.
+ * 포함·제외가 겹친 값은 포함 쪽을 남긴다(서버는 겹치면 VALIDATION). */
+export function canonicalPresetAxes(a: Partial<PresetAxes>): PresetAxes {
+  const selectedTags = a.selectedTags ?? [];
+  const statusFilter = a.statusFilter ?? [];
+  return {
+    selectedTags,
+    excludedTags: (a.excludedTags ?? []).filter((x) => !selectedTags.includes(x)),
+    tagMode: a.tagMode === "or" ? "or" : "and",
+    regionFilter: a.regionFilter ?? null,
+    statusFilter,
+    excludedStatuses: (a.excludedStatuses ?? []).filter((x) => !statusFilter.includes(x)),
+    dateRange: a.dateRange ?? null,
+    folderFilter: a.folderFilter ?? null,
+    // 폴더가 없으면 제외도 없다 — "같은 조건" 비교가 남은 플래그로 갈리지 않게.
+    folderFilterExclude: !!a.folderFilter && a.folderFilterExclude === true,
+  };
+}
+
+export function pickPresetAxes(s: PresetAxes): PresetAxes {
+  return { ...pickFilterAxes(s), folderFilter: s.folderFilter, folderFilterExclude: s.folderFilterExclude };
+}
+
+export function pickFilterAxes(s: FilterAxes): FilterAxes {
+  return {
+    selectedTags: s.selectedTags,
+    tagMode: s.tagMode,
+    excludedTags: s.excludedTags,
+    regionFilter: s.regionFilter,
+    statusFilter: s.statusFilter,
+    excludedStatuses: s.excludedStatuses,
+    dateRange: s.dateRange,
+  };
+}
+
+/** 축 하나라도 걸렸나 — 트리가 "필터로 좁혀진 빈 폴더"를 가를 때 쓴다. 태그 모드는 축이 아니다. */
+export function filterAxesActive(a: FilterAxes): boolean {
+  return (
+    a.selectedTags.length > 0 ||
+    a.excludedTags.length > 0 ||
+    a.regionFilter !== null ||
+    a.statusFilter.length > 0 ||
+    a.excludedStatuses.length > 0 ||
+    a.dateRange !== null
+  );
+}
+
+/** 축 묶음 구독 — 값이 같으면 같은 참조(useShallow)라 `[axes]` 를 deps 로 써도 된다. */
+export function useFilterAxes(): FilterAxes {
+  return useSearchStore(useShallow(pickFilterAxes));
+}
+
 export function isSearchFiltered(s: {
   query: string;
   yearFrom: number;
@@ -242,7 +335,9 @@ export function isSearchFiltered(s: {
   selectedTags: string[];
   regionFilter: RegionFilter;
   statusFilter: string[];
-  dateRange: DateRangeKey | null;
+  excludedTags?: string[];
+  excludedStatuses?: string[];
+  dateRange: DateRange | null;
   folderFilter?: string | null;
 }): boolean {
   return countActiveFilterAxes(s) > 0;
@@ -257,16 +352,19 @@ export function countActiveFilterAxes(s: {
   selectedTags: string[];
   regionFilter: RegionFilter;
   statusFilter: string[];
-  dateRange: DateRangeKey | null;
+  /** 제외는 같은 축의 일부 — 축 개수를 늘리지 않는다. */
+  excludedTags?: string[];
+  excludedStatuses?: string[];
+  dateRange: DateRange | null;
   /** 폴더 필터(W11) — 낡은 id 는 notes 스토어의 가드(folders 변경 시 비움)와 노트북 전환이 치운다. 선택이라 폰의 호출은 그대로. */
   folderFilter?: string | null;
 }): number {
   let n = 0;
   if (s.query.trim() !== "") n += 1;
   if (s.yearFrom > s.yearBounds.min || s.yearTo < s.yearBounds.max) n += 1;
-  if (s.selectedTags.length > 0) n += 1;
+  if (s.selectedTags.length > 0 || (s.excludedTags?.length ?? 0) > 0) n += 1;
   if (s.regionFilter !== null) n += 1;
-  if (s.statusFilter.length > 0) n += 1;
+  if (s.statusFilter.length > 0 || (s.excludedStatuses?.length ?? 0) > 0) n += 1;
   if (s.dateRange !== null) n += 1;
   if (s.folderFilter) n += 1;
   return n;
@@ -278,6 +376,14 @@ export function useIsFiltered(): boolean {
 
 export function useActiveFilterCount(): number {
   return useSearchStore(countActiveFilterAxes);
+}
+
+/** 없으면 같은 참조 — 안 바뀐 축이 useShallow 구독자를 깨우지 않게. */
+function without(list: string[], v: string): string[] {
+  return list.includes(v) ? list.filter((x) => x !== v) : list;
+}
+function toggled(list: string[], v: string): string[] {
+  return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
 }
 
 export const useSearchStore = create<SearchState>((set, get) => {
@@ -306,15 +412,17 @@ export const useSearchStore = create<SearchState>((set, get) => {
     const reqQuery = s.query;
     const reqYearFrom = s.yearFrom;
     const reqYearTo = s.yearTo;
+    const reqScope = s.searchScope;
     const isStale = () => {
       const cur = get();
-      return cur.query !== reqQuery || cur.yearFrom !== reqYearFrom || cur.yearTo !== reqYearTo;
+      return cur.query !== reqQuery || cur.yearFrom !== reqYearFrom || cur.yearTo !== reqYearTo || cur.searchScope !== reqScope;
     };
     try {
       const r = await call<{ results: NoteSummary[]; total: number }>("search_notes", {
         query: reqQuery,
         year_from: reqYearFrom,
         year_to: reqYearTo,
+        ...(reqScope !== "all" ? { scope: reqScope } : {}),
       });
       if (isStale()) return;
       set({ searchResults: r.results, searching: false });
@@ -360,18 +468,27 @@ export const useSearchStore = create<SearchState>((set, get) => {
     filterMode: "tree",
     selectedTags: [],
     tagMode: "and",
+    excludedTags: [],
     regionFilter: null,
     statusFilter: [],
+    excludedStatuses: [],
     dateRange: null,
     folderFilter: null,
+    folderFilterExclude: false,
     searchResults: [],
     searching: false,
     matchCursor: null,
     matchIds: [],
     matchRowIndices: [],
     recentSearches: [],
+    searchScope: "all",
 
     // Query identity change clears the find-next cursor (PDF find resets on new term).
+    setSearchScope: (scope) => {
+      if (get().searchScope === scope) return;
+      set({ searchScope: scope, matchCursor: null });
+      scheduleSearch();
+    },
     setQuery: (q) => {
       set({ query: q, matchCursor: null });
       scheduleSearch();
@@ -410,17 +527,25 @@ export const useSearchStore = create<SearchState>((set, get) => {
     // 통과) — NoteTree가 이 배열을 읽어 필터링한다 (백엔드 호출 없음, 이미 로드된 데이터).
     selectTag: (name, additive) =>
       set((s) => {
+        const excludedTags = without(s.excludedTags, name);
         if (additive) {
           return {
             selectedTags: s.selectedTags.includes(name)
               ? s.selectedTags.filter((t) => t !== name)
               : [...s.selectedTags, name],
+            excludedTags,
           };
         }
         const soleSelection = s.selectedTags.length === 1 && s.selectedTags[0] === name;
-        return { selectedTags: soleSelection ? [] : [name] };
+        return { selectedTags: soleSelection ? [] : [name], excludedTags };
       }),
-    clearTagFilter: () => set({ selectedTags: [] }),
+    clearTagFilter: () => set({ selectedTags: [], excludedTags: [] }),
+    toggleExcludedTag: (name) =>
+      set((s) => ({
+        excludedTags: toggled(s.excludedTags, name),
+        selectedTags: without(s.selectedTags, name),
+      })),
+    setTagMode: (m) => set({ tagMode: m }),
 
     // Région 모드: 단일 선택(같은 값 재클릭 시 해제는 호출부에서 null을 넘긴다).
     setRegionFilter: (f) => set({ regionFilter: f }),
@@ -428,25 +553,30 @@ export const useSearchStore = create<SearchState>((set, get) => {
     // Statut 모드: Tags 와 동일한 모양 — 선택된 상태 키 목록에 토글 추가/제거, OR 매칭.
     toggleStatusFilter: (key) =>
       set((s) => ({
-        statusFilter: s.statusFilter.includes(key)
-          ? s.statusFilter.filter((k) => k !== key)
-          : [...s.statusFilter, key],
+        statusFilter: toggled(s.statusFilter, key),
+        excludedStatuses: without(s.excludedStatuses, key),
       })),
-    clearStatusFilter: () => set({ statusFilter: [] }),
+    clearStatusFilter: () => set({ statusFilter: [], excludedStatuses: [] }),
+    toggleExcludedStatus: (key) =>
+      set((s) => ({
+        excludedStatuses: toggled(s.excludedStatuses, key),
+        statusFilter: without(s.statusFilter, key),
+      })),
 
-    setDateRangeFilter: (key) => set({ dateRange: key }),
+    // 직접 지정이 양쪽 다 비면 축을 끈다 — 빈 객체가 "걸린 필터"로 세어지지 않게.
+    setDateRangeFilter: (key) =>
+      set({ dateRange: key && typeof key === "object" && !key.from && !key.to ? null : key }),
 
     toggleFolderFilter: (folderId) => set((s) => ({ folderFilter: s.folderFilter === folderId ? null : folderId })),
+    setFolderFilterExclude: (exclude) => set({ folderFilterExclude: exclude }),
+
+    applyFilterAxes: (a) => set(canonicalPresetAxes(a)),
 
     resetAllFilters: () => {
       const s = get();
       s.setYearRange(s.yearBounds.min, s.yearBounds.max);
       s.setQuery("");
-      s.clearTagFilter();
-      s.setRegionFilter(null);
-      s.clearStatusFilter();
-      s.setDateRangeFilter(null);
-      set({ folderFilter: null });
+      s.applyFilterAxes({});
     },
 
     patchNoteSummary: (id, patch) =>
@@ -477,8 +607,9 @@ export const useSearchStore = create<SearchState>((set, get) => {
         const { noteYearHistogram } = await import("../lib/noteQuery");
         const serverCounts = await noteYearHistogram();
         get().applyYearCounts(serverCounts);
-      } catch {
+      } catch (e) {
         // Keep prior bounds/counts; density strip stays empty until next success.
+        reportFallback("search", "year_histogram", String(e));
       }
     },
 

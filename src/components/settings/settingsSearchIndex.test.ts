@@ -35,6 +35,8 @@ function sources(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+const BRIEF_BLOCKS_FILE = join("src", "briefing", "blocks.ts");
+
 describe("settingsSearchIndex 표류 가드", () => {
   it("(a) labelKey·groupKey·keywordKeys 는 ko/en/fr 모두에 실재한다", () => {
     for (const locale of ["ko", "en", "fr"]) {
@@ -61,7 +63,8 @@ describe("settingsSearchIndex 표류 가드", () => {
   });
 
   it("(c) 모든 anchor 는 settings 소스에 단 앵커로 실재한다", () => {
-    const text = sources(join("src", "components", "settings"))
+    // 브리프 블록 줄 앵커는 블록 SSOT(briefing/blocks.ts, `anchor: "…"`)에 산다 — 설정 표가 그 값으로 id 를 단다.
+    const text = [...sources(join("src", "components", "settings")), BRIEF_BLOCKS_FILE]
       .map((f) => readFileSync(f, "utf8"))
       .join("\n");
     const missing = SETTINGS_SEARCH_INDEX.filter((e) => e.anchor).filter((e) => {
@@ -119,7 +122,7 @@ describe("settingsSearchIndex 표류 가드", () => {
         const f = queue.pop()!;
         const file = existsSync(f) ? f : resolveFile(f.replace(/\.tsx?$/, ""));
         // 색인 자신(과 그걸 읽는 검색)은 모든 anchor 를 문자열로 품고 있다 — 거기에 닿으면 가드가 아무것도 못 잡는다.
-        if (!file || seen.has(file) || !file.startsWith(settingsDir) || /[\\/](settingsSearchIndex|searchSettings)\./.test(file)) continue;
+        if (!file || seen.has(file) || (!file.startsWith(settingsDir) && file !== resolve(BRIEF_BLOCKS_FILE)) || /[\\/](settingsSearchIndex|searchSettings)\./.test(file)) continue;
         seen.add(file);
         const src = readFileSync(file, "utf8");
         text += `\n${src}`;

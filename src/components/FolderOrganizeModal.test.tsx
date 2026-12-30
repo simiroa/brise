@@ -86,9 +86,9 @@ describe("FolderOrganizeModal", () => {
 
     // 설명은 지운 게 아니라 "?" 툴팁으로 옮겼다 — 사라지면 사용자는 두 스위치의 차이를 알 길이 없다.
     expect(
-      screen.getByRole("img", { name: /전체 검색 결과에서 숨깁니다/ }).getAttribute("title")
-    ).toMatch(/전체 검색 결과에서 숨깁니다/);
-    expect(screen.getByRole("img", { name: /AI가 읽지 않습니다/ })).toBeTruthy();
+      screen.getByRole("img", { name: /전체 검색 결과에서 숨겨요/ }).getAttribute("title")
+    ).toMatch(/전체 검색 결과에서 숨겨요/);
+    expect(screen.getByRole("img", { name: /AI가 읽지 않아요/ })).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("folder-search-excluded-toggle"));
 
@@ -124,7 +124,7 @@ describe("FolderOrganizeModal", () => {
       folders: [{
         id: "inbox-1",
         workspace_id: "ws",
-        name: "inbox",
+        name: "Inbox",
         position: 0,
         is_open: true,
         note_count: 1,
@@ -136,10 +136,10 @@ describe("FolderOrganizeModal", () => {
     } as never);
 
     render(<FolderOrganizeModal />);
-    expect(screen.getByText(/미분류.*폴더 설정/)).toBeTruthy();
+    expect(screen.getByText(/정리 전.*폴더 설정/)).toBeTruthy();
     expect(await screen.findByText("Alpha")).toBeTruthy();
 
-    const nameInput = screen.getByDisplayValue("미분류") as HTMLInputElement;
+    const nameInput = screen.getByDisplayValue("정리 전") as HTMLInputElement;
     expect(nameInput.disabled).toBe(true);
   });
 
@@ -169,7 +169,7 @@ describe("FolderOrganizeModal", () => {
     const rules = screen.getByTestId("folder-rules") as HTMLTextAreaElement;
     expect(rules.disabled).toBe(true);
     expect(rules.value).toBe("keep titles short");
-    expect(screen.getByText(/AI 읽기 금지가 켜져 있어 잠겼습니다/)).toBeTruthy();
+    expect(screen.getByText(/AI 읽기 금지가 켜져 있어 잠겼어요/)).toBeTruthy();
   });
 
   it("저장이 거부되면(역할 폴더 등) 스위치가 저장된 값으로 되돌아간다", async () => {

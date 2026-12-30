@@ -1,0 +1,70 @@
+/* Lucian UX/UI Prompt #435 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#435 */
+/* 토스트 카드 더미(Toast.tsx). 자리(--x·--y·--s·--o)와 data-back·data-drag 는 Toast.tsx 의 layout() 이 쓴다.
+   색은 --ux-* 를 앱 토큰에 잇기만 한다 — 라이트·다크는 앱 토큰이 갈라 준다. 모션 값은 원본 그대로. */
+.u435{
+  --ux-surface:var(--app-sheet-base);--ux-surface-2:var(--surface-raised-strong);
+  --ux-surface-3:color-mix(in srgb,var(--text) 16%,var(--app-sheet-base));
+  --ux-ink:var(--text);--ux-ink-2:var(--muted);--ux-ink-3:var(--faint);--ux-line-2:var(--divider);
+  --ux-accent:var(--accent-ink);--ux-mint:var(--ok);
+  --ux-ease:cubic-bezier(.2,.8,.2,1);
+  position:fixed;z-index:var(--z-toast);width:min(360px,calc(100vw - 16px));
+  color:var(--ux-ink);word-break:keep-all;overflow-wrap:anywhere;-webkit-tap-highlight-color:transparent;
+}
+.u435,.u435 *{box-sizing:border-box}
+.u435-t{position:absolute;left:0;right:0;bottom:0;min-height:56px;display:flex;align-items:center;gap:12px;padding:10px 8px 10px 14px;border-radius:var(--radius-lg);background:var(--ux-surface);box-shadow:0 0 0 1px var(--ux-line-2),var(--shadow-lg);transform-origin:50% 100%;transform:translate3d(var(--x,0px),var(--y,0px),0) scale(var(--s,1));opacity:var(--o,1);touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab}
+.u435-t{transition:transform .62s cubic-bezier(.3,1.42,.52,1),opacity .3s var(--ux-ease)} /* type-scale-exempt: Lucian #435 원본 모션 값 보존 */
+.u435-t[data-drag]{cursor:grabbing;transition:opacity .3s var(--ux-ease)} /* type-scale-exempt: Lucian #435 원본 모션 값 보존 */
+.u435-t>*{transition:opacity .25s var(--ux-ease)} /* type-scale-exempt: Lucian #435 원본 모션 값 보존 */
+/* 뒤 카드는 앞 카드 높이로 잘린다(카드마다 줄 수가 다르다). 글은 안 보이고 마우스로 안 눌리지만, 키보드 초점은 들어와 더미를 편다. */
+.u435-t[data-back]{overflow:hidden}
+.u435-t[data-back]>*{opacity:0;pointer-events:none}
+.u435-t.is-leaving{pointer-events:none}
+/* 폰: 위 앵커 — 카드는 위에서 아래로 쌓인다(Toast.tsx layout() 이 data-top 을 단다). */
+.u435[data-top] .u435-t{top:0;bottom:auto;transform-origin:50% 0}
+.u435[data-top] .u435-pb{top:auto}
+
+.u435-ic{position:relative;flex:none;width:22px;height:22px}
+.u435-ic>span{position:absolute;inset:0;border-radius:50%;display:grid;place-items:center;transition:opacity .25s var(--ux-ease),transform .45s cubic-bezier(.34,1.6,.5,1)} /* type-scale-exempt: Lucian #435 원본 모션 값 보존 */
+.u435-ic .ok{background:var(--kind,var(--ux-mint));color:var(--ux-surface)}
+.u435-ic .bk{background:var(--ux-surface-3);color:var(--ux-ink-2);opacity:0;transform:scale(.4) rotate(-90deg)}
+.u435-ic svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
+.u435-ic .ok path{stroke-dasharray:18;stroke-dashoffset:18;animation:u435-draw .4s var(--ux-ease) .22s forwards}
+.u435-t.is-in .u435-ic .ok{animation:u435-pop .5s cubic-bezier(.34,1.7,.5,1) .08s both}
+@keyframes u435-draw{to{stroke-dashoffset:0}}
+@keyframes u435-pop{from{transform:scale(.3)}}
+.u435-t.is-undo .u435-ic .ok{animation:none;opacity:0;transform:scale(.4) rotate(90deg)}
+.u435-t.is-undo .u435-ic .bk{opacity:1;transform:none}
+
+.u435-tx{flex:1;min-width:0;display:grid}
+.u435-tx b{grid-area:1/1;align-self:center;font-size:var(--text-md);font-weight:600;transition:opacity .25s var(--ux-ease),transform .35s var(--ux-ease),filter .25s var(--ux-ease)} /* type-scale-exempt: Lucian #435 원본 모션 값 보존 */
+.u435-tx b+b{opacity:0;transform:translateY(7px);filter:blur(3px)}
+.u435-t.is-undo .u435-tx b:first-child{opacity:0;transform:translateY(-7px);filter:blur(3px)}
+.u435-t.is-undo .u435-tx b+b{opacity:1;transform:none;filter:none}
+.u435-msg{margin-top:4px;font-size:var(--text-sm);color:var(--ux-ink-2)}
+.u435-n{margin-left:6px;color:var(--ux-ink-2);font-weight:400}
+
+.u435-ac{flex:none;display:flex;flex-wrap:wrap;gap:8px}
+.u435-un{height:28px;padding:0 10px;border:0;border-radius:var(--radius-sm);background:var(--ux-surface-2);font:inherit;font-size:var(--text-sm);font-weight:600;color:var(--ux-ink);cursor:pointer;transition:opacity .2s var(--ux-ease),transform .3s var(--ux-ease),background-color .15s} /* type-scale-exempt: Lucian #435 원본 모션 값 보존 */
+.u435-un:hover{background:var(--ux-surface-3)}
+.u435-t.is-undo .u435-un{opacity:0;transform:scale(.9);pointer-events:none}
+/* 행동이 둘이면 한 줄에 다 안 들어간다 — 버튼은 글 아래 줄(DOM 순서는 글 → 버튼들 → 닫기 그대로). */
+.u435-t.has-two{display:grid;grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"ic tx x" ". ac ac";row-gap:8px}
+.has-two>.u435-ic{grid-area:ic}
+.has-two>.u435-tx{grid-area:tx}
+.has-two>.u435-ac{grid-area:ac}
+.has-two>.u435-x{grid-area:x}
+.u435-x{flex:none;width:26px;height:26px;padding:0;border:0;border-radius:var(--radius-sm);display:grid;place-items:center;background:none;color:var(--ux-ink-3);cursor:pointer;transition:background-color .15s,color .15s} /* type-scale-exempt: Lucian #435 원본 모션 값 보존 */
+.u435-x:hover{background:var(--ux-surface-2);color:var(--ux-ink)}
+.u435-x svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round}
+.u435 .u435-un:focus-visible,.u435 .u435-x:focus-visible{outline:2px solid var(--ux-accent);outline-offset:1px}
+
+.u435-pb{position:absolute;left:16px;right:16px;bottom:0;height:2px;border-radius:2px;overflow:hidden}
+.u435-pb i{display:block;height:100%;border-radius:inherit;background:var(--kind,var(--ux-mint));opacity:.75;transform-origin:0 50%;animation:u435-pb linear forwards}
+.u435-t.is-undo .u435-pb i{background:var(--ux-ink-3)}
+@keyframes u435-pb{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+.u435[data-paused] .u435-pb i{animation-play-state:paused}
+
+@media (prefers-reduced-motion:reduce){
+  .u435-pb:not(.toast-progress){display:none}
+  .u435 *,.u435 *::after{animation-duration:.001ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important}
+}

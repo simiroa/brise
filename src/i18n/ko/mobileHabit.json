@@ -1,0 +1,23 @@
+{
+  "stat_streak": "연속",
+  "stat_week": "이번 주",
+  "stat_month": "이번 달",
+  "stat_lifetime": "평생",
+  "stat_days": "{{n}}일",
+  "edit_btn": "수정",
+  "skip_today": "오늘 건너뛰기",
+  "longpress_hint": "길게 눌러 값을 고쳐요",
+  "value_title": "{{title}} · 값 고치기",
+  "value_days": "날짜",
+  "value_zero": "0으로",
+  "value_clear": "완료 해제",
+  "value_done": "완료",
+  "value_undone": "미완료",
+  "value_target": "목표 {{n}}",
+  "value_input": "{{title}} 횟수",
+  "grid_prev": "이전 6주",
+  "grid_next": "다음 6주",
+  "cell_delta": "{{day}} {{delta}}",
+  "cell_hint_count": "탭하면 +1, 길게 누르면 −1",
+  "cell_hint_check": "탭하면 완료, 길게 누르면 해제"
+}

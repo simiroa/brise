@@ -1,23 +1,22 @@
 import { create } from "zustand";
 
 /**
- * FeatureBriefModal 의 열림 상태 — 설정 창 안 여러 트리거 지점(AiPermissionsSection·
- * AiCapabilityCatalog·SyncSection·BrowserCaptureSection)이 한 모달을 공유하므로, prop drilling 대신
- * 작은 전역 스토어 하나로 연결한다(docs/PLAN-2026-08-30-ai-surface-and-clients.md §4 W7).
- *
- * "onboarding" = 토글 OFF→ON 트리거(useFeatureBrief.ts::useFeatureBriefTrigger), 액션
- * [알겠습니다]+[사용법 자세히보기]+외부 링크. "read" = 카탈로그 "자세히 ▸", 액션 [닫기]만.
+ * 작동 안내 모달(FeatureBriefModal)의 열림 상태. 여는 쪽(제목 옆 ? · 넛지 칩 ⋯ · 빈 상태 링크 · 자동
+ * 표시 판정)이 여럿이라 작은 전역 스토어 하나로 잇는다. 웹뷰(설정 창·본 창)마다 따로 돈다.
  */
 interface FeatureBriefUiState {
   activeId: string | null;
-  mode: "onboarding" | "read";
-  open: (id: string, mode: "onboarding" | "read") => void;
+  open: (id: string) => void;
   close: () => void;
 }
 
 export const useFeatureBriefStore = create<FeatureBriefUiState>((set) => ({
   activeId: null,
-  mode: "read",
-  open: (id, mode) => set({ activeId: id, mode }),
+  open: (id) => set({ activeId: id }),
   close: () => set({ activeId: null }),
 }));
+
+/** 컴포넌트 밖(이벤트 핸들러·메뉴 항목)에서 여는 손잡이. */
+export function openGuide(id: string): void {
+  useFeatureBriefStore.getState().open(id);
+}

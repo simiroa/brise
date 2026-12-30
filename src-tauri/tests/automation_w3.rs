@@ -90,13 +90,15 @@ fn w3_automation_role_matrix_end_to_end() {
     let wiki = folder(&state, "위키", Some("wiki"));
     let all = [source.as_str(), material.as_str(), record.as_str(), wiki.as_str()];
 
-    // 원천 → 자료로 옮겨 낸다. 자료는 옮겨 내지 못한다. 위키로는 옮겨 오지 못한다.
+    // 원천 → 자료로 옮겨 낸다. 자료·기록끼리도 옮긴다(6차 H3 — 원천만이던 제한 해제). 위키로는 옮겨 오지 못한다.
     let n1 = note(&state, &source, "메모1");
     assert!(applied(&act(&state, &ws, &all, &[&n1], "m1", "move_note", json!({ "note_id": n1, "folder_id": material }))));
-    assert!(!applied(&act(&state, &ws, &all, &[&n1], "m2", "move_note", json!({ "note_id": n1, "folder_id": record }))), "자료에서 나가기는 원천만");
+    assert!(applied(&act(&state, &ws, &all, &[&n1], "m2", "move_note", json!({ "note_id": n1, "folder_id": record }))), "자료에서도 나간다(H3)");
+    assert!(applied(&act(&state, &ws, &all, &[&n1], "m2b", "move_note", json!({ "note_id": n1, "folder_id": material }))), "기록에서도 나간다(H3)");
     let n2 = note(&state, &source, "메모2");
     assert!(!applied(&act(&state, &ws, &all, &[&n2], "m3", "move_note", json!({ "note_id": n2, "folder_id": wiki }))), "위키는 옮겨 받지 않는다");
 
+    common::seed_tags(&mut state.db.lock(), &ws, &["a"]);
     // 메타: 자료·기록은 태그 더하기, 상태는 기록만. 태그 바꾸기(빼기)는 어디서나 금지.
     assert!(applied(&act(&state, &ws, &all, &[&n1], "t1", "set_meta", json!({ "note_id": n1, "tags": ["a"] }))));
     assert!(!applied(&act(&state, &ws, &all, &[&n1], "t2", "set_meta", json!({ "note_id": n1, "status": "done" }))), "상태는 기록 폴더만");
@@ -200,8 +202,8 @@ fn w3_enable_is_idempotent_and_creates_one_set_of_role_folders() {
     assert!(second.created_folder_ids.is_empty(), "재호출은 새 폴더를 만들지 않는다");
     assert_eq!((second.wiki_folder_id.clone(), second.wiki_index_note_id.clone()), (first.wiki_folder_id.clone(), first.wiki_index_note_id.clone()));
     assert_eq!(roles(&state), vec!["material", "record", "source", "wiki"]);
-    assert_eq!(count(&state, "SELECT COUNT(*) FROM automations WHERE workspace_id=?1", [&ws]), 2);
-    assert_eq!(count(&state, "SELECT COUNT(*) FROM automation_state s JOIN automations a ON a.id=s.automation_id WHERE a.workspace_id=?1 AND s.enabled=1", [&ws]), 2);
+    assert_eq!(count(&state, "SELECT COUNT(*) FROM automations WHERE workspace_id=?1", [&ws]), 4, "분류·위키·점검·보고서 한 벌");
+    assert_eq!(count(&state, "SELECT COUNT(*) FROM automation_state s JOIN automations a ON a.id=s.automation_id WHERE a.workspace_id=?1 AND s.enabled=1", [&ws]), 4);
     assert_eq!(count(&state, "SELECT COUNT(*) FROM notes WHERE folder_id=?1", [&first.wiki_folder_id]), 1, "목차 노트는 하나");
 
     // 포인터·rules 템플릿·목차 노트의 AI 글 표식.
@@ -269,7 +271,7 @@ fn w3_status_counts_pending_topics_and_todays_calls() {
     assert_eq!(brain::status(&state.db.lock(), &ws).unwrap().calls_today, 7);
 }
 
-/// 설정 키 6+2 — 기본값·왕복·잘못된 값 거부, 기기 키 vs 노트북 키.
+/// 설정 키 2+2 — 기본값·왕복·잘못된 값 거부, 기기 키 vs 노트북 키. 정돈·보고서 주기·시각 키는 은퇴했다(Z3 — 그룹 트리거가 소유).
 #[test]
 fn w3_brain_setting_keys_roundtrip_default_and_reject_bad_values() {
     let (_t, state, ws, _p) = world();
@@ -277,10 +279,6 @@ fn w3_brain_setting_keys_roundtrip_default_and_reject_bad_values() {
     let all = settings::get_all(&conn).unwrap();
     for (k, v) in [
         ("brain_enabled", json!(false)),
-        ("brain_tidy_period", json!("daily")),
-        ("brain_tidy_at", json!("03:00")),
-        ("brain_report_period", json!("daily")),
-        ("brain_report_day", json!(0)),
         ("brain_daily_call_cap", json!(200)),
         ("wiki_folder_id", json!("")),
         ("wiki_index_note_id", json!("")),
@@ -290,10 +288,6 @@ fn w3_brain_setting_keys_roundtrip_default_and_reject_bad_values() {
     let mut good = BTreeMap::new();
     for (k, v) in [
         ("brain_enabled", json!(true)),
-        ("brain_tidy_period", json!("monthly")),
-        ("brain_tidy_at", json!("23:30")),
-        ("brain_report_period", json!("monthly")),
-        ("brain_report_day", json!(6)),
         ("brain_daily_call_cap", json!(50)),
         ("wiki_folder_id", json!("folder-xyz")),
         ("wiki_index_note_id", json!("note-xyz")),
@@ -306,18 +300,13 @@ fn w3_brain_setting_keys_roundtrip_default_and_reject_bad_values() {
         assert_eq!(back.get(k), Some(v), "왕복 {k}");
     }
     // 기기 키는 전역 settings, 노트북 키는 workspace_settings 에 산다.
-    let global: i64 = conn.query_row("SELECT COUNT(*) FROM settings WHERE key LIKE 'brain_%'", [], |r| r.get(0)).unwrap();
+    let global: i64 = conn.query_row("SELECT COUNT(*) FROM settings WHERE key IN ('brain_enabled','brain_daily_call_cap')", [], |r| r.get(0)).unwrap();
     let notebook: i64 = conn.query_row("SELECT COUNT(*) FROM workspace_settings WHERE workspace_id=?1 AND key LIKE 'wiki_%'", [&ws], |r| r.get(0)).unwrap();
-    // 7 = 기기 키 6 + brain_light_model(토큰 경제 E2, 기본값 시드).
-    assert_eq!((global, notebook), (7, 2));
+    assert_eq!((global, notebook), (2, 2));
 
     for (k, bad) in [
         ("brain_enabled", json!("yes")),
-        ("brain_tidy_period", json!("hourly")),
-        ("brain_tidy_at", json!("25:00")),
-        ("brain_report_period", json!("hourly")),
-        ("brain_report_day", json!(7)),
-        ("brain_daily_call_cap", json!(0)),
+        ("brain_daily_call_cap", json!(-1)),
         ("brain_daily_call_cap", json!(100_000)),
         ("wiki_folder_id", json!(5)),
     ] {

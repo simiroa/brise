@@ -29,7 +29,7 @@ vi.mock("../stores/notes", () => ({
 const bumpMock = vi.fn();
 vi.mock("./noteQuery", () => ({ bumpNoteQueryVersion: () => bumpMock() }));
 
-import { createNoteForRange, createNoteWithDates } from "./primaryDate";
+import { createNoteForRange, createNoteWithDates, planDateRemoval } from "./primaryDate";
 
 const NOTE = { year: 2026, month: 9, day: 11, end_year: null, end_month: null, end_day: null };
 
@@ -143,5 +143,16 @@ describe("createNoteWithDates", () => {
     selectNoteMock.mockRejectedValueOnce(new Error("boom"));
     await expect(createNoteWithDates({ year: 2026, month: 9, day: 11 }, null, { open: true })).resolves.toBe("n1");
     expect(loadTreeMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("planDateRemoval", () => {
+  const r = (id: string, position: number) => ({ id, position });
+  it.each([
+    ["related row", r("b", 1), [r("a", 0), r("b", 1)], { kind: "remove" }],
+    ["primary with related rows → lowest position promoted", r("a", 0), [r("a", 0), r("c", 2), r("b", 1)], { kind: "promote", nextId: "b" }],
+    ["lone primary", r("a", 0), [r("a", 0)], { kind: "clear" }],
+  ])("%s", (_name, row, rows, expected) => {
+    expect(planDateRemoval(row, rows)).toEqual(expected);
   });
 });

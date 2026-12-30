@@ -30,6 +30,7 @@ import {
 import type { CalendarMark, CalendarSource } from "../../lib/commands.gen";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
+import { dayLabel } from "../home/dateFmt";
 
 /**
  * 설정 > 달력 및 일정 > 공휴일·기념일 표(docs/PLAN-2026-09-19-calendar-schedule.md §5.2, W3·W4).
@@ -89,14 +90,7 @@ export function DayMarksSection() {
     return m;
   }, [marks]);
 
-  const dateFmt = useMemo(
-    () => new Intl.DateTimeFormat(uiLang, { month: "short", day: "numeric", weekday: "short", timeZone: "UTC" }),
-    [uiLang],
-  );
-  const dateLabel = (iso: string) => {
-    const [y, mo, d] = iso.split("-").map(Number);
-    return dateFmt.format(new Date(Date.UTC(y, mo - 1, d)));
-  };
+  const dateLabel = (iso: string) => dayLabel(iso, uiLang, { month: "short", day: "numeric", weekday: "short" });
   const fetchedLabel = (at: string | null) => {
     if (!at) return null;
     const d = new Date(at);

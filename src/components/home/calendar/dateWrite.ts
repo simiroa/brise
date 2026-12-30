@@ -5,6 +5,7 @@ import { useNotesStore } from "../../../stores/notes";
 import { bumpNoteQueryVersion } from "../../../lib/noteQuery";
 import { showUndoToast } from "../../../lib/undo";
 import { addDaysIso } from "../dateFmt";
+import { CLEARED_PRIMARY_FIELDS, planDateRemoval } from "../../../lib/primaryDate";
 import {
   rowIsSameDay,
   parseHhmm,
@@ -16,7 +17,9 @@ import {
   dragTimes,
   parseIsoDay,
   type ChipDragMode,
+  type DroppedTimes,
 } from "../calendarLayout";
+import { pad2 } from "../../../lib/dateUtils";
 
 /** 날짜 행을 쓴 뒤 두 축을 맞추는 두 줄 — NoteDatesList.syncStores 와 같은 것이다. 쓰기 경로가
  *  둘(수정·제거)이 되면서 한 자리로 모았다. */
@@ -231,42 +234,42 @@ export function moveRowToDay(row: NoteDate, iso: string): Partial<NoteDate> | nu
 
 /**
  * W10 ② — 축의 칩이 가리키는 **행**을 없앤다(Delete/Backspace). 지우는 것은 노트가 아니라
- * `note_dates` 한 줄이고, **두 갈래는 NoteDatesList 가 이미 정해 둔 것 그대로**다(그 파일이 SSOT):
- *  · 관련 행(position ≠ 0) → `note_date_remove`
- *  · 대표 행(position === 0) → 지우지 않고 **정밀도만 비운다**(month/day + 종료 트리플).
- *    연도는 DB CHECK 상 비울 수 없다 — NoteDatesList 의 clear-primary 버튼과 같은 페이로드다.
+ * `note_dates` 한 줄이고, 갈래는 날짜 목록과 같은 `planDateRemoval`(lib/primaryDate.ts)이 정한다 —
+ * 관련 행 삭제 / 대표면 다음 행 승격 후 삭제 / 대표 혼자면 정밀도·시각·반복 비우기.
  * 어느 갈래인지는 화면 항목이 아니라 **DB 행**이 말한다(함정 ⓑ) — 반복 회차의 `position` 은
- * 씨앗 행의 것이고, 회차 칩에서 지우면 씨앗 행이 사라진다(NoteDatesList 의 제거와 같은 뜻).
+ * 씨앗 행의 것이고, 회차 칩에서 지우면 씨앗 행이 사라진다(D5).
  *
- * 파괴적이므로 되돌리기가 짝이다. commitDateRow 와 같은 Tier 2(showUndoToast) — 이 저장소의
- * 다른 삭제(휴지통)처럼 **이미 커밋된 것을 되돌리는** 모양이다. 지연 커밋(scheduleUndoableDelete)
- * 은 여기 안 맞는다: 이 패널은 행 목록을 자기 상태로 갖지 않아 낙관적으로 감출 수가 없고,
- * 그러면 칩이 5초 동안 그대로 남아 있게 된다.
+ * 파괴적이므로 되돌리기가 짝이다(Tier 2 showUndoToast — 이미 커밋된 것을 되돌리는 모양).
+ * 지연 커밋(scheduleUndoableDelete)은 여기 안 맞는다: 이 패널은 행 목록을 자기 상태로 갖지 않아
+ * 낙관적으로 감출 수가 없고, 그러면 칩이 5초 동안 그대로 남아 있게 된다.
  */
 export async function removeDateRow(noteId: string, dateId: string): Promise<boolean> {
   const label = t("home.cal_date_removed");
-  const row = await fetchDateRow(noteId, dateId);
-  if (!row) return false;
+  let rows: NoteDate[];
   try {
-    if (row.position === 0) {
+    rows = (await call<{ dates: NoteDate[] }>("note_dates_list", { note_id: noteId }))?.dates ?? [];
+  } catch {
+    return false;
+  }
+  const row = rows.find((d) => d.id === dateId);
+  if (!row) return false;
+  const plan = planDateRemoval(row, rows);
+  try {
+    if (plan.kind === "clear") {
       // 대표 비우기는 그냥 이 행의 편집이라 commitDateRow 한 길로 보낸다 — 되돌리기·동기화·
       // 전량 교체 페이로드가 전부 거기 있다. 목록을 한 번 더 읽는 왕복은 감수한다(키보드 한 번).
-      return await commitDateRow(
-        noteId,
-        dateId,
-        () => ({ month: null, day: null, end_year: null, end_month: null, end_day: null }),
-        label,
-      );
+      return await commitDateRow(noteId, dateId, () => ({ ...CLEARED_PRIMARY_FIELDS }), label);
     }
+    if (plan.kind === "promote") await call("note_date_make_primary", { id: plan.nextId });
     await call("note_date_remove", { id: row.id });
     await syncAfterDateWrite(noteId);
     showUndoToast(label, () => {
       void (async () => {
         try {
           // 되돌리기 = 같은 값으로 행을 다시 만든다(note_date_add 는 정밀도 사다리 전체를 받는다).
-          // ponytail: position 은 서버가 맨 뒤로 다시 매긴다 — 관련 날짜의 순서를 되살리려면
-          // note_date_reorder 까지 태워야 하는데, 이 화면은 순서를 쓰지 않는다.
-          await call("note_date_add", {
+          // 옛 대표였으면 다시 대표로 올린다. ponytail: 관련 행의 순서는 서버가 맨 뒤로 다시
+          // 매긴다 — 되살리려면 note_date_reorder 까지 태워야 하는데, 이 화면은 순서를 쓰지 않는다.
+          const { id } = await call<{ id: string }>("note_date_add", {
             note_id: noteId,
             year: row.year,
             month: row.month,
@@ -279,10 +282,11 @@ export async function removeDateRow(noteId: string, dateId: string): Promise<boo
             remind: row.remind,
             remind_offset_min: row.remind_offset_min,
             rrule: row.rrule,
-            // 위 commitDateRow 와 같은 이유 — 지운 행의 라벨이 되돌리기로 되살아나지 않으면
-            // 사용자가 지운 적 없는 값을 잃는다.
+            // commitDateRow 와 같은 이유 — 지운 행의 라벨이 되살아나지 않으면 사용자가 지운 적
+            // 없는 값을 잃는다.
             label: row.label,
           });
+          if (plan.kind === "promote") await call("note_date_make_primary", { id });
           await syncAfterDateWrite(noteId);
         } catch {
           // call() 이 이미 토스트했다 — 되살리기 실패는 여기서 더 할 일이 없다.
@@ -291,7 +295,40 @@ export async function removeDateRow(noteId: string, dateId: string): Promise<boo
     });
     return true;
   } catch {
+    // promote 중 하나만 성공했을 수 있다 — 화면은 서버 상태를 다시 읽어 맞춘다.
+    await syncAfterDateWrite(noteId).catch(() => {}); // silent-ok: 재동기화 실패는 다음 조회가 맞춘다
     return false;
+  }
+}
+
+/**
+ * 같은 노트에 날짜 행을 하나 새로 만든다 — `planAllDayDrop` 이 `kind: "add"` 를 낸 경우(여러 날 span 을 첫날 아닌
+ * 날에 놓음). 무엇을 쓸지는 그 함수가 정했고 여기는 실행·동기화·되돌리기(= 방금 만든 행 지우기)만 맡는다.
+ */
+export async function addDateRow(noteId: string, fields: DroppedTimes): Promise<boolean> {
+  try {
+    const { id } = await call<{ id: string }>("note_date_add", {
+      note_id: noteId,
+      ...fields,
+      remind: false,
+      remind_offset_min: null,
+      rrule: null,
+    });
+    await syncAfterDateWrite(noteId);
+    const day = `${pad2(fields.month!)}.${pad2(fields.day!)}`;
+    showUndoToast(t("home.cal_date_added_on", { day }), () => {
+      void (async () => {
+        try {
+          await call("note_date_remove", { id });
+          await syncAfterDateWrite(noteId);
+        } catch {
+          // call() 이 이미 토스트했다.
+        }
+      })();
+    });
+    return true;
+  } catch {
+    return false; // call() 이 이미 토스트했다.
   }
 }
 

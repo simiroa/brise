@@ -6,6 +6,8 @@ import { useRegionNudgeStore } from "../../stores/regionNudge";
 import { invalidateRegionRegistry, type RegionRegistryEntry } from "../../lib/regionRegistry";
 import { nextWaypointPosition, sameRegionName, type PrimaryRegion } from "../attachments/regionDisplay";
 import { IconPlus, IconClose } from "../icons";
+import { FeatureIntroHelpButton } from "../common/FeatureIntro";
+import { openGuide } from "../../stores/featureBrief";
 
 /**
  * PLAN-2026-09-19-date-region-ui.md §P3 Phase B — "감지됨" 섹션. `RegionMetaBadge`의 팝오버 안,
@@ -118,8 +120,9 @@ export function RegionDetectedSection({
         gap: 4,
       }}
     >
-      <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)", fontWeight: 600 }}>
+      <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)", fontWeight: 600, display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
         {t("region.detected_header")}
+        <FeatureIntroHelpButton className="icon-btn icon-btn--sm" onClick={() => openGuide("nudge_region")} />
       </div>
       {visible.map((entry) => {
         const busy = busyName === entry.name;

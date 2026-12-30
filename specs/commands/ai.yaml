@@ -11,10 +11,8 @@ commands:
     input:
       id: uuid
       fields: "string[]?"
-      provider: "'ollama'|'openai'|'claude'|'gemini'|'minimax'|'openrouter'"   # settings.ai_provider 기본값 사용 가능 (omit 시 fallback)
-      endpoint: "string|omit=settings.ai_endpoint"
-      api_key: "string|omit"                                   # 호스트 환경변수(Ollama=없음) 또는 settings 우선
-      model: "string|omit"                                    # 프로바이더 기본 모델 사용 가능
+      profile_id: "string|omit"                                 # W4(PLAN-2026-11-14-ai-gateway §3): 자격은 웹뷰가 보내지 않는다 — 프로필 id 만(없으면 기본 프로필).
+                                                                 # provider/endpoint/api_key/model 인자는 없어졌고, 서버가 자기 설정에서 풀어 프라이버시·사다리 게이트를 거친다.
       custom_prompt: "string|omit"                             # Wave(EDITABLE METADATA PROMPT): settings의 "메타데이터" 프리셋
                                                                  # 프롬프트. 없으면 백엔드 고정 OUTPUT CONTRACT만 전송(하위호환).
                                                                  # 있으면 guidance로만 합성 — JSON 스키마는 이 값으로 못 바꾼다.
@@ -226,14 +224,8 @@ commands:
     input:
       text: string                                             # 현재 섹션의 평문(에디터 doc.textContent), 8KB cap
       target_lang: "'fr'|'en'|'ko'"
-      provider: "'ollama'|'openai'|'claude'|'gemini'|'minimax'|'openrouter'"       # 필수 — Rust는 provider: String
-                                                                 # (Option 아님)이라 서버 쪽 settings.ai_provider 폴백이 없다.
-                                                                 # 프론트는 stores/ai.ts::aiCreds()로 채워 보낸다(AUDIT-2026-09-26
-                                                                 # §3 G6 required_drift 정정 — 예전엔 omit=settings.ai_provider로
-                                                                 # 적어 두고 실제로는 폴백이 없었다).
-      endpoint: "string|omit=settings.ai_endpoint"
-      api_key: "string|omit"
-      model: "string|omit"
+      profile_id: "string|omit"                                 # W4(PLAN-2026-11-14-ai-gateway §3): 자격은 웹뷰가 보내지 않는다 — 프로필 id 만(없으면 기본 프로필).
+                                                                 # provider/endpoint/api_key/model 인자는 없어졌고, 서버가 자기 설정에서 풀어 프라이버시·사다리 게이트를 거친다.
       request_id: "string|omit"                                # PLAN-2026-09-05 §3 C-2: call_log 항목에 그대로 실려
                                                                  # ai_cancel_call(request_id=...)이 이 호출을 찾아 취소할 수 있게 한다.
                                                                  # 생략하면 이전과 동일(request_id 없이 기록, id로만 취소 가능).
@@ -254,10 +246,8 @@ commands:
   ai_cleanup_text:                                              # AI 드롭다운 "에디터 내용 정리" — 신규
     input:
       text: string                                              # 현재 섹션의 body_md 전체, 8192자 cap
-      provider: "'ollama'|'openai'|'claude'|'gemini'|'minimax'|'openrouter'"       # 필수 — ai_translate_text와 동일 이유(위 참고).
-      endpoint: "string|omit=settings.ai_endpoint"
-      api_key: "string|omit"
-      model: "string|omit"
+      profile_id: "string|omit"                                 # W4(PLAN-2026-11-14-ai-gateway §3): 자격은 웹뷰가 보내지 않는다 — 프로필 id 만(없으면 기본 프로필).
+                                                                 # provider/endpoint/api_key/model 인자는 없어졌고, 서버가 자기 설정에서 풀어 프라이버시·사다리 게이트를 거친다.
       request_id: "string|omit"                                 # PLAN-2026-09-05 §3 C-2 — ai_translate_text와 동일한 계약.
     output: { cleaned: string }
     errors: [VALIDATION, IO]                                    # VALIDATION: 미지원 provider, 또는 프라이버시 게이트 거부
@@ -279,13 +269,11 @@ commands:
     input:
       prompt: string                                            # 사용자가 입력한 자유 텍스트 요청
       context_text: "string|omit"                               # 현재 섹션의 body_md(선택적 배경 — flush 후 프론트가 채움)
-      provider: "'ollama'|'openai'|'claude'|'gemini'|'minimax'|'openrouter'"       # 필수 — ai_translate_text와 동일 이유(위 참고).
-      endpoint: "string|omit=settings.ai_endpoint"
-      api_key: "string|omit"
-      model: "string|omit"
+      profile_id: "string|omit"                                 # W4(PLAN-2026-11-14-ai-gateway §3): 자격은 웹뷰가 보내지 않는다 — 프로필 id 만(없으면 기본 프로필).
+                                                                 # provider/endpoint/api_key/model 인자는 없어졌고, 서버가 자기 설정에서 풀어 프라이버시·사다리 게이트를 거친다.
       request_id: "string|omit"                                 # PLAN-2026-09-05 §3 C-2 — ai_translate_text와 동일한 계약.
       preset_id: "string|omit"                                  # AUDIT-2026-09-22 W1 — call_log CallCtx 배선용 프리셋 식별자.
-      purpose: "'transform'|'generate'|'json'|omit"            # AUDIT-2026-09-22 W2 — 시스템 프롬프트 목적 분기 (기본값 'generate').
+      purpose: "'transform'|'generate'|'json'|'extract'|'page'|omit"  # 'page' = HTML 계열 섹션 생성·수정(큰 출력 상한·긴 타임아웃·노트북 맥락 없음, AUDIT-2026-12-05 B5). AUDIT-2026-09-22 W2 — 시스템 프롬프트 목적 분기 (기본값 'generate'). 'extract' = 'generate' 프롬프트 + 노트북 맥락 없음(챗 기억 추출, PLAN-2026-11-14 W5).
     output: { generated: string }
     errors: [VALIDATION, IO]                                    # VALIDATION: prompt 공백, 미지원 provider, 또는 프라이버시 게이트 거부
     notes: |
@@ -397,6 +385,20 @@ commands:
       아는 것만), local_pct = (T0+T1)/전체×100, savings = (T0+T1) × 같은 기능의 평균 원격 토큰/비용,
       quality = 최근 14일 정돈 이동 대비 교정(override_*)·되돌리기. 본문·제목 없음.
 
+  ai_profile_usage:                                            # PLAN-2026-11-20 W2: 설정 › AI 제공자 › 고른 프로필의 "사용량" 묶음
+    http: false                                                # 기기 로컬 통계 — ai_efficiency_report 와 동일 표기
+    input:
+      profile_id: string                                       # "main" 또는 ai_profiles[].id — 모르는 id 는 전부 0(cap 0)
+      days: integer                                            # 창 길이(오늘 포함 로컬일) 1..=90, 범위 밖은 VALIDATION
+    output: AiProfileUsage
+    errors: [VALIDATION, DB]
+    notes: |
+      V132 표 `ai_usage_profile_daily` 하나에서 읽는다 — `call_log::finish` 가 `ai_usage_daily` 와 같은 지점·같은 규칙으로
+      관문이 프로필을 실은 호출만 더한다(연결 시험·평가 하네스는 프로필 없음). today = 오늘, window = 오늘 포함 최근 `days`일,
+      top_features = 창 안 호출 수 상위 3(내림차순), cap = 그 프로필의 하루 호출 한도(메인 `ai_main_daily_call_cap`,
+      추가 `ai_profiles[].daily_call_cap`, 0 = 없음). ms_p50 = 행마다 스트리밍 추정을 호출 수로 가중 평균(표시용 근사).
+      돈 환산 없음 — estimated_calls > 0 이면 토큰은 추정(≈).
+
   ai_call_annotate:                                            # WI 잔여: 게이트 [버리기] 사유 기록
     http: false                                                # ai_cancel_call과 동일 이유 — 원격 sync 클라이언트엔 의미 없음
     input:
@@ -420,7 +422,9 @@ shared_types:
   AiPlanActionResult: "{ action_id: string, status: 'applied'|'already_applied'|'failed', note_id?: string, error?: string }"
   AiHistoryItem: "{ id: string, workspace_id: string, note_id?: string, action_type: 'operation.outcome', prompt_or_input?: string, result_text: string, created_at: string }"
   AiUsageRow: "{ workspace_id: string, day: string, action_type: string, provider: string, calls: number }"
-  CallLogEntry: "{ ts: string, id: string, op?: string, caller?: string, provider: string, model: string, fallback_used: boolean, note_id?: string, attempts: number, http_status?: number, duration_ms?: number, prompt_bytes: number, response_bytes?: number, outcome?: 'ok'|'error'|'deadline'|'cancelled', error?: string, prompt_head?: string, response_head?: string, request_id?: string, discard_reason?: string, tokens_in?: number, tokens_out?: number, tokens_estimated?: boolean }"
+  CallLogEntry: "{ ts: string, id: string, op?: string, caller?: string, provider: string, model: string, fallback_used: boolean, note_id?: string, attempts: number, http_status?: number, duration_ms?: number, prompt_bytes: number, response_bytes?: number, outcome?: 'ok'|'error'|'deadline'|'cancelled', error?: string, prompt_head?: string, response_head?: string, request_id?: string, discard_reason?: string, tokens_in?: number, tokens_out?: number, tokens_estimated?: boolean, profile_id?: string }"
+  AiUsageStat: "{ calls: number, ok: number, err: number, tokens_in: number, tokens_out: number, estimated_calls: number, ms_p50?: number }"
+  AiProfileUsage: "{ today: AiUsageStat, window: AiUsageStat, top_features: { feature: string, calls: number }[], cap: number }"
   UsageDailyRow: "{ day: string, feature: string, tier: 'T0'|'T1'|'T2', provider: string, model: string, calls: number, ok: number, err: number, tokens_in: number, tokens_out: number, estimated_calls: number, ms_p50?: number, est_cost?: number }"
   AiEfficiencyReport: "{ days: number, rows: UsageDailyRow[], week_remote_cost: number, week_unpriced_calls: number, local_pct?: number, quality: { window_days: number, tidy_moves: number, corrections: number, undos: number, correction_rate?: number }, savings: { skipped_calls: number, unestimated_calls: number, tokens_saved: number, cost_saved: number } }"
   CallsSummary: "{ total: number, by_outcome: { [key: string]: number }, by_provider: { [key: string]: number }, median_duration_ms?: number, p90_duration_ms?: number, discard_reasons: { [key: string]: number } }"

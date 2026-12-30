@@ -76,6 +76,7 @@ export function MapCreatePopover({ pin, creating, onConfirm, onCancel }: MapCrea
         confirmRef={confirmRef}
       />
     </>,
+    // z-ok: 백드롭을 함께 그리는 최상위 층이다
     document.body
   );
 }

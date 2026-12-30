@@ -4,6 +4,8 @@
  * talks about; preset tiles are sentence stamps that end in the same dispatch a free-form prompt
  * does (components/ai/askAiDispatch.ts), never a separate implementation.
  */
+export type SectionAiContextKind = "text" | "sheet" | "diagram" | "page";
+
 export type AskAiTarget =
   | { kind: "new"; initialPrompt?: string; presetId?: string; autoSend?: boolean }
   | { kind: "note"; noteId: string; noteTitle: string; initialPrompt?: string; presetId?: string; autoSend?: boolean }
@@ -12,10 +14,10 @@ export type AskAiTarget =
       sectionId: string;
       sectionName: string;
       sectionBody: string;
-      isDiagram: boolean;
-      diagramMounted: boolean;
-      isSheet?: boolean;
-      sheetMounted?: boolean;
+      /** 섹션 종류 — 불리언 둘(isDiagram/isSheet)이던 것을 하나로. 둘 다 참인 대상이 만들어질 수 없다. */
+      sectionKind: SectionAiContextKind;
+      /** 그 종류의 라이브 편집기(캔버스·그리드)가 지금 이 섹션에 떠 있는가 — "바꾸기" 가능 여부. text 는 안 쓴다. */
+      mounted: boolean;
       initialPrompt?: string;
       presetId?: string;
       autoSend?: boolean;
@@ -74,3 +76,10 @@ export interface AiDataDest {
   external: boolean;
 }
 
+
+/** 대상이 무엇을 다루는가 — 모달(형식 기본값·플레이스홀더)과 디스패치(바꾸기 갈래)가 같이 쓰는 단 하나의 판정.
+ *  `kind: "diagram"`(캔버스 노드 대상)도 관계도다. */
+export function targetFormat(target: AskAiTarget): SectionAiContextKind {
+  if (target.kind === "diagram") return "diagram";
+  return target.kind === "section" ? target.sectionKind : "text";
+}

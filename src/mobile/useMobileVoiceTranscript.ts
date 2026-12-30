@@ -70,7 +70,7 @@ export function useMobileVoiceTranscript({
     if (useNotesStore.getState().activeNote?.note.id !== noteId) return null; // 그 사이 다른 노트로 이동
     const info = voiceInfoRef.current.get(att.id);
     const sec = sectionRef.current;
-    if (editor && !editor.isDestroyed && sec && sec.kind !== "diagram" && sec.kind !== "sheet" && !readOnlyRef.current) {
+    if (editor && !editor.isDestroyed && sec && sec.kind === "text" && !readOnlyRef.current) {
       // 전사문은 수십 초~2분 늦게 온다 — 그때 커서는 사용자가 지금 쓰는 자리라 문단을 쪼갠다. 항상 본문 끝, 포커스도 건드리지 않는다.
       // IME 조합 중이면 compositionend 까지 미룬다(조합 중 문서 변경은 Gboard 에서 글자를 깨뜨린다).
       if (editor.view?.composing) {

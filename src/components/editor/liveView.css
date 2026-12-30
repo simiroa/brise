@@ -1,0 +1,40 @@
+/* 살아 있는 보기(W10) — 본문 안의 카드. 안쪽은 챗 카드 한 벌(chat.css·chatBlocks.css)이고, 여기는 글 숨김과 본문 글꼴·여백이 새지 않게 막는 것뿐이다. */
+.brise-code-block[data-live="true"] > :is(pre, .brise-code-block-copy) {
+  display: none;
+}
+.brise-code-block[data-live="true"][data-open="true"] > pre {
+  display: block;
+  margin-top: var(--space-2);
+}
+.live-view {
+  container: chat-msg / inline-size;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: var(--lh-ui);
+  white-space: normal;
+  user-select: none;
+  cursor: default;
+}
+.brise-code-block.ProseMirror-selectednode > .live-view > .chat-card {
+  outline: 2px solid var(--accent);
+}
+.live-view .chat-card__head {
+  justify-content: space-between;
+}
+.live-view__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.live-view .chat-view__table {
+  margin: 0;
+}
+.live-view .chat-view__table td {
+  border: 0;
+}
+.live-view input[type="checkbox"] {
+  margin-right: var(--space-2);
+  transform: none;
+}

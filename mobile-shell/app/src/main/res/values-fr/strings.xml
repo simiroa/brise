@@ -4,7 +4,7 @@
     <string name="shortcut_settings">Réglages de connexion</string>
 
     <string name="setup_title">Se connecter au PC</string>
-    <string name="setup_desc">Dans Brise sur votre PC, ouvrez Réglages &gt; Connexion, puis copiez l\'adresse de connexion et collez-la ici, ou scannez le code QR affiché.</string>
+    <string name="setup_desc">Dans Brise sur votre PC, ouvrez Réglages &gt; Synchronisation, puis copiez l\'adresse de connexion et collez-la ici, ou scannez le code QR affiché. Tailscale doit être activé sur cet appareil.</string>
     <string name="setup_hint">Adresse de connexion (http://100.x.x.x:port/app?token=…)</string>
     <string name="setup_scan">Scanner le QR</string>
     <string name="setup_test">Tester la connexion</string>
@@ -15,7 +15,7 @@
     <string name="err_empty">Saisissez l\'adresse de connexion.</string>
     <string name="err_scheme">L\'adresse doit commencer par http:// ou https://.</string>
     <string name="err_no_host">Aucun hôte trouvé dans l\'adresse.</string>
-    <string name="err_no_token">L\'adresse ne contient pas de jeton (?token=…). Collez l\'adresse de Réglages &gt; Connexion telle quelle.</string>
+    <string name="err_no_token">L\'adresse ne contient pas de jeton (?token=…). Collez l\'adresse de Réglages &gt; Synchronisation telle quelle.</string>
 
     <string name="test_running">Vérification…</string>
     <string name="test_ok">Connecté — Brise sur le PC a répondu.</string>
@@ -47,4 +47,37 @@
     <string name="perm_not_now">Plus tard</string>
 
     <string name="back_again">Appuyez encore pour quitter</string>
+
+    <string name="link_confirm_title">Se connecter à ce PC ?</string>
+    <string name="link_confirm_body">%1$s</string>
+    <string name="link_replace_warn">Changer de PC ? Les brouillons et les notes dont l’envoi a déjà été tenté restent liés au PC précédent. Seules les notes sans tentative d’envoi peuvent être déplacées avec leurs pièces jointes vers la boîte de réception du carnet actif sur le nouveau PC au moment de l’envoi.</string>
+    <string name="link_keep">Conserver sur le PC précédent</string>
+    <string name="link_move">Déplacer %1$d</string>
+    <string name="link_move_partial">Certaines notes restent en attente sur le PC précédent.</string>
+    <string name="link_unexpected_warn">Ce n\'est pas une adresse Tailscale. Vérifiez qu\'il s\'agit bien d\'un PC de confiance.</string>
+    <string name="link_connect">Se connecter</string>
+    <string name="link_failed_title">Connexion impossible</string>
+    <string name="update_title">Une nouvelle appli est disponible</string>
+    <string name="update_body">L\'appli Brise %1$s est disponible. La télécharger et l\'installer maintenant ?</string>
+    <string name="update_now">Mettre à jour</string>
+    <string name="update_later">Plus tard</string>
+    <string name="update_downloading">Téléchargement… %1$d%%</string>
+    <string name="update_failed_title">Mise à jour impossible</string>
+    <string name="update_failed_body">L\'appli n\'a pas pu être téléchargée depuis votre PC. Vérifiez la connexion et réessayez.</string>
+    <string name="update_perm_title">Autorisation d\'installation requise</string>
+    <string name="update_perm_body">Android bloque les installations de sources inconnues. Activez « Autoriser depuis cette source » pour Brise dans les réglages, puis revenez : l\'installation reprendra.</string>
+    <string name="update_open_settings">Ouvrir les réglages</string>
+    <string name="update_sig_title">Installation par-dessus impossible</string>
+    <string name="update_sig_body">Sa signature diffère de l\'appli installée : elle ne peut pas servir de mise à jour. Vérifiez qu\'aucune note n\'attend d\'être envoyée, puis désinstallez cette appli et réinstallez-la comme indiqué dans Réglages du PC > Connexion.</string>
+
+    <string name="shortcut_note">Nouvelle note</string>
+    <string name="shortcut_voice">Note vocale</string>
+    <string name="tile_note">Nouvelle note</string>
+    <string name="error_title_auth">La connexion de ce téléphone a expiré</string>
+    <string name="error_body_auth">Le PC n\'accepte plus le jeton de ce téléphone. Dans Brise sur le PC, ouvrez Réglages &gt; Synchronisation et scannez de nouveau le QR code, ou collez l\'adresse.</string>
+    <string name="error_reconnect">Se reconnecter (QR / adresse)</string>
+    <string name="error_body_other">Le PC a répondu de façon inattendue (HTTP %1$d). Vérifiez que Brise est à jour sur le PC.</string>
+    <string name="error_body_reachable">Le PC est joignable. Réessayer devrait fonctionner.</string>
+    <string name="error_steps">1. Brise est-il lancé sur le PC ?\n2. Tailscale est-il connecté sur ce téléphone ?\n3. Si oui, touchez [Réessayer].\n4. Si le PC ou l\'adresse a changé, reconfigurez la connexion dans [Réglages de connexion].</string>
+    <string name="error_reassure">Les notes et pièces jointes en attente sur ce téléphone sont conservées et seront envoyées automatiquement une fois connecté.</string>
 </resources>

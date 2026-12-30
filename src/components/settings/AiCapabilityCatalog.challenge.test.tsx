@@ -58,7 +58,7 @@ describe("Challenger M4: AiCapabilityCatalog Empirical Adversarial Challenge", (
       render(<AiCapabilityCatalog onNavigate={navigateMock} />);
       const searchInput = screen.getByTestId("ai-capability-search-input");
 
-      // "본문을 항목별 리스트로 재구성합니다." is readsKey for "list"
+      // "본문을 항목별 리스트로 재구성해요." is readsKey for "list"
       await userEvent.type(searchInput, "리스트");
 
       expect(screen.getByTestId("ai-capability-row-list")).toBeTruthy();
@@ -94,10 +94,10 @@ describe("Challenger M4: AiCapabilityCatalog Empirical Adversarial Challenge", (
       render(<AiCapabilityCatalog onNavigate={navigateMock} />);
       const searchInput = screen.getByTestId("ai-capability-search-input");
 
-      // Search with mixed/upper casing if any English terms exist, or general query
-      await userEvent.type(searchInput, "AI");
+      // 검색 범위는 이름·읽는 것뿐이다(동작 설명 detail 은 2026-11-20 폐기 — 작동 안내로).
+      await userEvent.type(searchInput, "요약");
 
-      // Rows containing "AI" in name/reads should be preserved
+      // Rows containing the query in name/reads should be preserved
       const matchedRows = screen.queryAllByTestId(/^ai-capability-row-/);
       expect(matchedRows.length).toBeGreaterThan(0);
     });

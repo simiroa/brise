@@ -22,26 +22,32 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { call } from "../../../lib/invoke";
-import type { Folder, TimelineResult } from "../../../lib/commands.gen";
-import { createNoteWithDates, replacePrimaryDate } from "../../../lib/primaryDate";
+import type { Folder, NoteDate, TimelineResult } from "../../../lib/commands.gen";
+import { createNoteWithDates, planDateRemoval, replacePrimaryDate } from "../../../lib/primaryDate";
+import { useNoteQueryVersion } from "../../../lib/noteQuery";
 import { useSettingsStore } from "../../../stores/settings";
 import { useSearchStore } from "../../../stores/search";
-import { useNotesStore, folderColorOfHue } from "../../../stores/notes";
+import { useUiStore } from "../../../stores/ui";
+import { useNotesStore, displayTitle, folderColorOfHue } from "../../../stores/notes";
 import { useFolderFilter } from "../../../lib/useFolderFilter";
-import { folderFilterScope, pickableFolders } from "../../../lib/folderScope";
+import { folderDisplayName, folderFilterScope, pickableFolders } from "../../../lib/folderScope";
 import { useElementSize } from "../../../lib/useElementSize";
-import { clamp } from "../../../lib/ui";
+import { clamp, popoverRoot, useDismiss } from "../../../lib/ui";
 import { t } from "../../../i18n/t";
 import { moveNote } from "../../../lib/noteActions";
 import { PromptDialog } from "../../PromptDialog";
 import { ContextMenuShell } from "../../common/ContextMenuShell";
 import { formatEventDate } from "../../titlebar/eventDate";
-import { CreatePopover } from "../CreatePopover";
+import { CreatePopover, placeBesideRect, type AnchorRect } from "../CreatePopover";
+import { confirmForDelete, type ConfirmState } from "../calendar/useAxisConfirmFlow";
+import { removeDateRow } from "../calendar/dateWrite";
 import {
   bucketSearchHitTicks,
   hitTickBucketYearRange,
@@ -50,13 +56,15 @@ import {
 import { useDashboardSearchHits } from "../useDashboardSearchHits";
 import { useDashboardReveal } from "../useDashboardReveal";
 import type { BrushHitTick } from "./Brush";
-import { TimelineTimeRuler, HoverGuide } from "./TimelineTimeRuler";
+import { TimelineTimeRuler, TodayLine, HoverGuide } from "./TimelineTimeRuler";
 import { TimelineHeaderBar } from "./TimelineHeaderBar";
 import { ItemsLayer, type YearBucket } from "./ItemsLayer";
 import { useTimelineDrag } from "./useTimelineDrag";
 import {
   assignItemLanes,
   bucketByStep,
+  collapseCrowdedStacks,
+  dateToFractionalYear,
   isTimelineDense,
   clampView,
   defaultTimelineView,
@@ -68,6 +76,7 @@ import {
   itemIntersectsView,
   itemTimeRange,
   laneGeometry,
+  maxVisibleSubLanes,
   minorTickStepForView,
   nearestTick,
   resolveTimelineView,
@@ -81,11 +90,13 @@ import {
   yearTicks,
   yearToX,
   type DateTriple,
+  type OverflowCluster,
   type PackedItem,
   type SnapUnit,
   type YearRange,
 } from "./layout";
 import { formatTimelineTick } from "../dateFmt";
+import "./timeline.css";
 
 const EMPTY_FALLBACK: YearRange = (() => {
   const y = new Date().getFullYear();
@@ -149,16 +160,21 @@ export function TimelineTab() {
   const canvasRef = useRef<HTMLDivElement>(null);
   const brushTrackRef = useRef<HTMLDivElement>(null);
 
-  const { width: canvasW } = useElementSize(canvasRef, {
+  const { width: canvasW, height: canvasH } = useElementSize(canvasRef, {
     width: 800,
     height: 400,
   });
-  const { width: brushW } = useElementSize(brushTrackRef, { width: 800, height: 46 });
+  const { width: brushW } = useElementSize(brushTrackRef, { width: 800, height: 36 });
 
   const [creating, setCreating] = useState(false);
   const [hoverTick, setHoverTick] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const reload = useCallback(() => setReloadKey((k) => k + 1), []);
+  const queryVersion = useNoteQueryVersion();
+  const todayFrac = useMemo(() => {
+    const now = new Date();
+    return dateToFractionalYear(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  }, []);
 
   const fetchFrom = yearBounds.min - 50;
   const fetchTo = yearBounds.max + 50;
@@ -221,8 +237,6 @@ export function TimelineTab() {
         : [],
     [result, filteredItems, viewSpan, canvasW],
   );
-
-  const geo = useMemo(() => laneGeometry(packed), [packed]);
 
   const folderColor = useCallback(
     (folderId: string): string => {
@@ -302,7 +316,7 @@ export function TimelineTab() {
       pickableFolders(folders, inboxId, moveMenuCurrentFolderId)
         .map((f: Folder) => ({
           value: f.id,
-          label: f.name,
+          label: folderDisplayName(f, inboxId),
           icon: (
             <span
               aria-hidden
@@ -338,6 +352,62 @@ export function TimelineTab() {
     y: number;
     day: { year: number; month: number; day: number };
   } | null>(null);
+
+  // 몰린 날 "+N" 팝오버 (W8 Q12)
+  const [overflowPop, setOverflowPop] = useState<{
+    cluster: OverflowCluster;
+    anchor: AnchorRect;
+  } | null>(null);
+  const overflowPopRef = useRef<HTMLDivElement>(null);
+  const [overflowPos, setOverflowPos] = useState<{ x: number; y: number } | null>(null);
+  useDismiss(!!overflowPop, [overflowPopRef], () => setOverflowPop(null));
+  useEffect(() => {
+    setOverflowPop(null);
+  }, [view.from, view.to]);
+  useLayoutEffect(() => {
+    if (!overflowPop) {
+      setOverflowPos(null);
+      return;
+    }
+    const el = overflowPopRef.current;
+    const popSize = {
+      width: el?.offsetWidth || 248,
+      height: el?.offsetHeight || 280,
+    };
+    const pos = placeBesideRect(overflowPop.anchor, popSize, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    setOverflowPos(pos);
+  }, [overflowPop]);
+
+  // Delete 확인 다이얼로그 (W8 Q12 — 달력 축과 같은 confirmForDelete / removeDateRow 길)
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    req: Extract<ConfirmState, { kind: "deleteEvent" | "deleteRepeat" }>;
+    yearOnlyClear: number | null;
+  } | null>(null);
+
+  const requestDeleteNote = useCallback((noteId: string) => {
+    void (async () => {
+      try {
+        const res = await call<{ dates: NoteDate[] }>("note_dates_list", { note_id: noteId });
+        const rows = res?.dates ?? [];
+        const primary = rows.find((d) => d.position === 0) ?? rows[0];
+        if (!primary) return;
+        const plan = planDateRemoval(primary, rows);
+        const req = confirmForDelete({
+          key: `${noteId}:${primary.id}`,
+          item: { note_id: noteId, date_id: primary.id, rrule: primary.rrule ?? null },
+        });
+        setDeleteConfirm({
+          req,
+          yearOnlyClear: plan.kind === "clear" ? primary.year : null,
+        });
+      } catch {
+        // silent-ok: 조회 실패는 call() 이 토스트한다.
+      }
+    })();
+  }, []);
 
   const { ghost, setGhost, resize, move, createPop, setCreatePop } = useTimelineDrag({
     canvasRef,
@@ -426,7 +496,7 @@ export function TimelineTab() {
           seededForRef.current = workspaceId;
           // 설정 › 대시보드 › 타임라인의 첫 화면 범위 — 'fit' 이 아니면 그 구간이 노트 맞춤보다 앞선다(사이드바 기간 필터는 그 위).
           const preset = timelinePresetView(useSettingsStore.getState().timelineDefaultRange);
-          const fit = preset ?? fitViewToItems(fitRanges(r, folderFilterScope(useNotesStore.getState().folders, useSearchStore.getState().folderFilter)), full);
+          const fit = preset ?? fitViewToItems(fitRanges(r, folderFilterScope(useNotesStore.getState().folders, useSearchStore.getState().folderFilter, useSearchStore.getState().folderFilterExclude)), full);
           setView(resolveTimelineView(useSearchStore.getState(), full, undefined, fit));
         }
       } catch (e) {
@@ -440,7 +510,7 @@ export function TimelineTab() {
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, fetchFrom, fetchTo, yearBounds.min, yearBounds.max, reloadKey]);
+  }, [workspaceId, fetchFrom, fetchTo, yearBounds.min, yearBounds.max, reloadKey, queryVersion]);
 
   const periodFrom = useSearchStore((s) => s.yearFrom);
   const periodTo = useSearchStore((s) => s.yearTo);
@@ -454,7 +524,6 @@ export function TimelineTab() {
     applyView(periodFrom, periodTo);
   }, [periodFrom, periodTo, applyView]);
 
-  const minContentH = geo.totalHeight;
   const showLabels = shouldShowLabels(view.from, view.to, canvasW);
   const isZoomed = view.from > fullRange.from || view.to < fullRange.to;
 
@@ -477,23 +546,45 @@ export function TimelineTab() {
     );
   }, [packed, view.from, view.to]);
 
-  const subCount = useMemo(() => {
-    let maxSub = 0;
-    for (const it of allVisibleItems) {
-      if (it.subLane > maxSub) maxSub = it.subLane;
-    }
-    return allVisibleItems.length > 0 ? maxSub + 1 : 0;
-  }, [allVisibleItems]);
-
   const isDense = useMemo(() => {
     if (result?.capped) return true;
-    return isTimelineDense(allVisibleItems, canvasW, subCount);
-  }, [result?.capped, allVisibleItems, canvasW, subCount]);
+    return isTimelineDense(allVisibleItems, canvasW);
+  }, [result?.capped, allVisibleItems, canvasW]);
+
+  const searchHits = useDashboardSearchHits();
+
+  const pinnedIds = useMemo(() => {
+    const s = new Set<string>();
+    if (focusedNoteId) s.add(focusedNoteId);
+    if (searchHits) {
+      for (const id of searchHits) s.add(id);
+    }
+    return s;
+  }, [focusedNoteId, searchHits]);
+
+  const maxRows = useMemo(() => maxVisibleSubLanes(canvasH), [canvasH]);
+
+  const collapsed = useMemo(() => {
+    if (isDense || result?.capped) {
+      return {
+        shown: [] as PackedItem[],
+        overflows: [] as OverflowCluster[],
+        effectiveSubCount: 1,
+      };
+    }
+    return collapseCrowdedStacks(allVisibleItems, view, canvasW, maxRows, pinnedIds);
+  }, [isDense, result?.capped, allVisibleItems, view, canvasW, maxRows, pinnedIds]);
+
+  const geo = useMemo(
+    () => laneGeometry(packed, isDense || result?.capped ? 1 : collapsed.effectiveSubCount),
+    [packed, isDense, result?.capped, collapsed.effectiveSubCount],
+  );
+  const minContentH = geo.totalHeight;
 
   const { visibleItems, denseBuckets } = useMemo(() => {
     if (!isDense || result?.capped) {
       return {
-        visibleItems: result?.capped ? ([] as PackedItem[]) : allVisibleItems,
+        visibleItems: result?.capped ? ([] as PackedItem[]) : collapsed.shown,
         denseBuckets: [] as YearBucket[],
       };
     }
@@ -507,7 +598,43 @@ export function TimelineTab() {
       visibleItems: [] as PackedItem[],
       denseBuckets: buckets,
     };
-  }, [isDense, result?.capped, allVisibleItems, snapStep]);
+  }, [isDense, result?.capped, allVisibleItems, collapsed.shown, snapStep]);
+
+  const handleOpenOverflow = useCallback((cluster: OverflowCluster, anchor: AnchorRect) => {
+    setOverflowPop({ cluster, anchor });
+  }, []);
+
+  const handleZoomBucket = useCallback(
+    (from: number, to: number) => {
+      applyView(from, to);
+    },
+    [applyView],
+  );
+
+  // 선택된 항목에서 Delete/Backspace → 확인 다이얼로그 (입력칸·모달 열림 중에는 무시).
+  useEffect(() => {
+    if (!focusedNoteId || createPop || moveMenuNoteId || dayMenu || overflowPop || deleteConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.key !== "Delete" && e.key !== "Backspace") || e.defaultPrevented) return;
+      // 대시보드는 숨은 탭도 마운트해 둔다 — 다른 탭·사이드바·모달에서 누른 키가 여기 선택된 노트를 지우면 안 된다.
+      if (useUiStore.getState().homeInnerTab !== "timeline" || document.querySelector('[role="dialog"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (target instanceof Node && target !== document.body && !canvasRef.current?.contains(target)) return;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      requestDeleteNote(focusedNoteId);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focusedNoteId, createPop, moveMenuNoteId, dayMenu, overflowPop, deleteConfirm, requestDeleteNote]);
 
   const cappedYearBuckets = useMemo(() => {
     if (!result?.capped) return [] as YearBucket[];
@@ -598,7 +725,6 @@ export function TimelineTab() {
     });
   }, [result, packed, fullRange, brushW, folderScope]);
 
-  const searchHits = useDashboardSearchHits();
   const searchResultsForTicks = useSearchStore((s) => s.searchResults);
 
   const searchTicks = useMemo(() => {
@@ -642,6 +768,7 @@ export function TimelineTab() {
       <TimelineHeaderBar
         view={view}
         fullRange={fullRange}
+        today={todayFrac}
         tickStep={tickStep}
         isZoomed={isZoomed}
         fitRange={fitRange}
@@ -695,6 +822,7 @@ export function TimelineTab() {
             folderColor={folderColor}
             buckets={buckets}
             items={visibleItems}
+            overflows={collapsed.overflows}
             searchHits={searchHits}
             ghost={ghost}
             resize={resize}
@@ -709,7 +837,12 @@ export function TimelineTab() {
             focusedNoteId={focusedNoteId}
             onFocusNote={setFocusedNoteId}
             onOpenNote={openNote}
+            onOpenOverflow={handleOpenOverflow}
+            onZoomBucket={handleZoomBucket}
+            onRequestDelete={requestDeleteNote}
           />
+
+          <TodayLine today={todayFrac} view={view} width={canvasW} />
 
           {hoverTick != null && !ghost && !resize && !move && (
             <HoverGuide
@@ -840,6 +973,82 @@ export function TimelineTab() {
           choices={moveMenuChoices}
           onCancel={() => setMoveMenuNoteId(null)}
           onSubmit={(value) => runMoveToFolder(value as string)}
+        />
+      )}
+
+      {/* Overflow "+N" note list popover */}
+      {overflowPop &&
+        createPortal(
+          <div
+            ref={overflowPopRef}
+            data-testid="timeline-overflow-pop"
+            data-tl-popover="true"
+            className="overlay tl-overflow-pop"
+            style={{
+              left: overflowPos?.x ?? overflowPop.anchor.left,
+              top: overflowPos?.y ?? overflowPop.anchor.bottom,
+              visibility: overflowPos ? "visible" : "hidden",
+            }}
+          >
+            <div className="tl-overflow-head">
+              {t("home.timeline_overflow_aria", { n: String(overflowPop.cluster.items.length) })}
+            </div>
+            <div className="tl-overflow-list">
+              {overflowPop.cluster.items.map((it) => (
+                <button
+                  key={it.noteId}
+                  type="button"
+                  data-testid="timeline-overflow-row"
+                  className="tl-overflow-row"
+                  onClick={() => {
+                    setOverflowPop(null);
+                    openNote(it.noteId);
+                  }}
+                >
+                  <span
+                    aria-hidden
+                    className="tl-overflow-dot"
+                    style={{ background: folderColor(it.folderId) }}
+                  />
+                  <span className="tl-overflow-title">{displayTitle(it.title)}</span>
+                </button>
+              ))}
+            </div>
+          </div>,
+          popoverRoot(null),
+        )}
+
+      {/* Delete confirmation (shares calendar removeDateRow path; warns when only year remains) */}
+      {deleteConfirm && (
+        <PromptDialog
+          title={
+            deleteConfirm.req.kind === "deleteRepeat"
+              ? t("home.cal_repeat_delete_title")
+              : t("home.cal_delete_title")
+          }
+          description={[
+            deleteConfirm.req.kind === "deleteRepeat"
+              ? t("home.cal_repeat_delete_confirm")
+              : t("home.cal_delete_confirm"),
+            deleteConfirm.yearOnlyClear != null
+              ? t("home.timeline_delete_keep_year", { year: deleteConfirm.yearOnlyClear })
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          mode="confirm"
+          danger
+          confirmLabel={t("common.delete")}
+          onCancel={() => setDeleteConfirm(null)}
+          onSubmit={() => {
+            const { req } = deleteConfirm;
+            setDeleteConfirm(null);
+            void (async () => {
+              await removeDateRow(req.noteId, req.dateId);
+              setFocusedNoteId(null);
+              reload();
+            })();
+          }}
         />
       )}
     </div>

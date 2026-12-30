@@ -14,6 +14,7 @@
 
 import { call, emitNotice } from "./invoke";
 import { useNotesStore } from "../stores/notes";
+import { createNoteIn, noRefresh } from "./createNote";
 import type { CalendarMarkImport, NoteDetail, NoteQueryOutput, NoteSummary } from "./commands.gen";
 import { t } from "../i18n/t";
 import { replacePrimaryDate } from "./primaryDate";
@@ -542,6 +543,7 @@ export function downloadTextFile(filename: string, content: string, mimeType = "
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  // z-ok: 다운로드용 임시 앵커(안 보인다)
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -628,19 +630,21 @@ export async function importIcsToDatabase(
     return { importedCount: 0, noteIds: [] };
   }
 
-  const folderId = targetFolderId || (await useNotesStore.getState().ensureInboxId());
   const noteIds: string[] = [];
 
   for (const ev of events) {
-    const detail = await call<NoteDetail>("note_create", {
-      folder_id: folderId,
+    const created = await createNoteIn({
+      folderId: targetFolderId,
       title: ev.title || "Untitled",
-      year: ev.year,
-      ...(ev.month != null ? { month: ev.month } : {}),
-      ...(ev.day != null ? { day: ev.day } : {}),
+      date: {
+        year: ev.year,
+        ...(ev.month != null ? { month: ev.month } : {}),
+        ...(ev.day != null ? { day: ev.day } : {}),
+      },
+      afterWrite: noRefresh, // 트리는 전부 넣은 뒤 한 번
     });
 
-    const noteId = detail.note.id;
+    const noteId = created.id;
     noteIds.push(noteId);
 
     // PLAN-2026-09-08-dates-rebuild.md W4: note_set_event_end/note_set_schedule were deleted —
@@ -659,9 +663,9 @@ export async function importIcsToDatabase(
       });
     }
 
-    if (ev.body && detail.sections && detail.sections[0]) {
+    if (ev.body && created.sections?.[0]) {
       // 방금 만든 노트의 섹션에 1회 쓰기 — note_create 응답 토큰(D2②). replacePrimaryDate 는 섹션을 안 건드린다.
-      const first = detail.sections[0];
+      const first = created.sections[0];
       await call("section_update", {
         id: first.id,
         body_md: ev.body,

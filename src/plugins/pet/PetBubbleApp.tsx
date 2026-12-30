@@ -188,7 +188,8 @@ export function PetBubbleApp() {
       if (cancelled) return;
       // 응답 대기 중 세션이 바뀌면(트레이·펫 "새 세션 열기", 사이드바, 폰) 그 답은 시작 세션에
       // 저장된다(pet_chat_turn) — 여기 붙이지 않고 대기를 끊은 뒤 새 라이브를 다시 읽는다.
-      if (pendingRef.current && isSessionSwitch(e.payload?.reason)) {
+      const switched = isSessionSwitch(e.payload?.reason);
+      if (pendingRef.current && switched) {
         sendGenRef.current += 1;
         pendingRef.current = false;
         setPending(false);
@@ -197,7 +198,7 @@ export function PetBubbleApp() {
       void callSilent<PetChatHistoryOutput>("pet_chat_history", {})
         .then((res) => {
           if (cancelled || pendingRef.current) return;
-          setItems((prev) => applyHistory(res.messages, prev));
+          setItems((prev) => applyHistory(res.messages, switched ? undefined : prev)); // 다른 세션의 로컬 항목은 넘기지 않는다
         })
         .catch(() => {});
     }).then((un) => {

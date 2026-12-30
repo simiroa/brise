@@ -36,6 +36,7 @@ pub fn db_reset(conn: &mut Connection, data_dir: &Path, confirm: &str) -> AppRes
     // 살아남으면 약속과 다르다. 스왑은 이미 끝났으므로 실패는 되돌리지 않고 기록만 한다.
     for (dir, label) in [
         (db::slide_cache_dir(data_dir), db::SLIDE_CACHE_DIR),
+        (db::link_preview_dir(data_dir), db::LINK_PREVIEW_DIR),
         (crate::repo::orphan_hold::hold_dir(data_dir), "orphaned"),
     ] {
         if dir.exists() {
@@ -57,6 +58,7 @@ fn stage_empty(data_dir: &Path) -> AppResult<Staged> {
         db_path: data_dir.join(format!("brise.reset-incoming-{id}.db")),
         att_path: attachments_sibling(data_dir, &format!("attachments.incoming-{id}")),
         bg_path: data_dir.join(format!("workspace_bg.incoming-{id}")),
+        phrase_packs_path: None,
     };
     let result = (|| -> AppResult<()> {
         let mut c = db::open(&staged.db_path)?;
@@ -172,6 +174,7 @@ mod tests {
         put(&att, &format!("{}/a.png", n.note.id));
         put(&bg, &format!("{}/bg.png", ws.id));
         put(&db::slide_cache_dir(&data_dir), "x/deck.pdf");
+        put(&db::link_preview_dir(&data_dir), "abc.json");
         put(&crate::repo::orphan_hold::hold_dir(&data_dir), "batch/a.png");
 
         let before = table_counts(&conn);
@@ -205,6 +208,7 @@ mod tests {
         assert!(is_empty_dir(&att), "attachments/ must be empty after reset");
         assert!(is_empty_dir(&bg), "workspace_bg/ must be empty after reset");
         assert!(!db::slide_cache_dir(&data_dir).exists());
+        assert!(!db::link_preview_dir(&data_dir).exists());
         assert!(!crate::repo::orphan_hold::hold_dir(&data_dir).exists());
         let leftovers: Vec<_> = std::fs::read_dir(&data_dir)
             .unwrap()

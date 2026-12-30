@@ -1,26 +1,28 @@
 /**
  * 브리핑 머리줄 B — 문구(명언·지식·내 노트 인용). PLAN-2026-10-19 §6 · GRILL R4.
  *
- * 팩 선택은 노트북 키 `phrase_pack_id`(설정 스토어 phrasePackId). 번들·사용자 팩은 lib/phrasePacks 가
- * 파일에서 읽으므로 이 창에서도 그대로 동작한다.
+ * 소스는 노트북 키 `phrase_sources`(여럿, 없으면 옛 `phrase_pack_id` 하나) — 번들·사용자 팩·문구 노트(시트)·내 노트 인용
+ * (lib/phraseSources.ts, PLAN-2026-11-27 B). 여럿이면 **소스마다 같은 확률**로 소스를 먼저 고르고 그 안에서 문구를 뽑는다.
  *
  * **'내 노트 인용'은 서버가 고른다**(briefing_note_quote). 대시보드의 옛 PhraseRow 는 noteIndex 의 snippet 을
  * 읽었는데 트리 요약은 snippet 이 비어 있어 후보가 늘 0 이었고, 그때 **기록 없이** 지식 팩으로 떨어졌다
  * (§2.4 ③ — 한 번도 동작하지 않은 기능). 여기서는 떨어지지 않는다: 인용할 노트가 없으면 그렇다고 말하고
  * reportFallback 을 남긴다(CLAUDE.md 규칙 11). 조회 실패는 오류 상태 + 다시 시도.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n/t";
 import { callSilent } from "../lib/invoke";
 import { reportFallback } from "../lib/diag";
 import { useOpenNote } from "./openNote";
 import { displayTitleOf, storedTitleOrEmpty } from "../lib/noteTitle";
 import { useSettingsStore } from "../stores/settings";
-import { PHRASE_PACK_OFF, findPack, loadAllPhrasePacks, pickPhrase, type PhrasePack } from "../lib/phrasePacks";
+import { pickPhrase } from "../lib/phrasePacks";
+import { effectivePhraseSources, pickSource, resolvePhraseSources, type ResolvedPhraseSources } from "../lib/phraseSources";
 import type { BriefingNoteQuoteOutput } from "../lib/commands.gen";
-import { IconCheck, IconCopy, IconRefresh } from "../components/icons";
+import { CopyIcon, useCopied } from "../components/common/CopyFeedback";
+import { IconRefresh } from "../components/icons";
 
-export const NOTE_QUOTES_PACK_ID = "bundled:note-quotes";
+export { NOTE_QUOTES_PACK_ID } from "../lib/phraseSources";
 
 /**
  * "오늘의 한 문장"은 하루 동안 고정한다(W11 N5c) — 예전엔 브리프가 마운트될 때마다(탭을 오갈 때마다) 새로 뽑아 문장이 바뀌었다.
@@ -55,38 +57,47 @@ type QuoteState =
 
 export function QuoteLine() {
   const openNote = useOpenNote();
-  const packId = useSettingsStore((s) => s.phrasePackId);
+  const legacyPackId = useSettingsStore((s) => s.phrasePackId);
+  const rawSources = useSettingsStore((s) => s.phraseSources);
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
-  const [packs, setPacks] = useState<PhrasePack[] | null>(null);
+  const sources = useMemo(() => effectivePhraseSources(rawSources, legacyPackId), [rawSources, legacyPackId]);
+  /** 하루 고정 문장의 열쇠 — 소스 조합이 바뀌면 새로 뽑는다. */
+  const packId = sources.join("|");
+  const [resolved, setResolved] = useState<ResolvedPhraseSources | null>(null);
   const [state, setState] = useState<QuoteState>({ kind: "loading" });
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopied("briefing", "quote_copy_failed");
   const seq = useRef(0); // 늦게 도착한 응답이 새 요청을 덮지 않게
   const lastNoteId = useRef<string | null>(null);
-  const packsRef = useRef<PhrasePack[] | null>(null);
-  packsRef.current = packs;
+  const resolvedRef = useRef<ResolvedPhraseSources | null>(null);
+  resolvedRef.current = resolved;
 
   useEffect(() => {
     let cancelled = false;
-    void loadAllPhrasePacks().then((list) => {
-      if (!cancelled) setPacks(list);
+    setResolved(null);
+    void resolvePhraseSources(packId ? packId.split("|") : []).then((r) => {
+      if (!cancelled) setResolved(r);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [packId]);
 
   const pick = useCallback(
     async (prevText: string | null, fresh: boolean) => {
       const my = ++seq.current;
-      if (packId === PHRASE_PACK_OFF) return setState({ kind: "off" });
-      if (!fresh && packId !== PHRASE_PACK_OFF) {
+      if (!packId) return setState({ kind: "off" });
+      if (!fresh) {
         const pinned = readPinned(packId, workspaceId);
         if (pinned) {
           if (pinned.kind === "note") lastNoteId.current = pinned.noteId;
           return setState(pinned);
         }
       }
-      if (packId === NOTE_QUOTES_PACK_ID) {
+      const r = resolvedRef.current;
+      if (!r) return setState({ kind: "loading" });
+      const chosen = pickSource(r);
+      if (chosen === null) return setState({ kind: "off" }); // 고른 소스가 다 비었다 — 이 줄을 걷는다.
+      if (chosen === "noteQuotes") {
         if (!workspaceId) return; // 설정이 아직 안 실렸다 — 실린 뒤 다시 돈다.
         try {
           const res = await callSilent<BriefingNoteQuoteOutput>("briefing_note_quote", {
@@ -108,11 +119,8 @@ export function QuoteLine() {
         }
         return;
       }
-      const packs = packsRef.current;
-      if (!packs) return setState({ kind: "loading" });
-      const pack = findPack(packs, packId);
-      const item = pack ? pickPhrase(pack, prevText) : null;
-      if (!item?.text) return setState({ kind: "off" }); // 팩이 없거나 비었다 — 이 줄을 걷는다.
+      const item = pickPhrase(r.packs[chosen], prevText);
+      if (!item.text) return setState({ kind: "off" });
       const next: PinnedQuote = { kind: "phrase", text: item.text, source: item.source ?? null };
       writePinned(packId, workspaceId, next);
       setState(next);
@@ -120,24 +128,12 @@ export function QuoteLine() {
     [packId, workspaceId],
   );
 
-  // 팩 목록 도착은 파일 팩에만 의미가 있다 — 노트 인용은 그걸 기다리지도, 그걸로 다시 부르지도 않는다.
-  const packsKey = packId === NOTE_QUOTES_PACK_ID ? null : packs;
+  // 소스가 풀리면(파일·문구 노트 읽기) 뽑는다.
   useEffect(() => {
     void pick(null, false);
-  }, [pick, packsKey]);
+  }, [pick, resolved]);
 
   const text = state.kind === "phrase" || state.kind === "note" ? state.text : null;
-  const copy = async () => {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      reportFallback("briefing", "quote_copy_failed", "clipboard unavailable");
-      return;
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1400);
-  };
 
   if (state.kind === "off") return null;
   return (
@@ -169,8 +165,8 @@ export function QuoteLine() {
           </button>
         )}
         {text && (
-          <button type="button" className="icon-btn icon-btn--sm" data-testid="brf-quote-copy" aria-label={t("briefing.quote_copy")} title={t("briefing.quote_copy")} onClick={() => void copy()}>
-            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+          <button type="button" className="icon-btn icon-btn--sm" data-testid="brf-quote-copy" aria-label={t("briefing.quote_copy")} title={t("briefing.quote_copy")} onClick={() => void copy(text)}>
+            <CopyIcon copied={copied} />
           </button>
         )}
         {(text || state.kind === "empty") && (

@@ -10,7 +10,7 @@ describe("useRelatedClickPreview", () => {
   beforeEach(() => {
     selectNote.mockReset();
     useNotesStore.setState({ selectNote } as never);
-    useUiStore.setState({ previewItem: null, previewPast: [], previewFuture: [] });
+    useUiStore.setState({ previewItem: null, previewPast: [], previewFuture: [], previewCollapsed: false });
   });
 
   it("double-click open updates the preview to that note", () => {
@@ -29,5 +29,12 @@ describe("useRelatedClickPreview", () => {
     useUiStore.setState({ previewItem: { kind: "note", id: "n1" } });
     followPreviewToNote("n2");
     expect(useUiStore.getState().previewItem).toEqual({ kind: "note", id: "n2" });
+  });
+
+  it("does not unfold a collapsed preview panel when following a tab switch", () => {
+    useUiStore.setState({ previewCollapsed: true, previewItem: { kind: "note", id: "n1" } });
+    followPreviewToNote("n2");
+    expect(useUiStore.getState().previewItem).toEqual({ kind: "note", id: "n2" });
+    expect(useUiStore.getState().previewCollapsed).toBe(true);
   });
 });

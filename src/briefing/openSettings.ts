@@ -15,8 +15,8 @@ export const SETTINGS_TARGETS = {
   ai: { page: "ai" },
   // 날씨 기본 위치 = 설정 > "지역 및 날씨" 의 MapSection 카드.
   weather: "weather",
-  // 시간축 익일 구간 = 설정 > "달력 및 일정" 의 calendar_axis_tail_hours 행.
-  axis_tail: "calendar_axis_tail_hours",
+  // 시간축 보기 범위 = 설정 > "달력 및 일정" 의 근무 시간 행(바로 위가 익일 구간 행, PLAN-2026-11-26 W2).
+  axis_range: "calendar_work_hours",
   // 알림·일정 카드 = 설정 > 대시보드 > 브리프 의 "오른쪽 열 카드"(다가오는 일정·검토할 수집분).
   agenda: "briefing_show_upcoming",
 } as const satisfies Record<string, SettingsTarget>;

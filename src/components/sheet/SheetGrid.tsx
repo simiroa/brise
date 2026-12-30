@@ -132,11 +132,15 @@ export interface SheetGridProps {
   /** 선택 모서리 퀵 차트 칩(PLAN-2026-09-20 D6ⓑ) — 없으면 칩도 없다(추천 종류가 없을 때 SheetSection 이 뺀다).
    *  칩은 선택이 2셀 이상일 때만 그려지고, 클릭 좌표를 팝오버 앵커로 넘긴다. */
   onQuickChart?: (anchor: { x: number; y: number }) => void;
+  /** 고른 범위(`B2:D9`)를 챗의 맥락으로. */
+  onAddToChat?: (range: string) => void;
+  /** 우클릭한 셀(A1)에 북마크 — 없으면 메뉴 항목 없음. */
+  onBookmark?: (a1: string) => void;
 }
 
 const DEFAULT_COL_WIDTH = 100;
 const ROW_HEADER_WIDTH = 45;
-const COL_HEADER_HEIGHT = 24;
+export const COL_HEADER_HEIGHT = 24;
 
 // ponytail: ResizeObserver 가 없거나(jsdom) 컨테이너가 아직 0×0 일 때 쓰는 가짜 뷰포트.
 // 실제 브라우저에선 useLayoutEffect 의 첫 clientWidth 읽기가 곧바로 진짜 값을 넣는다.
@@ -705,7 +709,9 @@ export const SheetGrid: FC<SheetGridProps> = (props) => {
         target.col >= selRange.c1 && target.col <= selRange.c2;
       if (!inSel) onSetSelection(refKey(target.col, target.row));
     }
-    setContextMenu({ pos: { x: e.clientX, y: e.clientY }, target });
+    // 메뉴 키는 좌표가 0 으로 올 수 있다 — 격자 안쪽에 연다.
+    const r = e.currentTarget instanceof HTMLElement ? e.currentTarget.getBoundingClientRect() : null;
+    setContextMenu({ pos: { x: e.clientX || (r?.left ?? 0) + 60, y: e.clientY || (r?.top ?? 0) + 40 }, target });
   };
 
   // --- 셀이 부모를 부르는 창구 ---------------------------------------------------
@@ -953,6 +959,10 @@ export const SheetGrid: FC<SheetGridProps> = (props) => {
       className="sheet-grid-container"
       tabIndex={0}
       onKeyDown={handleKeyDown}
+      // 메뉴 키·Shift+F10 은 셀이 아니라 포커스된 이 상자로 온다 — 지금 칸의 메뉴를 연다.
+      onContextMenu={(e) => {
+        if (e.target === e.currentTarget) handleContextMenu(e, { type: "cell", row: activeRef.row, col: activeRef.col });
+      }}
       style={{
         gridTemplateColumns: `${ROW_HEADER_WIDTH}px 1fr`,
         gridTemplateRows: `${COL_HEADER_HEIGHT}px 1fr`,
@@ -1037,6 +1047,15 @@ export const SheetGrid: FC<SheetGridProps> = (props) => {
           const c = contextMenu.target?.col ?? activeRef.col;
           onInsertCol(c, true);
         }}
+        onBookmark={props.onBookmark ? () => props.onBookmark!(contextMenu.target?.a1 ?? refKey(activeRef.col, activeRef.row)) : undefined}
+        onAddToChat={
+          props.onAddToChat
+            ? () => {
+                const [from, to] = [refKey(selRange.c1, selRange.r1), refKey(selRange.c2, selRange.r2)];
+                props.onAddToChat!(from === to ? from : `${from}:${to}`);
+              }
+            : undefined
+        }
         onDeleteCol={() => {
           const c = contextMenu.target?.col ?? activeRef.col;
           onDeleteCol(c);

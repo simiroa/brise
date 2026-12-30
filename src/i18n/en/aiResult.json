@@ -61,5 +61,8 @@
   "discard_reason_other": "Other",
   "target_replace_section": "Will replace this section",
   "target_new_note": "Will create a new note",
-  "back_to_edit": "Edit request"
+  "back_to_edit": "Edit request",
+  "error_title_profile_cap": "Daily limit reached",
+  "error_hint_profile_cap": "This AI profile's limit for today is used up. Try another profile?",
+  "profile_cap_retry": "Retry with another profile"
 }

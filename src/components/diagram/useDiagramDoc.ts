@@ -7,7 +7,7 @@ import { patchSectionBodyCache } from "../../lib/sectionBodyCache";
 import { isSectionGated } from "../../lib/sectionTokens";
 import { clearSaveFailed, markSaveFailed } from "../../lib/sectionSaveFailures";
 import { registerFlush } from "../../lib/invoke";
-import { emptyDiagram, parseMap, serializeMap, type DiagramV2 } from "./model";
+import { emptyDiagram, parseMap, refreshPointLasts, serializeMap, type DiagramV2 } from "./model";
 
 const SAVE_DEBOUNCE_MS = 700;
 const HISTORY_MAX = 100;
@@ -99,6 +99,7 @@ export function useDiagramDoc(section: Section): DiagramDoc {
         const { starter: _starter, ...rest } = next;
         next = rest;
       }
+      next = refreshPointLasts(next); // 포인트 last = 저장 때 노드 라벨(PLAN-2026-12-07-points P3)
       dRef.current = next;
       dirtyRef.current = true;
       setD(next);
@@ -130,6 +131,12 @@ export function useDiagramDoc(section: Section): DiagramDoc {
     [commit],
   );
 
+  /** 되돌린 문서에도 지금의 포인트를 싣는다 — 노드 id 로만 가리키므로 늘 현재 것이 맞고, 빼면 첨부 행만 남는다. */
+  const keepPoints = (doc: DiagramV2): DiagramV2 => {
+    const { points: _old, ...rest } = doc;
+    return dRef.current.points ? { ...rest, points: dRef.current.points } : rest;
+  };
+
   const undo = useCallback(() => {
     if (contentLocked() || !undoRef.current.length) return;
     const prev = undoRef.current[undoRef.current.length - 1];
@@ -137,7 +144,7 @@ export function useDiagramDoc(section: Section): DiagramDoc {
     redoRef.current = [...redoRef.current, dRef.current];
     setUndoN(undoRef.current.length);
     setRedoN(redoRef.current.length);
-    commit(prev);
+    commit(keepPoints(prev));
   }, [commit]);
 
   const drop = useCallback(() => {
@@ -145,7 +152,7 @@ export function useDiagramDoc(section: Section): DiagramDoc {
     const prev = undoRef.current[undoRef.current.length - 1];
     undoRef.current = undoRef.current.slice(0, -1);
     setUndoN(undoRef.current.length);
-    commit(prev);
+    commit(keepPoints(prev));
   }, [commit]);
 
   const redo = useCallback(() => {
@@ -155,7 +162,7 @@ export function useDiagramDoc(section: Section): DiagramDoc {
     undoRef.current = [...undoRef.current, dRef.current];
     setUndoN(undoRef.current.length);
     setRedoN(redoRef.current.length);
-    commit(next);
+    commit(keepPoints(next));
   }, [commit]);
 
   // 바깥에서 본문이 바뀌었다(다른 기기 동기화·복원). 우리가 보낸/받은 본문과 다르면 다시 읽고 이력을 비운다.

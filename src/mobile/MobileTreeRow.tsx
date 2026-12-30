@@ -8,8 +8,9 @@ import { TreeRowBadges } from "../components/leftpanel/notetree/TreeRowBadges";
 import type { TreeRow } from "../components/leftpanel/notetree/rows";
 import { beginLongPress, cancelLongPress, consumeLongPress, moveLongPress } from "../lib/longPress";
 import { useSettingsStore } from "../stores/settings";
+import { localeForUi } from "../lib/dateUtils";
 import { formatCompactDate } from "./compactDate";
-import { MobileNote } from "../lazySurfaces";
+import { MobileNote } from "./lazyMobile";
 
 interface MobileTreeRowProps {
   row: TreeRow;
@@ -33,6 +34,18 @@ interface MobileTreeRowProps {
    *  also blocks folder delete, `ctx.folder_delete_disabled`). */
   onLongPressFolder: (folder: Folder) => void;
   onAddFolder: () => void;
+}
+
+/** 노트 행 오른쪽 끝 최근 수정일 — 폴더 행의 개수(.mobile-tree-row-count)와 같은 열·타이포. */
+function NoteRowDate({ iso, uiLang }: { iso: string; uiLang: string }) {
+  const short = formatCompactDate(iso, uiLang);
+  if (!short) return null;
+  const full = new Intl.DateTimeFormat(localeForUi(uiLang), { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+  return (
+    <time className="mobile-tree-row-count" dateTime={iso} aria-label={`${t("mobile.note_info_edited")}: ${full}`}>
+      {short}
+    </time>
+  );
 }
 
 /**
@@ -77,7 +90,7 @@ export function MobileTreeRow({
 
     case "empty_workspace":
       return (
-        <div className="mobile-empty">
+        <div className="mobile-void">
           {t("tree.empty_workspace")}
           <button type="button" className="mobile-text-btn mobile-text-btn--accent" onClick={onAddFolder}>
             {t("tree.add_folder")}
@@ -87,11 +100,11 @@ export function MobileTreeRow({
 
     case "empty_filter":
     case "search_empty":
-      return <div className="mobile-empty">{t("mobile.search_no_results")}</div>;
+      return <div className="mobile-void">{t("mobile.search_no_results")}</div>;
 
     case "search_pending":
       return (
-        <div className="mobile-empty" role="status">
+        <div className="mobile-void" role="status">
           {t("search.searching")}
         </div>
       );
@@ -209,22 +222,16 @@ export function MobileTreeRow({
             <div className="mobile-tree-row-name">
               {row.indented ? title : <HighlightedText segments={splitByQuery(title, searchQuery)} />}
             </div>
-            {row.indented ? (
+            {/* 날짜는 오른쪽 끝 열로 옮겼다 — 아래 줄은 맥락(폴더)·검색 일치 조각이 있을 때만 */}
+            {!row.indented && (
               <div className="mobile-tree-row-meta">
-                {formatCompactDate(n.updated_at, uiLang)}
-                {n.snippet ? ` · ${n.snippet}` : ""}
+                {row.folderLabel ?? folderNameById.get(n.folder_id) ?? t("tree.notes_fallback")}
               </div>
-            ) : (
-              <>
-                <div className="mobile-tree-row-meta">
-                  {row.folderLabel ?? folderNameById.get(n.folder_id) ?? t("tree.notes_fallback")} · {n.year}
-                </div>
-                {n.snippet && (
-                  <div className="mobile-tree-row-meta">
-                    <HighlightedText segments={splitSnippet(n.snippet)} />
-                  </div>
-                )}
-              </>
+            )}
+            {n.snippet && (
+              <div className="mobile-tree-row-meta">
+                <HighlightedText segments={splitSnippet(n.snippet)} />
+              </div>
             )}
           </div>
           <TreeRowBadges
@@ -234,6 +241,7 @@ export function MobileTreeRow({
             hasImage={n.has_image}
             tagNames={n.tag_names}
           />
+          <NoteRowDate iso={n.updated_at} uiLang={uiLang} />
         </div>
       );
     }

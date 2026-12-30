@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useState } from "react";
+import { joinSectionsText } from "../../../lib/sectionPlainText";
 import { call, callSilent, emitNotice } from "../../../lib/invoke";
 import { acceptMerge as acceptMergeAction, acceptRule as acceptRuleAction, dismissRule as dismissRuleAction, markReviewDone } from "../../../lib/brainProposalActions";
 import { t } from "../../../i18n/t";
@@ -61,7 +62,7 @@ export function ReportModal({
     };
   }, [noteId, runId]);
 
-  const body = note?.sections.map((s) => s.body_md).join("\n\n") ?? "";
+  const body = note ? joinSectionsText(note.sections) : "";
   const tidyRuns: string[] = remote ? [] : Array.isArray((run?.report as { tidy_run_ids?: unknown })?.tidy_run_ids)
     ? ((run!.report as { tidy_run_ids: string[] }).tidy_run_ids)
     : [];
@@ -91,12 +92,17 @@ export function ReportModal({
   };
 
   // 오늘 할 일(L10 ⓪) — 보고서 맨 위 3줄. 나머지 본문은 접는다(배치로 읽히게, R7).
-  const report = run?.report as { today?: { kind: string; text: string }[]; needs_review?: { id: string; title: string }[] } | undefined;
+  const report = run?.report as { today?: { kind: string; text: string }[]; needs_review?: { id: string; title: string }[]; revisit?: { note_id: string; title: string; reason: string }[] } | undefined;
+  // 다시 볼 기록(W4) — 발행 때 저장된 최대 3줄. 옛 형식 보고서(필드 없음)·빈 목록이면 구역 자체를 그리지 않는다.
+  const revisit = report?.revisit ?? [];
   const today = report?.today ?? [];
   const reviews = (report?.needs_review ?? []).filter((r) => !reviewed.includes(r.id));
   const markReviewed = async (id: string) => {
     if (await markReviewDone(id)) setReviewed((x) => [...x, id]);
   };
+
+  // 정리 요청(W4) — 확인·지침·합치기를 한 묶음으로. 접지 않는다: 확인 필요 노트도 같은 줄에 그대로 보인다.
+  const maintenanceCount = reviews.length + merges.length + (sg && !suggestionGone ? 1 : 0);
 
   const toggleStatus = async () => {
     if (!note) return;
@@ -133,6 +139,19 @@ export function ReportModal({
     <>
     <ModalShell title={note?.note.title ?? t("search.chat_report_title")} onClose={onClose} width={560} busy={busy}>
       <div data-testid="chat-report-modal" style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
+        {revisit.length > 0 ? (
+          <div data-testid="chat-report-revisit" style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>{t("search.chat_report_revisit")}</div>
+            {revisit.map((r) => (
+              <div key={r.note_id} data-testid="chat-report-revisit-row" data-reason={r.reason} style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)" }}>
+                <button type="button" className="btn-link" style={{ flex: 1, minWidth: 0, textAlign: "left" }} onClick={() => { onClose(); onOpenNote(r.note_id); }}>
+                  {r.title}
+                </button>
+                <span style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>{t(r.reason === "open_item" ? "search.chat_report_revisit_open_item" : "search.chat_report_revisit_related")}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <BrainSummaryChips summary={(run?.report as { counts?: Partial<BrainSummary> } | undefined)?.counts} testId="chat-report-modal-chips" />
         {today.length > 0 ? (
           <div data-testid="chat-report-today" style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
@@ -141,28 +160,21 @@ export function ReportModal({
                 {it.text}
               </div>
             ))}
+          </div>
+        ) : null}
+        {maintenanceCount > 0 ? (
+          <div data-testid="chat-report-maintenance" style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>{t("search.chat_report_maintenance", { n: maintenanceCount })}</div>
             {reviews.map((r) => (
               <div key={r.id} data-testid="chat-report-review" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)", color: "var(--muted)" }}>
                 <button type="button" className="btn-link" style={{ flex: 1, minWidth: 0, textAlign: "left" }} onClick={() => { onClose(); onOpenNote(r.id); }}>
                   {r.title}
                 </button>
-                <button type="button" className="pet-chip" data-testid="chat-review-done" onClick={() => void markReviewed(r.id)}>
+                <button type="button" className="btn btn--sm" data-testid="chat-review-done" onClick={() => void markReviewed(r.id)}>
                   {t("search.chat_review_done")}
                 </button>
               </div>
             ))}
-          </div>
-        ) : null}
-        <details open={today.length === 0} data-testid="chat-report-body">
-          <summary style={{ fontSize: "var(--text-xs)", color: "var(--muted)", cursor: "pointer" }}>{t("search.chat_report_details")}</summary>
-          <div style={{ maxHeight: "60vh", overflowY: "auto" }}>
-            {note ? (
-              <Suspense fallback={<span className="chat-msg__plain">{body}</span>}>
-                <LazyChatMarkdown text={body} onOpenNote={(id) => { onClose(); onOpenNote(id); }} />
-              </Suspense>
-            ) : null}
-          </div>
-        </details>
         {sg && !suggestionGone ? (
           <div data-testid="chat-report-suggestion" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)", color: "var(--muted)" }}>
             <span style={{ flex: 1, minWidth: 0 }} title={t("search.chat_rule_suggest_tip")}>{t("search.chat_rule_suggest", { line: sg.line })}</span>
@@ -179,11 +191,24 @@ export function ReportModal({
             <span style={{ flex: 1, minWidth: 0 }}>
               {m.keep_title} ← {m.drop_title}
             </span>
-            <button type="button" className="pet-chip" data-testid="chat-merge-accept" onClick={() => void acceptMerge(m)}>
+            <button type="button" className="btn btn--sm" data-testid="chat-merge-accept" onClick={() => void acceptMerge(m)}>
               {t("search.chat_merge")}
             </button>
           </div>
         ))}
+          </div>
+        ) : null}
+        {/* 본문은 정리 요청 아래 — 펼친 본문(최대 60vh)이 확인 필요 건을 화면 밖으로 밀지 않게. */}
+        <details open={today.length === 0} data-testid="chat-report-body">
+          <summary style={{ fontSize: "var(--text-xs)", color: "var(--muted)", cursor: "pointer" }}>{t("search.chat_report_details")}</summary>
+          <div style={{ maxHeight: "60vh", overflowY: "auto" }}>
+            {note ? (
+              <Suspense fallback={<span className="chat-msg__plain">{body}</span>}>
+                <LazyChatMarkdown text={body} onOpenNote={(id) => { onClose(); onOpenNote(id); }} />
+              </Suspense>
+            ) : null}
+          </div>
+        </details>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
           <button type="button" className="btn btn--sm" data-testid="chat-report-status" disabled={!note} onClick={() => void toggleStatus()}>
             {t(done ? "search.chat_report_mark_open" : "search.chat_report_mark_done")}

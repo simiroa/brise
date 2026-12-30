@@ -3,8 +3,11 @@ package com.brise.shell
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
@@ -19,7 +22,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import java.io.ByteArrayInputStream
+import java.io.File
 
 // WebView 가 무엇을 열고·무엇에 접근할 수 있는지(origin 정책)를 한 파일에 모은다.
 // "우리 origin" = 앱 안 프록시 http://localhost:<port> 하나뿐 — [ProxyServer] 참조.
@@ -120,8 +125,17 @@ class ShellChromeClient(
     private val isOwnOrigin: (Uri) -> Boolean,
 ) : WebChromeClient() {
     private var fileCb: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraUri: Uri? = null
+    private var pendingCameraFile: File? = null
     private val fileLauncher = act.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        fileCb?.onReceiveValue(FileChooserParams.parseResult(r.resultCode, r.data))
+        val uris = extractChosenUris(r.resultCode, r.data, pendingCameraUri, pendingCameraFile)
+        Log.i(LOG_TAG, "onShowFileChooser result code=${r.resultCode} count=${uris?.size ?: 0}")
+        if (r.resultCode == Activity.RESULT_OK && uris == null) {
+            ShellDiag.warn("file_chooser", "empty_ok", "action=${r.data?.action ?: "none"}")
+        }
+        pendingCameraUri = null
+        pendingCameraFile = null
+        fileCb?.onReceiveValue(uris)
         fileCb = null
     }
 
@@ -154,11 +168,102 @@ class ShellChromeClient(
     override fun onShowFileChooser(w: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
         fileCb?.onReceiveValue(null)
         fileCb = cb
-        Log.i(LOG_TAG, "onShowFileChooser accept=${p.acceptTypes.joinToString()} capture=${p.isCaptureEnabled}")
-        return try {
-            fileLauncher.launch(p.createIntent()); true
-        } catch (e: Exception) {
-            ShellDiag.error("file_chooser", "failed", e.javaClass.simpleName); fileCb = null; false
+        pendingCameraUri = null
+        pendingCameraFile = null
+        val accepts = p.acceptTypes.map { it.trim() }.filter { it.isNotEmpty() }
+        val multiple = p.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+        Log.i(LOG_TAG, "onShowFileChooser accept=${accepts.joinToString()} capture=${p.isCaptureEnabled} multi=$multiple")
+        if (p.isCaptureEnabled && (accepts.isEmpty() || accepts.any { it.startsWith("image/") })) {
+            perms.ensure(listOf(PermKind.CAMERA)) { ok ->
+                if (fileCb !== cb) return@ensure
+                if (!ok) {
+                    ShellDiag.warn("file_chooser", "camera_perm_denied", "")
+                    launchContentPicker(accepts, multiple, p)
+                    return@ensure
+                }
+                if (!launchCamera(cb)) {
+                    launchContentPicker(accepts, multiple, p)
+                }
+            }
+            return true
         }
+        launchContentPicker(accepts, multiple, p)
+        return true
+    }
+
+    private fun failChooser(reason: String) {
+        ShellDiag.warn("file_chooser", "failed", reason)
+        pendingCameraUri = null
+        pendingCameraFile = null
+        fileCb?.onReceiveValue(null)
+        fileCb = null
+    }
+
+    private fun launchCamera(expectedCb: ValueCallback<Array<Uri>>): Boolean {
+        if (fileCb !== expectedCb) return false
+        return try {
+            val dir = File(act.cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(dir, "IMG_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(act, "${act.packageName}.updates", photoFile)
+            val cam = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                clipData = ClipData.newRawUri("", uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            pendingCameraUri = uri
+            pendingCameraFile = photoFile
+            fileLauncher.launch(cam)
+            true
+        } catch (e: Exception) {
+            ShellDiag.warn("file_chooser", "camera_fallback", e.javaClass.simpleName)
+            pendingCameraUri = null
+            pendingCameraFile = null
+            false
+        }
+    }
+
+    private fun launchContentPicker(accepts: List<String>, multiple: Boolean, p: FileChooserParams) {
+        if (Build.VERSION.SDK_INT >= 33 && accepts.isNotEmpty() && accepts.all { it.startsWith("image/") }) {
+            try {
+                val pick = Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                    type = "image/*"
+                    if (multiple) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit())
+                }
+                fileLauncher.launch(pick)
+                return
+            } catch (e: Exception) {
+                ShellDiag.warn("file_chooser", "pick_images_fallback", e.javaClass.simpleName)
+            }
+        }
+        try {
+            val content = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = if (accepts.size == 1) accepts[0] else "*/*"
+                if (accepts.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, accepts.toTypedArray())
+                if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            fileLauncher.launch(Intent.createChooser(content, null))
+        } catch (e: Exception) {
+            try {
+                fileLauncher.launch(p.createIntent())
+            } catch (e2: Exception) {
+                failChooser("${e.javaClass.simpleName}/${e2.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun extractChosenUris(resultCode: Int, data: Intent?, cameraUri: Uri?, cameraFile: File?): Array<Uri>? {
+        if (resultCode != Activity.RESULT_OK) return null
+        val out = mutableListOf<Uri>()
+        val clip = data?.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { out.add(it) }
+            }
+        }
+        if (out.isEmpty()) data?.data?.let { out.add(it) }
+        val cameraNonEmpty = cameraFile?.let { it.exists() && it.length() > 0 } ?: true
+        if (out.isEmpty() && cameraUri != null && cameraNonEmpty) out.add(cameraUri)
+        return if (out.isEmpty()) null else out.toTypedArray()
     }
 }

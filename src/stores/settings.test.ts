@@ -5,6 +5,7 @@ const callMock = vi.fn();
 vi.mock("../lib/invoke", () => ({
   call: (...args: unknown[]) => callMock(...args),
   callSilent: (...args: unknown[]) => callMock(...args),
+  emitNotice: vi.fn(),
 }));
 
 import {
@@ -828,8 +829,8 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       expect(loadAppearanceSeed().surfaceEffectApplied).toBe(false);
     });
 
-    it("setSheetAlpha updates localStorage seed", () => {
-      useSettingsStore.getState().setSheetAlpha(0.6);
+    it("setSheetAlpha updates localStorage seed", async () => {
+      await useSettingsStore.getState().setSheetAlpha(0.6);
       expect(loadAppearanceSeed().sheetAlpha).toBe(0.6);
     });
 
@@ -876,7 +877,7 @@ describe("WAVE K — appearance seed (first-paint delay fix)", () => {
       expect([...caught].sort()).toEqual(
         ["accent", "bg_dim", "bg_sat", "bg_tone", "content_tint", "font_scale", "sheet_alpha"].sort(),
       );
-      // 낙관적 갱신은 되돌리지 않는다 — 드래그 중 손잡이가 튀는 쪽이 더 나쁘고 다음 부팅에 DB
+      // 강조색은 드래그 중 손잡이가 튀지 않도록 낙관적 갱신을 유지한다. 다음 부팅에 DB
       // 값이 이긴다. setSimplePref 의 롤백 계약(파일 아래 describe)과 의도적으로 다르다.
       expect(useSettingsStore.getState().accent).toBe("#d9817a");
     });

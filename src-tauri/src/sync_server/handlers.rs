@@ -16,7 +16,7 @@
 //   remote_policy.rs  원격 invoke 가 하면 안 되는 것(설정 키 차단 · AI 키 오버라이드 제거 · 응답 비밀 제거)
 //   ai_rate_limit.rs  원격 ai_* 커맨드 토큰 버킷
 //   sse.rs            GET  /api/v1/events (SSE)
-//   web_client.rs     /app 정적 서빙 + 구형 `/` · `/m` 리다이렉트
+//   web_client.rs     /connect 안내 페이지(정적) · /app 정적 서빙 + 구형 `/` · `/m` 리다이렉트
 //
 // 핸들러가 쓰는 항목은 전부 `pub(super)` 라 handlers 밖에서는 아래 `pub(crate) use` 로 다시 내보낸
 // 것만 보인다(mod.rs · ingest.rs · 테스트가 쓰는 경로를 옛 위치 그대로 유지한다).
@@ -37,10 +37,12 @@ mod notes;
 mod ping;
 mod remote_policy;
 mod responses;
+mod shell;
 mod sse;
 mod web_client;
 
 pub(crate) use ai_rate_limit::AiRateLimiter;
+pub(crate) use shell::{read_shell_meta, shell_dir_of, ShellMeta};
 pub(crate) use auth::{redact_token_in_text, token_authorized};
 // invoke.rs 가 쓰는 건 responses 경로 그대로다 — 이 재수출은 drill3_tests 가 옛 경로로 부르기 위한 것.
 #[cfg(test)]
@@ -59,6 +61,8 @@ pub(crate) struct ServerState {
     /// AppHandle이 필요, dispatch.gen.rs 참고). 웹뷰 emit 은 여기가 아니라 crate::events 가
     /// 전역 핸들로 한다(쓰기 통지의 단일 초크포인트).
     pub app_handle: Option<tauri::AppHandle>,
+    /// 폰 앱(셸) APK·shell.json 이 든 리소스 폴더(shell.rs). None = 리소스 없음(AppHandle 없는 테스트 등).
+    pub shell_dir: Option<PathBuf>,
     /// 현재 열려있는 GET /api/v1/events 구독자 수 — MAX_SSE_SUBSCRIBERS 상한 강제용(sse.rs).
     /// Arc<AtomicUsize>라 ServerState 를 Clone(axum State) 해도 카운터는 하나만 공유된다.
     pub sse_subscribers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -78,6 +82,27 @@ pub(crate) struct ServerState {
 /// toggles have no legitimate reason to be anywhere near this large.
 const DEFAULT_BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 
+/// 서버가 멈춘 뒤(토글-off·토큰 재발급 = serve 태스크 abort) 이미 accept 된 HTTP/1.1 keep-alive
+/// 소켓으로 들어오는 후속 요청을 즉시 거부하고 연결을 닫는다(`handle.abort()` 는 accept 루프만 끊어
+/// 열린 keep-alive 연결 태스크가 계속 요청을 처리하던 결함 방지 — `ServerState.shutdown` 주석 참고).
+async fn reject_after_shutdown(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    if state.shutdown.has_changed().is_err() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONNECTION, "close")],
+            "sync server stopped",
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 pub(crate) fn build_router(state: ServerState) -> Router {
     let compressed_routes = Router::new()
         .route("/", get(web_client::redirect_to_app))
@@ -93,8 +118,10 @@ pub(crate) fn build_router(state: ServerState) -> Router {
             post(attachments::attachment_upload)
                 .layer(axum::extract::DefaultBodyLimit::max(attachments::ATTACHMENT_UPLOAD_MAX_BYTES)),
         )
+        .route("/api/v1/shell/info", get(shell::shell_info))
         .route("/api/v1/invoke", post(invoke::invoke))
         .route("/api/v1/events", get(sse::events))
+        .route("/connect", get(web_client::connect_page))
         .route("/app", get(web_client::app_index))
         .route("/app/{*path}", get(web_client::app_asset))
         // gzip/br response compression — DefaultPredicate (tower_http::compression::CompressionLayer::new()'s
@@ -108,7 +135,10 @@ pub(crate) fn build_router(state: ServerState) -> Router {
         // Keep attachments out of response compression (C3): video/audio/PDF are already compressed;
         // gzipping drops Accept-Ranges and Content-Length (tower-http removes ACCEPT_RANGES when compressing).
         .route("/api/v1/attachments/{note_id}/{*file}", get(attachments::attachment_file))
+        // APK 도 이미 압축된 zip 이라 같은 사유로 압축 레이어 밖.
+        .route("/api/v1/shell/brise.apk", get(shell::shell_apk))
         .layer(axum::extract::DefaultBodyLimit::max(DEFAULT_BODY_LIMIT_BYTES))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), reject_after_shutdown))
         .with_state(state)
 }
 
@@ -130,6 +160,7 @@ mod tests {
             data_dir: PathBuf::from("."),
             token: token.to_string(),
             app_handle: None,
+            shell_dir: None,
             sse_subscribers: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown: tokio::sync::watch::channel(()).1,
             ai_rate_limiter: std::sync::Arc::new(AiRateLimiter::new()),

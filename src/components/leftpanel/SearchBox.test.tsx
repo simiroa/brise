@@ -29,6 +29,24 @@ describe("SearchBox — filter toggle + reset badge", () => {
     useUiStore.setState({ filtersOpen: false });
   });
 
+  it("검색 범위 버튼(filter-axes W7) — 검색어가 있을 때 보이고 누를 때마다 전체 → 제목 → 본문 → 전체", () => {
+    useSearchStore.setState({ searchScope: "all" } as never);
+    const { rerender } = render(<SearchBox />);
+    expect(screen.queryByTestId("search-scope")).toBeNull();
+    act(() => useSearchStore.setState({ query: "x" }));
+    rerender(<SearchBox />);
+    const btn = () => screen.getByTestId("search-scope");
+    fireEvent.click(btn());
+    expect(useSearchStore.getState().searchScope).toBe("title");
+    fireEvent.click(btn());
+    expect(useSearchStore.getState().searchScope).toBe("body");
+    // 좁힌 채로는 검색어를 지워도 버튼이 남는다 — 좁혀진 걸 숨기지 않게.
+    act(() => useSearchStore.setState({ query: "" }));
+    rerender(<SearchBox />);
+    fireEvent.click(btn());
+    expect(useSearchStore.getState().searchScope).toBe("all");
+  });
+
   it("shows filter toggle when chrome is visible", () => {
     render(<SearchBox />);
     expect(screen.getByTestId("filter-strip-toggle")).toBeTruthy();

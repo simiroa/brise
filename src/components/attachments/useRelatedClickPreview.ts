@@ -45,8 +45,8 @@ export function useRelatedClickPreview() {
 }
 
 /** While the preview pane is showing a related note, a real navigation (tab click) should
- *  follow — peek stays until the user actually opens something. */
+ *  follow quietly — keep the pane state (collapsed stays collapsed) until requested. */
 export function followPreviewToNote(id: string) {
   const { previewItem, setPreviewItem } = useUiStore.getState();
-  if (previewItem?.kind === "note") setPreviewItem({ kind: "note", id });
+  if (previewItem?.kind === "note") setPreviewItem({ kind: "note", id }, { expand: false });
 }

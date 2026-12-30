@@ -1,5 +1,13 @@
 {
   "panel_title": "Modèles",
+  "html_start_title": "Que voulez-vous créer ?",
+  "html_start_ai": "Créer avec l'IA",
+  "html_example_report": "Un rapport trimestriel des ventes sur une page",
+  "html_example_todo": "Les tâches de la semaine sous forme de cartes",
+  "html_example_intro": "Une page de présentation du projet",
+  "html_paste_code": "Coller du code",
+  "html_report_from_sheet": "Rapport d'une page depuis « {{name}} »",
+  "html_work_ai": "Demander une modification à l'IA",
   "pane_assist": "Assistant",
   "ai_action_title": "Demande AI",
   "builtin_section": "Modèles",
@@ -100,5 +108,10 @@
   "starter_schedule_row2": "14:00|Réunion d'équipe|Rédaction|Tests QA|Préparation livraison|Bilan",
   "starter_tracker_head": "Tâche|Responsable|Échéance|Statut|Priorité",
   "starter_tracker_row1": "Améliorer l'écran de connexion|Alex|2026-09-10|En cours|Haute",
-  "starter_tracker_row2": "Sauvegarder les données|Sam|2026-09-15|En attente|Moyenne"
+  "starter_tracker_row2": "Sauvegarder les données|Sam|2026-09-15|En attente|Moyenne",
+  "sheet_phrases_name": "Citations du brief",
+  "sheet_phrases_verb": "Créer un tableau de citations",
+  "starter_phrases_head": "Citation|Source",
+  "starter_phrases_row1": "Petit à petit, l’oiseau fait son nid.|Proverbe",
+  "starter_phrases_row2": "Stay hungry, stay foolish.|Steve Jobs"
 }

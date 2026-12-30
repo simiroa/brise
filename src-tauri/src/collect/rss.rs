@@ -314,6 +314,7 @@ fn raw_to_collected(raw: RawItem) -> Option<CollectedItem> {
     }
     let body_md = crate::repo::web_reader::html_fragment_to_text(&raw.description);
     Some(CollectedItem {
+        subtitle_failure: None,
         guid,
         title: if title.is_empty() {
             "(제목 없음)".to_string()

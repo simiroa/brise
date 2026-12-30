@@ -24,9 +24,7 @@ export interface SettingsNavItem {
   label: string;
   /** 이 항목이 속한 그룹. 헤더는 그룹의 **첫 항목 앞에만** 선다. */
   group?: SettingsNavGroup;
-  /** 라벨 뒤에 붙는 작은 카운트 필(예: 수집 자동 감지 후보 수). 0 이하면 렌더하지 않는다. */
-  badge?: number;
-  /** 라벨 뒤 작은 accent 점(예: 업데이트 있음 — 일반). 숫자가 없는 알림이라 badge 와 따로 둔다. */
+  /** 라벨 뒤 작은 accent 점(예: 업데이트 있음 — 일반). */
   dot?: { label: string };
   /** 레일 항목 아이콘 배지 (D2) */
   icon?: ReactNode;
@@ -151,27 +149,6 @@ export function SettingsNav({
                 </span>
               )}
               <span style={{ flex: 1, textAlign: "left" }}>{it.label}</span>
-              {!!it.badge && it.badge > 0 && (
-                <span
-                  data-testid={`settings-nav-badge-${it.id}`}
-                  aria-label={t("settings.collect_detect_badge_aria", { n: it.badge })}
-                  style={{
-                    marginLeft: "auto",
-                    display: "inline-block",
-                    minWidth: "1.4em",
-                    padding: "0 var(--space-2)",
-                    borderRadius: "var(--radius-pill)",
-                    background: "var(--accent)",
-                    color: "var(--on-accent)",
-                    fontSize: "var(--text-xs)",
-                    fontWeight: 600,
-                    lineHeight: "1.4em",
-                    textAlign: "center",
-                  }}
-                >
-                  {it.badge}
-                </span>
-              )}
               {it.dot && (
                 <span
                   role="img"

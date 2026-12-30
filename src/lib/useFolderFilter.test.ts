@@ -25,6 +25,27 @@ describe("폴더 필터 범위 (W11)", () => {
     expect(folderFilterScope(folders, null)).toBeNull();
   });
 
+  it("제외(filter-axes W6): 여집합 — 고른 폴더와 하위 폴더만 빠지고, 낡은 id 면 여전히 필터 없음", () => {
+    const folders = [f("a"), f("a1", "a"), f("b"), f("c")];
+    expect([...folderFilterScope(folders, "a", true)!].sort()).toEqual(["b", "c"]);
+    expect(folderFilterScope(folders, "gone", true)).toBeNull();
+    const inc = folderFilterScope(folders, "a")!;
+    const exc = folderFilterScope(folders, "a", true)!;
+    for (const x of folders as unknown as { id: string }[]) expect(inc.has(x.id)).toBe(!exc.has(x.id));
+  });
+
+  it("useFolderFilter 는 exclude 를 함께 돌려주고, 필터가 없으면 exclude 도 false", () => {
+    useNotesStore.setState({ folders: [f("a"), f("b")] } as never);
+    useSearchStore.setState({ folderFilter: "a", folderFilterExclude: true } as never);
+    const { result } = renderHook(() => useFolderFilter());
+    expect(result.current.exclude).toBe(true);
+    expect([...result.current.scope!]).toEqual(["b"]);
+    act(() => useSearchStore.setState({ folderFilter: null } as never));
+    expect(result.current.exclude).toBe(false);
+    expect(result.current.scope).toBeNull();
+    useSearchStore.setState({ folderFilterExclude: false } as never);
+  });
+
   it("useFolderFilter: 낡은 id(삭제·다른 노트북)는 id·scope 모두 null — 다섯 탭이 비지 않는다", () => {
     useNotesStore.setState({ folders: [f("a"), f("b")] } as never);
     useSearchStore.setState({ folderFilter: "a" } as never);

@@ -12,6 +12,7 @@ export type AiErrorKind =
   | "deadline"
   | "cancelled"
   | "input_too_long"
+  | "profile_cap"
   | "unknown";
 
 // ponytail: transport.rs 의 DEADLINE_EXCEEDED/CALL_CANCELLED 상수를 손으로 미러한다. FFI 경계
@@ -28,6 +29,8 @@ export function classifyAiError(message: string): AiErrorKind {
 
   if (m.includes(DEADLINE_EXCEEDED_TEXT)) return "deadline";
   if (m.includes(CALL_CANCELLED_TEXT)) return "cancelled";
+  // 프로필 하루 호출 한도(PLAN-2026-11-20 W2) — 오류 메시지 접두사 `profile_cap_reached:` 가 안정 계약(Rust gateway::PROFILE_CAP_CODE).
+  if (m.includes("profile_cap_reached")) return "profile_cap";
   // generate_from_prompt_inner (repo/ai/mod.rs) 의 유일한 캡 초과 문구: "... exceed AI input
   // limit of N characters (...); reduce or summarize the input".
   if (m.includes("ai input limit") || (m.includes("exceed") && m.includes("character"))) {

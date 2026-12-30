@@ -161,6 +161,20 @@ pub(crate) fn append_text_tx(
     ai_origin: &str,
     now: &str,
 ) -> AppResult<String> {
+    append_section_tx(tx, note_id, name, "text", body_md, ai_origin, now)
+}
+
+/// `append_text_tx` 의 kind 판 — 슬롯 `ensure`(automation::slot)가 다이어그램·시트 칸도 같은 관문으로 만든다.
+pub(crate) fn append_section_tx(
+    tx: &rusqlite::Transaction,
+    note_id: &str,
+    name: Option<&str>,
+    kind: &str,
+    body_md: &str,
+    ai_origin: &str,
+    now: &str,
+) -> AppResult<String> {
+    validate_kind(kind)?;
     let (count, pos): (i64, i64) = tx
         .query_row(
             "SELECT COUNT(*), COALESCE(MAX(position), -1) + 1 FROM sections WHERE note_id=?1",
@@ -172,8 +186,8 @@ pub(crate) fn append_text_tx(
     let id = new_id();
     tx.execute(
         "INSERT INTO sections(id, note_id, name, body_md, position, updated_at, kind, ai_origin)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'text', ?7)",
-        params![id, note_id, name, body_md, pos, now, ai_origin],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, note_id, name, body_md, pos, now, kind, ai_origin],
     )
     .map_err(dberr)?;
     touch_note_tx(tx, note_id, now)?;
@@ -294,13 +308,16 @@ pub fn create_with_body_and_kind_and_origin(
     create_internal(conn, note_id, name, body_md, kind, ai_origin)
 }
 
+/// slide·document 는 폐기된 종류다(2026-12-06·07) — **새로 만들지 않는다**(2026-12-09 오너 결정). 남아 있는 옛 행은
+/// 가져오기·동기화·스냅숏이 이 검증을 거치지 않는 직접 INSERT 로 옮기고, 읽는 쪽(프런트·render)이 page 로 다룬다.
+/// 폰 대기열(`notes::create_queued`)은 검증 전에 page 로 접는다.
 /// 허용된 section kind인지 검증 — DB의 CHECK 제약(방어선)보다 먼저, AppError::Validation으로
-/// 거부한다(db/migrations.rs V26_SQL/V57_SQL 주석 참고).
-fn validate_kind(kind: &str) -> AppResult<()> {
+/// 거부한다(db/migrations.rs V26_SQL/V57_SQL/V136_SQL/V137_SQL 주석 참고).
+pub(crate) fn validate_kind(kind: &str) -> AppResult<()> {
     match kind {
-        "text" | "diagram" | "sheet" => Ok(()),
+        "text" | "diagram" | "sheet" | "page" => Ok(()),
         other => Err(AppError::Validation(format!(
-            "invalid section kind: {other} (must be 'text', 'diagram' or 'sheet')"
+            "invalid section kind: {other} (must be 'text', 'diagram', 'sheet' or 'page')"
         ))),
     }
 }
@@ -323,51 +340,46 @@ fn create_internal(
     if !exists {
         return Err(AppError::NotFound(format!("note not found: {note_id}")));
     }
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sections WHERE note_id=?1",
-            [note_id],
-            |r| r.get(0),
-        )
+    let tx = conn.transaction().map_err(dberr)?;
+    let section = insert_section_tx(&tx, note_id, name, body_md, kind, ai_origin)?;
+    fts::fts_upsert(&tx, note_id)?;
+    tx.commit().map_err(dberr)?;
+    Ok(section)
+}
+
+/// 섹션 하나를 **호출자의 트랜잭션 안에** 넣는다 — create_internal 의 INSERT 본체(이름 기본값·position·지식 봉투·notes.updated_at).
+/// FTS 색인과 커밋은 호출자 몫이다. 폰 대기열 올리기(`notes::create_queued`)가 노트와 여러 섹션을 한 트랜잭션에 넣으려고 같은 함수를 쓴다
+/// (섹션 생성 규칙의 두 번째 구현을 두지 않는다). kind 검증도 여기서 한다([validate_kind]).
+pub(crate) fn insert_section_tx(
+    tx: &rusqlite::Transaction<'_>,
+    note_id: &str,
+    name: Option<String>,
+    body_md: String,
+    kind: String,
+    ai_origin: Option<String>,
+) -> AppResult<Section> {
+    validate_kind(&kind)?;
+    let count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM sections WHERE note_id=?1", [note_id], |r| r.get(0))
         .map_err(dberr)?;
     let name = name
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| format!("Section {}", count + 1));
-    let pos: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(position), -1) + 1 FROM sections WHERE note_id=?1",
-            [note_id],
-            |r| r.get(0),
-        )
+    let pos: i64 = tx
+        .query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM sections WHERE note_id=?1", [note_id], |r| r.get(0))
         .map_err(dberr)?;
     let id = new_id();
     let now = now_iso();
-    let tx = conn.transaction().map_err(dberr)?;
     tx.execute(
         "INSERT INTO sections(id, note_id, name, body_md, position, updated_at, kind, ai_origin)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![id, note_id, name, body_md, pos, now, kind, ai_origin],
     )
     .map_err(dberr)?;
-    crate::repo::knowledge::note_written(&tx, note_id, if ai_origin.is_some() { crate::repo::knowledge::Writer::Ai } else { crate::repo::knowledge::Writer::Human }, &now)?;
-    tx.execute(
-        "UPDATE notes SET updated_at=?1 WHERE id=?2",
-        params![now, note_id],
-    )
-    .map_err(dberr)?;
-    fts::fts_upsert(&tx, note_id)?;
-    tx.commit().map_err(dberr)?;
-
-    Ok(Section {
-        id,
-        name,
-        body_md,
-        position: pos,
-        kind,
-        ai_origin,
-        updated_at: Some(now),
-    })
+    crate::repo::knowledge::note_written(tx, note_id, if ai_origin.is_some() { crate::repo::knowledge::Writer::Ai } else { crate::repo::knowledge::Writer::Human }, &now)?;
+    tx.execute("UPDATE notes SET updated_at=?1 WHERE id=?2", params![now, note_id]).map_err(dberr)?;
+    Ok(Section { id, name, body_md, position: pos, kind, ai_origin, updated_at: Some(now) })
 }
 
 /// 본문/이름 부분 업데이트. notes.updated_at 전파 + FTS upsert. 반환: 갱신 시각.
@@ -636,6 +648,8 @@ pub fn purge(conn: &Connection, id: &str) -> AppResult<bool> {
     if n == 0 {
         return Err(AppError::NotFound(format!("section not in trash: {id}")));
     }
+    // 슬롯 행은 섹션과 함께 간다(PLAN-2026-11-19-slots §3 — 휴지통 동안만 남아 복구가 다시 붙는다).
+    conn.execute("DELETE FROM automation_section_roles WHERE section_id=?1", [id]).map_err(dberr)?;
     Ok(true)
 }
 
@@ -710,6 +724,16 @@ pub fn move_to_note(conn: &mut Connection, id: &str, target_note_id: &str) -> Ap
             "cannot move the only section of a note".to_string(),
         ));
     }
+    // HTML 계열 본문의 `att:<id>` 는 노트의 첨부 목록으로 해석된다 — 첨부는 원 노트에 남으니 옮기면 이미지가 즉시 깨진다.
+    // 첨부(행+파일)를 함께 옮기는 길은 크므로(위 ponytail) 이동을 거부하고 이유를 돌려준다.
+    let (kind, body): (String, String) = conn
+        .query_row("SELECT kind, body_md FROM sections WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(dberr)?;
+    if matches!(kind.as_str(), "slide" | "page") && body.contains("att:") {
+        return Err(AppError::Conflict(
+            "cannot move a section whose images are attachments of this note".to_string(),
+        ));
+    }
     let target_alive: bool = conn
         .query_row(
             "SELECT 1 FROM notes WHERE id=?1 AND deleted_at IS NULL",
@@ -738,6 +762,14 @@ pub fn move_to_note(conn: &mut Connection, id: &str, target_note_id: &str) -> Ap
         params![target_note_id, pos, now, id],
     )
     .map_err(dberr)?;
+    // 포인트(kind='bookmark', url="<section_id>#…")는 섹션을 따라간다 — 원 노트에 남으면 전부 "끊어짐"이 된다.
+    tx.execute(
+        "UPDATE attachments SET note_id=?1 WHERE note_id=?2 AND kind='bookmark' AND substr(url, 1, length(?3))=?3",
+        params![target_note_id, source_note_id, format!("{id}#")],
+    )
+    .map_err(dberr)?;
+    // 슬롯은 노트의 양식에 속한다 — 옮기면 떨어져 받는 노트의 사람 섹션이 된다(Q1, PLAN-2026-11-19-slots §3).
+    tx.execute("DELETE FROM automation_section_roles WHERE section_id=?1", [id]).map_err(dberr)?;
     tx.execute(
         "UPDATE notes SET updated_at=?1 WHERE id IN (?2, ?3)",
         params![now, source_note_id, target_note_id],
@@ -796,6 +828,16 @@ pub fn reorder(conn: &mut Connection, note_id: &str, ordered_ids: &[String]) -> 
 mod tests {
     use super::*;
     use crate::db::migrations;
+
+    #[test]
+    fn retired_kinds_cannot_be_created() {
+        for k in ["slide", "document"] {
+            assert!(matches!(validate_kind(k), Err(AppError::Validation(_))), "{k} 는 새로 만들 수 없다");
+        }
+        for k in ["text", "diagram", "sheet", "page"] {
+            assert!(validate_kind(k).is_ok(), "{k}");
+        }
+    }
 
     fn setup_db() -> (Connection, String) {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -901,6 +943,35 @@ mod tests {
         assert_eq!(load_for_note(&conn, &note_id).unwrap().len(), 1);
     }
 
+    /// 옮기는 섹션의 포인트 첨부만 따라간다 — 같은 노트의 다른 섹션 포인트·다른 종류 첨부는 남는다.
+    #[test]
+    fn move_takes_the_sections_points_along() {
+        let (mut conn, note_id) = setup_db();
+        let target = insert_note(&conn, "note2");
+        let stay = create(&mut conn, &note_id, None).unwrap();
+        let sec = create(&mut conn, &note_id, None).unwrap();
+        for (aid, kind, url) in [
+            ("p-move", "bookmark", format!("{}#pt-a", sec.id)),
+            ("p-stay", "bookmark", format!("{}#pt-b", stay.id)),
+            ("l-stay", "link", format!("{}#x", sec.id)),
+        ] {
+            conn.execute(
+                "INSERT INTO attachments(id, note_id, name, kind, url, position, created_at) VALUES (?1,?2,'n',?3,?4,0,?5)",
+                params![aid, note_id, kind, url, now_iso()],
+            )
+            .unwrap();
+        }
+
+        move_to_note(&mut conn, &sec.id, &target).unwrap();
+
+        let owner = |aid: &str| -> String {
+            conn.query_row("SELECT note_id FROM attachments WHERE id=?1", [aid], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(owner("p-move"), target);
+        assert_eq!(owner("p-stay"), note_id);
+        assert_eq!(owner("l-stay"), note_id);
+    }
+
     #[test]
     fn move_touches_updated_at_on_both_notes_and_reindexes_both() {
         let (mut conn, note_id) = setup_db();
@@ -956,6 +1027,18 @@ mod tests {
             move_to_note(&mut conn, &sec.id, &target),
             Err(AppError::Conflict(_))
         ));
+    }
+
+    /// B3(AUDIT-2026-12-05): att: 이미지를 쓰는 HTML 계열은 첨부가 원 노트에 남으니 이동을 거부한다. 첨부 없는 페이지는 옮겨진다.
+    #[test]
+    fn move_rejects_html_section_with_att_refs() {
+        let (mut conn, note_id) = setup_db();
+        let target = insert_note(&conn, "note2");
+        create(&mut conn, &note_id, None).unwrap();
+        let with_img = create_with_body_and_kind(&mut conn, &note_id, None, "<img src=\"att:a1\">".into(), Some("page".into())).unwrap();
+        let plain = create_with_body_and_kind(&mut conn, &note_id, None, "<p>x</p>".into(), Some("page".into())).unwrap();
+        assert!(matches!(move_to_note(&mut conn, &with_img.id, &target), Err(AppError::Conflict(_))));
+        assert!(move_to_note(&mut conn, &plain.id, &target).unwrap());
     }
 
     // ── 섹션 휴지통 (D4) ──────────────────────────────────────────────────────

@@ -127,12 +127,12 @@ pub fn append(conn: &Connection, workspace_id: &str, section: &str, text: &str) 
     get(conn, workspace_id)
 }
 
-/// 프롬프트 한 덩이 — 비면 None. 그 노트북이 AI 제외(`ai_enabled` 끔)면 넣지 않는다. 사람이 쓴 지침이라 시스템 쪽(신뢰 영역)에 싣는다.
-/// 총량 PROMPT_CAP_CHARS 를 넘으면 자르고 `diag::warn`.
-pub fn prompt_block(conn: &Connection, workspace_id: &str) -> Option<String> {
-    if !crate::repo::ai::gate::ai_enabled_for(conn, workspace_id).unwrap_or(false) {
-        return None;
-    }
+/// 프롬프트 한 덩이 — 비면 None. 사람이 쓴 지침이라 시스템 쪽(신뢰 영역)에 싣는다. 총량 PROMPT_CAP_CHARS 를 넘으면 자르고 `diag::warn`.
+///
+/// **`ai_enabled` 를 여기서 보지 않는다** — 호출 전에 AI 관문의 프라이버시 판정(`privacy_gate_ok`: 루프백 Ollama 는
+/// `ai_enabled` 없이도 통과)을 거친 호출만 이 블록을 받는다(PLAN-2026-11-14 W5/Q2: 같은 조건). 그래서 로컬 모델은
+/// `ai_enabled` 가 꺼져 있어도 맥락을 받는다(데이터가 기기를 떠나지 않는다). 판정 없이 부르면 안 된다 — `Gateway::admit` 의 5단계를 쓴다.
+pub(crate) fn prompt_block(conn: &Connection, workspace_id: &str) -> Option<String> {
     let secs = match sections(conn, workspace_id) {
         Ok(s) => s,
         Err(e) => {
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn set_append_and_prompt_block_with_cap_and_ai_gate() {
+    fn set_append_and_prompt_block_with_cap_and_no_own_ai_gate() {
         let (conn, ws) = setup();
         assert_eq!(prompt_block(&conn, &ws), None, "비면 없음");
         set(&conn, &ws, "me", "디자이너다").unwrap();
@@ -191,7 +191,7 @@ mod tests {
         assert!(set(&conn, &ws, "standards", &"가".repeat(SECTION_MAX_CHARS + 1)).is_err());
         assert!(set(&conn, &ws, "bogus", "x").is_err());
         conn.execute("UPDATE workspace_settings SET value='false' WHERE workspace_id=?1 AND key='ai_enabled'", [&ws]).unwrap();
-        assert_eq!(prompt_block(&conn, &ws), None, "AI 제외 노트북은 넣지 않는다");
+        assert!(prompt_block(&conn, &ws).is_some(), "판정은 관문의 몫 — 이 함수는 ai_enabled 를 다시 보지 않는다(Q2)");
     }
 
     /// 두 노트북의 맥락은 섞이지 않는다.

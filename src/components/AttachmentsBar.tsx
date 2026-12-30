@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useNotesStore, displayTitle } from "../stores/notes";
 import { useSettingsStore } from "../stores/settings";
@@ -17,6 +17,8 @@ import { useRelatedTiles } from "./attachments/useRelatedTiles";
 import { useAttachmentThumbs } from "./attachments/useAttachmentThumbs";
 import { useNoteRegions, useNoteRelatedHiddenCount } from "../lib/noteMeta";
 import { isFootnoteKind } from "./attachments/tileIcon";
+import { notePointCounts } from "../lib/notePoints";
+import { useDbSectionsSync, useNoteSections } from "../lib/noteDbSections";
 import { useAttachmentsDragDrop } from "./attachments/useAttachmentsDragDrop";
 import { DropGhost } from "./attachments/DropGhost";
 import { dedupeWaypoints, type PrimaryRegion, type WaypointRegion } from "./attachments/regionDisplay";
@@ -71,13 +73,22 @@ export function AttachmentsBar() {
   // internal-kind attachments are manual "Notes liées" links, not Pièces jointes tiles.
   // footnote-kind rows are collapsed into ONE synthetic tile below (owner decision) — a note with
   // 12 footnotes used to bury its real attachments under 12 near-identical "FN" tiles.
-  const tileAttachments = attachments.filter((a) => a.kind !== "internal" && !isFootnoteKind(a.kind));
-  const footnoteCount = attachments.filter((a) => isFootnoteKind(a.kind)).length;
+  const tileAttachments = attachments.filter((a) => a.kind !== "internal" && a.kind !== "bookmark" && !isFootnoteKind(a.kind));
+  // "포인트" 합성 타일(직접 찍은 것 + 형광펜 + 각주) — 첨부 행으로는 안 보이고 한 타일로 모은다. 형광펜은 본문에서 파생.
+  // 섹션은 DB 본문(noteDbSections) — 스토어 사본은 낡을 수 있어 처음 친 형광펜이 개수에서 빠졌다.
+  useDbSectionsSync();
+  const pointSections = useNoteSections(activeNote);
+  const pointCount = useMemo(() => {
+    const c = notePointCounts({ attachments, sections: pointSections ?? [] });
+    return c.made + c.footnotes + c.highlights;
+  }, [attachments, pointSections]);
   const {
     attachmentsCollapsed,
     toggleAttachmentsCollapsed,
     attachmentsTab,
     previewItem,
+    previewCollapsed,
+    focusMode,
     setPreviewItem,
   } = useUiStore(
     useShallow((s) => ({
@@ -85,6 +96,8 @@ export function AttachmentsBar() {
       toggleAttachmentsCollapsed: s.toggleAttachmentsCollapsed,
       attachmentsTab: s.attachmentsTab,
       previewItem: s.previewItem,
+      previewCollapsed: s.previewCollapsed,
+      focusMode: s.focusMode,
       setPreviewItem: s.setPreviewItem,
     }))
   );
@@ -121,7 +134,8 @@ export function AttachmentsBar() {
     if (previewItem.kind === "section" || previewItem.kind === "footnotes") return false;
     return previewItem.kind === item.kind && previewItem.id === item.id;
   };
-  const togglePreviewItem = (item: PreviewItem) => setPreviewItem(isPreviewActive(item) ? null : item);
+  const togglePreviewItem = (item: PreviewItem) =>
+    setPreviewItem(isPreviewActive(item) && !previewCollapsed && !focusMode ? null : item);
   // Debounce single-click toggle (~var(--dur-slow)) so a double-click (OS open / rename) is not counted
   // as click×2 and does not open-then-close the preview. Same pattern as useRelatedClickPreview.
   const previewClickTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -251,6 +265,7 @@ export function AttachmentsBar() {
     activeNote,
     pendingRemovedIds,
     relatedRefreshKey,
+    !attachmentsCollapsed && attachmentsTab === "related",
   );
 
   const thumbsMap = useAttachmentThumbs(activeNote?.note.id);
@@ -303,7 +318,7 @@ export function AttachmentsBar() {
   const regionTile: Tile | null =
     activeNote && (regionHasPrimary || regionWaypoints.length > 0) ? { kind: "region" } : null;
 
-  const footnotesTile: Tile | null = footnoteCount > 0 ? { kind: "footnotes" } : null;
+  const footnotesTile: Tile | null = pointCount > 0 ? { kind: "footnotes" } : null;
 
   const hiddenCount = useNoteRelatedHiddenCount(activeNote?.note.id, relatedRefreshKey);
   const tiles: Tile[] = [
@@ -447,7 +462,7 @@ export function AttachmentsBar() {
         <AttachmentsTilesStrip
           activeNote={activeNote}
           tiles={tiles}
-          footnoteCount={footnoteCount}
+          pointCount={pointCount}
           regionPrimary={regionPrimary}
           regionWaypointsVisible={regionWaypointsVisible}
           selectedTileIdSet={selectedTileIdSet}

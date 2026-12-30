@@ -1,5 +1,6 @@
 /**
- * (W7 이후) 시간축 상호작용 회귀 테스트 — 호스트는 LegacyAxisHost(테스트 전용, 예전 DayDetailBody). 축 컴포넌트는 브리프(TodayAxisPane)가 그대로 쓴다.
+ * 하루 타임라인 상호작용 회귀 — 호스트는 브리프·달력·사이드바가 같이 쓰는 `DayTimelineView`(PLAN-2026-11-25 W4)이고, 아래 `AxisHost` 는
+ * 테스트 입력(detailNotes · 그 날 본문 IPC)을 그 props 로 잇는 얇은 어댑터다. 월 모드·패널 껍데기는 진짜 DayDetailPanel, 루틴은 진짜 DayTimeline.
  *
  * Day detail panel — schedule W5-5 time axis (docs/PLAN-schedule-system.md §6.2).
  *
@@ -15,8 +16,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, waitFor, fireEvent, act } from "@testing-library/react";
 import type { CalendarItem, NoteDate } from "../../../lib/commands.gen";
-import type { DailyForecast } from "../../../lib/weather";
-import { LegacyAxisPanel as DayDetailPanel } from "./LegacyAxisHost";
+import type { ReactElement } from "react";
+import type { InlineTaskItem } from "../../../lib/inlineSchedule";
+import { DayDetailPanel } from "./DayDetailPanel";
+import { DayTimeline, DayTimelineView } from "./DayTimeline";
+import { useDayNoteBodies } from "./useDayDetailData";
+import { setAxisFitDefault } from "./useAxisZoom";
+import { AxisToolbar } from "./AxisParts";
+import { collapseOccurrencesForDay } from "../calendarLayout";
+import { resetScheduleCache } from "../../../briefing/scheduleCache";
 import { useSettingsStore } from "../../../stores/settings";
 import {
   DAY_AXIS_H,
@@ -56,6 +64,8 @@ vi.mock("../../../lib/undo", async (importOriginal) => ({
 beforeEach(() => {
   // 이 파일의 기하 단정은 "당일만" 축 기준이다 — 익일 구간(기본 3시간)은 전용 describe 가 켠다.
   useSettingsStore.setState({ calendarAxisTailHours: 0 });
+  // 기하·스크롤 단정은 기본 배율(28px/시간) 기준이다 — 맞춤 보기(앱 기본 "전체")는 전용 케이스가 켠다.
+  setAxisFitDefault(null);
   callMock.mockReset();
   // 포커스된 카드가 NoteDatesList 를 마운트한다 — 그 목록의 note_dates_list 는 어느
   // 테스트에서든 불릴 수 있으므로 기본 목에 응답을 둔다.
@@ -101,41 +111,76 @@ function item(p: Partial<CalendarItem> & Pick<CalendarItem, "note_id" | "kind">)
   };
 }
 
-function renderPanel(
-  items: CalendarItem[],
-  day: string | null = DAY,
-  focusedNoteId?: string,
-  extra?: { forecast?: DailyForecast | null; holidayName?: string | null },
-) {
+/** 테스트 입력 → DayTimelineView. 날짜가 없으면(월 모드) 진짜 DayDetailPanel. */
+function AxisHost({
+  selectedDay,
+  detailNotes,
+  nextItems = null,
+  inlineTasks,
+  onToggleInlineTask,
+  onOpen,
+  onFocus,
+  focusedNoteId = null,
+}: {
+  selectedDay: string | null;
+  monthLabel?: string;
+  detailNotes: CalendarItem[];
+  nextItems?: CalendarItem[] | null;
+  inlineTasks?: InlineTaskItem[];
+  onToggleInlineTask?: (task: InlineTaskItem) => void;
+  onOpen: (noteId: string) => void;
+  onFocus?: (noteId: string) => void;
+  focusedNoteId?: string | null;
+}): ReactElement {
+  const bodies = useDayNoteBodies({
+    selectedDay,
+    detailNotes: selectedDay ? collapseOccurrencesForDay(detailNotes, selectedDay) : detailNotes,
+    propInlineTasks: inlineTasks,
+    onToggleInlineTask,
+  });
+  if (!selectedDay) {
+    return <DayDetailPanel selectedDay={null} monthLabel="2026년 8월" monthNotes={detailNotes} onOpen={onOpen} onFocus={onFocus} focusedNoteId={focusedNoteId} />;
+  }
+  return (
+    <DayTimelineView
+      day={selectedDay}
+      items={detailNotes}
+      nextItems={nextItems}
+      excerpts={bodies.excerpts}
+      checklists={bodies.checklists}
+      onToggleChecklistItem={(...a) => void bodies.handleToggleChecklistItem(...a)}
+      tasks={bodies.activeInlineTasks}
+      onToggleTask={(task) => void bodies.handleToggleTask(task)}
+      afterWrite={() => {}}
+      onOpen={onOpen}
+      onFocus={onFocus}
+      focusedNoteId={focusedNoteId}
+    />
+  );
+}
+
+function renderPanel(items: CalendarItem[], day: string | null = DAY, focusedNoteId?: string, extra?: { nextItems?: CalendarItem[] }) {
   return render(
-    <DayDetailPanel
-      selectedDay={day}
-      monthLabel="2026년 8월"
-      detailNotes={items}
-      onOpen={() => {}}
-      focusedNoteId={focusedNoteId ?? null}
-      forecast={extra?.forecast ?? null}
-      holidayName={extra?.holidayName ?? null}
-    />,
+    <AxisHost selectedDay={day} monthLabel="2026년 8월" detailNotes={items} onOpen={() => {}} focusedNoteId={focusedNoteId ?? null} nextItems={extra?.nextItems ?? null} />,
   );
 }
 
 describe("DayDetailPanel time axis", () => {
   it("keeps the aside at the shared dashboard side-panel width (month grid must not get narrower)", () => {
-    const { getByTestId } = renderPanel([item({ note_id: "a", kind: "event", start_time: "09:00" })]);
+    const { getByTestId } = render(<DayDetailPanel selectedDay={DAY} onOpen={() => {}} />);
     expect((getByTestId("cal-detail") as HTMLElement).style.width).toBe("var(--dashboard-side-panel-w)");
   });
 
-  // 오너 결정 2026-09-10: 날짜가 선택되면 헤더가 그날의 **일정 수**(축에 그려지는 시각 있는 항목)를
-  // 노트 수와 나란히 말한다. 월 모드엔 축이 없으니 노트 수만.
-  it("헤더 요약: 날짜를 고르면 일정 수 · 노트 수, 월 모드에선 노트 수만", () => {
+  // 오너 결정 2026-09-10: 날짜가 선택되면 그날의 **일정 수**(축에 그려지는 시각 있는 항목)를
+  // 노트 수와 나란히 말한다(PLAN-2026-11-25: 축 도구 줄). 월 모드엔 축이 없으니 노트 수만.
+  it("요약: 날짜를 고르면 축 도구 줄에 일정 수 · 노트 수, 월 모드에선 머리에 노트 수만", () => {
     const items = [
       item({ note_id: "meeting", kind: "event", start_time: "09:00" }),
       item({ note_id: "trip", kind: "span", span_start: "2026-08-01", span_end: "2026-08-12" }),
     ];
     // 테스트 스토어의 uiLang 은 en — 문구는 en/home.json 것이다.
     const day = renderPanel(items, DAY);
-    expect(day.getByTestId("cal-detail").textContent).toContain("1 events · 2 notes");
+    expect(day.getByTestId("cal-axis-summary").textContent).toContain("1 events · 2 notes");
     day.unmount();
 
     const month = renderPanel(items, null);
@@ -195,8 +240,10 @@ describe("DayDetailPanel time axis", () => {
     const axis = getByTestId("cal-time-axis") as HTMLElement;
     expect(axis.style.overflowY).toBe("auto");
     expect(axis.scrollTop).toBe((780 / 1440) * DAY_AXIS_H);
-    // The aside itself must not scroll the 672px axis (that would scroll the whole page).
-    expect((getByTestId("cal-detail") as HTMLElement).style.overflowY).toBe("hidden");
+    // 672px 캔버스가 바깥 패널을 밀지 않는다 — 축은 0px 에서 남은 높이만 갖고(flex 1 1 0px) 바닥(6시간) 아래로는 안 줄어든다.
+    expect(axis.style.flex).toBe("1 1 0px");
+    expect((axis.parentElement as HTMLElement).style.flex).toBe("1 1 0px");
+    expect((axis.parentElement as HTMLElement).style.minHeight).toBe(`${HOUR_ROW_H * 6}px`);
   });
 
   // 오너 요청(2026-09-16) — 마우스를 가만히 올리면 Ctrl+휠 확대/축소를 알려주는 네이티브 툴팁.
@@ -210,11 +257,11 @@ describe("DayDetailPanel time axis", () => {
   // 오너 요청(2026-09-16) — 사이드바 축은 보이는 창이 좁아 계속 스크롤해야 한다는 피드백.
   // "하루 전체 보기"는 그 창 높이에 24시간을 다 넣는 배율로 한 번 바꾸고, 다시 누르면 원래
   // 배율 + 원래 스크롤 규칙(첫 일정/지금 시각/08:00)으로 되돌아간다.
-  it("하루 전체 보기 — 누르면 컨테이너 높이에 24시간을 맞추고, 다시 누르면 되돌아간다", () => {
-    const { getByTestId } = renderPanel([item({ note_id: "a", kind: "event", start_time: "13:00" })]);
+  it("보기 버튼 하나 — 맞춤이 풀린 상태에서 누르면 하루 전체를 컨테이너 높이에 맞추고, 다시 누르면 근무로 바뀐다", () => {
+    const { getByTestId, queryByTestId } = renderPanel([item({ note_id: "a", kind: "event", start_time: "13:00" })]);
     const axis = getByTestId("cal-time-axis") as HTMLElement;
-    const fitBtn = getByTestId("cal-axis-fit-day");
-    expect(fitBtn.getAttribute("aria-pressed")).toBe("false");
+    const fitBtn = getByTestId("cal-axis-range");
+    expect(fitBtn.getAttribute("data-range")).toBe("free");
 
     vi.spyOn(axis, "getBoundingClientRect").mockReturnValue({
       top: 0,
@@ -229,16 +276,71 @@ describe("DayDetailPanel time axis", () => {
     } as DOMRect);
 
     fireEvent.click(fitBtn);
-    expect(fitBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(fitBtn.getAttribute("data-range")).toBe("all");
     expect(axis.scrollTop).toBe(0);
     // 24시간이 컨테이너 높이(240px)에 정확히 들어가는 배율로 바뀌었다 — 눈금 한 시간이 10px.
-    expect(getByTestId("cal-hour-label-1").parentElement?.style.top).toBe("10px");
+    expect(getByTestId("cal-hour-label-2").parentElement?.style.top).toBe("20px");
+    // 한 시간이 라벨 한 줄보다 낮으면 2시간마다만 적는다(글자 겹침 방지) — 눈금선은 그대로.
+    expect(queryByTestId("cal-hour-label-1")).toBeNull();
 
     fireEvent.click(fitBtn);
-    expect(fitBtn.getAttribute("aria-pressed")).toBe("false");
-    // 기본 배율(HOUR_ROW_H)로 돌아가 이 날의 첫 일정(13:00) 자리로 다시 스크롤한다.
-    expect(getByTestId("cal-hour-label-1").parentElement?.style.top).toBe(`${HOUR_ROW_H}px`);
-    expect(axis.scrollTop).toBe((780 / 1440) * DAY_AXIS_H);
+    expect(fitBtn.getAttribute("data-range")).toBe("work"); // 한 버튼은 전체 ↔ 근무를 오간다(맞춤 해제는 휠 확대)
+  });
+
+  it("근무 맞춤 — 근무 시간이 창에 꽉 차고 그 시작으로 스크롤, 다시 누르면 풀린다", () => {
+    useSettingsStore.setState({ calendarWorkStartHour: 9, calendarWorkEndHour: 17 });
+    const { getByTestId } = renderPanel([]);
+    const axis = getByTestId("cal-time-axis") as HTMLElement;
+    vi.spyOn(axis, "getBoundingClientRect").mockReturnValue({
+      top: 0, height: 240, bottom: 240, left: 0, right: 200, width: 200, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    const btn = getByTestId("cal-axis-range");
+    fireEvent.click(btn); // 풀림 → 전체
+    expect(btn.getAttribute("title")).toContain("09:00–17:00"); // 다음 누름 = 근무 — 범위를 툴팁으로 미리 말한다
+    fireEvent.click(btn);
+    expect(btn.getAttribute("data-range")).toBe("work");
+    expect(btn.textContent).toContain("09:00–17:00");
+    // 8시간이 240px 에 — 시간당 30px. 축은 0시부터 그대로라 스크롤만 09:00 으로 간다(보기 창, D6).
+    expect(getByTestId("cal-hour-label-2").parentElement?.style.top).toBe("60px");
+    expect(axis.scrollTop).toBe(9 * 30);
+    fireEvent.click(btn);
+    expect(btn.getAttribute("data-range")).toBe("all");
+    expect(getByTestId("cal-hour-label-2").parentElement?.style.top).toBe("20px"); // 24시간이 240px
+  });
+
+  it("설정의 기본 보기(전체)로 뜨고, 창 높이가 바뀌면 배율이 따라간다 — 휠로 확대하면 손을 놓는다", () => {
+    setAxisFitDefault(undefined);
+    useSettingsStore.setState({ calendarAxisDefaultRange: "all" });
+    let h = 480;
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => ({ top: 0, left: 0, right: 200, bottom: h, width: 200, height: h, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect,
+    );
+    const cbs: (() => void)[] = [];
+    class RO {
+      constructor(private cb: () => void) { cbs.push(cb); }
+      observe() {}
+      unobserve() {}
+      disconnect() { cbs.splice(cbs.indexOf(this.cb), 1); }
+    }
+    vi.stubGlobal("ResizeObserver", RO);
+    try {
+      const { getByTestId } = renderPanel([item({ note_id: "a", kind: "event", start_time: "13:00" })]);
+      const top1 = () => getByTestId("cal-hour-label-12").parentElement?.style.top;
+      expect(getByTestId("cal-axis-range").getAttribute("data-range")).toBe("all");
+      expect(top1()).toBe("240px"); // 480 / 24 = 20px/시간
+      h = 960;
+      act(() => [...cbs].forEach((cb) => cb()));
+      expect(top1()).toBe("480px");
+      fireEvent.wheel(getByTestId("cal-time-axis"), { ctrlKey: true, deltaY: -100, clientY: 10 });
+      expect(getByTestId("cal-axis-range").getAttribute("data-range")).toBe("free");
+      const zoomed = top1();
+      h = 480;
+      act(() => [...cbs].forEach((cb) => cb()));
+      expect(top1()).toBe(zoomed); // 손으로 잡은 배율은 창 높이를 따라가지 않는다
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("stacks any number of same-time events with no track cap — no '+n' badge anymore", () => {
@@ -257,15 +359,17 @@ describe("DayDetailPanel time axis", () => {
     const { getByTestId } = renderPanel([item({ note_id: "a", kind: "event" })]);
     expect(getByTestId("cal-time-axis")).toBeDefined();
     expect(getByTestId("cal-time-axis-empty")).toBeDefined();
-    // 축이 생겼으므로 스크롤은 축 자신이 갖는다 — aside 가 아니라.
-    expect((getByTestId("cal-detail") as HTMLElement).style.overflowY).toBe("hidden");
+    // 축이 생겼으므로 스크롤은 축 자신이 갖는다.
+    expect(getByTestId("cal-time-axis").style.overflowY).toBe("auto");
   });
 
   it("노트가 아예 없는 날도 축은 있다 — 빈 문구는 한 줄뿐이다", () => {
-    const { getByTestId, queryByTestId } = renderPanel([]);
+    const { getByTestId, queryByTestId, queryByText } = renderPanel([]);
     expect(getByTestId("cal-time-axis")).toBeDefined();
-    // 헤더 요약이 "0 events · 0 notes" 를 이미 말하므로 축 안내까지 겹치지 않는다.
-    expect(queryByTestId("cal-time-axis-empty")).toBeNull();
+    // 축 안내 한 줄뿐 — "0 events · 0 notes" 요약도, 옛 "이날 노트 없음" 줄도 겹치지 않는다.
+    expect(getByTestId("cal-time-axis-empty")).toBeDefined();
+    expect(queryByTestId("cal-axis-summary")).toBeNull();
+    expect(queryByText("No notes on this day")).toBeNull();
   });
 
   it("월 모드에는 축이 없다 — 시각 있는 항목도 카드다", () => {
@@ -334,7 +438,7 @@ describe("DayDetailPanel time axis", () => {
       ];
 
       const { getByTestId, queryByTestId } = render(
-        <DayDetailPanel
+        <AxisHost
               selectedDay={DAY}
           monthLabel="2026년 8월"
           detailNotes={[]}
@@ -343,7 +447,10 @@ describe("DayDetailPanel time axis", () => {
         />,
       );
 
-      expect(getByTestId("cal-inline-tasks")).toBeDefined();
+      // 접힘이 기본 — 개수만 보이고(그 날 것만 센다) 누르면 펼친다.
+      expect(getByTestId("cal-inline-tasks-count").textContent).toBe("0/1");
+      expect(queryByTestId("cal-inline-task-task-1")).toBeNull();
+      fireEvent.click(getByTestId("cal-inline-tasks-toggle"));
       expect(getByTestId("cal-inline-task-task-1")).toBeDefined();
       expect(queryByTestId("cal-inline-task-task-2")).toBeNull();
     });
@@ -362,7 +469,7 @@ describe("DayDetailPanel time axis", () => {
       };
 
       const { getByTestId } = render(
-        <DayDetailPanel
+        <AxisHost
               selectedDay={DAY}
           monthLabel="2026년 8월"
           detailNotes={[]}
@@ -372,6 +479,7 @@ describe("DayDetailPanel time axis", () => {
         />,
       );
 
+      fireEvent.click(getByTestId("cal-inline-tasks-toggle"));
       const checkbox = getByTestId("cal-inline-task-checkbox-task-1") as HTMLInputElement;
       checkbox.click();
       expect(onToggle).toHaveBeenCalledWith(task);
@@ -390,8 +498,8 @@ describe("DayDetailPanel time axis", () => {
         date: DAY,
       };
 
-      const { getByText } = render(
-        <DayDetailPanel
+      const { getByText, getByTestId } = render(
+        <AxisHost
               selectedDay={DAY}
           monthLabel="2026년 8월"
           detailNotes={[]}
@@ -400,6 +508,7 @@ describe("DayDetailPanel time axis", () => {
         />,
       );
 
+      fireEvent.click(getByTestId("cal-inline-tasks-toggle"));
       const taskEl = getByText("할 일");
       taskEl.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
       expect(onOpen).toHaveBeenCalledWith("note-a");
@@ -533,7 +642,7 @@ describe("TimeAxis — 칩 드래그로 시각 옮기기 (W3)", () => {
     mockRows([dbRow({ id: "d-m" })]);
     const onFocus = vi.fn();
     const { getByTestId } = render(
-      <DayDetailPanel
+      <AxisHost
           selectedDay={DAY}
         monthLabel="2026년 8월"
         detailNotes={[item({ note_id: "m", kind: "event", start_time: "09:00" })]}
@@ -552,7 +661,7 @@ describe("TimeAxis — 칩 드래그로 시각 옮기기 (W3)", () => {
     mockRows([dbRow({ id: "d-m" })]);
     const onFocus = vi.fn();
     const { getByTestId } = render(
-      <DayDetailPanel
+      <AxisHost
           selectedDay={DAY}
         monthLabel="2026년 8월"
         detailNotes={[item({ note_id: "m", kind: "event", start_time: "09:00" })]}
@@ -610,7 +719,7 @@ describe("TimeAxis — 칩 드래그로 시각 옮기기 (W3)", () => {
     mockRows([dbRow({ id: "d-m" })]);
     const onOpen = vi.fn();
     const { getByTestId } = render(
-      <DayDetailPanel
+      <AxisHost
           selectedDay={DAY}
         monthLabel="2026년 8월"
         detailNotes={[item({ note_id: "m", kind: "event", start_time: "09:00" })]}
@@ -827,40 +936,35 @@ describe("TimeAxis — 손잡이 · 빈 곳 드래그 · 현재 시각 (W5)", ()
     expect(getByTestId("cal-time-handle-end-m").style.cursor).toBe("ns-resize");
   });
 
-  // ② 빈 곳 드래그 → 그 자리에서 노트를 만든다(만드는 일은 CalendarTab 이 한다).
+  // ② 빈 곳 드래그 → 그 자리에 새 일정 초안이 열린다(useBlockDraft — 놓는 것만으로는 아무것도 쓰지 않는다).
   describe("빈 곳 드래그로 추가", () => {
-    function renderWithCreate(
-      items: CalendarItem[],
-      onCreate: (day: string, startMin: number, endMin: number) => void,
-    ) {
-      return render(
-        <DayDetailPanel
-          selectedDay={DAY}
-          monthLabel="2026년 8월"
-          detailNotes={items}
-          onOpen={() => {}}
-          onCreateTimedNote={onCreate}
-        />,
-      );
-    }
-
     function dragAxis(el: HTMLElement, y0: number, y1: number) {
       fireEvent.pointerDown(el, { button: 0, pointerId: 9, clientY: y0 });
       fireEvent.pointerMove(el, { pointerId: 9, clientY: y1 });
       fireEvent.pointerUp(el, { pointerId: 9, clientY: y1 });
     }
+    const draftTimes = () =>
+      (["start", "end"] as const).map((w) => (document.querySelector(`[data-testid="brf-draft-${w}"]`) as HTMLInputElement).value).join("–");
 
-    it("빈 곳을 끌면 (날짜, 시작분, 끝분) 으로 한 번만 불린다", () => {
-      const onCreate = vi.fn();
-      const { getByTestId } = renderWithCreate([], onCreate);
+    it("빈 곳을 끌면 (날짜, 시작분, 끝분) 의 초안이 하나 열린다", () => {
+      const { getByTestId, getAllByTestId, queryByTestId } = renderPanel([]);
       dragAxis(getByTestId("cal-time-axis-canvas"), 9 * HOUR_ROW_H, 11 * HOUR_ROW_H);
-      expect(onCreate).toHaveBeenCalledTimes(1);
-      expect(onCreate).toHaveBeenCalledWith(DAY, 540, 660);
+      expect(getByTestId("brf-draft-popover")).toBeDefined();
+      expect(queryByTestId("modal-shell")).toBeNull();
+      expect(getAllByTestId("brf-draft")).toHaveLength(1);
+      expect(draftTimes()).toBe("09:00–11:00");
+      expect(getByTestId("brf-draft-popover").textContent).toContain(DAY);
+      expect(callMock.mock.calls.some((c) => c[0] === "briefing_block_create")).toBe(false);
+
+      fireEvent.click(getByTestId("brf-draft-more"));
+      expect(queryByTestId("brf-draft-popover")).toBeNull();
+      expect(getByTestId("modal-shell")).toBeDefined();
+      expect((getByTestId("brf-draft-day") as HTMLInputElement).value.replace(/\./g, "-")).toBe(DAY);
+      expect(callMock.mock.calls.some((c) => c[0] === "briefing_block_create")).toBe(false);
     });
 
     it("드래그 중에는 범위 미리보기가 보인다", () => {
-      const onCreate = vi.fn();
-      const { getByTestId, queryByTestId } = renderWithCreate([], onCreate);
+      const { getByTestId, queryByTestId } = renderPanel([]);
       const canvas = getByTestId("cal-time-axis-canvas");
       fireEvent.pointerDown(canvas, { button: 0, pointerId: 9, clientY: 9 * HOUR_ROW_H });
       fireEvent.pointerMove(canvas, { pointerId: 9, clientY: 10 * HOUR_ROW_H });
@@ -870,22 +974,17 @@ describe("TimeAxis — 손잡이 · 빈 곳 드래그 · 현재 시각 (W5)", ()
     });
 
     it("임계 미만(그냥 클릭)이면 아무것도 만들지 않는다", () => {
-      const onCreate = vi.fn();
-      const { getByTestId } = renderWithCreate([], onCreate);
+      const { getByTestId, queryByTestId } = renderPanel([]);
       dragAxis(getByTestId("cal-time-axis-canvas"), 252, 254);
-      expect(onCreate).not.toHaveBeenCalled();
+      expect(queryByTestId("brf-draft")).toBeNull();
     });
 
     it("칩 위에서 시작한 드래그는 ① 이지 생성이 아니다", async () => {
       mockRows([dbRow({ id: "d-m", start_time: "09:00" })]);
-      const onCreate = vi.fn();
-      const { getByTestId } = renderWithCreate(
-        [item({ note_id: "m", kind: "event", start_time: "09:00" })],
-        onCreate,
-      );
+      const { getByTestId, queryByTestId } = renderPanel([item({ note_id: "m", kind: "event", start_time: "09:00" })]);
       dragEl(getByTestId("cal-time-event-m"), HOUR_ROW_H);
       await waitFor(() => expect(updatePayload()).toBeDefined());
-      expect(onCreate).not.toHaveBeenCalled();
+      expect(queryByTestId("brf-draft")).toBeNull();
     });
   });
 
@@ -943,11 +1042,20 @@ describe("TimeAxis — 손잡이 · 빈 곳 드래그 · 현재 시각 (W5)", ()
  * 날씨 · 요약). 테스트 스토어의 uiLang 은 en 이라 문구는 en/home.json 것이다.
  */
 
-describe("DayDetailPanel — 축 배경 루틴", () => {
+describe("DayTimeline — 축 배경 루틴", () => {
+  const HOLIDAY = "2026-08-15"; // 광복절
+  beforeEach(() => {
+    resetScheduleCache();
+    useSettingsStore.setState({ activeWorkspaceId: "w", holidayRegion: "kr" } as never);
+  });
+  afterEach(() => useSettingsStore.setState({ activeWorkspaceId: null } as never));
+  const renderDay = (day: string) => render(<DayTimeline day={day} onOpen={() => {}} />);
+
   function mockRoutines(routines: unknown[]) {
     callMock.mockImplementation(async (cmd: string) => {
       if (cmd === "note_dates_list") return { dates: [] };
       if (cmd === "timeline_routine_list") return { routines };
+      if (cmd === "dashboard_calendar") return { year: 2026, month: 8, items: [] };
       throw { code: "IO", message: "test" };
     });
   }
@@ -968,7 +1076,7 @@ describe("DayDetailPanel — 축 배경 루틴", () => {
         updated_at: "",
       },
     ]);
-    const { findByTestId, getByTestId } = renderPanel([], DAY);
+    const { findByTestId, getByTestId } = renderDay(DAY);
     const band = await findByTestId("cal-timeline-routine-tr1");
     expect(band.getAttribute("title")).toBe("출근 09:00–18:00");
     // 배경 장식이라 클릭·포인터 이벤트를 받지 않는다(v1 범위).
@@ -991,12 +1099,13 @@ describe("DayDetailPanel — 축 배경 루틴", () => {
         updated_at: "",
       },
     ]);
-    const holiday = renderPanel([], DAY, undefined, { holidayName: "광복절" });
+    const holiday = renderDay(HOLIDAY);
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("timeline_routine_list", {}));
+    await act(async () => {});
     expect(holiday.queryByTestId("cal-timeline-routine-tr2")).toBeNull();
     holiday.unmount();
 
-    const plain = renderPanel([], DAY);
+    const plain = renderDay(DAY);
     expect(await plain.findByTestId("cal-timeline-routine-tr2")).toBeTruthy();
   });
 
@@ -1016,7 +1125,7 @@ describe("DayDetailPanel — 축 배경 루틴", () => {
         updated_at: "",
       },
     ]);
-    const { findByTestId } = renderPanel([], DAY, undefined, { holidayName: "광복절" });
+    const { findByTestId } = renderDay(HOLIDAY);
     expect(await findByTestId("cal-timeline-routine-tr3")).toBeTruthy();
   });
 });
@@ -1077,7 +1186,7 @@ describe("종일 가로 스트립 (W14)", () => {
     it("카드 클릭은 포커스만 — 패널을 열지 않는다", () => {
       const focusMock = vi.fn();
       const view = render(
-        <DayDetailPanel
+        <AxisHost
           selectedDay={DAY}
           monthLabel="2026년 8월"
           detailNotes={five}
@@ -1134,12 +1243,12 @@ describe("종일 가로 스트립 (W14)", () => {
 
     it("날짜가 바뀌면 닫힌다 — 다른 날의 펼침을 물려받지 않는다", () => {
       const view = render(
-        <DayDetailPanel selectedDay={DAY} monthLabel="2026년 8월" detailNotes={five} onOpen={() => {}} />,
+        <AxisHost selectedDay={DAY} monthLabel="2026년 8월" detailNotes={five} onOpen={() => {}} />,
       );
       fireEvent.click(view.getByTestId("cal-detail-settings-a"));
       expect(view.getByTestId("cal-detail-menu-a")).toBeDefined();
       view.rerender(
-        <DayDetailPanel
+        <AxisHost
           selectedDay="2026-08-10"
           monthLabel="2026년 8월"
           detailNotes={five.map((it) => ({ ...it, span_start: "2026-08-10", span_end: "2026-08-10" }))}
@@ -1269,12 +1378,10 @@ describe("TimeAxis — 종일 카드를 축으로 끌어다 놓기 (W7)", () => 
   });
 
   /**
-   * D2(그릴 2026-09-11) — 이 describe 가 원래 "여러 날 span → 시작 시각만"이라 부르던 갈래가
-   * 지금은 다이얼로그 뒤로 옮겨갔다: 첫날이 아닌 곳에 놓으면 planAllDayDrop 을 바로 쓰지 않고
-   * 먼저 묻는다. 아래 네 테스트가 이 이름을 물려받아 D2 의 갈래 넷(첫날 무통보 · 다이얼로그 ·
-   * ⓐ · ⓑ · 취소)을 나눠 갖는다.
+   * D2(그릴 2026-09-11, 2026-11-21 개정) — 첫날에 놓으면 시각만(D1), 첫날 아닌 날에 놓으면 묻지 않고
+   * 그 날에 관련 날짜 행을 새로 만든다(addTimedDateOnDay). 예전의 "첫날 시작 시각으로 / 따로 두기" 다이얼로그는 없어졌다.
    */
-  describe("D2 — 여러 날 span 을 첫날 아닌 곳에 놓으면 묻는다", () => {
+  describe("D2 — 여러 날 span 을 첫날 아닌 곳에 놓으면 그 날에 붙는다", () => {
     function tripRow(p: Partial<NoteDate> = {}): NoteDate {
       return dbRow({
         id: "d-trip",
@@ -1316,50 +1423,15 @@ describe("TimeAxis — 종일 카드를 축으로 끌어다 놓기 (W7)", () => 
       expect(updatePayload()).toMatchObject({ id: "d-trip", month: 8, day: 1, start_time: "10:00" });
     });
 
-    it("중간 날(8/9)에 놓으면 즉시 쓰지 않고 다이얼로그로 고르게 한다", async () => {
+    it("중간 날(8/9)에 놓으면 묻지 않고 그 날에 새 관련 행을 만든다 — span 행은 그대로", async () => {
       mockRows([tripRow()]);
       const view = renderPanel([tripItem()]);
       stubAxis(view);
       dragCard(grip(view, "trip"), 10 * HOUR_ROW_H);
-      await waitFor(() => expect(view.getByTestId("modal-shell")).toBeDefined());
-      // 아직 아무것도 쓰지 않았다.
-      expect(updateCalls()).toHaveLength(0);
-      expect(callMock.mock.calls.some((c) => c[0] === "note_date_add")).toBe(false);
-    });
-
-    it("ⓐ '8/1 시작 시각으로 저장' 선택 — 범위도 end_time 도 그대로, 시작 시각만", async () => {
-      mockRows([tripRow()]);
-      const view = renderPanel([tripItem()]);
-      stubAxis(view);
-      dragCard(grip(view, "trip"), 10 * HOUR_ROW_H);
-      await waitFor(() => expect(view.getByTestId("modal-shell")).toBeDefined());
-      fireEvent.click(view.getByText("Save as 08.01 start time"));
-
-      await waitFor(() => expect(updatePayload()).toBeDefined());
-      expect(updatePayload()).toMatchObject({
-        id: "d-trip",
-        year: 2026,
-        month: 8,
-        day: 1,
-        end_year: 2026,
-        end_month: 8,
-        end_day: 20,
-        start_time: "10:00",
-        end_time: "18:00",
-      });
-    });
-
-    it("ⓑ '8/9 에 따로 두기' 선택 — note_date_add 로 그 날의 새 관련 행을 만든다(시각 포함)", async () => {
-      mockRows([tripRow()]);
-      const view = renderPanel([tripItem()]);
-      stubAxis(view);
-      dragCard(grip(view, "trip"), 10 * HOUR_ROW_H);
-      await waitFor(() => expect(view.getByTestId("modal-shell")).toBeDefined());
-      fireEvent.click(view.getByText("Keep separately on 08.09"));
-
       await waitFor(() =>
         expect(callMock.mock.calls.some((c) => c[0] === "note_date_add")).toBe(true),
       );
+      expect(view.queryByTestId("modal-shell")).toBeNull();
       const addCall = callMock.mock.calls.find((c) => c[0] === "note_date_add")!;
       expect(addCall[1]).toMatchObject({
         note_id: "trip",
@@ -1372,24 +1444,7 @@ describe("TimeAxis — 종일 카드를 축으로 끌어다 놓기 (W7)", () => 
         start_time: "10:00",
         end_time: "10:30",
       });
-      // span 행 자신은 건드리지 않는다 — 관련 행을 새로 만든 것뿐이다.
       expect(updateCalls()).toHaveLength(0);
-    });
-
-    it("취소 — 아무것도 쓰지 않고 카드가 종일 목록으로 돌아온다", async () => {
-      mockRows([tripRow()]);
-      const view = renderPanel([tripItem()]);
-      stubAxis(view);
-      dragCard(grip(view, "trip"), 10 * HOUR_ROW_H);
-      // 결정 전엔 낙관적으로 이미 빠져 있다가(§9 낙관적 표시), 행을 읽어 다이얼로그가 필요하다고
-      // 판명되면 되돌아온다 — 최종 상태만 본다(중간의 빠진 프레임은 단언하지 않는다).
-      await waitFor(() => expect(view.getByTestId("modal-shell")).toBeDefined());
-      expect(view.queryByTestId("cal-detail-note-trip")).not.toBeNull();
-      fireEvent.click(view.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => expect(view.queryByTestId("modal-shell")).toBeNull());
-      expect(view.queryByTestId("cal-detail-note-trip")).not.toBeNull();
-      expect(updateCalls()).toHaveLength(0);
-      expect(callMock.mock.calls.some((c) => c[0] === "note_date_add")).toBe(false);
     });
 
     // 회귀 — 판정은 DB 행(firstDay) 기준이지 화면 항목의 span_start(월 클리핑된 값)가 아니다.
@@ -1404,8 +1459,10 @@ describe("TimeAxis — 종일 카드를 축으로 끌어다 놓기 (W7)", () => 
       );
       stubAxis(view);
       dragCard(grip(view, "trip"), 10 * HOUR_ROW_H);
-      // 화면 span_start(8/1) == 놓은 날(8/1) 이지만 행의 진짜 첫날은 7/25 — 물어야 한다.
-      await waitFor(() => expect(view.getByTestId("modal-shell")).toBeDefined());
+      // 화면 span_start(8/1) == 놓은 날(8/1) 이지만 행의 진짜 첫날은 7/25 — 첫날 아님 → 새 관련 행.
+      await waitFor(() =>
+        expect(callMock.mock.calls.some((c) => c[0] === "note_date_add")).toBe(true),
+      );
       expect(updateCalls()).toHaveLength(0);
     });
   });
@@ -1464,7 +1521,7 @@ describe("TimeAxis — 종일 카드를 축으로 끌어다 놓기 (W7)", () => 
     mockRows([dbRow({ id: "d-a" })]);
     const onFocus = vi.fn();
     const view = render(
-      <DayDetailPanel
+      <AxisHost
         selectedDay={DAY}
         monthLabel="2026년 8월"
         detailNotes={[item({ note_id: "a", kind: "event" })]}
@@ -1484,7 +1541,7 @@ describe("TimeAxis — 종일 카드를 축으로 끌어다 놓기 (W7)", () => 
     mockRows([dbRow({ id: "d-a" })]);
     const onFocus = vi.fn();
     const view = render(
-      <DayDetailPanel
+      <AxisHost
         selectedDay={DAY}
         monthLabel="2026년 8월"
         detailNotes={[item({ note_id: "a", kind: "event" })]}
@@ -1787,7 +1844,7 @@ describe("달력 W9 — 되돌리기와 그립", () => {
     const onFocus = vi.fn();
     const onOpen = vi.fn();
     const view = render(
-      <DayDetailPanel
+      <AxisHost
         selectedDay={DAY}
         monthLabel="2026년 8월"
         detailNotes={[item({ note_id: "a", kind: "event" })]}
@@ -1957,7 +2014,7 @@ describe("달력 W10 — 칩에서 제거 · 상세 블록의 자리", () => {
   it("② 포커스된 칩이 없으면 아무 일도 없다", () => {
     mockRow(dbRow({ id: "d-m", position: 1 }));
     const view = renderPanel([timedChip()]);
-    fireEvent.keyDown(view.getByTestId("cal-detail"), { key: "Delete" });
+    fireEvent.keyDown(view.getByTestId("day-timeline"), { key: "Delete" });
     // note_get_many(발췌)는 이 패널이 늘 하는 조회다 — 쓰기 경로가 하나도 열리지 않았는지를 본다.
     expect(callsOf("note_dates_list")).toHaveLength(0);
     expect(callsOf("note_date_remove")).toHaveLength(0);
@@ -2011,19 +2068,17 @@ describe("DayDetailPanel W11", () => {
   const before = (a: HTMLElement, b: HTMLElement) =>
     !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-  // ── ① 구분선 ────────────────────────────────────────────────────────────────
-  describe("① 요약 아래 구분선", () => {
-    it("날짜를 고르면 브리핑 바로 아래·나머지 위에 선 하나", () => {
-      const view = renderPanel([item({ note_id: "m", kind: "event", start_time: "09:00" })]);
-      const line = view.getByTestId("cal-briefing-divider") as HTMLElement;
-      expect(line.style.borderTop).toBe("1px solid var(--divider)");
-      expect(before(view.getByTestId("cal-day-briefing"), line)).toBe(true);
-      expect(before(line, view.getByTestId("cal-time-axis"))).toBe(true);
+  // ── ① 날짜 칩의 자리(PLAN-2026-11-25 E8 — 옛 브리핑 블록 + 구분선을 칩 하나가 대신한다) ──────────
+  describe("① 날짜 칩의 자리", () => {
+    it("날짜를 고르면 칩이 맨 위, 그 아래 축 — 구분선은 없다", () => {
+      const view = render(<DayDetailPanel selectedDay={DAY} onOpen={() => {}} />);
+      expect(before(view.getByTestId("cal-day-briefing"), view.getByTestId("cal-time-axis"))).toBe(true);
+      expect(view.queryByTestId("cal-briefing-divider")).toBeNull();
     });
 
-    it("월 모드엔 요약이 없으니 선도 없다", () => {
+    it("월 모드엔 칩이 없다", () => {
       const view = renderPanel([item({ note_id: "m", kind: "event", start_time: "09:00" })], null);
-      expect(view.queryByTestId("cal-briefing-divider")).toBeNull();
+      expect(view.queryByTestId("cal-day-briefing")).toBeNull();
     });
   });
 
@@ -2259,7 +2314,7 @@ describe("DayDetailPanel W11", () => {
       const onFocus = vi.fn();
       const onOpen = vi.fn();
       const view = render(
-        <DayDetailPanel
+        <AxisHost
           selectedDay={DAY}
           monthLabel="2026년 8월"
           detailNotes={[item({ note_id: "m", kind: "event", start_time: "09:00" })]}
@@ -2354,7 +2409,7 @@ describe("DayDetailPanel W11", () => {
 
       // 부모가 재조회한 새 detailNotes 를 내려준다 — 이 노트는 오늘 목록에 그대로 있다.
       view.rerender(
-        <DayDetailPanel
+        <AxisHost
           selectedDay={DAY}
           monthLabel="2026년 8월"
           detailNotes={[
@@ -2380,7 +2435,7 @@ describe("DayDetailPanel W11", () => {
 
       // 이번엔 재조회 결과에 이 노트가 없다 — 규칙이 바뀌어 오늘 회차가 빠진 경우.
       view.rerender(
-        <DayDetailPanel selectedDay={DAY} monthLabel="2026년 8월" detailNotes={[]} onOpen={() => {}} />,
+        <AxisHost selectedDay={DAY} monthLabel="2026년 8월" detailNotes={[]} onOpen={() => {}} />,
       );
       await waitFor(() => expect(undoToastMock).toHaveBeenCalledTimes(1));
       expect(undoToastMock.mock.calls[0][0]).toBe("Removed from today's list");
@@ -2432,7 +2487,7 @@ describe("DayDetailPanel W11", () => {
       mockRows([dbRow({ id: "d-m" })]);
       const onOpen = vi.fn();
       const view = render(
-        <DayDetailPanel
+        <AxisHost
           selectedDay={DAY}
           monthLabel="2026년 8월"
           detailNotes={[item({ note_id: "m", kind: "event", start_time: "09:00" })]}
@@ -2705,17 +2760,17 @@ describe("달력 W15 — 드래그 손맛과 연동 이동", () => {
   });
 
   // ── ⑥ 연동 이동 ─────────────────────────────────────────────────────────────
-  it("⑥ 맞닿은 둘을 이동하면 **둘 다** 각자 시각으로 저장되고, 토스트는 하나다", async () => {
+  it("⑥ 맞닿은 둘을 중심선 전으로 밀면 둘 다 밀려 저장되고, 중심선을 지나 놓으면 자리를 맞바꾼다", async () => {
     mockRows(twoRows());
     const view = renderPanel(touchingTwo());
-    dragChip(view.getByTestId("cal-time-event-a"), 30, HOUR_ROW_H); // +1시간
+    dragChip(view.getByTestId("cal-time-event-a"), 30, 7); // +15분(중심선 10:30 전) → 밀기
     await waitFor(() => expect(updates()).toHaveLength(2));
     expect(updates()).toEqual([
-      expect.objectContaining({ id: "d-a", start_time: "10:00", end_time: "11:00" }),
-      expect.objectContaining({ id: "d-b", start_time: "11:00", end_time: "12:00" }),
+      expect.objectContaining({ id: "d-a", start_time: "09:15", end_time: "10:15" }),
+      expect.objectContaining({ id: "d-b", start_time: "10:15", end_time: "11:15" }),
     ]);
     expect(undoToastMock).toHaveBeenCalledTimes(1);
-    expect(undoToastMock.mock.calls[0][0]).toBe("Schedule time 09:00 → 10:00");
+    expect(undoToastMock.mock.calls[0][0]).toBe("Schedule time 09:00 → 09:15");
 
     // 되돌리면 **둘 다** 원위치 — 붙어 있던 것이 반쪽만 돌아가지 않는다.
     (undoToastMock.mock.calls[0][1] as () => void)();
@@ -2724,19 +2779,33 @@ describe("달력 W15 — 드래그 손맛과 연동 이동", () => {
       expect.objectContaining({ id: "d-a", start_time: "09:00", end_time: "10:00" }),
       expect.objectContaining({ id: "d-b", start_time: "10:00", end_time: "11:00" }),
     ]);
+    view.unmount();
+
+    callMock.mockClear();
+    mockRows(twoRows());
+    const swapView = renderPanel(touchingTwo());
+    dragChip(swapView.getByTestId("cal-time-event-a"), 30, HOUR_ROW_H); // +1시간(중심선 지남) → 교환
+    await waitFor(() => expect(updates()).toHaveLength(2));
+    expect(updates()).toEqual([
+      expect.objectContaining({ id: "d-a", start_time: "10:00", end_time: "11:00" }),
+      expect.objectContaining({ id: "d-b", start_time: "09:00", end_time: "10:00" }),
+    ]);
   });
 
-  it("⑥ 드래그 중엔 이웃의 미리보기도 같이 움직인다", () => {
+  it("⑥ 드래그 중엔 이웃의 미리보기가 중심선 전엔 밀리고 지나면 맞바뀐다", () => {
     mockRows(twoRows());
     const view = renderPanel(touchingTwo());
     const chip = view.getByTestId("cal-time-event-a") as HTMLElement;
     stubRect(chip, 100, 60);
     fireEvent.pointerDown(chip, { button: 0, pointerId: 1, clientY: 130 });
-    fireEvent.pointerMove(chip, { pointerId: 1, clientY: 130 + HOUR_ROW_H });
+    fireEvent.pointerMove(chip, { pointerId: 1, clientY: 137 }); // +15분
     const neighbor = view.getByTestId("cal-time-event-b") as HTMLElement;
-    expect(neighbor.style.top).toBe(`${660 * (HOUR_ROW_H / 60)}px`);
+    expect(neighbor.style.top).toBe(`${615 * (HOUR_ROW_H / 60)}px`);
     expect(neighbor.getAttribute("data-moving")).toBe("true");
-    expect(view.getByTestId("cal-chip-meta-b").textContent).toContain("11:00–12:00");
+    expect(view.getByTestId("cal-chip-meta-b").textContent).toContain("10:15–11:15");
+    fireEvent.pointerMove(chip, { pointerId: 1, clientY: 130 + HOUR_ROW_H }); // +1시간 → 교환
+    expect(neighbor.style.top).toBe(`${540 * (HOUR_ROW_H / 60)}px`);
+    expect(view.getByTestId("cal-chip-meta-b").textContent).toContain("09:00–10:00");
   });
 
   it("⑥ 체인 셋이 전부 맞닿아 있으면 셋 다 옮겨진다 — 토스트는 여전히 하나", async () => {
@@ -2967,17 +3036,13 @@ describe("달력 W17 — 가장자리 자동 스크롤", () => {
     } as DOMRect);
   }
 
-  function setup(
-    items: CalendarItem[],
-    onCreate?: (day: string, startMin: number, endMin: number) => void,
-  ) {
+  function setup(items: CalendarItem[]) {
     const view = render(
-      <DayDetailPanel
+      <AxisHost
         selectedDay={DAY}
         monthLabel="2026년 8월"
         detailNotes={items}
         onOpen={() => {}}
-        onCreateTimedNote={onCreate}
       />,
     );
     const axis = view.getByTestId("cal-time-axis") as HTMLElement;
@@ -3078,7 +3143,7 @@ describe("달력 W17 — 가장자리 자동 스크롤", () => {
   });
 
   it("빈 곳 드래그(생성)도 흐르고, 그 사이 범위 미리보기가 커진다", () => {
-    const { view, axis } = setup([], () => {});
+    const { view, axis } = setup([]);
     const canvas = view.getByTestId("cal-time-axis-canvas") as HTMLElement;
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 9, clientX: 50, clientY: 9 * HOUR_ROW_H });
     fireEvent.pointerMove(canvas, { pointerId: 9, clientX: 50, clientY: BOTTOM_EDGE });
@@ -3220,10 +3285,9 @@ describe("달력 익일 구간 — 24시 아래에 다음 날 새벽을 잇는�
     };
   }
 
-  /** dashboard_calendar 는 익일 항목을, note_dates_list/update 는 주어진 행을 돌려주는 목. */
-  function mockWorld(rows: NoteDate[], tailItems: CalendarItem[]) {
+  /** note_dates_list/update 는 주어진 행을 돌려주는 목. 익일 항목은 nextItems 로 주입한다(프로덕션은 useDayItems). */
+  function mockWorld(rows: NoteDate[]) {
     callMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "dashboard_calendar") return { year: 2026, month: 8, items: tailItems };
       if (cmd === "note_dates_list") return { dates: rows.filter((r) => r.note_id === args?.note_id) };
       if (cmd === "note_date_update") return { ...rows[0], ...args };
       throw { code: "IO", message: "test" };
@@ -3244,8 +3308,8 @@ describe("달력 익일 구간 — 24시 아래에 다음 날 새벽을 잇는�
   });
 
   it("자정 구분선과 다음 날 날짜 라벨, 익일 구간의 일정을 24:00 이후 좌표에 그린다", async () => {
-    mockWorld([], [tailItem()]);
-    const { getByTestId, findByTestId } = renderPanel([]);
+    mockWorld([]);
+    const { getByTestId, findByTestId } = renderPanel([], DAY, undefined, { nextItems: [tailItem()] });
     expect(getByTestId("cal-time-midnight")).toBeTruthy();
     expect(getByTestId("cal-time-midnight-label").textContent).toContain("08/10");
     expect(getByTestId("cal-time-axis-canvas").style.height).toBe(`${(HOUR_ROW_H * 27)}px`);
@@ -3255,15 +3319,15 @@ describe("달력 익일 구간 — 24시 아래에 다음 날 새벽을 잇는�
 
   it("설정 0 이면 익일 구간이 없다(당일만) — 구분선 없음, 캔버스는 24시간", () => {
     useSettingsStore.setState({ calendarAxisTailHours: 0 });
-    mockWorld([], [tailItem()]);
-    const { queryByTestId, getByTestId } = renderPanel([]);
+    mockWorld([]);
+    const { queryByTestId, getByTestId } = renderPanel([], DAY, undefined, { nextItems: [tailItem()] });
     expect(queryByTestId("cal-time-midnight")).toBeNull();
     expect(getByTestId("cal-time-axis-canvas").style.height).toBe(`${HOUR_ROW_H * 24}px`);
   });
 
   it("당일 일정을 자정 너머로 끌면 시각과 날짜가 같이 다음 날로 저장된다", async () => {
     const rows = [dbRow({ id: "d-late", note_id: "late" })];
-    mockWorld(rows, []);
+    mockWorld(rows);
     const { getByTestId } = renderPanel([
       item({ note_id: "late", kind: "event", start_time: "22:00", end_time: "23:00" }),
     ]);
@@ -3281,8 +3345,8 @@ describe("달력 익일 구간 — 24시 아래에 다음 날 새벽을 잇는�
 
   it("익일 구간의 일정을 자정 앞으로 끌면 날짜가 당일로 돌아온다", async () => {
     const rows = [dbRow({ id: "d-dawn", note_id: "dawn", day: 10, start_time: "01:00", end_time: "02:00" })];
-    mockWorld(rows, [tailItem({ date_id: "d-dawn" })]);
-    const { findByTestId } = renderPanel([]);
+    mockWorld(rows);
+    const { findByTestId } = renderPanel([], DAY, undefined, { nextItems: [tailItem({ date_id: "d-dawn" })] });
     const chip = await findByTestId("cal-time-event-dawn");
     drag(chip, -2 * HOUR_ROW_H); // −2시간 → 23:00–24:00
     await waitFor(() => expect(updatePayload()).toBeDefined());
@@ -3296,8 +3360,8 @@ describe("달력 익일 구간 — 24시 아래에 다음 날 새벽을 잇는�
 
   it("익일 구간 안에서 옮기면 날짜는 그대로, 시각만 바뀐다", async () => {
     const rows = [dbRow({ id: "d-dawn", note_id: "dawn", day: 10, start_time: "01:00", end_time: "02:00" })];
-    mockWorld(rows, [tailItem({ date_id: "d-dawn" })]);
-    const { findByTestId } = renderPanel([]);
+    mockWorld(rows);
+    const { findByTestId } = renderPanel([], DAY, undefined, { nextItems: [tailItem({ date_id: "d-dawn" })] });
     const chip = await findByTestId("cal-time-event-dawn");
     drag(chip, HOUR_ROW_H); // +1시간
     await waitFor(() => expect(updatePayload()).toBeDefined());
@@ -3306,7 +3370,7 @@ describe("달력 익일 구간 — 24시 아래에 다음 날 새벽을 잇는�
 
   it("반복 일정은 날짜를 못 바꾼다 — 자정 앞에서 멈춘다", async () => {
     const rows = [dbRow({ id: "d-rep", note_id: "rep", start_time: "22:00", end_time: "23:00", rrule: "FREQ=DAILY" })];
-    mockWorld(rows, []);
+    mockWorld(rows);
     const { getByTestId } = renderPanel([
       item({ note_id: "rep", kind: "event", start_time: "22:00", end_time: "23:00", rrule: "FREQ=DAILY", date_id: "d-rep" }),
     ]);
@@ -3318,10 +3382,10 @@ describe("달력 익일 구간 — 24시 아래에 다음 날 새벽을 잇는�
 
 // 2026-11-05 — 새 일정 만들기는 브리핑 창과 같은 흐름(useBlockDraft). `N` 은 입력칸·포털 모달 안에서는 먹지 않는다.
 
-describe("DayDetailPanel — blockCreate (N 키·제목칸)", () => {
+describe("DayTimelineView — 새 일정 초안 (N 키·제목칸)", () => {
   const timed = () => [item({ note_id: "m", kind: "event", start_time: "09:00", end_time: "10:00" })];
   function renderCreate() {
-    return render(<DayDetailPanel selectedDay={DAY} monthLabel="2026년 8월" detailNotes={timed()} onOpen={() => {}} blockCreate />);
+    return render(<AxisHost selectedDay={DAY} monthLabel="2026년 8월" detailNotes={timed()} onOpen={() => {}} />);
   }
 
   it("N 으로 제목칸이 뜨고 항상 보이는 생성 힌트가 있다", () => {
@@ -3340,11 +3404,14 @@ describe("DayDetailPanel — blockCreate (N 키·제목칸)", () => {
     expect(view.queryByTestId("brf-draft")).toBeNull();
   });
 
-  it("블록 생성을 안 켠 패널은 N 에 반응하지 않는다", () => {
-    const view = render(<DayDetailPanel selectedDay={DAY} monthLabel="2026년 8월" detailNotes={timed()} onOpen={() => {}} />);
-    fireEvent.keyDown(view.getByTestId("cal-time-axis"), { key: "n", code: "KeyN" });
+  // 옛 "블록 생성을 안 켠 패널은 N 에 반응하지 않는다" — 모든 하루 타임라인이 만들 수 있게 되어(E9) 안 켠 패널이 없다. 대신 N 을 거르는 다른 갈래를 본다.
+  it("입력칸에서 친 N·수식키와 함께 누른 N 은 초안을 열지 않는다", () => {
+    const view = renderCreate();
+    const input = document.createElement("input");
+    view.getByTestId("day-timeline").appendChild(input);
+    fireEvent.keyDown(input, { key: "n", code: "KeyN" });
+    fireEvent.keyDown(view.getByTestId("cal-time-axis"), { key: "n", code: "KeyN", ctrlKey: true });
     expect(view.queryByTestId("brf-draft")).toBeNull();
-    expect(view.queryByTestId("cal-axis-create-hint")).toBeNull();
   });
 });
 
@@ -3364,5 +3431,143 @@ describe("종일 필 — 포커스와 설정 아이콘 (W14 ③, 브리프 축�
     expect(queryByTestId("cal-detail-expand-on")).toBeNull();
     // 펼침은 목록 + 추가 버튼 + 발췌 전부(extras).
     expect(getByTestId("cal-detail-add-date-f")).toBeDefined();
+  });
+});
+
+describe("AxisToolbar — 범위 토글 자리", () => {
+  const props = { toolbarHint: "hint", nextStartMin: null, fit: "all" as const, onPickFit: () => {}, workRange: { startMin: 540, endMin: 1440 } };
+  it("자리를 넘기면 그 요소로 포털하고, null(아직 안 붙음)이면 아무 데도 안 그린다", () => {
+    const slot = document.createElement("span");
+    document.body.appendChild(slot);
+    const a = render(<AxisToolbar {...props} rangeToggleSlot={slot} />);
+    expect(slot.querySelector('[data-testid="cal-axis-range"]')?.getAttribute("title")).toContain("09:00–24:00");
+    expect(a.container.querySelector('[data-testid="cal-axis-range"]')).toBeNull();
+    a.unmount();
+    const b = render(<AxisToolbar {...props} rangeToggleSlot={null} />);
+    expect(document.querySelector('[data-testid="cal-axis-range"]')).toBeNull();
+    b.unmount();
+    slot.remove();
+  });
+
+  it("맞춤/자유 배율 라벨이 fit 상태에 따라 'Full day' / 'Work hours' / 'Free zoom' 으로 표시된다 (Q8)", () => {
+    const a = render(<AxisToolbar {...props} fit="all" />);
+    expect(a.getByTestId("cal-axis-range").textContent).toContain("Full day");
+    a.unmount();
+    const w = render(<AxisToolbar {...props} fit="work" />);
+    expect(w.getByTestId("cal-axis-range").textContent).toContain("Work hours 09:00–24:00");
+    w.unmount();
+    const f = render(<AxisToolbar {...props} fit={null} />);
+    expect(f.getByTestId("cal-axis-range").textContent).toContain("Free zoom");
+    f.unmount();
+  });
+});
+
+describe("W5 — 고정 일정 보호 · 이음새 · 빈 곳 클릭 Delete · 체크박스 보호 (Q7 · Q10)", () => {
+  const rowOf = (partial: Partial<NoteDate> & Pick<NoteDate, "id" | "note_id">): NoteDate => ({
+    year: 2026,
+    month: 8,
+    day: 9,
+    end_year: null,
+    end_month: null,
+    end_day: null,
+    start_time: "09:00",
+    end_time: "10:00",
+    remind: false,
+    remind_offset_min: null,
+    rrule: null,
+    position: 0,
+    label: null,
+    created_at: "",
+    ...partial,
+  });
+
+  it("반복(rrule) 이웃 위를 드래그하면 data-blocked 가 켜지고 놓으면 원복, 지나치면 반복 행은 그대로 둔 채 건너뛴다", async () => {
+    const rows = [
+      rowOf({ id: "d-a", note_id: "a", start_time: "09:00", end_time: "10:00" }),
+      rowOf({ id: "d-r", note_id: "r", start_time: "10:00", end_time: "11:00", rrule: "FREQ=WEEKLY" }),
+    ];
+    callMock.mockImplementation(async (cmd: string, args?: { note_id?: string }) => {
+      if (cmd === "note_dates_list") return { dates: rows.filter((r) => r.note_id === args?.note_id) };
+      if (cmd === "note_date_update") return args;
+      return null;
+    });
+    const view = renderPanel([
+      item({ note_id: "a", kind: "event", start_time: "09:00", end_time: "10:00" }),
+      item({ note_id: "r", kind: "event", start_time: "10:00", end_time: "11:00", rrule: "FREQ=WEEKLY" }),
+    ]);
+    const chipA = view.getByTestId("cal-time-event-a") as HTMLElement;
+    const chipR = view.getByTestId("cal-time-event-r") as HTMLElement;
+    expect(chipA.getAttribute("data-join-bottom")).toBe("true");
+    expect(chipR.getAttribute("data-join-top")).toBe("true");
+    vi.spyOn(chipA, "getBoundingClientRect").mockReturnValue({
+      top: 100, height: 60, bottom: 160, left: 0, right: 100, width: 100, x: 0, y: 100, toJSON: () => ({}),
+    } as DOMRect);
+
+    // 1) 반복 칩 위로 +15분 겹치면 data-blocked="true", 놓으면 원복
+    fireEvent.pointerDown(chipA, { button: 0, pointerId: 1, clientY: 130 });
+    fireEvent.pointerMove(chipA, { pointerId: 1, clientY: 137 });
+    expect(chipA.getAttribute("data-blocked")).toBe("true");
+    expect(chipA.getAttribute("data-join-bottom")).toBeNull();
+    fireEvent.pointerUp(chipA, { pointerId: 1, clientY: 137 });
+    await act(async () => {});
+    expect(chipA.getAttribute("data-blocked")).toBeNull();
+    expect(callMock.mock.calls.filter((c) => c[0] === "note_date_update")).toHaveLength(0);
+
+    // 2) 반복 칩 너머(+2시간 = 11:00–12:00)로 드래그하면 a 만 저장되고 r 은 손대지 않는다
+    fireEvent.pointerDown(chipA, { button: 0, pointerId: 2, clientY: 130 });
+    fireEvent.pointerMove(chipA, { pointerId: 2, clientY: 130 + 2 * HOUR_ROW_H });
+    expect(chipA.getAttribute("data-blocked")).toBeNull();
+    fireEvent.pointerUp(chipA, { pointerId: 2, clientY: 130 + 2 * HOUR_ROW_H });
+    await waitFor(() => expect(callMock.mock.calls.filter((c) => c[0] === "note_date_update")).toHaveLength(1));
+    expect(callMock.mock.calls.find((c) => c[0] === "note_date_update")?.[1]).toMatchObject({
+      id: "d-a",
+      start_time: "11:00",
+      end_time: "12:00",
+    });
+  });
+
+  it("15분(bar)·30분(tiny)·3시간(full) 칩 어느 빈 곳을 눌러도 본문 버튼에 포커스가 가고 Delete 로 삭제 확인이 뜬다", () => {
+    const view = renderPanel([
+      item({ note_id: "m15", kind: "event", start_time: "08:00", end_time: "08:15", position: 1 }),
+      item({ note_id: "m30", kind: "event", start_time: "09:00", end_time: "09:30", position: 1 }),
+      item({ note_id: "m3h", kind: "event", start_time: "10:00", end_time: "13:00", position: 1 }),
+    ]);
+    for (const id of ["m15", "m30", "m3h"]) {
+      const wrap = view.getByTestId(`cal-time-event-${id}`);
+      const body = view.getByTestId(`cal-chip-body-${id}`);
+      fireEvent.click(wrap);
+      expect(document.activeElement).toBe(body);
+      fireEvent.keyDown(body, { key: "Delete" });
+      expect(view.getByTestId("modal-shell")).toBeDefined();
+      fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+      expect(view.queryByTestId("modal-shell")).toBeNull();
+    }
+  });
+
+  it("3시간 칩 안의 체크박스에 포커스가 있을 때 Delete/Backspace 는 칩 삭제를 열지 않는다", async () => {
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "note_get_many") {
+        return {
+          notes: [
+            {
+              note: { id: "c1", title: "c1" },
+              sections: [{ id: "s1", name: "", body_md: "- [ ] 우유 사기", position: 0, kind: "text" }],
+              sources: [],
+              attachments: [],
+            },
+          ],
+        };
+      }
+      if (cmd === "note_dates_list") return { dates: [] };
+      return null;
+    });
+    const view = renderPanel(
+      [item({ note_id: "c1", kind: "event", start_time: "09:00", end_time: "13:00", position: 1 })],
+      DAY,
+    );
+    const cb = await waitFor(() => view.getByTestId("cal-chip-checklist-checkbox-c1-0"));
+    fireEvent.keyDown(cb, { key: "Delete" });
+    fireEvent.keyDown(cb, { key: "Backspace" });
+    expect(view.queryByTestId("modal-shell")).toBeNull();
   });
 });

@@ -97,6 +97,30 @@ describe("applyHistory", () => {
     expect(out[3].hits).toBeUndefined();
   });
 
+  it("never attaches another session's saved rows — same text or last position (chat-answer-ui W7)", () => {
+    const views = [{ tool: "tag_counts", data: {} }];
+    const plannedWrites = [{ id: "w1", tool: "note_create", args: {}, summary: "새 노트" }] as unknown as ChatHistoryItem["plannedWrites"];
+    const sessionA: ChatHistoryItem[] = [
+      extra("user", "할 일 보여줘", "a-u", { persisted: true }),
+      extra("assistant", "정리했어요", "a-a", { persisted: true, views, plannedWrites }),
+      extra("assistant", "또 있어요", "a-b", { persisted: true, views }),
+    ];
+    const out = applyHistory([msg("user", "할 일 보여줘", "b-u"), msg("assistant", "정리했어요", "b-a"), msg("assistant", "다른 답", "b-b")], sessionA);
+    for (const row of out) expect([row.views, row.plannedWrites]).toEqual([undefined, undefined]);
+    // 캐시에도 남지 않는다.
+    expect(applyHistory([msg("assistant", "정리했어요", "b-a")])[0].views).toBeUndefined();
+  });
+
+  it("still joins a just-sent local row (not saved yet) with its server stamp", () => {
+    const attaches = [{ name: "shot.png", kind: "image" as const, previewUrl: "blob:x" }];
+    const out = applyHistory(
+      [msg("user", "전", "t0"), msg("assistant", "전 답", "t1"), msg("user", "이 그림", "t2")],
+      [extra("user", "전", "t0", { persisted: true }), extra("assistant", "전 답", "t1", { persisted: true, hits }), extra("user", "이 그림", "client", { attaches })],
+    );
+    expect(out[1].hits).toEqual(hits);
+    expect(out[2].attaches).toEqual(attaches);
+  });
+
   it("restores extras from the session cache after remount (no extras arg)", () => {
     rememberChatExtras(
       extra("assistant", "찾았어요", "server-a", { hits, planKind: "fill_note", planId: "p2" }),
@@ -204,6 +228,8 @@ describe("parsePetMessageMeta capability", () => {
     expect(parsePetMessageMeta(JSON.stringify({ action: "need_capability", capability: "realtime" }))).toMatchObject({ action: "need_capability", capability: "realtime" });
     expect(parsePetMessageMeta(JSON.stringify({ stale_knowledge: true })).staleKnowledge).toBe(true);
     expect(parsePetMessageMeta(JSON.stringify({ stale_knowledge: "yes" })).staleKnowledge).toBeUndefined();
+    expect(parsePetMessageMeta(JSON.stringify({ next: "이번 주 일정도 보여줘" })).next).toBe("이번 주 일정도 보여줘"); // W13
+    expect(parsePetMessageMeta(JSON.stringify({ next: 3 })).next).toBeUndefined();
   });
 });
 
@@ -217,5 +243,27 @@ describe("parsePetMessageMeta views", () => {
     expect(out.views).toEqual([{ tool: "tag_counts", data: { tags: [{ tag: "a", count: 1 }] } }]);
     expect(out.viewsTruncated).toBe(true);
     expect(parsePetMessageMeta(JSON.stringify({ views: "nope" })).views).toBeUndefined();
+  });
+});
+
+describe("parsePetMessageMeta create card (chat-answer-ui W7)", () => {
+  it("restores the body and the inserted record — or the outline when the body did not fit", () => {
+    const out = parsePetMessageMeta(JSON.stringify({ action: "create_section", section_title: "계획", section_body: "## 준비\n- 표", section_done: { note_id: "n1", section_id: "s1", new_note: false } }));
+    expect(out).toMatchObject({ sectionTitle: "계획", sectionBody: "## 준비\n- 표", sectionInserted: true, sectionDone: { noteId: "n1", sectionId: "s1" } });
+    const cut = parsePetMessageMeta(JSON.stringify({ action: "create_section", section_title: "계획", section_outline: ["준비", 3] }));
+    expect([cut.sectionBody, cut.sectionOutline, cut.sectionDone]).toEqual([undefined, ["준비"], undefined]);
+  });
+});
+
+describe("parsePetMessageMeta writes_applied / from_web (PLAN-2026-11-17 C1·C3)", () => {
+  it("restores the persisted apply record and the outside-text badge", () => {
+    const out = parsePetMessageMeta(JSON.stringify({ writes_applied: { applied: 2, undo_token: "chat-plan:x" }, from_web: true }));
+    expect(out.writesApplied).toEqual({ applied: 2, undoToken: "chat-plan:x" });
+    expect(out.fromWeb).toBe(true);
+  });
+  it("ignores a malformed apply record", () => {
+    const out = parsePetMessageMeta(JSON.stringify({ writes_applied: { applied: "2" } }));
+    expect(out.writesApplied).toBeUndefined();
+    expect(out.fromWeb).toBeUndefined();
   });
 });

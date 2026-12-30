@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { call } from "../lib/invoke";
+import { useSettingsStore } from "./settings";
+import { call, callSilent } from "../lib/invoke";
 import type { NoteSummary, SectionTrashEntry } from "../lib/commands.gen";
 import { useNotesStore } from "./notes";
 import { useArchiveStore } from "./archive";
@@ -14,7 +15,20 @@ import { useArchiveStore } from "./archive";
  * loaded when the Trash modal needs rows. Mutations refresh both so the badge cannot drift
  * from the modal.
  */
+const workspace = () => useSettingsStore.getState().activeWorkspaceId;
+let listRevision = 0;
+let busyWorkspace: string | null = null;
+interface PurgeResult {
+  workspaceId: string | null;
+  removed: number;
+  remaining: string[];
+  unknown: boolean;
+}
 interface TrashState {
+  purging: boolean;
+  purgeResult: PurgeResult | null;
+  retryPurge: () => Promise<void>;
+  reconcilePurge: (batch: PurgeResult, send: boolean) => Promise<void>;
   trashList: NoteSummary[];
   trashCount: number;
   /** 섹션 휴지통(section_trash 테이블). **배지 숫자**에는 합치지 않는다 — PLAN-2026-09-10 §6
@@ -40,14 +54,17 @@ interface TrashState {
 
 export const useTrashStore = create<TrashState>((set, get) => ({
   trashList: [],
+  purging: false,
+  purgeResult: null,
   trashCount: 0,
   sectionTrashCount: 0,
   sectionTrash: [],
 
   loadSectionTrash: async () => {
+    const ws = workspace();
     try {
       const list = await call<SectionTrashEntry[]>("section_trash_list", {});
-      set({ sectionTrash: list, sectionTrashCount: list.length });
+      if (ws === workspace()) set({ sectionTrash: list, sectionTrashCount: list.length });
     } catch {
       // Best-effort refresh — leave whatever was already there (loadTrash 와 같은 규칙).
     }
@@ -77,25 +94,33 @@ export const useTrashStore = create<TrashState>((set, get) => ({
   },
 
   loadTrashCount: async () => {
+    const ws = workspace();
+    const revision = listRevision;
     try {
       const r = await call<{ count: number }>("note_trash_count", {});
-      set({ trashCount: r.count });
+      if (ws === workspace() && revision === listRevision) set({ trashCount: r.count });
     } catch {
       // Best-effort (workspace switch race, etc.) — keep prior badge rather than toast.
     }
     // 섹션 쪽은 행 노출 판정에만 쓰이므로 실패해도 조용히 둔다(같은 best-effort).
     try {
       const rows = await call<SectionTrashEntry[]>("section_trash_list", {});
-      set({ sectionTrashCount: rows.length });
+      if (ws === workspace()) set({ sectionTrashCount: rows.length });
     } catch {
       /* keep prior */
     }
   },
 
   loadTrash: async () => {
+    const ws = workspace();
+    if (get().purging && busyWorkspace === ws) return;
+    const revision = ++listRevision;
     try {
       const list = await call<NoteSummary[]>("note_trash_list", {});
-      set({ trashList: list, trashCount: list.length });
+      if (ws !== workspace() || revision !== listRevision) return;
+      const result = get().purgeResult;
+      set({ trashList: list, trashCount: list.length,
+        purgeResult: result?.workspaceId === ws && result.unknown ? result : null });
     } catch {
       // Best-effort refresh — leave whatever was already there.
     }
@@ -123,9 +148,50 @@ export const useTrashStore = create<TrashState>((set, get) => ({
   },
 
   purgeAll: async () => {
-    const ids = get().trashList.map((n) => n.id);
-    await Promise.all(ids.map((id) => call("note_purge", { id })));
-    await get().loadTrash();
-    void useArchiveStore.getState().loadArchiveCount();
+    const batch = { workspaceId: workspace(), remaining: get().trashList.map(n => n.id), removed: 0, unknown: false };
+    await get().reconcilePurge(batch, true);
+  },
+
+  retryPurge: async () => {
+    const batch = get().purgeResult;
+    if (batch) await get().reconcilePurge(batch, !batch.unknown);
+  },
+
+  reconcilePurge: async (batch, send) => {
+    const current = () => workspace() === batch.workspaceId;
+    if (get().purging || !current()) return;
+    ++listRevision;
+    busyWorkspace = batch.workspaceId;
+    const scope = { workspace_id: batch.workspaceId };
+    set({ purging: true, purgeResult: null });
+    try {
+      if (send) {
+        // A rejected reply may still have committed. Only the subsequent list determines retries.
+        await Promise.allSettled(batch.remaining.map(id => callSilent("note_purge", { id, trash_workspace_id: batch.workspaceId })));
+      }
+      if (!current()) return;
+      const [trash, archive] = await Promise.allSettled([
+        call<NoteSummary[]>("note_trash_list", scope),
+        call<{ count: number }>("note_archived_count", scope),
+      ]);
+      if (!current()) return;
+      if (archive.status === "fulfilled" && archive.value) {
+        useArchiveStore.setState({ archiveCount: archive.value.count });
+      }
+      if (trash.status === "rejected") {
+        set({ purgeResult: { ...batch, unknown: true } });
+        return;
+      }
+      const list = trash.value;
+      const live = new Set(list.map(n => n.id));
+      const remaining = batch.remaining.filter(id => live.has(id));
+      const removed = batch.removed + batch.remaining.length - remaining.length;
+      set({ trashList: list, trashCount: list.length,
+        purgeResult: { ...batch, remaining, removed, unknown: archive.status === "rejected" } });
+    } finally {
+      if (current()) ++listRevision;
+      busyWorkspace = null;
+      set({ purging: false });
+    }
   },
 }));

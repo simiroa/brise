@@ -100,9 +100,10 @@ describe("SheetSection component", () => {
     expect(input.value).toBe("z");
   });
 
-  it("상태줄 우측에 cheatsheet-toggle 이 존재하고 기본 상태에서는 인라인 힌트가 노출되지 않는다", () => {
+  it("본문 우하단에 cheatsheet-toggle 이 떠 있고(상태줄 없음) 기본 상태에서는 인라인 힌트가 노출되지 않는다", () => {
     render(<SheetSection section={dummySection} />);
-    const statusbar = document.querySelector(".sheet-footer-info.section-statusbar") as HTMLElement;
+    const statusbar = screen.getByTestId("editor-corner");
+    expect(document.querySelector(".section-statusbar")).toBeNull();
     expect(statusbar).not.toBeNull();
 
     const toggle = statusbar.querySelector('[data-testid="cheatsheet-toggle"]');

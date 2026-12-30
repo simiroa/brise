@@ -41,7 +41,7 @@ export function AiChangedBand({ noteId }: { noteId: string }) {
     try {
       const rep = await call<UndoReport>("brain_run_undo", { run_id: c.run_id, note_ids: [c.note_id] });
       emitNotice(t("brain.run_undo_done", { n: rep.undone }));
-      if (rep.conflicts + rep.unrestorable > 0) emitNotice(t("brain.run_undo_skipped", { n: rep.conflicts + rep.unrestorable }));
+      if (rep.skipped.length > 0) emitNotice(t("brain.run_undo_skipped", { n: rep.skipped.length })); // 충돌·복원 불가·되돌릴 수 없음 전부(레드팀 U1)
     } catch {
       // call() 이 토스트를 띄웠다 — 목록은 그대로 두어 다시 누를 수 있다.
       return;

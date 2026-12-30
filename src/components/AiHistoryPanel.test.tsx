@@ -304,4 +304,48 @@ describe("AiHistoryPanel", () => {
       expect(await screen.findByTestId("ai-calllog-discard-reason")).toHaveProperty("textContent", "Too long");
     });
   });
+
+  // PLAN-2026-11-20 W2 — 설정 › AI 프로필 › [기록 보기] 가 남긴 요청으로 호출 로그를 프로필별로 거른다.
+  it("프로필 필터: 요청이 있으면 호출 로그 탭이 열리고 그 프로필의 항목만 보인다 — profile_id 없는 항목은 거를 때만 숨는다", async () => {
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "ai_calls_active") return { items: [] };
+      if (cmd === "ai_calls_recent") {
+        return {
+          items: [
+            makeEntry({ id: "c-work", op: "summarize_note", outcome: "ok", profile_id: "work" }),
+            makeEntry({ id: "c-main", op: "translate_text", outcome: "ok", profile_id: "main" }),
+            makeEntry({ id: "c-old", op: "legacy_op", outcome: "ok" }),
+          ],
+        };
+      }
+      if (cmd === "settings_get_all") return { settings: { ai_profiles: [{ id: "work", name: "회사", provider: "openai" }] } };
+      return undefined;
+    });
+    localStorage.setItem("brise.ai_history_profile", JSON.stringify({ id: "work", at: Date.now() }));
+    render(<AiHistoryPanel />);
+    expect(await screen.findByText("Summarize Note")).toBeTruthy();
+    expect(screen.queryByText("Translate Text")).toBeNull();
+    expect(screen.queryByText("Legacy Op")).toBeNull();
+    expect(localStorage.getItem("brise.ai_history_profile")).toBeNull(); // 한 번만 적용
+    expect((await screen.findByTestId("ai-calllog-profile-filter")).textContent).toContain("회사");
+
+    fireEvent.click(screen.getByTestId("ai-calllog-profile-filter-clear"));
+    expect(await screen.findByText("Legacy Op")).toBeTruthy();
+    expect(screen.getByText("Translate Text")).toBeTruthy();
+  });
+
+  it("프로필 필터: 열려 있는 창은 storage 이벤트로 요청을 받는다", async () => {
+    callMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "ai_calls_active") return { items: [] };
+      if (cmd === "ai_calls_recent") return { items: [makeEntry({ id: "c1", op: "summarize_note", outcome: "ok", profile_id: "work" }), makeEntry({ id: "c2", op: "translate_text", outcome: "ok" })] };
+      return undefined;
+    });
+    render(<AiHistoryPanel />);
+    localStorage.setItem("brise.ai_history_profile", JSON.stringify({ id: "work", at: 1 }));
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "brise.ai_history_profile", newValue: "x" }));
+    });
+    expect(await screen.findByText("Summarize Note")).toBeTruthy();
+    expect(screen.queryByText("Translate Text")).toBeNull();
+  });
 });

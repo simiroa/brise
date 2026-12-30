@@ -249,6 +249,7 @@ fn collect_from_path(source_path: &Path, cfg: &BrowserHistoryConfig, ctx: &Colle
         .map(|(date, parts)| {
             let body_md = lines_by_date.remove(&date).unwrap_or_default().join("\n");
             CollectedItem {
+                subtitle_failure: None,
                 guid: format!("browser:{}:{}:{date}", cfg.browser, cfg.profile),
                 title: format!("{VISIT_NOTE_TITLE_PREFIX}{date}"),
                 body_md,

@@ -80,6 +80,7 @@ export function resolveCssColor(cssVar: string, fallback: string): string {
   try {
     const temp = document.createElement('div');
     temp.style.color = cssVar;
+    // z-ok: 색 계산용 임시 노드(바로 뗀다)
     document.body.appendChild(temp);
     const computed = getComputedStyle(temp).color;
     document.body.removeChild(temp);

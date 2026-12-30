@@ -3,8 +3,8 @@
  *
  * PLAN-2026-10-19 브리핑 재작성 W1(§4.3) — DayDetailPanel.tsx 에서 **순수 이동**했다(동작·props·
  * testid·클래스·i18n 키 변화 0). 브리핑 창이 달력과 같은 축을 마운트할 수 있게 export 한다.
- * 축이 쓰는 이력(W3~W17·축 확대·하루 전체 보기 등)은 각 자리의 주석과 LegacyAxisHost.tsx(옛 DayDetailPanel 상단 주석 보존) 상단
- * 주석에 그대로 있다.
+ * 축이 쓰는 이력(W3~W17·축 확대·하루 전체 보기 등)은 각 자리의 주석과 docs/PLAN-2026-09-10-calendar-reminders.md 에 있다.
+ * 프로덕션 호스트는 DayTimeline 하나다(브리프·달력 우측 패널·사이드바 달력).
  */
 import {
   memo,
@@ -21,18 +21,21 @@ import type { TimelineRoutine } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
 import { type RepeatDraft } from "../../titlebar/scheduleRrule";
 import { showUndoToast } from "../../../lib/undo";
-import { todayLocal } from "../dateFmt";
+import { useNow } from "../../../briefing/hooks/useNow";
+import { isoLocal, pad2 } from "../../../lib/dateUtils";
 import {
   layoutTimedEvents,
   keepDurationMin,
   formatHhmm,
   planLinkedMove,
   planLinkedResize,
+  computeChipSeams,
   dragTimes,
   planNewRange,
   rowIsSameDay,
   snapStartMin,
   nowLineTop,
+  hourLabelStep,
   tickIntervalMinFor,
   MIN_SLOT_MIN,
   SNAP_MIN,
@@ -60,10 +63,15 @@ import { confirmForDelete, type ConfirmState } from "./useAxisConfirmFlow";
 import { type AxisHandle } from "./AllDayStrip";
 import { TimeChip, chipLinePx, laneLeft, type ChipChecklist } from "./TimeChip";
 import { useAxisAutoScroll } from "./useAxisAutoScroll";
-import { useAxisZoom } from "./useAxisZoom";
+import { useAxisZoom, workRangeMin } from "./useAxisZoom";
+import type { AxisRange } from "../../../stores/prefs";
+
+/** 근무 시간 기본값(설정 기본 9–18 과 같다) — 마운트가 넘기지 않을 때. */
+const DEFAULT_WORK_RANGE = workRangeMin(9, 18);
 import { AxisToolbar, NowLine, RoutineBands, TailZone } from "./AxisParts";
 import { addDaysIso } from "../dateFmt";
 import { ChipEventModal } from "./ChipEventModal";
+import type { AnchorRect } from "../CreatePopover";
 import { weatherCodeToVisual } from "../../../lib/weather";
 import { reconcilePreviews, samePreview, tagPreviews, type MovePreview } from "./pendingMove";
 
@@ -108,7 +116,11 @@ export const HourRuler = memo(function HourRuler({
   }, [level, endMin]);
   // 날씨는 라벨 열(24px) 안, 라벨 **바로 아래** 칸에 앉는다 — 다음 시 라벨까지 한 줄 높이가 남아 아이콘은 들어가고, 온도 글자는
   // 한 시간 높이가 충분히 커진(확대) 뒤에만 아이콘 밑에 붙는다(안 그러면 다음 시 라벨과 겹친다). 온도는 항상 title 로도 닿는다.
-  const showWeather = hourWeather !== undefined;
+  // 라벨 한 줄(11px × 배율 × 줄간격)에 숨 쉴 틈을 더한 높이 — 시 칸이 이보다 낮으면 라벨을 솎는다(선은 그대로). 날씨 아이콘은 라벨 밑에
+  // 한 줄이 더 들므로 두 줄이 들어갈 때만.
+  const labelPx = Math.round(hourLabelPx());
+  const labelStep = hourLabelStep(hourRowH, labelPx);
+  const showWeather = hourWeather !== undefined && hourRowH >= labelPx + 7;
   const showTemp = hourRowH >= WEATHER_TEMP_MIN_ROW_H;
   return (
     <>
@@ -132,7 +144,7 @@ export const HourRuler = memo(function HourRuler({
             }}
           >
             {/* 숫자는 **시(時)만** 쓴다(오너 2026-10-27) — 확대해서 30/15/5분 눈금이 생겨도 선만 그리고 라벨은 없다. */}
-            {onHour && (
+            {onHour && hour % labelStep === 0 && (
               <span
                 className="cal-tick-label"
                 data-testid={`cal-hour-label-${hour}`}
@@ -146,7 +158,7 @@ export const HourRuler = memo(function HourRuler({
                     : { marginTop: "calc(var(--text-xs) * var(--lh-tight) * -0.5)" }),
                 }}
               >
-                {String(hour % 24).padStart(2, "0")}
+                {pad2(hour % 24)}
               </span>
             )}
             {wx && visual && (
@@ -166,6 +178,11 @@ export const HourRuler = memo(function HourRuler({
     </>
   );
 });
+
+/** 시 라벨이 차지하는 높이(px) — `--text-xs`(11px × --fs) 한 줄 반. chipLinePx 와 같은 방식으로 글꼴 배율을 읽는다. */
+function hourLabelPx(): number {
+  return (chipLinePx() / 13 / 1.45) * 20; // 맨 위 "00"(위로 안 당겨진다)과 다음 라벨 사이까지 들어가는 값
+}
 
 /** 시간별 날씨의 온도 글자를 아이콘 밑에 붙이는 최소 한 시간 높이(px) — 라벨 한 줄 + 아이콘 + 온도가 다음 시 라벨 전에 들어가는 크기. */
 const WEATHER_TEMP_MIN_ROW_H = 56;
@@ -289,6 +306,9 @@ export function TimeAxis({
   toolbarHint = null,
   compact = false,
   tailHours = 0,
+  defaultRange = "all",
+  workRange = DEFAULT_WORK_RANGE,
+  rangeToggleSlot,
   hourWeather,
   tailPlan = null,
   overlay,
@@ -316,7 +336,7 @@ export function TimeAxis({
   ) => void;
   /** 반복 요약·요일 라벨용. 부모가 이미 구독하고 있어 여기서 스토어를 또 읽지 않는다. */
   uiLang: string;
-  onCreateTimedNote?: (day: string, startMin: number, endMin: number) => void;
+  onCreateTimedNote?: (day: string, startMin: number, endMin: number, anchorRect?: AnchorRect) => void;
   /** Single-click focus (map view pattern) — outlined in place, never opens. */
   onFocus: (noteId: string) => void;
   /** Double-click — opens the note tab. */
@@ -325,7 +345,7 @@ export function TimeAxis({
   searchHits: Set<string> | null;
   folderScope?: ReadonlySet<string> | null;
   /** D4·D5 — 반복 적용/삭제는 축 자신이 결정하지 않는다. 확인이 필요하면 이 콜백으로 부모
-   *  (DayDetailPanel)에 요청만 하고, 부모가 하나뿐인 모달 state 를 갖는다(GRILL §3). */
+   *  (DayTimelineView)에 요청만 하고, 부모가 하나뿐인 모달 state 를 갖는다(GRILL §3). */
   onRequestConfirm: (state: ConfirmState) => void;
   /** 그릴 2026-09-13 W3 — 이 날 요일에 걸리는 시간축 배경 루틴(노트에 안 묶임, 이미 요일로
    *  걸러진 목록). v1: 클릭·드래그·리사이즈 전부 없음 — 순수 배경 장식이라 이 배열은 부모가
@@ -341,6 +361,12 @@ export function TimeAxis({
   tailHours?: number;
   /** 다음 날의 plan(`day` + 1 기준) — 구간 안에서 시작하는 일정만 쓴다. 없으면 구간은 비어 있다(만들기는 된다). */
   tailPlan?: TimedDayPlan | null;
+  /** 축이 뜰 때의 맞춤 보기(설정 `calendar_axis_default_range`) — 도구 줄의 [전체|근무] 토글이 이 인스턴스 안에서 바꾼다. */
+  defaultRange?: AxisRange;
+  /** "근무" 맞춤의 분 범위(설정 근무 시간 → workRangeMin). */
+  workRange?: { startMin: number; endMin: number };
+  /** 토글을 도구 줄 대신 그릴 자리(DayTimeline 의 같은 이름 prop). */
+  rangeToggleSlot?: HTMLElement | null;
   /** 시 눈금 라벨 아래에 얹는 시간별 날씨(키 = 0~23 시, 오늘만) — 브리핑 창이 준다. useMemo 로 안정화해 넘길 것(HourRuler memo). */
   hourWeather?: ReadonlyMap<number, { code: number; tempC: number }>;
   /** 캔버스 위에 얹는 읽기 전용에 가까운 표지 슬롯(브리핑의 습관 알림 시각 표지) — 기본은 없음(대시보드 달력은 안 넘긴다, 출력 불변).
@@ -358,26 +384,23 @@ export function TimeAxis({
   // 사이드바(compact) — 당일만 보일 때 캔버스 아래 3행 여백. 늦은 밤엔 스크롤 끝이 24:00 이라 지금 시각이 항상
   // 창 바닥에 붙었고(보이는 창이 실측보다 낮으면 화면 밖), 여백이 있으면 지금을 위쪽에 둘 수 있다. 익일 구간이
   // 있으면 그 구간이 여백을 대신한다(아래에 빈 공간이 남지 않는다).
-  // ponytail: 여백은 배율을 따라간다. 창 높이를 ResizeObserver 로 따라 재정렬하지는 않는다.
-  const tailRows = compact && tailMinutes === 0 ? 3 : 0;
+  // ponytail: 여백은 배율을 따라간다.
+  const tailPadRows = compact && tailMinutes === 0 ? 3 : 0;
   const firstMin = plan.timed[0]?.startMin ?? null; // 익일 구간이 아니라 당일 첫 일정
-  // ③ 현재 시각 눈금 — 1분 틱. 공용 훅을 새로 만들지 않는다(HomeTab.tsx 의 분 틱이 같은 일을 지역
-  // setInterval 로 한다). uiStore.todayIso 는 **날짜**만 있어 분 위치를 못 주므로 여기서 읽는다.
-  // 자정을 넘어가면 todayLocal().day 가 바뀌어 눈금이 알아서 사라진다 — 분기 코드가 따로 없다.
-  const [nowTick, setNowTick] = useState(readNowTick);
-  useEffect(() => {
-    const id = setInterval(() => setNowTick(readNowTick()), 60_000);
-    return () => clearInterval(id);
-  }, []);
-  const { hourRowH, hourRowHRef, wholeDayView, toggleWholeDayView } = useAxisZoom({
+  // ③ 현재 시각 눈금 — 1분 틱(앱 시계 useNow). 자정을 넘어가면 todayIso 가 바뀌어 눈금이 알아서 사라진다 — 분기 코드가 따로 없다.
+  const nowTick = useNowTick();
+  const { hourRowH, hourRowHRef, fit, pickFit } = useAxisZoom({
     axisRef,
     day,
     axisEndMin,
-    tailRows,
+    tailRows: tailPadRows,
     compact,
     firstMin,
     nowTick,
+    defaultRange,
+    workRange,
   });
+  const tailRows = fit ? 0 : tailPadRows; // 하루가 다 들어간 화면에 아래 여백을 더하면 다시 스크롤이 생긴다
   const dayAxisH = (hourRowH * axisEndMin) / 60;
   const pxPerMin = hourRowH / 60;
   /** 이 축에 그려지는 모든 일정 — 당일 + 익일 구간 안에서 시작하는 것(좌표는 당일 00:00 기준, 익일 것은 +24:00). 키는
@@ -599,7 +622,8 @@ export function TimeAxis({
         key: ev.key,
         startMin: p?.startMin ?? ev.startMin,
         endMin: p?.endMin ?? ev.endMin,
-        linkable: isResizable(ev),
+        // 반복 일정은 남의 드래그로 시각이 바뀌지 않는 고정 일정(Q7) — 자기 자신은 여전히 옮길 수 있다.
+        linkable: isResizable(ev) && !ev.item.rrule,
         // 날짜를 못 바꾸는 일정(여러 날 span · 반복 행)은 익일 구간이 있어도 자기 날 안에서만 움직인다.
         locked: !isResizable(ev) || !!ev.item.rrule,
         // planLinkedResize 만 본다(위 LinkableEvent 주석) — 이 칩의 end_time 이 실제로 있는지.
@@ -629,18 +653,18 @@ export function TimeAxis({
     const locked = base.positions.find((p) => p.key === base.key)?.locked;
     const rawNext = dragTimes(base.mode, base, deltaPx, hourRowH, prev ?? undefined, { axisEndMin, locked });
     if (base.mode === "move") {
-      // 이웃을 밀어내며 가므로 벽(밀 수 없는 이웃·축의 끝·자정 너머) 앞에서 델타가 줄 수 있다 — 칩의 자리도 그 델타로 다시 구한다.
-      const { deltaMin, linked } = planLinkedMove(
+      // 중심선 전까지 밀고 지나가면 맞바꾸며, 고정 일정 위에서는 blocked: true 로 돌린다(Q7).
+      const { deltaMin, linked, blocked } = planLinkedMove(
         base.positions,
         base.key,
         rawNext.startMin - base.startMin,
         axisEndMin,
       );
       const startMin = base.startMin + deltaMin;
-      return { next: { startMin, endMin: startMin + (base.endMin - base.startMin) }, linked };
+      return { next: { startMin, endMin: startMin + (base.endMin - base.startMin) }, linked, blocked };
     }
     const { next, linked } = planLinkedResize(base.positions, base.key, base.mode, rawNext);
-    return { next, linked };
+    return { next, linked, blocked: false };
   };
 
   // ── ① 칩을 위아래로 끌어 시각 바꾸기 (W3, 손잡이는 W5 ①) ─────────────────────────────────
@@ -667,10 +691,14 @@ export function TimeAxis({
       const apply = () => {
         const deltaPx = dragDeltaPx(s.dy, s.data.scrollTop0);
         // 칩 자체가 15분 스냅(+히스테리시스) 자리에 선다 — 이징 없이 칸을 넘을 때만 옮겨 간다. 화면 = 저장 값.
-        const { next, linked } = plannedMove(s.data, deltaPx, lastSnapRef.current);
+        const { next, linked, blocked } = plannedMove(s.data, deltaPx, lastSnapRef.current);
         lastSnapRef.current = next;
         setPendingMove((cur) => {
-          const nextPreview = tagPreviews([{ key: s.data.key, ...next }, ...linked], pendingRef.current, timedRef.current);
+          const nextPreview = tagPreviews(
+            [{ key: s.data.key, ...next, blocked }, ...linked],
+            pendingRef.current,
+            timedRef.current,
+          );
           return samePreview(cur, nextPreview) ? cur : nextPreview;
         });
       };
@@ -683,13 +711,13 @@ export function TimeAxis({
     onDrop: (s) => {
       stopAutoScroll();
       // 마지막으로 보인 칸을 기준으로 다시 계산한다 — 놓은 자리가 화면의 칩과 다르면 안 된다.
-      const { next, linked } = plannedMove(
+      const { next, linked, blocked } = plannedMove(
         s.data,
         dragDeltaPx(s.dy, s.data.scrollTop0),
         lastSnapRef.current,
       );
       endDrag();
-      if (next.startMin === s.data.startMin && next.endMin === s.data.endMin) {
+      if (blocked || (next.startMin === s.data.startMin && next.endMin === s.data.endMin)) {
         setPendingMove([]);
         return;
       }
@@ -786,9 +814,20 @@ export function TimeAxis({
       // "방금 만든 노트를 지우기"가 된다 — 성격이 다르고(삭제는 휴지통·복원 규율을 탄다) 만든
       // 노트는 CalendarTab 이 소유한다. 필요해지면 그 소유자 쪽에서 붙인다.
       // 익일 구간에서 만들면 날짜가 다음 날이고 시각은 그 날의 분이다 — 부모(세 마운트)는 이 변환을 모른다.
+      const axisRect = axisRef.current?.getBoundingClientRect();
+      const canvasRect = canvasRef.current?.getBoundingClientRect();
+      let anchorRect: AnchorRect | undefined;
+      if (axisRect && canvasRect && axisRect.width > 0 && axisRect.height > 0) {
+        const px = hourRowH / 60;
+        const rawTop = canvasRect.top + range.startMin * px;
+        const rawBottom = canvasRect.top + range.endMin * px;
+        const top = Math.max(axisRect.top, Math.min(axisRect.bottom, rawTop));
+        const bottom = Math.max(top, Math.min(axisRect.bottom, rawBottom));
+        anchorRect = { left: axisRect.left + TIME_LABEL_W, right: axisRect.right, top, bottom };
+      }
       const at = splitAxisMin(range.startMin, day, tailDay);
       const shift = range.startMin - at.min; // 익일 구간이면 DAY_MIN, 아니면 0
-      onCreateTimedNote?.(at.day ?? day, at.min, range.endMin - shift);
+      onCreateTimedNote?.(at.day ?? day, at.min, range.endMin - shift, anchorRect);
     },
     onCancel: () => {
       stopAutoScroll();
@@ -817,6 +856,22 @@ export function TimeAxis({
     () => layoutTimedEvents(timed, hourRowH),
     [timed, hourRowH],
   );
+  const seams = useMemo(
+    () =>
+      computeChipSeams(
+        timed.map((e, i) => {
+          const p = pendingByKey.get(e.key);
+          return {
+            key: e.key,
+            startMin: p?.startMin ?? e.startMin,
+            endMin: p?.endMin ?? e.endMin,
+            lane: timedLayout[i]?.lane ?? 0,
+            blocked: p?.blocked,
+          };
+        }),
+      ),
+    [timed, timedLayout, pendingMove],
+  );
   /** 칩 한 줄의 픽셀 높이 — 칩이 몇 줄을 보일지(TimeChip 의 표시 단계) 가르는 기준. 글꼴 배율(--fs)을 따른다. */
   const linePx = chipLinePx();
   /** 끄는 동안만 보이는 스냅 격자 간격(분) — 15분이 너무 촘촘하면(6px 미만) 30·60분으로 굵힌다. */
@@ -826,7 +881,9 @@ export function TimeAxis({
   return (
     <div
       style={{
-        flex: 1,
+        // `flex: 1`(= 1 1 0%) 이 아니라 0px — 높이가 정해지지 않은 조상(칸이 낮아 패널이 구르는 달력·사이드바)에서 0% 는 "내용 높이"로
+        // 풀려 24시간 캔버스가 통째로 패널을 밀어낸다. 0px 이면 그때도 바닥(minHeight)만큼만 차지하고 축은 자기 안에서 구른다.
+        flex: "1 1 0px",
         // 축의 바닥 — 위 목록이 길어도 6시간치는 남는다. 종일 목록의 옛 40% 캡을 대신하는
         // 규칙이고(오너 실기 2026-09-10), 눈금 높이에서 유도하므로 생 px 이 아니다.
         minHeight: HOUR_ROW_H * 6,
@@ -842,8 +899,10 @@ export function TimeAxis({
       <AxisToolbar
         toolbarHint={toolbarHint}
         nextStartMin={nextEvent ? nextEvent.startMin : null}
-        wholeDayView={wholeDayView}
-        onToggleWholeDayView={toggleWholeDayView}
+        fit={fit}
+        onPickFit={pickFit}
+        workRange={workRange}
+        rangeToggleSlot={rangeToggleSlot}
       />
       {/* The time section carries no label of its own — §7.8 defines no key for one, the hour
           column already says what this is. Vertical stacking means nothing is ever hidden here
@@ -854,7 +913,7 @@ export function TimeAxis({
         // 오너 요청(2026-09-16) — 마우스를 가만히 올리면(네이티브 title 툴팁) Ctrl+휠 확대/축소를
         // 알려준다. title 은 포인터 이벤트를 막지 않으니 드래그·클릭은 그대로 산다.
         title={t("home.cal_axis_zoom_hint")}
-        style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}
+        style={{ flex: "1 1 0px", minHeight: 0, overflowY: "auto", overflowX: "hidden" }}
       >
         <div
           ref={canvasRef}
@@ -880,8 +939,7 @@ export function TimeAxis({
               오너 실기 2026-09-16 — 제목을 띠 상단 중앙에 그린다(전에는 툴팁으로만 있어 호버
               전엔 어느 루틴인지 안 보였다). 배경 없는 텍스트라 표면 계약과 무관하다. */}
           <RoutineBands routines={routines} pxPerMin={pxPerMin} />
-          {/* ③ 오늘의 현재 시각 — accent 선. 칩보다 **위**(zIndex 1)라 겹쳐도 가려지지
-              않지만, 같은 zIndex 를 쓰는 드래그 중인 칩은 DOM 순서상 뒤라 그 아래에 남는다.
+          {/* ③ 오늘의 현재 시각 — accent 선. 선은 칩 뒤(DOM 순서), 왼쪽 점·라벨만 칩 위다(AxisParts NowLine).
               W10 ①(오너 실기 2026-09-11): 1px 실선은 안 보였다 — 2px + 맥동 발광(.cal-now-line,
               tokens.css)에 현재 시각 라벨 하나. 라벨은 눈금 열(TIME_LABEL_W)이 아니라 **선의
               오른쪽 끝**에 붙는다: 그 열엔 이미 시(`02`)가 있어 같은 자리에서 두 숫자가 싸운다.
@@ -942,6 +1000,7 @@ export function TimeAxis({
               layout={timedLayout[i]}
               pxPerMin={pxPerMin}
               pending={pendingByKey.get(e.key) ?? null}
+              seam={seams.get(e.key)}
               linePx={linePx}
               searchHits={searchHits}
               folderScope={folderScope}
@@ -1018,9 +1077,15 @@ export function TimeAxis({
   );
 }
 
+/** 1분 틱 — 축 눈금과 하루 날씨 칩이 같은 시계(useNow)로 "지금"을 읽는다. */
+export function useNowTick(): { minutes: number; todayIso: string } {
+  const now = useNow(60_000);
+  return useMemo(() => readNowTick(now), [now]);
+}
+
 /** ③ 눈금의 입력. **분을 먼저 읽고 날짜를 나중에** 읽는다 — 자정을 사이에 두면 "새 날의 00:00
- *  을 옛 날에 그리는" 쪽 대신 "한 박자 일찍 사라지는" 쪽으로 틀린다. */
-export function readNowTick(): { minutes: number; todayIso: string } {
-  const d = new Date();
-  return { minutes: d.getHours() * 60 + d.getMinutes(), todayIso: todayLocal().day };
+ *  을 옛 날에 그리는" 쪽 대신 "한 박자 일찍 사라지는" 쪽으로 틀린다. 지금은 둘 다 같은 Date 스냅샷에서 나와 어긋날 수 없다
+ *  — 시계를 두 번 읽게 바꾸면 이 순서가 다시 필요하다. */
+function readNowTick(now: Date): { minutes: number; todayIso: string } {
+  return { minutes: now.getHours() * 60 + now.getMinutes(), todayIso: isoLocal(now) };
 }

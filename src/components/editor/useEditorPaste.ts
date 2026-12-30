@@ -10,6 +10,7 @@ import { soleUrlFromPasteText, linkBodyMaybeReadable } from "../../lib/urls";
 import type { LinkNudgeCtx } from "../common/LinkNudge";
 import { t } from "../../i18n/t";
 import type { Attachment, Section } from "../../lib/commands.gen";
+import type { SectionKind } from "../../lib/sectionKind";
 import { insertImagesAtRange } from "./insertImageAtPos";
 import { serializeSheet } from "../../lib/sheet/types";
 import { parseTableClipboardMatrix } from "./tableAiPlan";
@@ -178,8 +179,8 @@ export interface SuggestSheetDeps {
     noteId: string,
     name: string,
     bodyMd: string,
-    kind?: "text" | "diagram" | "sheet"
-  ) => { note_id: string; name: string; body_md: string; kind?: "text" | "diagram" | "sheet" };
+    kind?: SectionKind
+  ) => { note_id: string; name: string; body_md: string; kind?: SectionKind };
 }
 
 /**
@@ -229,8 +230,8 @@ export interface HandlePasteDeps {
     noteId: string,
     name: string,
     bodyMd: string,
-    kind?: "text" | "diagram" | "sheet"
-  ) => { note_id: string; name: string; body_md: string; kind?: "text" | "diagram" | "sheet" };
+    kind?: SectionKind
+  ) => { note_id: string; name: string; body_md: string; kind?: SectionKind };
 }
 
 /**
@@ -320,8 +321,8 @@ export function useEditorPaste(
     noteId: string,
     name: string,
     bodyMd: string,
-    kind?: "text" | "diagram" | "sheet"
-  ) => { note_id: string; name: string; body_md: string; kind?: "text" | "diagram" | "sheet" }
+    kind?: SectionKind
+  ) => { note_id: string; name: string; body_md: string; kind?: SectionKind }
 ) {
   const depsRef = useRef({
     getEditor,

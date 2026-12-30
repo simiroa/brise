@@ -1,16 +1,18 @@
 /**
  * PLAN-2026-09-11 사이드바 W2 — 미니 달력 아래 "오늘 할 일 / 월간 일정" 탭.
- * 오늘 할 일 = DayDetailBody(브리핑 `cal-day-briefing`), 날 = selectedDay ?? 오늘.
+ * 오늘 할 일 = DayDetailBody(날짜 칩 `cal-day-briefing` + 하루 타임라인), 날 = selectedDay ?? 오늘.
  * 월간 일정 = 옛 "날짜 미선택" 알림 목록, selectedDay 무시.
- * D6: 보는 달 dashboard_calendar 는 항상 1회, `day` 가 보는 달 밖이면 그 달을 하나 더.
+ * D6: 보는 달과 그 날의 달(타임라인 useDayItems)은 scheduleCache 를 나눈다 — 같은 달이면 1회, 다른 달을 봐도 그 날은 그대로다.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { NoteSummary } from "../../../lib/commands.gen";
 import { useNotesStore } from "../../../stores/notes";
 import { useSettingsStore } from "../../../stores/settings";
 import { CalendarExpanded } from "./CalendarExpanded";
+import { DayDetailBody } from "../../../lazySurfaces";
+import { resetScheduleCache } from "../../../briefing/scheduleCache";
 
 const callMock = vi.fn();
 const noteQueryCollectMock = vi.fn();
@@ -29,6 +31,7 @@ vi.mock("../../../lib/noteQuery", () => ({
   noteRecordHistogram: (...args: unknown[]) => noteRecordHistogramMock(...args),
   useNoteQueryVersion: () => 0,
   bumpNoteQueryVersion: vi.fn(),
+  subscribeNoteQueryVersion: () => () => {},
 }));
 
 // 20:00 — DayDetailPanel.test.tsx 의 "오늘 일정이 없으면 지금 시각으로 스크롤한다" 회귀와 같은
@@ -93,7 +96,13 @@ function calendarCalls() {
 }
 
 describe("CalendarExpanded", () => {
+  // 본체는 지연 조각(부팅 번들 밖) — 앱은 유휴 시간에 미리 받는다.
+  beforeAll(async () => {
+    await DayDetailBody.preload();
+  });
+
   beforeEach(() => {
+    resetScheduleCache();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(FIXED_NOW);
     callMock.mockReset().mockImplementation(async (cmd: string) => {
@@ -138,7 +147,7 @@ describe("CalendarExpanded", () => {
     vi.useRealTimers();
   });
 
-  it("defaults to the today tab: briefing shows today, month fetched once, no old header row", async () => {
+  it("defaults to the today tab: chip shows today, month fetched once each, no old header row", async () => {
     render(<CalendarExpanded />);
     await waitFor(() => expect(noteRecordHistogramMock).toHaveBeenCalled());
     const [from, to] = noteRecordHistogramMock.mock.calls[0];
@@ -148,33 +157,29 @@ describe("CalendarExpanded", () => {
     expect(screen.getByTestId("cal-day-briefing")).toBeTruthy();
     expect(screen.getByTestId("cal-briefing-day").textContent).toBe("15");
 
-    // D6 같은 달: 보는 달 1회.
+    // D6 같은 달: 미니 달력(월간 일정)과 하루 타임라인이 월 캐시(scheduleCache) 하나를 나눠 1회.
     await waitFor(() =>
       expect(callMock).toHaveBeenCalledWith("dashboard_calendar", { workspace_id: "ws1", year: 2026, month: 8 })
     );
-    expect(calendarCalls()).toHaveLength(1);
+    await waitFor(() => expect(calendarCalls()).toHaveLength(1));
 
     // 옛 "날짜 헤더 줄"은 없다.
     expect(screen.queryByText("Pick a day")).toBeNull();
     expect(screen.queryByLabelText("선택 해제")).toBeNull();
   });
 
-  // 2026-09-12 QA: DayDetailBody 이식 자체는 됐지만 "지금 이 시각" 눈금이 사이드바의 좁은 축
-  // 창(≈6시간)에서 안 보인다는 신고가 있었다 — 실은 렌더는 됐고 08:00 고정 초기 스크롤에 가려진
-  // 것이었다(DayDetailPanel.test.tsx 의 회귀 테스트가 스크롤 쪽을 잡는다). 이 테스트는 F-D07
-  // 카탈로그에 빠져 있던 "눈금 자체가 뜨는가"를 사이드바에서 못 박는다.
-  it("오늘 할 일 탭에는 시간축이 없다 — 현재 시각은 한 줄 헤더에만 (W7)", async () => {
+  // PLAN-2026-11-25 E5 — W7(시간축 없음)을 되돌렸다: 사이드바도 브리프와 같은 하루 타임라인이고 오늘이면 현재 시각 눈금이 있다.
+  // 눈금이 08:00 고정 스크롤에 가려지던 2026-09-12 신고는 DayAxis.interactions 의 스크롤 회귀가 잡는다.
+  it("오늘 할 일 탭에 하루 타임라인이 있다 — 오늘이면 현재 시각 눈금", async () => {
     render(<CalendarExpanded />);
-    expect((await screen.findByTestId("cal-briefing-now")).textContent).toBe("20:00");
-    expect(screen.queryByTestId("cal-time-axis")).toBeNull();
-    expect(screen.queryByTestId("cal-time-now")).toBeNull();
+    expect(await screen.findByTestId("day-timeline")).toBeTruthy();
+    expect(screen.getByTestId("cal-time-now-label").textContent).toBe("20:00");
   });
 
-  // PLAN-2026-10-10 W-E (D5) — 사이드바는 compact 변형: 날짜·날씨·현재 시각 한 줄, 구분선 없음.
-  it("오늘 할 일 탭은 한 줄 헤더(compact)에 현재 시각을 띄운다", async () => {
+  // 사이드바 = 날짜 칩 + 타임라인. 칩이 오늘이면 현재 시각을 말하고, 옛 구분선은 없다.
+  it("오늘 할 일 탭의 날짜 칩은 오늘이면 현재 시각을 띄운다", async () => {
     render(<CalendarExpanded />);
-    const header = await screen.findByTestId("cal-day-briefing");
-    expect(header.getAttribute("data-variant")).toBe("compact");
+    await screen.findByTestId("cal-day-briefing");
     expect(screen.getByTestId("cal-briefing-now").textContent).toBe("20:00");
     expect(screen.queryByTestId("cal-briefing-divider")).toBeNull();
   });
@@ -188,7 +193,7 @@ describe("CalendarExpanded", () => {
       await userEvent.click(dayCell);
     });
     expect(screen.getByTestId("cal-briefing-day").textContent).toBe("20");
-    // 같은 달 안의 날짜 선택은 보는 달을 다시 부르지 않는다.
+    // 같은 달 안의 날짜 선택은 아무 달도 다시 부르지 않는다(타임라인은 월 캐시를 쓴다).
     expect(calendarCalls()).toHaveLength(1);
 
     await act(async () => {
@@ -228,7 +233,7 @@ describe("CalendarExpanded", () => {
     expect(await screen.findByText("No reminders scheduled this month")).toBeTruthy();
   });
 
-  it("D6: navigating to another month with no pick fetches the viewed month plus today's month", async () => {
+  it("D6: navigating to another month with no pick fetches only the viewed month — today's timeline stays", async () => {
     render(<CalendarExpanded />);
     await waitFor(() => expect(calendarCalls()).toHaveLength(1));
     callMock.mockClear();
@@ -236,11 +241,9 @@ describe("CalendarExpanded", () => {
     await act(async () => {
       await userEvent.click(screen.getByLabelText("Next month"));
     });
-    await waitFor(() => expect(calendarCalls()).toHaveLength(2));
-    const months = calendarCalls().map(([, args]) => args);
-    expect(months).toContainEqual({ workspace_id: "ws1", year: 2026, month: 9 });
-    expect(months).toContainEqual({ workspace_id: "ws1", year: 2026, month: 8 });
-    // 오늘 할 일은 여전히 오늘.
+    await waitFor(() => expect(calendarCalls()).toHaveLength(1));
+    expect(calendarCalls()[0][1]).toEqual({ workspace_id: "ws1", year: 2026, month: 9 });
+    // 오늘 할 일은 여전히 오늘(타임라인이 이미 읽은 8월 그대로).
     expect(screen.getByTestId("cal-briefing-day").textContent).toBe("15");
   });
 

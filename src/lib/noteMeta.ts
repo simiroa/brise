@@ -144,16 +144,39 @@ export function useNoteThumbs(noteId: string | null | undefined): ThumbsMap {
   return useNoteFetch(attachmentThumbsCache, noteId, `${gen}:${attachmentRevision}`, EMPTY_THUMBS).data;
 }
 
-/* ── 관련 노트(자동) · 숨긴 관련 수 ── 첨부 바 하나만 쓴다. `refreshKey` = 제외/복원 뒤 올리는 카운터. */
+/* ── 관련 노트(자동) · 숨긴 관련 수 ── 첨부 바 하나만 쓴다. `refreshKey` = 제외/복원·스트립이 보이게 된 뒤 올리는 카운터. */
+/** `note_related` 가 후보별로 돌려주는 실제 일치 근거(개수). */
+export interface RelatedReason {
+  note_id: string;
+  backlinks: number;
+  shared_attachments: number;
+  shared_tags: number;
+}
+interface RelatedData {
+  notes: NoteSummary[];
+  reasons: Map<string, RelatedReason>;
+}
 const EMPTY_RELATED: NoteSummary[] = [];
-export const noteRelatedCache = createNoteFetchCache<NoteSummary[]>(async (noteId) => {
-  const r = await callSilent<{ notes: NoteSummary[] }>("note_related", { id: noteId });
-  return r?.notes ?? EMPTY_RELATED;
+const EMPTY_REASONS = new Map<string, RelatedReason>();
+const EMPTY_RELATED_DATA: RelatedData = { notes: EMPTY_RELATED, reasons: EMPTY_REASONS };
+export const noteRelatedCache = createNoteFetchCache<RelatedData>(async (noteId) => {
+  const r = await callSilent<{ notes: NoteSummary[]; reasons?: RelatedReason[] }>("note_related", { id: noteId });
+  if (!r?.notes?.length) return EMPTY_RELATED_DATA;
+  return { notes: r.notes, reasons: new Map((r.reasons ?? []).map((x) => [x.note_id, x])) };
 });
 
-export function useNoteRelated(noteId: string | null | undefined, refreshKey: number): NoteSummary[] {
+function useNoteRelatedData(noteId: string | null | undefined, refreshKey: number): RelatedData {
   const gen = useNoteOpenGen(noteId);
-  return useNoteFetch(noteRelatedCache, noteId, `${gen}:${refreshKey}`, EMPTY_RELATED).data;
+  return useNoteFetch(noteRelatedCache, noteId, `${gen}:${refreshKey}`, EMPTY_RELATED_DATA).data;
+}
+
+export function useNoteRelated(noteId: string | null | undefined, refreshKey: number): NoteSummary[] {
+  return useNoteRelatedData(noteId, refreshKey).notes;
+}
+
+/** 자동 후보 id → 일치 근거. `useNoteRelated` 와 같은 캐시 키라 IPC 는 늘지 않는다. */
+export function useNoteRelatedReasons(noteId: string | null | undefined, refreshKey: number): Map<string, RelatedReason> {
+  return useNoteRelatedData(noteId, refreshKey).reasons;
 }
 
 export const noteRelatedHiddenCountCache = createNoteFetchCache<number>(async (noteId) => {

@@ -1,5 +1,6 @@
 {
   "action": "Undo",
+  "done": "Undone",
   "deleted_named": "Deleted \"{{name}}\"",
   "link_removed": "Unlinked \"{{name}}\"",
   "note_moved": "Moved \"{{note}}\" to \"{{folder}}\"",

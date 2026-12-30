@@ -8,19 +8,18 @@ import { emitNotice } from "../../lib/invoke";
 import { useAiGlow, AI_GLOW_KEYS } from "../../stores/ai";
 import { fetchNoteSummary } from "../../lib/noteSummaries";
 import { t } from "../../i18n/t";
-import { BodyCollapseToggle } from "../BodyCollapseToggle";
+import { EditorCornerTools } from "../editor/EditorCornerTools";
 import { ErrorBoundary } from "../common/ErrorBoundary";
-import { ToolbarButton, ToolbarDivider } from "../common/toolbar";
-import { useToolbarRovingFocus } from "../common/useToolbarRovingFocus";
-import { CheatsheetPopover, Gesture, Key, Sep, type CheatsheetItem } from "../common/CheatsheetPopover";
-import {
-  IconCode, IconCopy, IconGrab, IconImageExport, IconLink, IconMouseDoubleClick, IconNote, IconPaperclip, IconRedo,
-  IconSearch, IconTree, IconUndo,
-} from "../icons";
+import { ToolbarButton } from "../common/toolbar";
+import { Gesture, Key, Sep, type CheatsheetItem } from "../common/CheatsheetPopover";
+import { IconCode, IconGrab, IconMouseDoubleClick, IconSearch, IconTree } from "../icons";
 import { InternalNotePicker } from "../attachments/InternalNotePicker";
 import { MapCanvas } from "../../lazySurfaces";
 import type { MapCanvasApi, NoteDropInfo } from "./MapCanvas";
-import { byId, parseMap, clearPos, DIRS, setDir, type Dir } from "./model";
+import { addPoint, byId, parseMap, clearPos, DIRS, setDir, patchEdgeStyle, setEdgeColor, removeEdge, isTreeEdgeId, type Dir, type Shape, type Tone } from "./model";
+import { detachFromParent, patchNodes, removeKeepChildren } from "./multi";
+import { DiagramDock, EdgeDockTools, NodeDockTools, type DiagramDockKind } from "./DiagramDock";
+import { useUiStore } from "../../stores/ui";
 import { TextPanel } from "./TextPanel";
 import { SearchStepper } from "../common/SearchStepper";
 import { createNoteForLabel, dropImageOnDiagram, dropNoteOnDiagram, linkNode, unlinkNode } from "./noteLinks";
@@ -28,11 +27,14 @@ import { serializeText, parseText } from "./text";
 import { toMermaid } from "./mermaid";
 import { buildProposal, isNoop, type Proposal } from "./proposal";
 import { useDiagramDoc } from "./useDiagramDoc";
+import { InkLayer } from "./InkLayer";
+import { useInkSketch } from "./useInkSketch";
+import { addRefToChat, useCanAddToChat } from "../../lib/addToChat";
+import { createPoint, findBookmark, pointAnchor, pointIdOf } from "../../lib/bookmarks";
+import { BookmarkTool } from "../html/BookmarkTool";
+import { onAnchorGoto } from "../html/htmlSectionEvents";
 
 const DIR_GLYPH: Record<Dir, string> = { right: "→", down: "↓", both: "↔" };
-
-/** 되돌리기 버튼을 눌러도 편집 중인 입력의 blur(=확정)가 먼저 일어나지 않게 — 안 막으면 취소+되돌리기가 두 번 먹는다. */
-const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
 const cheats = (): CheatsheetItem[] => [
   { heading: t("diagram.cheat_keys") },
@@ -59,7 +61,7 @@ const cheats = (): CheatsheetItem[] => [
   { rule: [Gesture(IconGrab, t("diagram.cheat_ctx"))], desc: t("diagram.cheat_ctx_desc") },
 ];
 
-export function DiagramSection(props: { section: Section; touch?: boolean }) {
+export function DiagramSection(props: { section: Section; touch?: boolean; readOnly?: boolean }) {
   return (
     <ErrorBoundary>
       <DiagramSectionInner {...props} />
@@ -67,14 +69,20 @@ export function DiagramSection(props: { section: Section; touch?: boolean }) {
   );
 }
 
-function DiagramSectionInner({ section, touch = false }: { section: Section; touch?: boolean }) {
-  const contentLocked = useNotesStore((s) => s.activeNote?.note?.content_locked ?? false);
+function DiagramSectionInner({ section, touch = false, readOnly: readOnlyProp = false }: { section: Section; touch?: boolean; readOnly?: boolean }) {
+  const canChat = useCanAddToChat();
+  // readOnlyProp: 폰의 오프라인 사본처럼 쓰기가 닿지 않는 때 — 잠금과 같게 다룬다.
+  const lockedByNote = useNotesStore((s) => s.activeNote?.note?.content_locked ?? false);
+  const contentLocked = lockedByNote || readOnlyProp;
   const doc = useDiagramDoc(section);
   const apiRef = useRef<MapCanvasApi | null>(null);
-  const roving = useToolbarRovingFocus<HTMLDivElement>();
   const glowClass = useAiGlow(AI_GLOW_KEYS.section(section.id));
   const { d, apply } = doc;
+  const sketch = useInkSketch(doc, apiRef);
   const [sel, setSel] = useState<string | null>(null);
+  // 도크 맥락의 원본 — 캔버스가 알려 주는 선택(노드 id 목록 / 연결선 id).
+  const [selIds, setSelIds] = useState<string[]>([]);
+  const [selEdge, setSelEdge] = useState<string | null>(null);
   const [textOpen, setTextOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const selNode = sel ? byId(d).get(sel) : undefined;
@@ -106,6 +114,8 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
     apiRef.current?.focus();
   };
   const onSelect = useCallback((id: string | null) => setSel(id), []);
+  const onSelectMany = useCallback((ids: string[]) => setSelIds(ids), []);
+  const onSelectEdge = useCallback((id: string | null) => setSelEdge(id), []);
 
   // AI 가 이 섹션을 읽고 고치는 통로 — 원본은 텍스트 투영이고, 돌려받는 값은 텍스트(또는 v2 JSON)다(R5).
   const dRef = useRef(d);
@@ -186,75 +196,99 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
     if (noteId) apply(linkNode(dRef.current, selNode.id, noteId));
   };
 
-  /** 선택 버블에 얹는 노드 동사 — 노트 링크 열기/해제, 새 노트로 승격(노트 선택기를 이 조립부가 쥐고 있다). */
-  const nodeExtras = (id: string) => {
-    const n = byId(d).get(id);
-    if (!n) return null;
-    return (
-      <>
-        <ToolbarButton
-          testId="diagram-node-link"
-          title={n.link ? t("editor.diagram_unlink_note") : t("editor.diagram_link_note")}
-          active={!!n.link}
-          onClick={() => (n.link ? apply(unlinkNode(d, n.id)) : setPicking(true))}
-        >
-          <IconLink size={15} strokeWidth={2} />
-        </ToolbarButton>
-        {!n.link && (
-          <ToolbarButton testId="diagram-node-promote" title={t("diagram.promote_note")} onClick={() => void promote()}>
-            <IconNote size={15} strokeWidth={2} />
-          </ToolbarButton>
-        )}
-      </>
-    );
+  const noteId = useNotesStore((s) => s.activeNote?.note.id);
+  // 포인트(PLAN-2026-12-07-points): DiagramV2.points 에 {id, node_id, last} 를 적고 첨부 행 "pt-<id>" 를 만든다(lib/bookmarks.ts createPoint).
+  // 노드 id 는 문서 안에서 안정적이라 앵커는 그대로 노드, 노드가 지워지면 끊어진다(last = 마지막 라벨).
+  const attachments = useNotesStore((s) => s.activeNote?.attachments);
+  const bookmarkNode = async (id: string, label: string) => {
+    if (!noteId) return;
+    try {
+      await createPoint(noteId, section.id, label || t("search.chat_ref_node"), (pid) => {
+        const same = dRef.current.points?.find((p) => p.node_id === id); // 같은 노드에 이미 있으면 그 id 를 이어 쓴다
+        if (same) return same.id;
+        if (contentLocked) return false;
+        apply(addPoint(dRef.current, pid, id), { silent: true }); // 이력 밖 — 되돌리면 첨부 행만 남는다
+        return pid;
+      });
+    } catch {
+      // silent-ok: call() 이 실패 토스트를 이미 띄웠다.
+    }
+  };
+  useEffect(
+    () =>
+      onAnchorGoto(section.id, (a) => {
+        const pid = pointIdOf(a);
+        if (!pid) return;
+        const pt = dRef.current.points?.find((p) => p.id === pid);
+        if (pt && dRef.current.nodes.some((n) => n.id === pt.node_id)) apiRef.current?.goTo(pt.node_id);
+        else emitNotice(t("points.broken", { value: pt?.last ?? "" })); // 끊어짐(노드 삭제) — 조용히 끝내지 않는다
+      }),
+    [section.id],
+  );
+
+  const readOnly = touch || contentLocked || !!proposal;
+  // 읽기 전용(폰·잠금·제안 대기)이면 선택 도구는 안 낸다 — 예전 선택 버블이 안 뜨던 조건과 같다.
+  // 검색 중에는 검색 입력·스테퍼가 맥락 칸을 쥔다 — ◀▶ 가 노드를 고를 때마다 도구가 노드로 바뀌면 스테퍼가 사라진다.
+  const kind: DiagramDockKind = readOnly || searchOpen
+    ? "all"
+    : selEdge
+      ? "edge"
+      : selIds.length > 1
+        ? "nodes"
+        : selIds.length === 1
+          ? "node"
+          : "all";
+  const pointHereOf = (nodeId: string) => {
+    const pt = d.points?.find((p) => p.node_id === nodeId);
+    return pt ? findBookmark(attachments, section.id, pointAnchor(pt.id)) : undefined;
+  };
+  const clearSelection = () => apiRef.current?.select(null);
+  const pickedNode = selIds.length === 1 ? byId(d).get(selIds[0]) : undefined;
+  const exportMermaid = () => {
+    void navigator.clipboard
+      .writeText(toMermaid(d))
+      .then(() => emitNotice(t("diagram.mermaid_copied")))
+      .catch(() => emitNotice(t("diagram.mermaid_copy_failed")));
   };
 
-  return (
-    <div className={`map-section ${glowClass}`.trim()} data-testid="diagram-section">
-      <div
-        className="section-toolbar"
-        data-testid="diagram-view-tools"
-        role="toolbar"
-        aria-label={t("diagram.tools")}
-        ref={roving.ref}
-        onKeyDown={roving.onKeyDown}
-        style={{ gap: "var(--space-2)" }}
-      >
-        {!touch && (
-          <>
-            <ToolbarButton testId="diagram-undo" disabled={!doc.canUndo} title={t("diagram.undo")} onMouseDown={keepFocus} onClick={doc.undo}>
-              <IconUndo size={15} strokeWidth={2} />
-            </ToolbarButton>
-            <ToolbarButton testId="diagram-redo" disabled={!doc.canRedo} title={t("diagram.redo")} onMouseDown={keepFocus} onClick={doc.redo}>
-              <IconRedo size={15} strokeWidth={2} />
-            </ToolbarButton>
-            <ToolbarDivider />
-          </>
-        )}
-        <div className="map-toolbar-spacer" />
-        {!touch && (
-          <>
-            <ToolbarButton testId="diagram-export-png" title={t("editor.diagram_export_png")} onClick={() => void apiRef.current?.exportPng("file")}>
-              <IconImageExport size={15} strokeWidth={2} />
-            </ToolbarButton>
-            <ToolbarButton testId="diagram-export-png-attach" title={t("editor.diagram_export_png_attach")} onClick={() => void apiRef.current?.exportPng("attach")}>
-              <IconPaperclip size={15} strokeWidth={2} />
-            </ToolbarButton>
-            <ToolbarButton
-              testId="diagram-copy-mermaid"
-              title={t("diagram.copy_mermaid")}
-              onClick={() => {
-                void navigator.clipboard
-                  .writeText(toMermaid(d))
-                  .then(() => emitNotice(t("diagram.mermaid_copied")))
-                  .catch(() => emitNotice(t("diagram.mermaid_copy_failed")));
-              }}
-            >
-              <IconCopy size={15} strokeWidth={2} />
-            </ToolbarButton>
-            <ToolbarDivider />
-          </>
-        )}
+  /** 맥락 칸의 도구 — 맥락별로 조립한다(노드·연결 도구는 DiagramDock.tsx, 전체 도구는 검색 상태를 쥔 여기). */
+  const tools =
+    kind === "edge" && selEdge ? (
+      <EdgeDockTools
+        style={d.edges.find((x) => x.id === selEdge)?.style}
+        tree={isTreeEdgeId(selEdge)}
+        onStyle={(patch) => {
+          const next = patchEdgeStyle(d, selEdge, patch);
+          if (next !== d) apply(next);
+        }}
+        onColor={(tone: Tone) => {
+          const next = setEdgeColor(d, selEdge, tone);
+          if (next !== d) apply(next);
+        }}
+        onLabel={() => apiRef.current?.editEdgeLabel()}
+        onRemove={() => {
+          apply(isTreeEdgeId(selEdge) ? detachFromParent(d, selEdge.slice(2)) : removeEdge(d, selEdge));
+          clearSelection();
+        }}
+      />
+    ) : kind === "node" || kind === "nodes" ? (
+      <NodeDockTools
+        count={selIds.length}
+        node={pickedNode}
+        onShape={(shape: Shape | undefined) => apply(patchNodes(d, selIds, { shape }))}
+        onTone={(tone: Tone) => apply(patchNodes(d, selIds, { color: tone === "default" ? undefined : tone }))}
+        onRemove={() => {
+          apply(removeKeepChildren(d, selIds));
+          clearSelection();
+        }}
+        onOpenLink={(noteId) => void openLink(noteId)}
+        onUnlink={() => pickedNode && apply(unlinkNode(d, pickedNode.id))}
+        onPickLink={() => setPicking(true)}
+        onPromote={() => void promote()}
+        extra={!touch && pickedNode ? <BookmarkTool here={pointHereOf(pickedNode.id)} onAdd={() => bookmarkNode(pickedNode.id, pickedNode.label)} /> : undefined}
+      />
+    ) : (
+      <>
         {!touch && !contentLocked && (
           <span className="map-dir-btns" role="group" aria-label={t("diagram.dir_label")} data-testid="map-dir-btns">
             {DIRS.map((dr: Dir) => (
@@ -298,7 +332,7 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
                 setHit(-1);
               }}
               onKeyDown={(e) => {
-                e.stopPropagation(); // 도구줄 로빙·캔버스 키 동사로 번지지 않게
+                e.stopPropagation(); // 도크 로빙·캔버스 키 동사로 번지지 않게
                 if (e.nativeEvent.isComposing) return; // 한글 조합 중 Enter 는 글자 확정이다 — 이동 금지
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -322,8 +356,17 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
         <ToolbarButton testId="diagram-text-toggle" title={t("diagram.text_toggle")} active={textOpen} onClick={() => setTextOpen((v) => !v)}>
           <IconCode size={15} strokeWidth={2} />
         </ToolbarButton>
-      </div>
-      <div className="map-stage">
+      </>
+    );
+
+  return (
+    <div className={`map-section ${glowClass}`.trim()} data-testid="diagram-section">
+      {/* editor-dock-host: 도크 높이(--dock-h)·위치 기준. 첫 pointerdown 은 헤더 접힘 신호(D7). 도크는 스크롤·이동으로 숨지 않는다. */}
+      <div
+        className="map-stage editor-dock-host"
+        data-text={textOpen || undefined}
+        onPointerDownCapture={() => useUiStore.getState().setEditorChromeCollapsed(true)}
+      >
         <Suspense fallback={null}>
           <MapCanvas
             doc={doc}
@@ -332,13 +375,18 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
             onOpenLink={(noteId) => void openLink(noteId)}
             apiRef={apiRef}
             onSelect={onSelect}
-            nodeExtras={(id) => nodeExtras(id)}
+            onSelectMany={onSelectMany}
+            onSelectEdge={onSelectEdge}
             highlightIds={matchSet}
             onSearchOpen={openSearch}
             onOpenText={() => setTextOpen(true)}
+            onBookmark={touch || contentLocked ? undefined : (id, label) => void bookmarkNode(id, label)}
+            onAddToChat={canChat ? (id, label) => addRefToChat({ t: "node", section_id: section.id, node_id: id }, label || t("search.chat_ref_node")) : undefined}
             dropId={`diagram:${section.id}`}
             onDropNote={(info) => void dropNote(info)}
-          />
+          >
+            {!touch && !contentLocked && <InkLayer sketch={sketch} penAuto />}
+          </MapCanvas>
         </Suspense>
         {proposal && (
           <div className="map-proposal" role="alertdialog" aria-label={t("diagram.proposal_title")} data-testid="map-proposal" onKeyDown={(e) => { if (e.key === "Escape") setProposal(null); }}>
@@ -364,6 +412,30 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
             </button>
           </div>
         )}
+        {/* 도크가 서는 칸 — 우하단 도구(코너)·텍스트 패널 옆으로 비킨다(diagram.css). Esc 는 키보드를 캔버스로 돌려준다. */}
+        <div
+          className="map-dock-area"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") apiRef.current?.focus();
+          }}
+        >
+          <DiagramDock
+            kind={kind}
+            count={selIds.length}
+            touch={touch}
+            tools={tools}
+            canUndo={doc.canUndo}
+            canRedo={doc.canRedo}
+            onUndo={doc.undo}
+            onRedo={doc.redo}
+            onAddNode={() => apiRef.current?.addNode()}
+            addDisabled={readOnly}
+            onClearSelection={clearSelection}
+            onPng={(to) => void apiRef.current?.exportPng(to)}
+            onCopyMermaid={exportMermaid}
+            sketch={touch ? undefined : { on: sketch.active, toggle: () => sketch.setActive(!sketch.active) }}
+          />
+        </div>
         {textOpen && <TextPanel doc={doc} readOnly={contentLocked || !!proposal} touch={touch} />}
       </div>
       {picking && selNode && (
@@ -376,11 +448,13 @@ function DiagramSectionInner({ section, touch = false }: { section: Section; tou
           onCancel={() => setPicking(false)}
         />
       )}
+      {/* 텍스트 패널(.map-text, min(320px,42%))이 열리면 그 왼쪽으로 비킨다 — 글 칸을 덮지 않게. */}
       {!touch && (
-        <div data-testid="diagram-hint-bar" className="section-statusbar">
-          <BodyCollapseToggle />
-          <CheatsheetPopover title={t("diagram.cheat_title")} items={cheats()} />
-        </div>
+        <EditorCornerTools
+          title={t("diagram.cheat_title")}
+          items={cheats()}
+          style={textOpen ? { right: "calc(min(320px, 42%) + var(--content-inset))" } : undefined}
+        />
       )}
     </div>
   );

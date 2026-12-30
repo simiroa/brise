@@ -89,7 +89,7 @@ describe("buildImportPlan", () => {
     expect(buildImportPlan(batch({ text: "  \n " })).hasContent).toBe(false);
   });
 
-  it("상한: 개별 25MB 초과·이미지가 아님·셸 오류 항목은 건너뛰고 skipped 로 센다(조용히 버리지 않는다)", () => {
+  it("상한: 개별 25MB 초과·셸 오류 항목은 건너뛰고 skipped 로 센다(조용히 버리지 않는다) — pdf 같은 이미지 아닌 파일은 받는다", () => {
     const p = buildImportPlan(
       batch({
         items: [
@@ -102,8 +102,8 @@ describe("buildImportPlan", () => {
         omitted: 3,
       }),
     );
-    expect(p.files.map((f) => f.idx)).toEqual([0, 4]);
-    expect(p.skipped).toBe(3 + 3);
+    expect(p.files.map((f) => f.idx)).toEqual([0, 2, 4]);
+    expect(p.skipped).toBe(3 + 2);
   });
 
   it("상한: 한 번에 20장·총 100MB 를 넘는 것도 skipped", () => {

@@ -5,7 +5,7 @@ import { t } from "../../i18n/t";
 import { call, emitNotice } from "../../lib/invoke";
 import { reportFallback } from "../../lib/diag";
 import { createInboxMemo } from "../../lib/noteActions";
-import { aiCreds } from "../../stores/ai";
+import { aiProfileArgs } from "../../stores/ai";
 import { row } from "./shared";
 import { SettingsRow } from "./SettingsRow";
 import { PromptDialog } from "../PromptDialog";
@@ -132,10 +132,7 @@ export function PetPersonaSection({ onPresetChange }: PetPersonaSectionProps = {
       const res = await call<{ generated: string }>("ai_generate_from_prompt", {
         prompt: promptText,
         context_text: conversationText,
-        // D1(AUDIT-2026-09-26) 후속: 이 호출도 provider 를 아예 안 보내 Rust 쪽 provider: String
-        // 필수 인자에서 매번 조용히 거부되고 있었다(commands/ai.rs) — aiCreds() 로 실제 크리덴셜을
-        // 채운다(stores/ai.ts::aiCreds, 크리덴셜 로직 중복 금지).
-        ...(await aiCreds()),
+        ...(await aiProfileArgs()),
       });
 
       if (res && res.generated) {

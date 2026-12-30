@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let reportError: ((error: { code: string; message: string }) => void) | undefined;
@@ -7,7 +7,8 @@ let reportUndo:
   | ((toast: {
       id: number;
       label: string;
-      onUndo: () => void;
+      onUndo: () => unknown;
+      isUndo?: boolean;
       actionLabel?: string;
       extraAction?: { label: string; onAction: () => void };
     }) => void)
@@ -18,9 +19,12 @@ vi.mock("../lib/invoke", () => ({
   onAppNotice: (listener: typeof reportNotice) => { reportNotice = listener; },
 }));
 
+const holdUndoTimers = vi.hoisted(() => vi.fn());
+let dismissUndo: ((undoId: number) => void) | undefined;
 vi.mock("../lib/undo", () => ({
+  holdUndoTimers,
   onUndoToast: (listener: typeof reportUndo) => { reportUndo = listener; },
-  onUndoToastDismiss: vi.fn(),
+  onUndoToastDismiss: (listener: typeof dismissUndo) => { dismissUndo = listener; },
 }));
 
 import { Toast } from "./Toast";
@@ -56,6 +60,28 @@ describe("Toast", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("파일 오류");
     expect(alert.textContent).toContain("다른 앱에서 열려 있어요");
+  });
+
+  it("--toast-top 이 있으면(폰) 알림이 위 앵커로 뜨고 되돌리기 버튼이 눌린다 · 없으면 기존 하단 우측", () => {
+    const onUndo = vi.fn();
+    document.documentElement.style.setProperty("--toast-top", "40px");
+    try {
+      render(<Toast />);
+      act(() => reportUndo?.({ id: 1, label: "Updated", onUndo, isUndo: true }));
+      const region = screen.getByRole("region");
+      expect(region.hasAttribute("data-top")).toBe(true);
+      expect(region.style.top).toBe("var(--toast-top)");
+      expect(region.style.bottom).toBe("");
+      fireEvent.click(screen.getByRole("button", { name: /undo/i }));
+      expect(onUndo).toHaveBeenCalledTimes(1);
+    } finally {
+      document.documentElement.style.removeProperty("--toast-top");
+    }
+    cleanup();
+    render(<Toast />);
+    act(() => reportNotice?.("hello"));
+    expect(screen.getByRole("region").hasAttribute("data-top")).toBe(false);
+    expect(screen.getByRole("region").style.bottom).not.toBe("");
   });
 
   it("announces notices without interrupting the current task", () => {
@@ -165,5 +191,117 @@ describe("Toast", () => {
 
     const buttons = screen.getAllByRole("button");
     expect(buttons.map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Undo", "Close notification"]);
+  });
+
+  // 카드 더미(2026-11-25)
+  describe("card stack", () => {
+    const card = (text: string) => screen.getByText(text).closest<HTMLElement>(".u435-t")!;
+    const region = () => screen.getByRole("region");
+    beforeEach(() => {
+      holdUndoTimers.mockClear();
+      useSettingsStore.setState({ uiLang: "en" });
+    });
+
+    it("stacks newest in front, fans out on hover, and shows over-cap undo toasts only when fanned", () => {
+      render(<Toast />);
+      act(() => {
+        for (const n of [1, 2, 3, 4]) reportUndo?.({ id: n, label: `u${n}`, onUndo: vi.fn(), isUndo: true });
+      });
+      expect(card("u4").hasAttribute("data-back")).toBe(false);
+      expect(card("u3").hasAttribute("data-back")).toBe(true);
+      expect(card("u1").style.getPropertyValue("--o")).toBe("0");
+
+      fireEvent.pointerEnter(region());
+      expect(card("u1").style.getPropertyValue("--o")).toBe("1");
+      expect(card("u1").style.getPropertyValue("--y")).toBe("-192px"); // 3 × (56 + 8)
+      expect(card("u3").hasAttribute("data-back")).toBe(false);
+    });
+
+    it("an error still shows when undo toasts already fill the cap", () => {
+      render(<Toast />);
+      act(() => {
+        for (const n of [1, 2, 3]) reportUndo?.({ id: n, label: `u${n}`, onUndo: vi.fn(), isUndo: true });
+        reportError?.({ code: "DB", message: "boom" });
+      });
+      expect(screen.getByRole("alert")).toBeTruthy();
+    });
+
+    it("hover stops both the lifetime and the delayed commit; leaving resumes them", () => {
+      vi.useFakeTimers();
+      try {
+        render(<Toast />);
+        act(() => reportNotice?.("hold me"));
+        fireEvent.pointerEnter(region());
+        expect(holdUndoTimers).toHaveBeenLastCalledWith(true);
+        act(() => void vi.advanceTimersByTime(20_000));
+        expect(screen.getByText("hold me")).toBeTruthy();
+
+        fireEvent.pointerLeave(region());
+        act(() => void vi.advanceTimersByTime(200));
+        expect(holdUndoTimers).toHaveBeenLastCalledWith(false);
+        act(() => void vi.advanceTimersByTime(4000));
+        expect(screen.queryByText("hold me")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("closing the last toast while hovering releases the pause (no pointerleave ever arrives)", () => {
+      render(<Toast />);
+      act(() => reportNotice?.("bye"));
+      fireEvent.pointerEnter(region());
+      fireEvent.click(screen.getByRole("button", { name: /close notification/i }));
+      expect(screen.queryByRole("region")).toBeNull();
+      expect(holdUndoTimers).toHaveBeenLastCalledWith(false);
+    });
+
+    it("undo turns the same card into the confirmation, even though the primitive dismisses it synchronously", () => {
+      render(<Toast />);
+      const onUndo = vi.fn(() => dismissUndo?.(7));
+      act(() => reportUndo?.({ id: 7, label: "Deleted", onUndo, isUndo: true }));
+      const el = card("Deleted");
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(onUndo).toHaveBeenCalledTimes(1);
+      expect(el.isConnected).toBe(true);
+      expect(el.classList.contains("is-undo")).toBe(true);
+      expect((screen.getByText("Undo") as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("never claims success: a false result closes the card, and an error after undo withdraws the confirmation", () => {
+      render(<Toast />);
+      act(() => reportUndo?.({ id: 8, label: "skipped", onUndo: () => false, isUndo: true }));
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(screen.queryByText("skipped")).toBeNull();
+
+      act(() => reportUndo?.({ id: 9, label: "failed", onUndo: vi.fn(), isUndo: true }));
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      act(() => reportError?.({ code: "DB", message: "boom" }));
+      expect(screen.queryByText("failed")).toBeNull();
+      expect(screen.getByRole("alert")).toBeTruthy();
+    });
+
+    it("a plain action toast closes instead of claiming it undid something", () => {
+      render(<Toast />);
+      act(() => reportUndo?.({ id: 10, label: "Suggestions ready", onUndo: vi.fn(), actionLabel: "View" }));
+      fireEvent.click(screen.getByRole("button", { name: "View" }));
+      expect(screen.queryByText("Suggestions ready")).toBeNull();
+    });
+
+    it("Escape closes the focused toast, moves focus to the next one, then back where it came from", () => {
+      render(<><button type="button">outside</button><Toast /></>);
+      screen.getByText("outside").focus();
+      act(() => reportNotice?.("first"));
+      act(() => reportNotice?.("second"));
+      const x = (text: string) => card(text).querySelector<HTMLElement>(".u435-x")!;
+      act(() => x("second").focus());
+      const escaped = vi.fn();
+      document.addEventListener("keydown", escaped);
+      fireEvent.keyDown(x("second"), { key: "Escape" });
+      expect(document.activeElement).toBe(x("first"));
+      fireEvent.keyDown(x("first"), { key: "Escape" });
+      document.removeEventListener("keydown", escaped);
+      expect(escaped).not.toHaveBeenCalled(); // 뒤의 모달까지 닫지 않는다
+      expect(document.activeElement).toBe(screen.getByText("outside"));
+    });
   });
 });

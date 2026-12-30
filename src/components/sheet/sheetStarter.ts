@@ -53,6 +53,15 @@ export function createScheduleSheetJson(): string {
   return serializeSheet(doc);
 }
 
+/** 브리프 문구 템플릿(PLAN-2026-11-27 B) — 머리글 "문구|출처" + 예시 2행. 이 노트를 설정 › 브리프 · 문구에서 소스로 고르면
+ *  브리프 머리줄이 이 표에서 뽑는다(lib/phraseSources.ts 의 머리글 규칙과 같은 열 이름). */
+export function createPhrasesSheetJson(): string {
+  const doc = emptySheet();
+  doc.cols = [{ w: 320, fmt: "text" }, { w: 140, fmt: "text" }];
+  doc.cells = cells("presets.starter_phrases_head", "presets.starter_phrases_row1", "presets.starter_phrases_row2");
+  return serializeSheet(doc);
+}
+
 export function createTrackerSheetJson(): string {
   const doc = emptySheet();
   doc.cols = [

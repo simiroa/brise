@@ -23,7 +23,7 @@ pub const FTS_MAX_ROWS: usize = 200;
 
 /// A1 표기 → (0-based col, 0-based row). `^[A-Z]{1,2}[1-9][0-9]*$` 만 통과한다.
 /// `$` 절대참조 플래그는 셀 **키**에 올 수 없다(수식 안에서만 쓴다).
-fn parse_a1(key: &str) -> Option<(usize, usize)> {
+pub(crate) fn parse_a1(key: &str) -> Option<(usize, usize)> {
     let bytes = key.as_bytes();
     let letters = bytes.iter().take_while(|b| b.is_ascii_uppercase()).count();
     if letters == 0 || letters > 2 || letters == key.len() {
@@ -87,6 +87,22 @@ pub fn sheet_to_tsv(json: &str, max_rows: Option<usize>) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+/// 시트의 한 범위(`B2:D9` 또는 한 칸 `B2`) → (TSV, 싣지 못한 행 수). 값은 적힌 그대로(수식은 수식 글) — 다른 AI 투영과 같은 규칙. None = 시트·범위가 아니다.
+pub fn range_to_tsv(json: &str, range: &str, max_rows: usize) -> Option<(String, usize)> {
+    let (a, b) = range.split_once(':').unwrap_or((range, range));
+    let ((c1, r1), (c2, r2)) = (parse_a1(a)?, parse_a1(b)?);
+    let (c1, c2, r1, r2) = (c1.min(c2), c1.max(c2), r1.min(r2), r1.max(r2));
+    let g = grid(json, None)?;
+    // 내용이 있는 마지막 행까지만 — 열 전체를 골라도 빈 줄을 싣지 않는다.
+    let end = (r2 + 1).min(g.len()).max(r1);
+    let rows = end - r1;
+    let cell = |r: usize, c: usize| g.get(r).and_then(|row| row.get(c)).map(String::as_str).unwrap_or("");
+    let width = g.first().map_or(0, Vec::len);
+    let c_end = c2.min(width.max(c1 + 1) - 1);
+    let tsv = (r1..r1 + rows.min(max_rows)).map(|r| (c1..=c_end).map(|c| cell(r, c)).collect::<Vec<_>>().join("\t")).collect::<Vec<_>>().join("\n");
+    Some((tsv, rows.saturating_sub(max_rows)))
 }
 
 /// 시트 JSON → GFM 표(전체 행). 1행 = 헤더(specs/features/sheet.md 서식 결정).
@@ -173,7 +189,39 @@ pub fn diagram_to_text(json: &str) -> Option<String> {
     Some(parts.join("\n"))
 }
 
-/// 섹션 하나의 "사람/모델이 읽는 본문". sheet 면 TSV, diagram 이면 요소 텍스트 투영, 그 외(또는 JSON 파싱 실패)는 body_md 그대로.
+/// HTML 섹션 본문 → FTS/검색 스니펫/AI 컨텍스트용 평문(PLAN-2026-12-04-html-section §5.5).
+/// `<script>`·`<style>`·`<noscript>`·`<template>` 내부 텍스트는 제외하고 보이는 텍스트만 공백으로 합친다.
+pub fn html_to_text(html: &str) -> String {
+    use scraper::{ElementRef, Html, Node};
+    let frag = Html::parse_fragment(html);
+    let mut parts: Vec<String> = Vec::new();
+    fn walk(el: ElementRef<'_>, out: &mut Vec<String>) {
+        if matches!(el.value().name(), "script" | "style" | "noscript" | "template") {
+            return;
+        }
+        for child in el.children() {
+            match child.value() {
+                Node::Text(t) => {
+                    let norm = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !norm.is_empty() {
+                        out.push(norm);
+                    }
+                }
+                Node::Element(_) => {
+                    if let Some(child_el) = ElementRef::wrap(child) {
+                        walk(child_el, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(frag.root_element(), &mut parts);
+    parts.join(" ")
+}
+
+/// 섹션 하나의 "사람/모델이 읽는 본문". sheet 면 TSV, diagram 이면 요소 텍스트 투영,
+/// page·slide 면 태그 제거 평문, 그 외는 body_md 그대로.
 pub fn section_text(body_md: &str, kind: &str, max_rows: Option<usize>) -> String {
     if kind == KIND {
         if let Some(tsv) = sheet_to_tsv(body_md, max_rows) {
@@ -183,8 +231,11 @@ pub fn section_text(body_md: &str, kind: &str, max_rows: Option<usize>) -> Strin
         if let Some(text) = diagram_to_text(body_md) {
             return text;
         }
+    } else if matches!(kind, "page" | "slide") {
+        return html_to_text(body_md);
     }
-    body_md.to_string()
+    // 살아 있는 보기(```brise-view)의 조건 글은 노트 내용이 아니다 — 검색·RAG·AI 본문에서 뺀다(W10). 펜스가 없으면 그대로.
+    super::live_view::strip(body_md)
 }
 
 /// 노트 하나의 섹션 본문을 합친 텍스트 (구분자 = 빈 줄, 예전 SQL group_concat 과 동일).
@@ -541,5 +592,33 @@ mod tests {
         // JSON 파싱 실패 시 원본 그대로 반환
         let invalid = "not valid json";
         assert_eq!(section_text(invalid, "diagram", None), invalid);
+    }
+
+    #[test]
+    /// page·slide 섹션은 태그·`<style>`·`<script>`를 제외하고 보이는 텍스트만 FTS 에 색인된다.
+    fn fts_indexes_html_plain_text_without_tags_or_styles() {
+        let (mut conn, note_id) = setup();
+        let page_html = r#"<style>body { color: red; } .hidden-css { display: none; }</style>
+            <script>const secretVar = 123;</script>
+            <section><h1>분기 보고서</h1><p>매출이 <strong>25%</strong> 성장했어요.</p></section>"#;
+        let slide_html = r#"<section class="slide"><h2>슬라이드 제목</h2><p>발표 요점</p></section>"#;
+
+        sections::create_with_body_and_kind(&mut conn, &note_id, Some("페이지".into()), page_html.into(), Some("page".into())).unwrap();
+        // slide 는 새로 만들 수 없다(validate_kind) — 옛 행이 남은 DB 를 흉내 내 page 로 만든 뒤 종류만 되돌리고 다시 색인한다.
+        let slide = sections::create_with_body_and_kind(&mut conn, &note_id, Some("슬라이드".into()), slide_html.into(), Some("page".into())).unwrap();
+        conn.execute("UPDATE sections SET kind='slide' WHERE id=?1", [&slide.id]).unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::repo::fts::fts_upsert(&tx, &note_id).unwrap();
+        tx.commit().unwrap();
+
+        let body: String = conn
+            .query_row("SELECT body FROM notes_fts WHERE note_id=?1", [&note_id], |r| r.get(0))
+            .unwrap();
+        assert!(body.contains("분기 보고서"), "page 텍스트 색인: {body}");
+        assert!(body.contains("25%"), "page 중첩 태그 텍스트 색인: {body}");
+        assert!(body.contains("슬라이드 제목"), "slide 텍스트 색인: {body}");
+        assert!(!body.contains("hidden-css"), "style 내용 제외: {body}");
+        assert!(!body.contains("secretVar"), "script 내용 제외: {body}");
+        assert!(!body.contains("<h1>"), "HTML 태그 제외: {body}");
     }
 }

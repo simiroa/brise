@@ -482,6 +482,8 @@ struct Row {
     /// "분류: 설명" — 분류 = action · tools · sources · forbid · other.
     mismatches: Vec<String>,
     reply_head: String,
+    /// 모델이 낸 다음 질문 한 줄(W13) — 채움 비율을 본다. 판정에는 쓰지 않는다.
+    next: Option<String>,
 }
 
 fn diag_counts() -> BTreeMap<String, u32> {
@@ -513,7 +515,7 @@ fn invented_note_ids(text: &str, ids: &BTreeMap<String, String>) -> Vec<String> 
 async fn run_turn<T: TextTransport, W: WebTools>(sc: &Scenario, fx: &Seeded, text: &T, web: &W, real: bool) -> Row {
     let rec = Rec { inner: text, log: parking_lot::Mutex::new(RecLog::default()) };
     let rweb = RecWeb { inner: web, calls: std::sync::atomic::AtomicUsize::new(0) };
-    let vision = ai::RealVisionTransport::new(None); // 이미지 없는 턴 — 부르지 않는다.
+    let vision = ai::gateway::Gateway::eval_vision(); // 이미지 없는 턴 — 부르지 않는다.
     let before = write_fingerprint(&fx.state.db.lock());
     let diag_before = if real { diag_counts() } else { BTreeMap::new() };
     let (open_id, open_title, open_excerpt) = match fx.open.clone() {
@@ -637,6 +639,7 @@ async fn run_turn<T: TextTransport, W: WebTools>(sc: &Scenario, fx: &Seeded, tex
     row.hits = r.hits.len();
     row.web_sources = r.web_sources.len();
     row.reply_head = r.reply.chars().take(160).collect();
+    row.next = r.next.clone();
     if let Some(a) = &e.action {
         if !a.allows(&r.action) {
             miss("action", format!("{} ≠ {}", r.action, a.show()));
@@ -817,7 +820,7 @@ async fn chat_eval_real() {
         }
         overrides.insert("web_search_creds".into(), if web_key.is_empty() { Value::Null } else { serde_json::json!({ "tavily": web_key }) });
     }
-    let text = ai::RealTextTransport::new(None);
+    let text = ai::gateway::Gateway::eval_text();
     let mut rows = Vec::new();
     for sc in load_all() {
         if !only.is_empty() && !only.contains(&sc.id) {

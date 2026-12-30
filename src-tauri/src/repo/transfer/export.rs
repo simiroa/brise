@@ -54,8 +54,9 @@ pub(crate) fn is_secret_setting_key(key: &str) -> bool {
     // 이 설치본의 서버를 그대로 조회할 수 있다.
     // capture_ingest_token (크롬 익스텐션 ingest 리스너 bearer) — sync_token 과 같은 이유.
     // ai_provider_creds (비활성 프로바이더들의 키 보관함, settings_schema 주석) — ai_api_key 와 같은 비밀.
+    // ai_profiles (추가 AI 프로필 — api_key 포함) · ai_default_profile (그 id; 번들에 실린 id 가 남의 기기에서 허공을 가리키지 않게 같이 뺀다).
     // web_search_creds (웹 검색 키 API 키 묶음, PLAN-2026-11-02 W7) — ai_api_key 와 같은 비밀.
-    matches!(key, "ai_api_key" | "ai_provider_creds" | "web_search_creds" | "sync_token" | "capture_ingest_token")
+    matches!(key, "ai_api_key" | "ai_profiles" | "ai_default_profile" | "ai_provider_creds" | "web_search_creds" | "sync_token" | "capture_ingest_token")
 }
 
 /// Sync Phase 0 G3: `device_id` identifies *this* physical install, not the notes it holds — a
@@ -99,14 +100,26 @@ pub(crate) fn is_device_local_setting_key(key: &str) -> bool {
             // OKF 디스크 미러 폴더(노트북 키) — 이 기기 파일시스템 경로다. 번들을 받는 PC 가 남의 경로로 미러를 쓰기 시작하면 안 된다.
             // 노트북 키라 전역 settings 가 아니라 workspace_settings 행으로 오가므로 dump*/insert_notebook_settings 가 이 함수로 거른다.
             | "okf_mirror_path"
-            // 세컨드 브레인 기기 키 6종 — "이 PC 에서만". 번들을 받는 PC 에서 백그라운드 AI 호출이 저절로 켜지면 안 된다.
+            // 세컨드 브레인 기기 키 7종 — "이 PC 에서만". 번들을 받는 PC 에서 백그라운드 AI 호출이 저절로 켜지면 안 된다.
             | "brain_enabled"
             | "brain_tidy_period"
             | "brain_tidy_at"
             | "brain_report_period"
             | "brain_report_day"
             | "brain_daily_call_cap"
-            | "brain_light_model"
+            | "brain_quiet_hours"
+            | "brain_review_digest_at"
+            | "brain_review_digest_mark"
+            // 노트북 세컨드 브레인 스위치(workspace_settings 행, Q11) — 받는 PC 에서 백그라운드 AI 가 저절로 켜지면 안 된다(가져오기는 노트북 키만 받아 어차피 건너뛰지만 번들에도 싣지 않는다).
+            | "brain_on"
+            // 서비스별 AI 프로필 선택 — 프로필 id 는 이 기기의 목록에만 있다(남의 기기에선 허공을 가리킨다).
+            | "chat_ai_profile"
+            | "pet_ai_profile"
+            | "collect_ai_profile"
+            | "link_ai_profile"
+            // 메인 프로필 이름·하루 한도(PLAN-2026-11-20) — 프로필은 이 기기에만(GRILL-2026-11-11 Q7), brain_daily_call_cap 과 같은 급.
+            | "ai_main_profile_name"
+            | "ai_main_daily_call_cap"
             | "ai_judge_modes"
             | "ai_judge_baseline"
     )
@@ -192,7 +205,7 @@ fn export_folder_with<D: Db>(db: &mut D, data_dir: &Path, id: &str, dest_dir: &P
     let mut exported: Vec<(String, String)> = Vec::new(); // (note_id, exported_at)
     let mut skipped_count = 0;
     for note_id in &note_ids {
-        let detail = db.run(|conn| notes::note_detail(conn, note_id));
+        let detail = db.run(|conn| export_detail(conn, note_id));
         let written = detail.and_then(|detail| {
             let cites = db.run(|conn| crate::repo::knowledge::citations(conn, &detail.note.id)).unwrap_or_default();
             let file = out_dir.join(unique_filename(&out_dir, &slugify(&detail.note.title), "md"));
@@ -240,11 +253,18 @@ pub fn export_note(conn: &mut Connection, data_dir: &Path, id: &str, dest_path: 
 
 fn export_note_with<D: Db>(db: &mut D, data_dir: &Path, id: &str, dest_path: &Path) -> AppResult<ExportResult> {
     check_export_note_dest(dest_path)?;
-    let detail = db.run(|conn| notes::note_detail(conn, id))?; // NOT_FOUND
+    let detail = db.run(|conn| export_detail(conn, id))?; // NOT_FOUND
     let cites = db.run(|conn| crate::repo::knowledge::citations(conn, &detail.note.id)).unwrap_or_default();
     let out = write_note_md(data_dir, &detail, &cites, dest_path)?;
     db.run(|conn| mark_exported(conn, &detail.note.id, &out.exported_at))?;
     Ok(out)
+}
+
+/// 파일로 나가는 노트 — 살아 있는 보기(```brise-view)는 지금 목록의 글로 바뀐다(W10, `live_view::expand` 한 관문).
+fn export_detail(conn: &Connection, id: &str) -> AppResult<NoteDetail> {
+    let mut detail = notes::note_detail(conn, id)?;
+    crate::repo::live_view::expand_detail(conn, &mut detail);
+    Ok(detail)
 }
 
 /// W6 에서 format 인자가 없어졌다 — Tauri 는 모르는 인자를 조용히 버리므로, 옛 호출(`format: "html"`, `x.html`)이 오면
@@ -468,6 +488,11 @@ pub fn export_section_md(conn: &Connection, section_id: &str, dest_path: &Path) 
     }
     // 출처 인용 섬(K4)은 파일에서 `[^key]` + 정의 줄로 — 섬이 없으면 body_md 그대로(바이트 동일).
     let cites = crate::repo::knowledge::citations(conn, &note_id).unwrap_or_default();
+    let body_md = if body_md.contains(crate::repo::live_view::LANG) {
+        crate::repo::live_view::expand(conn, &crate::repo::live_view::workspace_for(conn, Some(&note_id))?, &body_md)
+    } else {
+        body_md
+    };
     let content = super::render::cites_to_footnotes(&body_md, &cites);
     Ok(ExportSectionMdResult {
         written_path: write_atomic(dest_path, content.as_bytes(), "md")?,
@@ -826,7 +851,15 @@ pub(crate) fn load_habits(conn: &Connection, workspace_id: Option<&str>) -> AppR
         .map_err(dberr)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(dberr)?;
-    Ok(super::bundle::HabitRows { habits, checks })
+    let mut stmt = conn
+        .prepare("SELECT s.habit_id, s.day, s.created_at FROM habit_skips s JOIN habits h ON h.id=s.habit_id WHERE ?1 IS NULL OR h.workspace_id=?1 ORDER BY s.habit_id, s.day")
+        .map_err(dberr)?;
+    let skips = stmt
+        .query_map([workspace_id], |r| Ok(super::bundle::HabitSkipRow { habit_id: r.get(0)?, day: r.get(1)?, created_at: r.get(2)? }))
+        .map_err(dberr)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?;
+    Ok(super::bundle::HabitRows { habits, checks, skips })
 }
 
 /// 노트북 맥락(L4) — 한 노트북(`Some`) 또는 전부(`None`, 전체 덤프).
@@ -891,13 +924,15 @@ pub(crate) fn load_knowledge(conn: &Connection, note_ids: &[String]) -> AppResul
 }
 
 /// 실린 섹션들의 세컨드 브레인 역할 — 자동화 id 는 빼고 싣는다(bundle.rs `section_roles` 주석).
+/// 싣는 키: summary·log(위키 주제) · intro·act:*(지침 노트 이름표, 주인 NULL). rewrite·index 는 싣지 않는다 — 카드·위키 단계는 기기 로컬이라 주인을 옮길 수 없고,
+/// 받는 쪽에서 처음 돌 때 다시 `claim`·`ensure` 한다(PLAN-2026-11-19-slots §6).
 pub(crate) fn load_section_roles(conn: &Connection, sections: &[SectionRow]) -> AppResult<Vec<SectionRoleRow>> {
     let ids: Vec<&str> = sections.iter().map(|s| s.id.as_str()).collect();
     let mut out = Vec::new();
     for chunk in ids.chunks(crate::util::IN_CHUNK) {
         let placeholders = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
         let mut stmt = conn
-            .prepare(&format!("SELECT section_id, role, user_released FROM automation_section_roles WHERE section_id IN ({placeholders}) ORDER BY section_id"))
+            .prepare(&format!("SELECT section_id, role, user_released FROM automation_section_roles WHERE section_id IN ({placeholders}) AND (role IN ('summary','log','intro') OR role LIKE 'act:%') ORDER BY section_id"))
             .map_err(dberr)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok(SectionRoleRow { section_id: r.get(0)?, role: r.get(1)?, user_released: r.get(2)? }))
@@ -966,7 +1001,8 @@ fn load_note_children(
         let sql = format!(
             // 참조 첨부(ext_path)는 번들에 담지 않는다 — 파일이 앱 폴더 밖에 있어 복사 대상이
             // 아니고, 이 기계의 절대경로는 받는 쪽에서 의미가 없다(import 의 CHECK 도 못 넘는다).
-            "SELECT id, note_id, name, kind, rel_path, url, size_bytes, position, created_at FROM attachments WHERE note_id IN ({placeholders}) AND ext_path IS NULL"
+            "SELECT {} FROM attachments WHERE note_id IN ({placeholders}) AND ext_path IS NULL",
+            super::bundle::ATTACHMENT_COLS
         );
         let mut stmt = conn.prepare(&sql).map_err(dberr)?;
         let rows: Vec<AttachmentRow> = stmt
@@ -1198,15 +1234,17 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
+    // 휴지통 노트는 번들에서 뺀다(dump_folder/dump_workspace 와 동일) — 휴지통까지 옮기려면 백업 ZIP.
+    const LIVE_NOTES: &str = "SELECT id FROM notes WHERE deleted_at IS NULL";
     let notes: Vec<NoteRow> = conn
-        .prepare(&format!("SELECT {} FROM notes", super::bundle::note_cols("")))
+        .prepare(&format!("SELECT {} FROM notes WHERE deleted_at IS NULL", super::bundle::note_cols("")))
         .map_err(dberr)?
         .query_map([], NoteRow::from_row)
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     let sections: Vec<SectionRow> = conn
-        .prepare(&format!("SELECT {} FROM sections", super::bundle::SECTION_COLS))
+        .prepare(&format!("SELECT {} FROM sections WHERE note_id IN ({LIVE_NOTES})", super::bundle::SECTION_COLS))
         .map_err(dberr)?
         .query_map([], SectionRow::from_row)
         .map_err(dberr)?
@@ -1215,7 +1253,7 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
     let section_roles = load_section_roles(conn, &sections)?;
     let knowledge = load_knowledge(conn, &notes.iter().map(|n: &NoteRow| n.id.clone()).collect::<Vec<_>>())?;
     let sources = conn
-        .prepare("SELECT id, note_id, name, ext, body, position, created_at FROM sources")
+        .prepare(&format!("SELECT id, note_id, name, ext, body, position, created_at FROM sources WHERE note_id IN ({LIVE_NOTES})"))
         .map_err(dberr)?
         .query_map([], SourceRow::from_row)
         .map_err(dberr)?
@@ -1223,7 +1261,10 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         .map_err(dberr)?;
     let attachments = conn
         // 참조 첨부 제외 — dump_notes_children 과 같은 이유(앱 폴더 밖 원본은 번들에 못 담는다).
-        .prepare("SELECT id, note_id, name, kind, rel_path, url, size_bytes, position, created_at FROM attachments WHERE ext_path IS NULL")
+        .prepare(&format!(
+            "SELECT {} FROM attachments WHERE ext_path IS NULL AND note_id IN ({LIVE_NOTES})",
+            super::bundle::ATTACHMENT_COLS
+        ))
         .map_err(dberr)?
         .query_map([], AttachmentRow::from_row)
         .map_err(dberr)?
@@ -1237,7 +1278,7 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     let note_tags = conn
-        .prepare("SELECT note_id, tag_id FROM note_tags")
+        .prepare(&format!("SELECT note_id, tag_id FROM note_tags WHERE note_id IN ({LIVE_NOTES})"))
         .map_err(dberr)?
         .query_map([], NoteTagRow::from_row)
         .map_err(dberr)?
@@ -1308,7 +1349,7 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     let note_regions = conn
-        .prepare("SELECT id, note_id, name, lat, lng, position, created_at FROM note_regions")
+        .prepare(&format!("SELECT id, note_id, name, lat, lng, position, created_at FROM note_regions WHERE note_id IN ({LIVE_NOTES})"))
         .map_err(dberr)?
         .query_map([], NoteRegionRow::from_row)
         .map_err(dberr)?
@@ -1317,18 +1358,21 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
     // PLAN-2026-09-08-dates-rebuild.md W3: 위 청크 경로와 동일 이유(트리플+position+시각/알림/반복
     // 전체, position != 0).
     let note_dates: Vec<NoteDateRow> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT id, note_id, position, year, month, day, end_year, end_month, end_day,
                     remind, created_at, start_time, end_time, remind_offset_min, rrule, label
-             FROM note_dates WHERE position != 0",
-        )
+             FROM note_dates WHERE position != 0 AND note_id IN ({LIVE_NOTES})"
+        ))
         .map_err(dberr)?
         .query_map([], NoteDateRow::from_row)
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     let note_related_exclusions = conn
-        .prepare("SELECT id_1, id_2, created_at FROM note_related_exclusions")
+        .prepare(&format!(
+            "SELECT id_1, id_2, created_at FROM note_related_exclusions
+             WHERE id_1 IN ({LIVE_NOTES}) AND id_2 IN ({LIVE_NOTES})"
+        ))
         .map_err(dberr)?
         .query_map([], NoteRelatedExclusionRow::from_row)
         .map_err(dberr)?
@@ -1349,7 +1393,7 @@ pub(crate) fn dump(conn: &Connection) -> AppResult<Bundle> {
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     let routine_completions: Vec<RoutineCompletionRow> = conn
-        .prepare("SELECT note_id, occur_on, done_at FROM routine_completions")
+        .prepare(&format!("SELECT note_id, occur_on, done_at FROM routine_completions WHERE note_id IN ({LIVE_NOTES})"))
         .map_err(dberr)?
         .query_map([], RoutineCompletionRow::from_row)
         .map_err(dberr)?
@@ -1534,6 +1578,7 @@ mod tests {
         assert!(is_device_local_setting_key("search_recent"));
         assert!(is_device_local_setting_key("capture_screenshot_dir"));
         assert!(is_device_local_setting_key("export_default_dir"));
+        assert!(is_device_local_setting_key("brain_on"), "노트북 브레인 스위치는 번들에 실리지 않는다");
         assert!(!is_device_local_setting_key("theme"));
         assert!(!is_device_local_setting_key("onboarding_completed"));
     }
@@ -2185,6 +2230,76 @@ mod tests {
         let err = export_section_md(&conn, "does-not-exist", &dest).unwrap_err();
         assert_eq!(err.code(), "NOT_FOUND");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dump_and_replace_roundtrip_exclude_trashed_notes_and_all_child_rows() {
+        use crate::repo::transfer::{db_reset, import_bundle};
+        let data = tempfile::tempdir().unwrap();
+        let mut conn = db::bootstrap(data.path()).unwrap();
+        let folder_id: String = conn.query_row("SELECT id FROM folders LIMIT 1", [], |r| r.get(0)).unwrap();
+
+        let live = notes::create(&mut conn, &folder_id, Some("살아있는 노트".into()), Some(2025)).unwrap().note.id;
+        let trashed = notes::create(&mut conn, &folder_id, Some("휴지통 노트".into()), Some(2024)).unwrap().note.id;
+        let now = "2026-12-01T00:00:00Z";
+        conn.execute(
+            "INSERT INTO sources(id, note_id, name, ext, body, position, created_at) VALUES ('s-tr', ?1, 'src', 'txt', 'body', 0, ?2)",
+            params![trashed, now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO attachments(id, note_id, name, kind, rel_path, url, position, created_at) VALUES ('a-tr', ?1, 'att', 'link', NULL, 'https://example.com', 0, ?2)",
+            params![trashed, now],
+        ).unwrap();
+        conn.execute("INSERT INTO tags(id, name) VALUES ('t-1', 'shared')", []).unwrap();
+        conn.execute("INSERT INTO note_tags(note_id, tag_id, set_by) VALUES (?1, 't-1', 'human')", [&trashed]).unwrap();
+        conn.execute(
+            "INSERT INTO note_regions(id, note_id, name, lat, lng, position, created_at) VALUES ('r-tr', ?1, 'Seoul', 37.5, 127.0, 0, ?2)",
+            params![trashed, now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO note_dates(id, note_id, position, year, remind, created_at) VALUES ('d-tr', ?1, 1, 2024, 0, ?2)",
+            params![trashed, now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO note_knowledge(note_id, description, lifecycle, updated_at) VALUES (?1, 'desc', 'current', ?2)",
+            params![trashed, now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO routine_completions(note_id, occur_on, done_at) VALUES (?1, '2026-12-01', ?2)",
+            params![trashed, now],
+        ).unwrap();
+        let (p1, p2) = if live < trashed { (live.as_str(), trashed.as_str()) } else { (trashed.as_str(), live.as_str()) };
+        conn.execute(
+            "INSERT INTO note_related_exclusions(id_1, id_2, created_at) VALUES (?1, ?2, ?3)",
+            params![p1, p2, now],
+        ).unwrap();
+        conn.execute("UPDATE notes SET deleted_at=?1 WHERE id=?2", params![now, trashed]).unwrap();
+
+        let b = dump(&conn).unwrap();
+        assert_eq!(b.notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec![live.as_str()]);
+        assert!(b.sections.iter().all(|r| r.note_id != trashed));
+        assert!(b.sources.is_empty());
+        assert!(b.attachments.is_empty());
+        assert!(b.note_tags.is_empty());
+        assert!(b.note_regions.is_empty());
+        assert!(b.note_dates.is_empty());
+        assert!(b.knowledge.notes.is_empty());
+        assert!(b.routine_completions.is_empty());
+        assert!(b.note_related_exclusions.is_empty());
+
+        let out = tempfile::tempdir().unwrap();
+        export_all(&conn, data.path(), out.path()).unwrap();
+        db_reset(&mut conn, data.path(), "RESET").unwrap();
+        import_bundle(&mut conn, data.path(), &out.path().join("brise-bundle.json"), "replace", None, false).unwrap();
+
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM notes ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ids, vec![live], "휴지통 노트가 대체 가져오기 뒤 되살아나면 안 된다");
     }
 }
 

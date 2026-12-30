@@ -56,6 +56,10 @@ import IconCheckMark from 'lucide-react/dist/esm/icons/check.mjs';
 import IconBulletList from 'lucide-react/dist/esm/icons/list.mjs';
 import IconOrderedList from 'lucide-react/dist/esm/icons/list-ordered.mjs';
 import IconCode from 'lucide-react/dist/esm/icons/code.mjs';
+import IconColumns2 from 'lucide-react/dist/esm/icons/columns-2.mjs';
+import IconWrapText from 'lucide-react/dist/esm/icons/wrap-text.mjs';
+import IconWandSparkles from 'lucide-react/dist/esm/icons/wand-sparkles.mjs';
+import IconChevronsDownUp from 'lucide-react/dist/esm/icons/chevrons-down-up.mjs';
 import IconClock from 'lucide-react/dist/esm/icons/clock.mjs';
 import IconRefresh from './animatedIcons/refresh-cw';
 import IconTrash from 'lucide-react/dist/esm/icons/trash-2.mjs';
@@ -109,6 +113,7 @@ import IconLeaf from 'lucide-react/dist/esm/icons/leaf.mjs';
 import IconFlame from 'lucide-react/dist/esm/icons/flame.mjs';
 import IconRepeat from 'lucide-react/dist/esm/icons/repeat.mjs';
 import IconMoon from 'lucide-react/dist/esm/icons/moon.mjs';
+import IconSkipForward from 'lucide-react/dist/esm/icons/skip-forward.mjs';
 import IconMusic from 'lucide-react/dist/esm/icons/music.mjs';
 import IconCamera from 'lucide-react/dist/esm/icons/camera.mjs';
 import IconUsers from './animatedIcons/users';
@@ -176,6 +181,7 @@ import IconSheet from 'lucide-react/dist/esm/icons/table-2.mjs';
 import IconChart from 'lucide-react/dist/esm/icons/chart-bar.mjs';
 import IconUndo from 'lucide-react/dist/esm/icons/undo-2.mjs';
 import IconRedo from 'lucide-react/dist/esm/icons/redo-2.mjs';
+import IconDownload from 'lucide-react/dist/esm/icons/download.mjs';
 import IconFmtText from 'lucide-react/dist/esm/icons/type.mjs';
 import IconFmtNumber from 'lucide-react/dist/esm/icons/hash.mjs';
 import IconFmtCurrency from 'lucide-react/dist/esm/icons/banknote.mjs';
@@ -195,6 +201,10 @@ import IconMouse from 'lucide-react/dist/esm/icons/mouse.mjs';
 import IconMousePointerClick from 'lucide-react/dist/esm/icons/mouse-pointer-click.mjs';
 import IconMouseDoubleClick from 'lucide-react/dist/esm/icons/square-mouse-pointer.mjs';
 import IconGrab from 'lucide-react/dist/esm/icons/grab.mjs';
+// HTML 계열 섹션 3종(PLAN-2026-12-04-section-kinds-split K1): 슬라이드·문서·페이지.
+import IconPresentation from 'lucide-react/dist/esm/icons/presentation.mjs';
+import IconFilePen from 'lucide-react/dist/esm/icons/file-pen.mjs';
+import IconLayoutDashboard from 'lucide-react/dist/esm/icons/layout-dashboard.mjs';
 
 export {
   IconNote,
@@ -244,6 +254,10 @@ export {
   IconBulletList,
   IconOrderedList,
   IconCode,
+  IconColumns2,
+  IconWrapText,
+  IconWandSparkles,
+  IconChevronsDownUp,
   IconClock,
   IconRefresh,
   IconTrash,
@@ -300,6 +314,7 @@ export {
   IconFlame,
   IconRepeat,
   IconMoon,
+  IconSkipForward,
   IconMusic,
   IconCamera,
   IconUsers,
@@ -409,6 +424,7 @@ export {
   IconChart,
   IconUndo,
   IconRedo,
+  IconDownload,
   // 시트 툴바 전면 아이콘화 (SheetToolbar) — 라벨이 사라진 자리라 글리프가 서로 구분돼야 한다.
   // 서식 6종 중 date/checkbox 는 기존 IconCalendar/IconCheck 를 재사용하고, 나머지 4종만 새로.
   // 정렬 오름/내림은 예전에 둘 다 IconSort(arrow-up-down) 였다 — 라벨 없이는 같은 그림 두 개라
@@ -432,6 +448,10 @@ export {
   IconMousePointerClick,
   IconMouseDoubleClick,
   IconGrab,
+  // HTML 계열 섹션 3종(슬라이드·문서·페이지) — PLAN-2026-12-04-section-kinds-split K1.
+  IconPresentation,
+  IconFilePen,
+  IconLayoutDashboard,
 };
 
 // Home weather icons (calendar day cells + header vignette) — Meteocons (MIT), not lucide. See

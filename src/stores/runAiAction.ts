@@ -1,6 +1,7 @@
 import { emitNotice, flushAll, call } from "../lib/invoke";
+import type { SectionKind } from "../lib/sectionKind";
 import { t } from "../i18n/t";
-import { useAiStore, ensureAiAskGate, AI_GLOW_KEYS, isEditorGlowSuppressed, type TranslateLang } from "./ai";
+import { useAiStore, aiProfileArgs, ensureAiAskGate, AI_GLOW_KEYS, isEditorGlowSuppressed, type TranslateLang } from "./ai";
 import type { AiTranslateTextOutput } from "../lib/commands.gen";
 import {
   getActiveSection,
@@ -54,7 +55,7 @@ export interface AiActionCtx {
     name: string,
     body_md: string,
     targetNoteId: string,
-    kind?: "text" | "diagram" | "sheet",
+    kind?: SectionKind,
     opts?: { postProcess?: boolean; aiOrigin?: string },
   ) => Promise<unknown>;
   /**
@@ -628,7 +629,7 @@ export async function runAiAction(preset: AiActionPreset, ctx?: AiActionCtx): Pr
     name: string,
     body_md: string,
     targetNoteId: string,
-    kind?: "text" | "diagram" | "sheet",
+    kind?: SectionKind,
     opts?: { postProcess?: boolean; aiOrigin?: string },
   ) => Promise<unknown>;
   // Capture the insert target BEFORE any generate await — a mid-flight note switch must not
@@ -764,16 +765,9 @@ export async function runTranslateAction(lang: TranslateLang): Promise<void> {
     emitNotice(t("editor.ai_empty_result"));
     return;
   }
-  const s = await call<{ settings: Record<string, unknown> }>("settings_get_all");
-  const args = {
-    text,
-    target_lang: lang,
-    provider: ((s.settings.ai_provider as string) || "ollama").toLowerCase(),
-    endpoint: (s.settings.ai_endpoint as string) || undefined,
-    api_key: (s.settings.ai_api_key as string) || undefined,
-    model: (s.settings.ai_model as string) || undefined,
-  };
   try {
+    // aiProfileArgs() 도 call() 이다(함정 8) — 실패가 미처리 rejection 으로 새지 않게 try 안에서.
+    const args = { text, target_lang: lang, ...(await aiProfileArgs()) };
     const res = await call<AiTranslateTextOutput>("ai_translate_text", args);
     if (res.translated && res.translated.trim()) {
       await insertAiSection(

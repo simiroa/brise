@@ -316,7 +316,7 @@ pub fn apply(conn: &Connection, default_data_dir: &Path, layout: &Layout, target
         // (quick_check 보다 철저한 전체 검증 — 이건 딱 한 번, 이사할 때만 하는 비용이라 아깝지 않다).
         std::fs::create_dir_all(target).map_err(io)?;
         let new_db = target.join(db::DB_FILE);
-        conn.backup(rusqlite::MAIN_DB, &new_db, None).map_err(dberr)?;
+        db::backup_to(conn, &new_db)?;
         {
             let check_conn = Connection::open(&new_db).map_err(dberr)?;
             let result: String = check_conn

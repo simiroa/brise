@@ -40,6 +40,44 @@ fn build_qr_svg(url: &str) -> Option<String> {
     Some(code.render::<svg::Color>().min_dimensions(180, 180).build())
 }
 
+#[derive(Serialize)]
+pub struct ShellInstallInfo {
+    pub available: bool,
+    pub version_code: Option<u32>,
+    pub version_name: Option<String>,
+    pub sha256: Option<String>,
+    pub size_bytes: Option<u64>,
+    /// APK 직접 다운로드 주소(토큰 포함) — 설정 "폰 연결하기" 카드 고급에만 보인다(QR 은 SyncStatus.qr_svg 의 /connect 하나뿐).
+    /// 서버가 loopback(Tailscale 꺼짐)이면 폰에서 못 여는 주소라 null.
+    pub install_url: Option<String>,
+}
+
+/// 설정 "폰 연결하기" 카드용 — 번들 APK(리소스 shell/) 메타 + 서버가 떠 있고 loopback 이 아니면 APK 직접 주소.
+/// URL 에 sync 토큰이 들어 있으니 진단·로그에 남기지 않는다.
+// sync-ok: 설정 한 건 + 작은 JSON·파일 메타 읽기뿐
+#[tauri::command(rename_all = "snake_case")]
+pub fn shell_install_info(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    sync_state: State<SyncState>,
+) -> Result<ShellInstallInfo, AppError> {
+    let meta = sync_server::shell_meta(&app);
+    let Some(meta) = meta else {
+        return Ok(ShellInstallInfo { available: false, version_code: None, version_name: None, sha256: None, size_bytes: None, install_url: None });
+    };
+    let (_, _, token) = read_settings(&state)?;
+    let bound = sync_state.0.lock().as_ref().filter(|r| !r.handle.inner().is_finished()).map(|r| r.addr);
+    let install_url = bound.filter(|a| !a.ip().is_loopback()).map(|a| format!("http://{a}/api/v1/shell/brise.apk?token={token}"));
+    Ok(ShellInstallInfo {
+        available: true,
+        version_code: Some(meta.version_code),
+        version_name: Some(meta.version_name),
+        sha256: Some(meta.sha256),
+        size_bytes: Some(meta.size_bytes),
+        install_url,
+    })
+}
+
 fn read_settings(state: &AppState) -> Result<(bool, i64, String), AppError> {
     let conn = state.db.lock();
     let settings = crate::repo::settings::get_all(&conn)?;
@@ -59,6 +97,10 @@ fn is_bind_stale(ip: std::net::IpAddr) -> bool {
     !crate::sync_server::bind::local_ipv4_addrs().contains(&ip)
 }
 
+fn connect_url(bound: &str, token: &str) -> String {
+    format!("http://{bound}/connect?token={token}")
+}
+
 fn build_status(enabled: bool, port: i64, token: String, sync_state: &SyncState) -> SyncStatus {
     let guard = sync_state.0.lock();
     // 헬스체크(§9): axum 태스크가 패닉으로 죽었으면 handle이 finished 상태가 된다 — Running{} 을
@@ -71,7 +113,8 @@ fn build_status(enabled: bool, port: i64, token: String, sync_state: &SyncState)
             // /app = 정식 웹 클라이언트(React, 폰이면 모바일 레이아웃 자동). 구형 /m 뷰어는
             // 폴백으로 남아 있지만 안내 URL/QR은 /app을 가리킨다 (2026-07-29).
             let url = format!("http://{bound}/app?token={token}");
-            let qr_svg = build_qr_svg(&url);
+            // QR 은 /app 이 아니라 안내 페이지(/connect — 앱 설치·앱으로 열기·브라우저로 열기)를 연다.
+            let qr_svg = build_qr_svg(&connect_url(&bound, &token));
             let bind_stale = is_bind_stale(r.addr.ip());
             SyncStatus { enabled, running: true, bound_addr: Some(bound), port, token, url: Some(url), qr_svg, bind_stale }
         }
@@ -224,6 +267,11 @@ pub struct AgentSkillInstall {
 }
 
 const AGENT_SKILL_MD: &str = include_str!("agent_skill.md");
+const AGENT_SKILL_REFS: &[(&str, &str)] = &[
+    ("workflows.md", include_str!("agent_skill_workflows.md")),
+    ("formats.md", include_str!("agent_skill_formats.md")),
+    ("cli-escape-hatch.md", include_str!("agent_skill_cli.md")),
+];
 
 /// 번들된 cli/brise.mjs 의 절대경로. 윈도우의 `\?\` 확장 접두는 node·사용자 모두 불편하니 뗀다.
 fn bundled_cli_path(app: &tauri::AppHandle) -> Result<String, AppError> {
@@ -242,6 +290,26 @@ fn mcp_register_command(cli_path: &str, data_dir: &str) -> String {
     format!("claude mcp add --scope user --transport stdio --env BRISE_DATA_DIR=\"{data_dir}\" brise -- node \"{cli_path}\" mcp")
 }
 
+fn skill_install_dirs(home: &std::path::Path) -> [std::path::PathBuf; 2] {
+    // Claude Code(~/.claude/skills/brise) 와 범용 에이전트 표준(~/.agents/skills/brise) 둘 다에 깔아
+    // Claude·Antigravity·Codex 등 어느 에이전트에서도 바로 찾게 한다.
+    [
+        home.join(".claude").join("skills").join("brise"),
+        home.join(".agents").join("skills").join("brise"),
+    ]
+}
+
+fn write_skill_bundle(dir: &std::path::Path, skill_body: &str) -> Result<(), AppError> {
+    std::fs::create_dir_all(dir).map_err(|e| AppError::Io(e.to_string()))?;
+    std::fs::write(dir.join("SKILL.md"), skill_body).map_err(|e| AppError::Io(e.to_string()))?;
+    let refs_dir = dir.join("references");
+    std::fs::create_dir_all(&refs_dir).map_err(|e| AppError::Io(e.to_string()))?;
+    for (name, content) in AGENT_SKILL_REFS {
+        std::fs::write(refs_dir.join(name), content).map_err(|e| AppError::Io(e.to_string()))?;
+    }
+    Ok(())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn agent_skill_install(
     app: tauri::AppHandle,
@@ -251,18 +319,27 @@ pub fn agent_skill_install(
     let cli_path = bundled_cli_path(&app)?;
     let data_dir = state.data_dir.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let mcp_command = mcp_register_command(&cli_path, &data_dir);
-    let dir = app
-        .path()
-        .home_dir()
-        .map_err(|e| AppError::Io(e.to_string()))?
-        .join(".claude")
-        .join("skills")
-        .join("brise");
-    std::fs::create_dir_all(&dir).map_err(|e| AppError::Io(e.to_string()))?;
-    let file = dir.join("SKILL.md");
+    let home = app.path().home_dir().map_err(|e| AppError::Io(e.to_string()))?;
     let body = AGENT_SKILL_MD.replace("{{MCP_COMMAND}}", &mcp_command);
-    std::fs::write(&file, body).map_err(|e| AppError::Io(e.to_string()))?;
+    let [primary_dir, agents_dir] = skill_install_dirs(&home);
+    for dir in [&primary_dir, &agents_dir] {
+        write_skill_bundle(dir, &body)?;
+    }
+    let file = primary_dir.join("SKILL.md");
     Ok(AgentSkillInstall { skill_path: file.to_string_lossy().to_string(), cli_path, mcp_command })
+}
+
+#[cfg(test)]
+mod connect_url_tests {
+    use super::*;
+
+    /// QR 이 여는 주소는 /connect(안내 페이지). 고급 경로의 접속 URL(status.url)은 /app 그대로.
+    #[test]
+    fn qr_address_is_the_connect_page_not_the_app() {
+        let u = connect_url("100.90.12.3:7332", "tok");
+        assert_eq!(u, "http://100.90.12.3:7332/connect?token=tok");
+        assert!(build_qr_svg(&u).is_some());
+    }
 }
 
 #[cfg(test)]
@@ -278,9 +355,27 @@ mod agent_skill_tests {
 
     #[test]
     fn skill_template_has_frontmatter_and_placeholder() {
-        assert!(AGENT_SKILL_MD.starts_with("---
-name: brise
-"));
+        assert!(AGENT_SKILL_MD.starts_with("---\nname: brise\n"));
         assert!(AGENT_SKILL_MD.contains("{{MCP_COMMAND}}"));
+        assert!(AGENT_SKILL_MD.contains("knowledge_drop"));
+        assert!(AGENT_SKILL_MD.contains("정리 전"));
+    }
+
+    #[test]
+    fn skill_install_targets_both_claude_and_agents_dirs() {
+        let dirs = skill_install_dirs(std::path::Path::new("/home/u"));
+        assert_eq!(dirs[0], std::path::PathBuf::from("/home/u/.claude/skills/brise"));
+        assert_eq!(dirs[1], std::path::PathBuf::from("/home/u/.agents/skills/brise"));
+    }
+
+    #[test]
+    fn skill_bundle_writes_core_and_all_references() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("brise");
+        write_skill_bundle(&target, &AGENT_SKILL_MD.replace("{{MCP_COMMAND}}", "cmd")).unwrap();
+        assert!(target.join("SKILL.md").is_file());
+        for (name, _) in AGENT_SKILL_REFS {
+            assert!(target.join("references").join(name).is_file(), "missing reference {name}");
+        }
     }
 }

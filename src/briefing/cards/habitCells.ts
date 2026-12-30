@@ -5,6 +5,7 @@
 import { t } from "../../i18n/t";
 import type { Habit, HabitDay } from "../../lib/commands.gen";
 import { isoLocal } from "../../lib/dateUtils";
+import { dayLabel } from "../../components/home/dateFmt";
 
 /**
  * 습관 한 칸의 상태(GRILL-2026-11-03 H2·H4) — done 완료 / off 쉬는 요일·생성 전·기한 뒤(누를 수 없는 빈자리) / open 오늘 미체크(아직 할 수 있다)
@@ -85,15 +86,13 @@ export function habitTintLevel(done: number, scheduled: number): 0 | 1 | 2 | 3 |
   return r < 1 / 3 ? 1 : r < 2 / 3 ? 2 : 3;
 }
 
-/** "YYYY-MM-DD" → 로캘 날짜·요일 글자. UTC 로 읽어 타임존에 흔들리지 않는다 — Intl 포매터는 만들기 비싸 한 번만 만든다(useMemo). */
+/** "YYYY-MM-DD" → 로캘 날짜·요일 글자(dayLabel — 타임존에 흔들리지 않고 포매터는 캐시된다). */
 export type DayFmt = (day: string) => { date: string; weekday: string };
 export function dayFormatter(uiLang: string): DayFmt {
-  const md = new Intl.DateTimeFormat(uiLang || "en", { month: "numeric", day: "numeric", timeZone: "UTC" });
-  const wd = new Intl.DateTimeFormat(uiLang || "en", { weekday: "short", timeZone: "UTC" });
-  return (day) => {
-    const d = new Date(`${day}T00:00:00Z`);
-    return { date: md.format(d), weekday: wd.format(d) };
-  };
+  return (day) => ({
+    date: dayLabel(day, uiLang, { month: "numeric", day: "numeric" }),
+    weekday: dayLabel(day, uiLang, { weekday: "short" }),
+  });
 }
 
 /** "YYYY-MM-DD" → "M/D"(로캘 점표기가 아닌 슬래시 — 기간 글자·기간 점 title 공용). */

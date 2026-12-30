@@ -10,6 +10,8 @@ import {
   useInternalNode,
   useReactFlow,
   useStore,
+  useStoreApi,
+  ViewportPortal,
   type Connection,
   type Edge,
   type EdgeProps,
@@ -29,12 +31,18 @@ import {
   declutterLabels,
   egoGraph,
   estimateLabelWidth,
+  FOLDER_LABEL_BELOW_STEP,
+  folderLabelAnchors,
   getLabelBoundingBox,
+  labelScale,
   orderFoldersByLinkDensity,
   pairKey,
+  placeFolderLabels,
   resetNodePositionCacheForTests,
   stabilizePositions,
+  stepZoom,
   stringHash,
+  zoomStep,
   type DashboardGraphEdge,
   type DashboardGraphNode,
   type DashboardGraphResult,
@@ -288,6 +296,15 @@ const GraphEdgeComponent = memo(function GraphEdgeComponent({
 const nodeTypes = { note: NoteNode };
 const edgeTypes = { graphEdge: GraphEdgeComponent };
 
+/** 검색 적중 이름을 겹쳐도 전부 세우는 상한 — 이보다 많으면 우선순위만 올린다. */
+const PINNED_HITS_MAX = 20;
+
+function readFontScale(): number {
+  if (typeof document === "undefined") return 1;
+  const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fs"));
+  return v > 0 ? v : 1;
+}
+
 export function GraphCanvas({
   result,
   folders,
@@ -306,8 +323,10 @@ export function GraphCanvas({
   onLaserActiveChange,
 }: GraphCanvasProps) {
   const { fitView, flowToScreenPosition } = useReactFlow();
-  const zoom = useStore((s) => (s.transform ? s.transform[2] : 1));
-  const currentZoom = typeof zoom === "number" && zoom > 0 ? zoom : 1;
+  // 줌 프레임마다 렌더하지 않는다 — 계단(zoomStep) 정수만 구독해 계단이 바뀔 때만 다시 그린다.
+  // 라벨 글자 배율(--graph-label-k)은 아래 이펙트가 컨테이너 style 에 직접 쓴다.
+  const zStep = useStore((s) => zoomStep(s.transform ? s.transform[2] : 1));
+  const storeApi = useStoreApi();
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [laserPoints, setLaserPoints] = useState<{ x: number; y: number }[] | null>(null);
@@ -517,12 +536,6 @@ export function GraphCanvas({
     return stabilizePositions(fresh, result.edges);
   }, [colors, result.edges, result.nodes]);
 
-  const baseNodes = useMemo(() => {
-    // declutter 는 위치 확정 뒤에, 현재 줌(zoom) 배율의 화면 좌표계 기준으로 평가한다.
-    // 줌 변경이나 시뮬레이션 안정화 후 줌 조정 시 실시간으로 재계산되어 겹치는 라벨을 숨긴다.
-    return declutterLabels(rawNodes, currentZoom);
-  }, [rawNodes, currentZoom]);
-
   const focusedIds = useMemo(() => {
     if (!selectedId && (!selectedIds || selectedIds.size === 0)) {
       return highlightIds && highlightIds.size > 0 ? highlightIds : null;
@@ -536,6 +549,44 @@ export function GraphCanvas({
   }, [highlightIds, result.edges, selectedId, selectedIds]);
 
   const selectedArray = useMemo(() => (selectedIds ? Array.from(selectedIds) : []), [selectedIds]);
+
+  // 라벨 우선순위: 선택·검색 적중은 늘 보이고(겹쳐도), 선택의 이웃(= focusedIds, 강조되는 노드)이 그 다음.
+  // 적중이 많으면(넓은 검색어) 전부 세우는 순간 글자가 서로 덮어 아무것도 못 읽는다 — 그땐 우선순위만 올리고 겹침은 거른다.
+  const pinHits = (searchHits?.size ?? 0) <= PINNED_HITS_MAX;
+  const priorityLabelIds = useMemo(
+    () => (pinHits || !searchHits ? focusedIds : new Set([...(focusedIds ?? []), ...searchHits])),
+    [focusedIds, pinHits, searchHits],
+  );
+  const pinnedLabelIds = useMemo(() => {
+    const ids = new Set<string>(pinHits ? (searchHits ?? []) : []);
+    if (selectedId) ids.add(selectedId);
+    for (const id of selectedIds ?? []) ids.add(id);
+    return ids;
+  }, [pinHits, searchHits, selectedId, selectedIds]);
+
+  const folderAnchors = useMemo(
+    () => folderLabelAnchors(
+      rawNodes,
+      new Map(folders.map((f) => [f.id, { name: f.name, color: colors.get(f.id) ?? "var(--muted)" }])),
+    ),
+    [colors, folders, rawNodes],
+  );
+  // ponytail: --fs(글꼴 배율)는 계단·데이터가 바뀔 때만 읽는다 — 슬라이더를 움직인 직후엔 다음 재계산까지 판정이 한 박자 늦다.
+  const fs = readFontScale();
+  const folderPlan = useMemo(() => placeFolderLabels(folderAnchors, zStep, fs), [folderAnchors, zStep, fs]);
+  const folderLabelsOn = zStep < FOLDER_LABEL_BELOW_STEP;
+
+  // declutter 는 위치 확정 뒤에, 계단으로 묶은 줌에서만 다시 돈다(프레임마다 X). 화면 밖 노드는 빼지 않는다 —
+  // 팬마다 재판정하면 라벨이 깜박이고, 500노드 한 번이 ~1ms 라 빼서 얻는 게 없다.
+  const baseNodes = useMemo(
+    () => declutterLabels(rawNodes, stepZoom(zStep), {
+      pinned: pinnedLabelIds,
+      priority: priorityLabelIds,
+      obstacles: folderLabelsOn ? folderPlan.boxes : [],
+      fs,
+    }),
+    [rawNodes, zStep, pinnedLabelIds, priorityLabelIds, folderLabelsOn, folderPlan, fs],
+  );
 
   const nodes = useMemo(() => {
     const prevData = prevNodeDataRef.current;
@@ -578,6 +629,17 @@ export function GraphCanvas({
     for (const node of nodes) map.set(node.id, node.data);
     prevNodeDataRef.current = map;
   }, [nodes]);
+
+  useEffect(() => {
+    const apply = (z: number) => {
+      const el = containerRef.current;
+      if (!el || !(z > 0)) return;
+      el.style.setProperty("--graph-label-k", String(labelScale(z)));
+      el.style.setProperty("--graph-zoom-inv", String(1 / z));
+    };
+    apply(storeApi.getState().transform[2]);
+    return storeApi.subscribe((st) => apply(st.transform[2]));
+  }, [storeApi]);
 
   const handleCutEdgeInternal = useCallback((edge: DashboardGraphEdge) => {
     if (containerRef.current) {
@@ -675,6 +737,7 @@ export function GraphCanvas({
     <div
       ref={containerRef}
       className={`graph-canvas-container ${isKnifeMode ? "graph-canvas--knife-mode" : ""}`}
+      data-folder-labels={folderLabelsOn || undefined}
       style={{ position: "relative", width: "100%", height: "100%" }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -719,7 +782,19 @@ export function GraphCanvas({
         onNodeDoubleClick={(_, node) => onOpen(node.id)}
         onPaneClick={() => onSelect("")}
         proOptions={{ hideAttribution: true }}
-      />
+      >
+        <ViewportPortal>
+          {folderPlan.labels.map((f) => (
+            <div
+              key={f.id}
+              className="graph-folder-label"
+              style={{ left: f.x, top: f.y, "--graph-folder": f.color } as React.CSSProperties}
+            >
+              {f.name}
+            </div>
+          ))}
+        </ViewportPortal>
+      </ReactFlow>
       <GraphLaserOverlay laserPoints={laserPoints} />
       <GraphMultiDragOverlay sources={multiDragSources} pointerCanvasPos={pointerCanvasPos} />
       <GraphCutBurstsOverlay cutBursts={cutBursts} />

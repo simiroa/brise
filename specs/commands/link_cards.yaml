@@ -1,0 +1,20 @@
+# 커맨드 계약: link_cards (에디터 유튜브·깃허브 링크 카드) — 규약: _conventions.yaml
+commands:
+  link_card_resolve:
+    http: false   # 반환값에 로컬 파일 경로(convertFileSrc 대상)가 포함 — 데스크톱 에디터 전용(폰은 범위 밖)
+    input:  { url: string }
+    output:
+      status: string          # "ok" | "unsupported" | "failed"
+      title: "string|null"
+      site_name: "string|null"
+      thumb_path: "string|null"
+      reason: "string|null"
+    errors: []
+    notes: >
+      유튜브 영상(/watch, youtu.be, /shorts)과 깃허브 저장소·이슈·PR 링크의 카드 메타데이터와
+      로컬 썸네일을 해석한다. **에러를 던지지 않는다** — 오프라인·404·비공개·타임아웃·미지원 URL은
+      전부 정상 경로(status="failed"|"unsupported")로 돌려 토스트가 뜨지 않게 한다.
+      유튜브는 oEmbed JSON, 깃허브는 HTML og: 메타 태그만 읽는다. 허용 호스트 + web_reader::guard_public_host
+      (초기 요청과 모든 리다이렉트 홉), 크기·시간 상한을 강제한다. 썸네일은 data_dir/link_previews/에
+      보관(assetProtocol.scope 안 — CSP 변경 없음). 성공은 디스크에 보관, 실패는 24시간 동안
+      재시도하지 않는다.

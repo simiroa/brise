@@ -27,6 +27,7 @@ export function ChatMessageMenu({
   canInsertSection,
   canDecide,
   onAction,
+  ask,
   onClose,
 }: {
   anchor: { x: number; y: number };
@@ -35,6 +36,8 @@ export function ChatMessageMenu({
   canInsertSection: boolean;
   /** W5 전엔 false — 항목 자체를 숨긴다. */
   canDecide: boolean;
+  /** 이 줄로 이어 묻기(W8) — 메뉴를 연 자리에 카드 줄이 있을 때만. */
+  ask?: { label: string; run: () => void };
   onAction: (action: ChatMenuAction) => void;
   onClose: () => void;
 }) {
@@ -62,6 +65,19 @@ export function ChatMessageMenu({
       ariaLabel={t("search.chat_menu_label")}
       autoFocusFirst
     >
+      {ask ? (
+        <button
+          type="button"
+          className="menu-row menu-item"
+          data-testid="chat-menu-ask"
+          onClick={() => {
+            onClose();
+            ask.run();
+          }}
+        >
+          {ask.label}
+        </button>
+      ) : null}
       {row("copy", t("search.chat_copy"))}
       {role === "assistant" ? (
         <>

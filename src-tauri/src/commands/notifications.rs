@@ -1,12 +1,12 @@
 // Commands: notifications — OS 알림 발화 한 줄(docs/PLAN-2026-08-25-space-widget-waves.md §3.3).
-// 발화 경로는 repo::schedule::fire 와 같은 tauri-plugin_notification 빌더고, JS 플러그인 바인딩·
+// 발화는 아래 os_notify 한 함수(tauri-plugin_notification 빌더)고, JS 플러그인 바인딩·
 // capability 는 없다(앱 커맨드는 ACL 을 안 탄다 — Cargo.toml 의 기존 결정 유지). 새 OS 창을
 // 만들지 않는다(§5 함정 체크리스트). http:false — OS 알림은 데스크톱 로컬 부수효과다
 // (specs/commands/notifications.yaml).
 use super::{AppState, Okay};
 use crate::error::AppError;
 use rusqlite::Connection;
-use tauri::State;
+use tauri::Manager;
 
 /// notifications_enabled 마스터 스위치 판정 — repo::schedule::tick 이 쓰는 것과 **같은** 규칙
 /// (같은 키 상수, as_bool, 기본 false). AppHandle 이 필요 없으므로 단위 테스트 대상이다.
@@ -20,27 +20,28 @@ fn notifications_enabled(conn: &Connection) -> bool {
         .unwrap_or(false)
 }
 
-/// 학습 타이머 등 위젯이 완료 시점에 부르는 알림. 스케줄 틱과 달리 여기가 발화 진입부이므로
-/// 게이트를 커맨드 안에서 직접 본다. 꺼져 있으면 에러가 아니라 ok:false 로 조용히 억제한다 —
-/// "알림 끔"은 사용자의 선택이지 실패가 아니다. 발화 자체의 실패(show() Err)도 승격하지 않는다:
-/// repo::schedule::fire 가 그 결과를 무시하는 것과 같은 태도다(리마인더이지 돈이 아니다).
-#[tauri::command(rename_all = "snake_case")]
-pub fn notify_send(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    title: String,
-    body: String,
-) -> Result<Okay, AppError> {
-    let enabled = {
-        let conn = state.db.lock();
-        notifications_enabled(&conn)
-    };
+/// **OS 알림의 단일 관문**(AUDIT-2026-11-27 A4) — 일정·습관 틱, 화면 저장 알림, notify_send 가 전부 여기를 지난다. 마스터
+/// 스위치(`notifications_enabled`)가 꺼져 있으면 `Ok(false)`("알림 끔"은 선택이지 실패가 아니다). 안에서 `state.db` 를 잠그므로
+/// 그 락을 쥔 채 부르지 말 것(재진입 불가).
+pub fn os_notify(app: &tauri::AppHandle, title: &str, body: &str) -> Result<bool, tauri_plugin_notification::Error> {
+    let enabled = app.try_state::<AppState>().is_some_and(|s| notifications_enabled(&s.db.lock()));
     if !enabled {
-        return Ok(Okay { ok: false });
+        return Ok(false);
     }
     use tauri_plugin_notification::NotificationExt;
-    let _ = app.notification().builder().title(&title).body(&body).show();
-    Ok(Okay { ok: true })
+    app.notification().builder().title(title).body(body).show()?;
+    Ok(true)
+}
+
+/// 학습 타이머 등 위젯이 완료 시점에 부르는 알림. 발화 자체의 실패(show() Err)는 에러로 승격하지 않고 진단에만 남긴다
+/// (리마인더이지 돈이 아니다).
+#[tauri::command(rename_all = "snake_case")]
+pub fn notify_send(app: tauri::AppHandle, title: String, body: String) -> Result<Okay, AppError> {
+    let ok = os_notify(&app, &title, &body).unwrap_or_else(|e| {
+        crate::diag::warn("notify", "os_notification_failed", format!("{e}"));
+        true // 발화는 시도했다 — 예전 계약 그대로 ok:false 는 "꺼져서 억제"만
+    });
+    Ok(Okay { ok })
 }
 
 #[cfg(test)]

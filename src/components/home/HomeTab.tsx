@@ -36,16 +36,7 @@ import { useSearchCursorReveal } from "./useSearchCursorReveal";
 import { BoardPane } from "./BoardPane";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { BriefTab, CalendarTab, TimelineTab, HomeMapPane, GraphTab, WorldMapGL } from "../../lazySurfaces";
-import { isoLocal } from "../../lib/dateUtils";
 
-
-
-
-
-
-// 날짜 분 틱 — 예전엔 HomeHeader 가 갖고 있던 타이머다(대시보드의 유일한 날짜 타이머: CalendarTab 은 이 틱이 올리는
-// uiStore.todayIso 에 얹힌다). 헤더를 걷으면서(PLAN-2026-11-08-brief-tab D14) 이 타이머는 HomeTab 으로 이사했다.
-const TODAY_TICK_MS = 60_000;
 // 설정(마지막에 본 탭·시작 규칙)이 이만큼 안 와도 시작 탭을 정한다 — 영원히 빈 대시보드를 두지 않는다.
 const START_TAB_WAIT_MS = 1500;
 
@@ -93,12 +84,6 @@ export function HomeTab() {
 
   // 순서·활성 규칙은 설정 미리보기와 같은 한 곳(lib/dashboardTabs.orderedVisibleTabs).
   const orderedTabs = useMemo(() => orderedVisibleTabs(dashboardTabs), [dashboardTabs]);
-
-  // 날짜 분 틱(HomeHeader 에서 이사 — 위 TODAY_TICK_MS 주석).
-  useEffect(() => {
-    const id = setInterval(() => useUiStore.getState().setTodayIso(isoLocal(new Date())), TODAY_TICK_MS);
-    return () => clearInterval(id);
-  }, []);
 
   // 시작 탭 — 앱 실행당 한 번, 설정이 로드된 뒤(D2: 마지막에 본 탭 우선, 설정으로 "첫 번째 탭" 고정). 그 전에는 어떤 페인도 마운트하지
   // 않아 잘못된 탭이 한 번 떴다 사라지는(그 탭의 IPC 가 헛도는) 일이 없다. 설정이 오지 않으면 대기 시간 뒤 기본 탭으로 간다.

@@ -9,7 +9,7 @@ import type {
   NoteQueryOutput,
   NoteSummary,
 } from "./commands.gen";
-import type { DateRangeKey, RegionFilter } from "../stores/search";
+import type { FilterAxes, RegionFilter } from "../stores/search";
 import { resolveDateRange } from "./dateRange";
 
 export { resolveDateRange } from "./dateRange";
@@ -32,17 +32,12 @@ export const TREE_FAVORITES_WINDOW = TREE_NOTE_WINDOW;
  */
 export const EXPANDED_BOARD_MAX_NOTES = 5000;
 
-export type NoteQueryFilterAxes = {
+/** `FilterAxes`(stores/search.ts) 는 전부 생략 가능하게 받는다 — 호출자는 `{...axes, ...}` 로 펼쳐 넘긴다.
+ * dateRange(기록 축, updated_at) 는 여기 resolveDateRange 에서 질의를 만들 때마다 날짜로 푼다. */
+export type NoteQueryFilterAxes = Partial<FilterAxes> & {
   yearFrom?: number;
   yearTo?: number;
-  selectedTags?: string[];
-  tagMode?: NoteQueryInput["tag_mode"];
-  regionFilter?: RegionFilter;
   coords?: NoteQueryInput["coords"];
-  statusFilter?: string[];
-  /** Advanced-search date-range chip (record axis, updated_at) — resolved to updated_from/
-   * updated_to here at query-build time via resolveDateRange. See stores/search.ts::DateRangeKey. */
-  dateRange?: DateRangeKey | null;
   /** Calendar view's single-day pick (record axis, updated_at, UTC day) — a concrete ISO date,
    * not a chip identity, so it bypasses resolveDateRange. Takes precedence over `dateRange` when
    * both are set (CalendarExpanded never passes both). */
@@ -67,8 +62,9 @@ export function regionFilterToQuery(
   regionFilter: RegionFilter | undefined
 ): NoteQueryInput["region"] {
   if (!regionFilter) return undefined;
-  if (regionFilter.kind === "none") return { kind: "none" };
-  return { kind: "region", name: regionFilter.name };
+  const exclude = regionFilter.exclude ? { exclude: true } : {};
+  if (regionFilter.kind === "none") return { kind: "none", ...exclude };
+  return { kind: "region", name: regionFilter.name, ...exclude };
 }
 
 export function buildNoteQueryInput(axes: NoteQueryFilterAxes): NoteQueryInput {
@@ -93,10 +89,14 @@ export function buildNoteQueryInput(axes: NoteQueryFilterAxes): NoteQueryInput {
     input.tags = axes.selectedTags;
   }
   if (axes.tagMode) input.tag_mode = axes.tagMode;
+  if (axes.excludedTags && axes.excludedTags.length > 0) input.exclude_tags = axes.excludedTags;
   const region = regionFilterToQuery(axes.regionFilter);
   if (region) input.region = region;
   if (axes.statusFilter && axes.statusFilter.length > 0) {
     input.statuses = axes.statusFilter;
+  }
+  if (axes.excludedStatuses && axes.excludedStatuses.length > 0) {
+    input.exclude_statuses = axes.excludedStatuses;
   }
   if (axes.coords) input.coords = axes.coords;
   if (axes.sort) input.sort = axes.sort;
@@ -147,7 +147,8 @@ export function bumpNoteQueryVersion(): void {
   }, 250);
 }
 
-function subscribeNoteQueryVersion(onChange: () => void): () => void {
+/** 훅 밖에서 같은 신호를 듣는다 — 모듈 수명 구독용(briefing/scheduleVersion 의 일정 캐시 다리). */
+export function subscribeNoteQueryVersion(onChange: () => void): () => void {
   versionListeners.add(onChange);
   return () => versionListeners.delete(onChange);
 }

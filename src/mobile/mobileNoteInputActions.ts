@@ -84,7 +84,7 @@ export async function addDateRow(noteId: string, cand: DateCandidate, announce: 
     showToastOnly(
       t("attachmentMeta.applied", { summary: cand.label }),
       () => void removeDateRow(id),
-      { actionLabel: t("attachmentMeta.undo") },
+      { actionLabel: t("attachmentMeta.undo"), isUndo: true },
     );
   }
   return id;
@@ -152,7 +152,7 @@ export async function applyCurrentLocation(noteId: string, announce: boolean): P
           await useNotesStore.getState().setLocation(null, null);
         })();
       },
-      { actionLabel: t("attachmentMeta.undo") },
+      { actionLabel: t("attachmentMeta.undo"), isUndo: true },
     );
   }
   return true;

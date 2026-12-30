@@ -8,5 +8,8 @@
   "smart_link_suggest": "Smart Link Suggestion",
   "smart_link_tooltip": "AI overlap suggestion: click to link immediately as an internal note.",
   "smart_link_badge": "AI Suggested",
-  "connected_notice": "Connected to note “{{name}}”."
+  "connected_notice": "Connected to note “{{name}}”.",
+  "reason_backlink": "Linked to each other",
+  "reason_attachment": "The same file is attached",
+  "reason_tag": "{{count}} shared tag(s)"
 }

@@ -6,7 +6,8 @@ import { useAiPresetsStore } from "../../stores/aiPresets";
 import { getActiveSection } from "../../lib/aiSectionBridge";
 import { useAiGlow, AI_GLOW_KEYS } from "../../stores/ai";
 import type { AskAiTarget } from "../AskAiModal";
-import { AskAiModal, SheetAssist, TextAssist } from "../../lazySurfaces";
+import { AskAiModal, HtmlAssist, SheetAssist, TextAssist } from "../../lazySurfaces";
+import { isHtmlFamilyKind } from "../../lib/sectionKind";
 import { IconAi } from "../icons";
 import { Toggle } from "../settings/Toggle";
 import { t } from "../../i18n/t";
@@ -113,7 +114,8 @@ export function AssistPanel({ onApplied }: { onApplied?: () => void } = {}) {
     : activeNote?.sections[0];
   const isDiagram = activeSec?.kind === "diagram" || targetState === "diagram" || activeEditorKind === "diagram";
   const isSheet = activeSec?.kind === "sheet" || targetState === "sheet" || activeEditorKind === "sheet";
-  const kind: "text" | "sheet" | "diagram" = isDiagram ? "diagram" : isSheet ? "sheet" : "text";
+  const isHtml = isHtmlFamilyKind(activeSec?.kind) || isHtmlFamilyKind(targetState) || isHtmlFamilyKind(activeEditorKind);
+  const kind: "text" | "sheet" | "diagram" | "html" = isDiagram ? "diagram" : isSheet ? "sheet" : isHtml ? "html" : "text";
   const blank = targetState === "ready";
 
   const entries = usePresetEntries({ manage: false, inMenu: false, onApplied });
@@ -163,6 +165,11 @@ export function AssistPanel({ onApplied }: { onApplied?: () => void } = {}) {
                 autorun={assistPresetAutorun}
                 onToggleAutorun={setAssistPresetAutorun}
               />
+            </Suspense>
+          )}
+          {kind === "html" && (
+            <Suspense fallback={null}>
+              <HtmlAssist blank={blank} setAskAiTarget={setAskAiTarget} />
             </Suspense>
           )}
           {kind === "sheet" && (

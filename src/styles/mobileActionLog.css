@@ -1,0 +1,170 @@
+/*
+ * QA 버그/행동 기록 오버레이 및 진단 로그 시트 전용 스타일 (지연 로드)
+ * 규칙: tokens.css / mobileShell.css 토큰만 사용 · 굵기 400/600만 · 고정 층에는 position: fixed 명시.
+ */
+
+.mobile-qa-pill {
+  position: fixed;
+  left: var(--space-3);
+  bottom: calc(var(--m-bar) + var(--space-3) + env(safe-area-inset-bottom));
+  z-index: var(--z-popover);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-pill);
+  background: var(--surface-float);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-size: var(--m-meta);
+  font-weight: 600;
+}
+.mobile-app:has(.mobile-dock) .mobile-qa-pill {
+  bottom: calc(var(--m-bar) + 44px + var(--space-3) + env(safe-area-inset-bottom));
+}
+.mobile-app:has(.mobile-note-stage) .mobile-qa-pill {
+  bottom: calc(var(--m-hit) + var(--space-3) + env(safe-area-inset-bottom));
+}
+.mobile-app[data-kbd="open"] .mobile-qa-pill {
+  display: none;
+}
+.mobile-qa-pill:active {
+  background: var(--state-press);
+}
+
+.mobile-qa-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.mobile-qa-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--m-sub);
+  color: var(--muted);
+}
+
+.mobile-qa-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mobile-qa-tags .mobile-chip[aria-pressed="true"] {
+  background: var(--tint-ctl);
+  color: var(--m-accent-text);
+}
+
+.mobile-qa-composer {
+  display: flex;
+  gap: var(--space-2);
+  align-items: stretch;
+}
+.mobile-qa-composer .mobile-modal-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.mobile-qa-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.mobile-qa-actions .mobile-text-btn {
+  border: 1px solid var(--divider);
+  font-size: var(--m-sub);
+}
+
+.mobile-qa-fallback {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-3);
+  border: 1px solid var(--divider);
+  border-radius: var(--r-ctl);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--m-meta);
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.mobile-log-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--divider);
+}
+
+.mobile-log-empty {
+  margin: var(--space-6) 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--m-sub);
+}
+
+.mobile-log-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--divider);
+}
+
+.mobile-log-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: var(--m-meta);
+}
+
+.mobile-log-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-size: var(--m-meta);
+  font-weight: 600;
+}
+.mobile-log-badge[data-kind="error"] {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+.mobile-log-badge[data-kind="mark"] {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--m-accent-text);
+}
+.mobile-log-badge[data-kind="net"] {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+.mobile-log-badge[data-kind="toast"] {
+  background: color-mix(in srgb, var(--info) 16%, transparent);
+  color: var(--info);
+}
+
+.mobile-log-time,
+.mobile-log-screen {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-log-detail {
+  font-size: var(--m-sub);
+  color: var(--text);
+  word-break: break-word;
+}
+
+.mobile-log-sub {
+  font-size: var(--m-meta);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  word-break: break-all;
+}

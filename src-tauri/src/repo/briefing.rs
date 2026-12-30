@@ -254,6 +254,124 @@ pub fn recent_notes(conn: &Connection, workspace_id: &str, limit: i64) -> AppRes
     rows.collect::<Result<Vec<_>, _>>().map_err(dberr)
 }
 
+// ── 이어서 보기 (briefing_resume, PLAN-2026-12-14-brain-reuse W3) ──────────────────────────────
+
+/// 이어서 보기 한 줄. `kind` = last_work(사람 편집, 활동 기록 7일 안) · recent_change(수정 시각 — 사람 편집인지 모른다) ·
+/// decision(확정한 결정) · open_item(안 한 체크 항목). 근거가 없는 줄은 만들지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResumeRow {
+    pub kind: String,
+    pub note_id: String,
+    pub section_id: Option<String>,
+    pub title: String,
+    /// open_item 의 항목 글(≤60자). 나머지는 None.
+    pub text: Option<String>,
+    /// last_work / recent_change 의 시각.
+    pub at: Option<String>,
+}
+
+/// 남은 일을 찾으려고 읽는 노트 수 — 고른 폴더에서 최근 수정 순.
+/// ponytail: 천장 50 — 그보다 오래 손대지 않은 노트의 미완료 항목은 못 본다. 색인(체크 항목 표)이 필요해지면 그때.
+const RESUME_SCAN_NOTES: i64 = 50;
+
+/// 고른 폴더(+하위)에서 근거 있는 줄을 최대 3개 — 마지막 작업/최근 변경 · 확정한 결정 · 남은 일. AI 호출 없음.
+/// "마지막 작업"은 활동 기록의 사람 행(`HUMAN_ONLY_SQL`)이 보관 창(7일) 안에 있을 때만 — 자동 정돈이 바꾼 `updated_at` 으로는 판정하지 않는다.
+/// 창 밖이거나 활동이 없으면 수정 시각으로 "최근 변경"을 낸다. 삭제·보관·빈 노트는 `recent_notes` 와 같이 뺀다.
+pub fn resume(conn: &Connection, workspace_id: &str, folder_id: &str) -> AppResult<Vec<ResumeRow>> {
+    let all = folders::with_children(conn, &[folder_id.to_string()])?;
+    // 검색 제외·상속 제외 폴더는 범위에서 뺀다 — 검색·연관 스트립과 같은 술어 한 곳(PLAN-2026-12-14 §4). 아래 세 줄이 모두 이 범위를 쓴다.
+    let ids: Vec<String> = {
+        let all_json = serde_json::to_string(&all).unwrap_or_else(|_| "[]".into());
+        let mut stmt = conn
+            .prepare(concat!(
+                "SELECT f.id FROM folders f WHERE f.id IN (SELECT value FROM json_each(?1)) AND f.search_excluded = 0 AND ",
+                folders::not_excluded_by_parent!("f.", "search_excluded")
+            ))
+            .map_err(dberr)?;
+        let rows = stmt.query_map([all_json], |r| r.get::<_, String>(0)).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
+        rows
+    };
+    let scope = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+    let mut out = Vec::new();
+
+    let cutoff = (Utc::now() - Duration::days(activity::ACTIVITY_RETENTION_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let last_work = conn
+        .query_row(
+            &format!(
+                "SELECT a.note_id, n.title, MAX(a.created_at) AS last_at
+                 FROM activity_log a JOIN notes n ON n.id = a.note_id JOIN folders f ON f.id = n.folder_id
+                 WHERE a.workspace_id = ?1 AND f.workspace_id = ?1 AND n.folder_id IN (SELECT value FROM json_each(?2))
+                   AND {human} AND a.kind IN ('{create}', '{edit}') AND a.created_at >= ?3
+                   AND n.deleted_at IS NULL AND n.archived_at IS NULL AND NOT {empty}
+                 GROUP BY a.note_id ORDER BY last_at DESC, a.note_id ASC LIMIT 1",
+                human = activity::HUMAN_ONLY_SQL,
+                create = activity::KIND_CREATE,
+                edit = activity::KIND_EDIT,
+                empty = activity::EMPTY_NOTE_SQL,
+            ),
+            params![workspace_id, scope, cutoff],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        )
+        .optional()
+        .map_err(dberr)?;
+    let (kind, first) = match last_work {
+        Some(r) => ("last_work", Some(r)),
+        None => (
+            "recent_change",
+            conn.query_row(
+                &format!(
+                    "SELECT n.id, n.title, n.updated_at FROM notes n JOIN folders f ON f.id = n.folder_id
+                     WHERE f.workspace_id = ?1 AND n.folder_id IN (SELECT value FROM json_each(?2))
+                       AND n.deleted_at IS NULL AND n.archived_at IS NULL AND NOT {empty}
+                     ORDER BY n.updated_at DESC, n.id ASC LIMIT 1",
+                    empty = activity::EMPTY_NOTE_SQL,
+                ),
+                params![workspace_id, scope],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()
+            .map_err(dberr)?,
+        ),
+    };
+    if let Some((note_id, title, at)) = first {
+        out.push(ResumeRow { kind: kind.into(), note_id, section_id: None, title, text: None, at: Some(at) });
+    }
+
+    if let Some((note_id, title)) = crate::repo::knowledge::current_decisions_in(conn, workspace_id, Some(&ids))?.into_iter().next() {
+        let section_id = conn
+            .query_row("SELECT id FROM sections WHERE note_id = ?1 AND ai_origin = 'chat_decision' ORDER BY position LIMIT 1", [&note_id], |r| r.get(0))
+            .optional()
+            .map_err(dberr)?;
+        out.push(ResumeRow { kind: "decision".into(), note_id, section_id, title, text: None, at: None });
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.id, n.title, s.id, s.body_md
+             FROM (SELECT n.id, n.title, n.updated_at FROM notes n JOIN folders f ON f.id = n.folder_id
+                   WHERE f.workspace_id = ?1 AND n.folder_id IN (SELECT value FROM json_each(?2))
+                     AND n.deleted_at IS NULL AND n.archived_at IS NULL
+                   ORDER BY n.updated_at DESC, n.id ASC LIMIT ?3) n
+             JOIN sections s ON s.note_id = n.id
+             WHERE s.kind = 'text' AND s.body_md LIKE '%taskItem%'
+             ORDER BY n.updated_at DESC, n.id ASC, s.position ASC",
+        )
+        .map_err(dberr)?;
+    let mut rows = stmt
+        .query_map(params![workspace_id, scope, RESUME_SCAN_NOTES], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })
+        .map_err(dberr)?;
+    while let Some(row) = rows.next() {
+        let (note_id, title, section_id, body) = row.map_err(dberr)?;
+        if let Some((_, text)) = checklist::scan_checkboxes(&body).into_iter().find(|(done, text)| !done && !text.trim().is_empty()) {
+            out.push(ResumeRow { kind: "open_item".into(), note_id, section_id: Some(section_id), title, text: Some(text), at: None });
+            break;
+        }
+    }
+    Ok(out)
+}
+
 // ── 일정 만들기 (briefing_block_create, PLAN §4.1) ─────────────────────────────────────────────
 
 /// `briefing_block_create` 의 결과 — 만든 노트와 그 대표(position 0) 날짜 행.
@@ -797,6 +915,135 @@ mod tests {
         got.sort();
         assert_eq!(got, ["alive", "untitled_with_body"]);
         assert_eq!(ids(&recent_notes(&conn, "ws2", 20).unwrap()), ["foreign"]);
+    }
+
+    // ── resume (W3 이어서 보기) ──────────────────────────────────────────────────────────────
+
+    fn iso_ago(days: i64) -> String {
+        (Utc::now() - Duration::days(days)).to_rfc3339_opts(SecondsFormat::Millis, true)
+    }
+
+    fn actor_act(conn: &Connection, ws: &str, note_id: &str, at: &str, actor: Option<&str>) {
+        conn.execute(
+            "INSERT INTO activity_log(id, workspace_id, note_id, kind, summary, payload, created_at, actor) VALUES (?1, ?2, ?3, 'edit', 's', NULL, ?4, ?5)",
+            params![crate::util::new_id(), ws, note_id, at, actor],
+        )
+        .unwrap();
+    }
+
+    fn touch(conn: &Connection, id: &str, at: &str) {
+        conn.execute("UPDATE notes SET updated_at=?2 WHERE id=?1", params![id, at]).unwrap();
+    }
+
+    fn text_section(conn: &Connection, id: &str, note: &str, body: &str, origin: Option<&str>) {
+        conn.execute(
+            "INSERT INTO sections(id, note_id, name, body_md, position, kind, ai_origin) VALUES (?1, ?2, 'x', ?3, 0, 'text', ?4)",
+            params![id, note, body, origin],
+        )
+        .unwrap();
+    }
+
+    fn task(done: bool, text: &str) -> String {
+        format!("<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"{done}\"><label><input type=\"checkbox\"></label><div><p>{text}</p></div></li></ul>")
+    }
+
+    fn sub_folder(conn: &Connection, ws: &str, id: &str, parent: Option<&str>) {
+        conn.execute(
+            "INSERT INTO folders(id, workspace_id, name, position, created_at, parent_id) VALUES (?1, ?2, ?1, 0, '2026-01-01T00:00:00.000Z', ?3)",
+            params![id, ws, parent],
+        )
+        .unwrap();
+    }
+
+    fn kinds(v: &[ResumeRow]) -> Vec<&str> {
+        v.iter().map(|r| r.kind.as_str()).collect()
+    }
+
+    #[test]
+    fn resume_last_work_inside_window_else_recent_change() {
+        let (conn, ws, f) = setup();
+        note(&conn, &f, "a", None);
+        actor_act(&conn, &ws, "a", &iso_ago(2), None);
+        let r = resume(&conn, &ws, &f).unwrap();
+        assert_eq!((r[0].kind.as_str(), r[0].note_id.as_str()), ("last_work", "a"));
+        // 창 밖(8일 전)뿐이면 수정 시각으로 "최근 변경".
+        conn.execute("DELETE FROM activity_log", []).unwrap();
+        actor_act(&conn, &ws, "a", &iso_ago(8), None);
+        touch(&conn, "a", "2026-05-01T00:00:00.000Z");
+        let r = resume(&conn, &ws, &f).unwrap();
+        assert_eq!((r[0].kind.as_str(), r[0].at.as_deref()), ("recent_change", Some("2026-05-01T00:00:00.000Z")));
+    }
+
+    #[test]
+    fn resume_tidy_only_activity_is_recent_change_and_not_last_work() {
+        let (conn, ws, f) = setup();
+        note(&conn, &f, "a", None);
+        note(&conn, &f, "b", None);
+        actor_act(&conn, &ws, "a", &iso_ago(1), Some("automation:tidy"));
+        actor_act(&conn, &ws, "b", &iso_ago(3), None);
+        // 자동 정돈 행이 더 최근이어도 사람 행(b)만 센다.
+        assert_eq!(resume(&conn, &ws, &f).unwrap()[0].note_id, "b");
+        conn.execute("DELETE FROM activity_log WHERE note_id='b'", []).unwrap();
+        let r = resume(&conn, &ws, &f).unwrap();
+        assert_eq!(kinds(&r), ["recent_change"]);
+    }
+
+    #[test]
+    fn resume_decisions_and_open_items_stay_in_the_chosen_subtree() {
+        let (conn, ws, f) = setup();
+        sub_folder(&conn, &ws, "kid", Some(&f));
+        sub_folder(&conn, &ws, "other", None);
+        // 하위 폴더의 결정·남은 일은 잡히고, 다른 폴더의 것은 안 잡힌다.
+        note(&conn, "kid", "dec", None);
+        text_section(&conn, "s_dec", "dec", "<p>정함</p>", Some("chat_decision"));
+        note(&conn, "other", "dec2", None);
+        text_section(&conn, "s_dec2", "dec2", "<p>딴 폴더</p>", Some("chat_decision"));
+        note(&conn, "kid", "todo", None);
+        let body = format!("{}{}", task(true, "끝낸 일"), task(false, "남은 일"));
+        text_section(&conn, "s_todo", "todo", &body, None);
+        note(&conn, "other", "todo2", None);
+        text_section(&conn, "s_todo2", "todo2", &task(false, "딴 폴더 할 일"), None);
+        let r = resume(&conn, &ws, &f).unwrap();
+        assert_eq!(kinds(&r), ["recent_change", "decision", "open_item"]);
+        assert_eq!((r[1].note_id.as_str(), r[1].section_id.as_deref()), ("dec", Some("s_dec")));
+        assert_eq!((r[2].note_id.as_str(), r[2].section_id.as_deref(), r[2].text.as_deref()), ("todo", Some("s_todo"), Some("남은 일")));
+        // 다른 폴더를 고르면 그쪽 것만.
+        let r = resume(&conn, &ws, "other").unwrap();
+        assert_eq!((r[1].note_id.as_str(), r[2].note_id.as_str()), ("dec2", "todo2"));
+    }
+
+    #[test]
+    fn resume_skips_search_excluded_and_inherited_excluded_folders() {
+        let (conn, ws, f) = setup();
+        // 고른 폴더 아래 제외 하위 폴더.
+        sub_folder(&conn, &ws, "hidden", Some(&f));
+        conn.execute("UPDATE folders SET search_excluded = 1 WHERE id = 'hidden'", []).unwrap();
+        note(&conn, "hidden", "h", None);
+        text_section(&conn, "s_h", "h", &task(false, "제외 폴더 할 일"), Some("chat_decision"));
+        actor_act(&conn, &ws, "h", &iso_ago(1), None);
+        assert!(resume(&conn, &ws, &f).unwrap().is_empty());
+        // 부모가 제외된 하위 폴더를 직접 골라도 상속 제외로 빈다(중첩은 2단까지).
+        sub_folder(&conn, &ws, "top", None);
+        sub_folder(&conn, &ws, "kid", Some("top"));
+        conn.execute("UPDATE folders SET search_excluded = 1 WHERE id = 'top'", []).unwrap();
+        note(&conn, "kid", "d", None);
+        text_section(&conn, "s_d", "d", &task(false, "상속 제외 할 일"), None);
+        actor_act(&conn, &ws, "d", &iso_ago(1), None);
+        assert!(resume(&conn, &ws, "kid").unwrap().is_empty());
+    }
+
+    #[test]
+    fn resume_skips_checked_items_and_deleted_notes() {
+        let (conn, ws, f) = setup();
+        note(&conn, &f, "done", None);
+        text_section(&conn, "s1", "done", &task(true, "다 함"), None);
+        note(&conn, &f, "gone", None);
+        text_section(&conn, "s2", "gone", &task(false, "지운 노트의 일"), Some("chat_decision"));
+        conn.execute("UPDATE notes SET deleted_at='2026-10-01T00:00:00.000Z' WHERE id='gone'", []).unwrap();
+        actor_act(&conn, &ws, "gone", &iso_ago(1), None);
+        let r = resume(&conn, &ws, &f).unwrap();
+        assert_eq!(kinds(&r), ["recent_change"]);
+        assert_eq!(r[0].note_id, "done");
     }
 
     #[test]

@@ -590,8 +590,8 @@ fn copy_sync_url(app: &AppHandle) {
 }
 
 fn notify_os(app: &AppHandle, title: &str, body: &str) {
-    use tauri_plugin_notification::NotificationExt;
-    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+    // 마스터 스위치는 os_notify 가 본다 — 알림을 끄면 화면 저장 알림도 조용하다.
+    if let Err(e) = crate::commands::notifications::os_notify(app, title, body) {
         crate::diag::warn("capture", "os_notification_failed", format!("{e}"));
     }
 }

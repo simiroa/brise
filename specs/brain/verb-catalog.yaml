@@ -1,0 +1,366 @@
+# Brise 세컨드 브레인 자연어 액션 동사 카탈로그 (SSOT) — PLAN 2026-11-13 §2, §2.2, §6 W2
+{
+  "version": 1,
+  "verbs": [
+    {
+      "id": "summarize",
+      "engine_kind": "summarize",
+      "wiki_mode": null,
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "요약한다",
+        "en": "summarize",
+        "fr": "résumer"
+      },
+      "one_line_meaning": {
+        "ko": "대상 노트마다 요약 노트를 새로 만든다(원본 링크 포함)",
+        "en": "Creates a new summary note for each target note (with a link to the original)",
+        "fr": "Crée une nouvelle note de résumé pour chaque note cible (avec un lien vers l'original)"
+      },
+      "modifies_source": "no",
+      "creates": "summary_notes",
+      "dest_rule": "required",
+      "uses_ai": "yes",
+      "undo_summary": {
+        "ko": "만든 노트 지우기",
+        "en": "Delete the created notes",
+        "fr": "Supprimer les notes créées"
+      },
+      "storage_fields": {
+        "scope_fields": ["roles", "folders", "tags", "conds", "missing_folders", "notes"],
+        "config_fields": ["profile_id", "scope_mode", "guide_note_id", "line", "verb_word"],
+        "result_fields": ["into"],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_summarize",
+      "check_label_key": "roles.vc_summarize",
+      "history_label_key": "roles.vc_summarize"
+    },
+    {
+      "id": "rewrite",
+      "engine_kind": "rewrite",
+      "wiki_mode": null,
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "다시 쓴다",
+        "en": "rewrite",
+        "fr": "réécrire"
+      },
+      "one_line_meaning": {
+        "ko": "대상 노트 본문을 지침대로 고쳐 쓴다(이전 판은 기록에 남음)",
+        "en": "Rewrites the target note body according to the guide (previous version kept in history)",
+        "fr": "Réécrit le corps de la note cible selon la consigne (version précédente conservée dans l'historique)"
+      },
+      "modifies_source": "yes",
+      "creates": "none",
+      "dest_rule": "in_place",
+      "uses_ai": "yes",
+      "undo_summary": {
+        "ko": "이전 판으로",
+        "en": "Restore the previous version",
+        "fr": "Restaurer la version précédente"
+      },
+      "storage_fields": {
+        "scope_fields": ["roles", "folders", "tags", "conds", "missing_folders", "notes"],
+        "config_fields": ["profile_id", "scope_mode", "guide_note_id", "line", "verb_word"],
+        "result_fields": [],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_rewrite",
+      "check_label_key": "roles.vc_rewrite",
+      "history_label_key": "roles.vc_rewrite"
+    },
+    {
+      "id": "tidy",
+      "engine_kind": "tidy",
+      "wiki_mode": null,
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "분류한다",
+        "en": "classify",
+        "fr": "classer"
+      },
+      "one_line_meaning": {
+        "ko": "대상 노트마다 맞는 폴더를 골라 옮긴다",
+        "en": "Picks a matching folder for each target note and moves it",
+        "fr": "Choisit un dossier adapté pour chaque note cible et l'y déplace"
+      },
+      "modifies_source": "location_only",
+      "creates": "none",
+      "dest_rule": "candidates",
+      "uses_ai": "yes",
+      "undo_summary": {
+        "ko": "원래 폴더로",
+        "en": "Move back to original folder",
+        "fr": "Remettre dans le dossier d'origine"
+      },
+      "storage_fields": {
+        "scope_fields": ["roles", "folders", "tags", "status", "period", "source", "conds", "notes"],
+        "config_fields": ["profile_id", "scope_mode", "guide_note_id", "line", "verb_word", "inbox_keep_status"],
+        "result_fields": ["move_to"],
+        "input_source": "folder",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_classify",
+      "check_label_key": "roles.cat_classify",
+      "history_label_key": "roles.vc_hist_tidy"
+    },
+    {
+      "id": "move",
+      "engine_kind": "move",
+      "wiki_mode": null,
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "옮긴다",
+        "en": "move",
+        "fr": "déplacer"
+      },
+      "one_line_meaning": {
+        "ko": "정한 폴더로 옮긴다",
+        "en": "Moves notes to the chosen folder",
+        "fr": "Déplace les notes vers le dossier choisi"
+      },
+      "modifies_source": "location_only",
+      "creates": "none",
+      "dest_rule": "required",
+      "uses_ai": "no",
+      "undo_summary": {
+        "ko": "원래 폴더로",
+        "en": "Move back to original folder",
+        "fr": "Remettre dans le dossier d'origine"
+      },
+      "storage_fields": {
+        "scope_fields": ["roles", "folders", "tags", "conds", "missing_folders", "notes"],
+        "config_fields": ["profile_id", "scope_mode", "guide_note_id", "line", "verb_word"],
+        "result_fields": ["move_to"],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_move",
+      "check_label_key": "roles.detail_move",
+      "history_label_key": "roles.kind_move"
+    },
+    {
+      "id": "meta",
+      "engine_kind": "meta",
+      "wiki_mode": null,
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "태그를 단다",
+        "en": "add tags",
+        "fr": "ajouter des étiquettes"
+      },
+      "one_line_meaning": {
+        "ko": "대상 노트에 태그를 붙인다",
+        "en": "Adds tags to target notes",
+        "fr": "Ajoute des étiquettes aux notes cibles"
+      },
+      "modifies_source": "tags_only",
+      "creates": "none",
+      "dest_rule": "none",
+      "uses_ai": "conditional",
+      "undo_summary": {
+        "ko": "태그 떼기",
+        "en": "Remove added tags",
+        "fr": "Retirer les étiquettes ajoutées"
+      },
+      "storage_fields": {
+        "scope_fields": ["roles", "folders", "tags", "conds", "missing_folders", "notes"],
+        "config_fields": ["fields", "profile_id", "scope_mode", "guide_note_id", "line", "verb_word", "tag_values"],
+        "result_fields": [],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_meta",
+      "check_label_key": "roles.detail_meta",
+      "history_label_key": "roles.kind_meta"
+    },
+    {
+      "id": "wiki_add",
+      "engine_kind": "wiki",
+      "wiki_mode": "add",
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "주제 노트에 추가한다",
+        "en": "append to topic notes",
+        "fr": "ajouter aux notes de sujet"
+      },
+      "one_line_meaning": {
+        "ko": "주제 노트의 기존 내용은 그대로 두고, 기록에 근거 줄만 덧붙인다",
+        "en": "Keeps existing topic note summaries untouched and only appends source log lines",
+        "fr": "Conserve le contenu existant des notes de sujet et ajoute uniquement des lignes de source au journal"
+      },
+      "modifies_source": "no",
+      "creates": "topic_log_lines",
+      "dest_rule": "wiki_fixed",
+      "uses_ai": "yes",
+      "undo_summary": {
+        "ko": "덧붙인 줄 지우기",
+        "en": "Remove the appended log lines",
+        "fr": "Supprimer les lignes ajoutées"
+      },
+      "storage_fields": {
+        "scope_fields": ["notes"],
+        "config_fields": ["profile_id", "wiki_mode", "scope_mode", "guide_note_id", "line", "verb_word"],
+        "result_fields": ["into"],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_wiki_add",
+      "check_label_key": "roles.vc_wiki_add",
+      "history_label_key": "roles.vc_wiki_add"
+    },
+    {
+      "id": "wiki_update",
+      "engine_kind": "wiki",
+      "wiki_mode": "update",
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "주제 노트를 업데이트한다",
+        "en": "update topic notes",
+        "fr": "mettre à jour les notes de sujet"
+      },
+      "one_line_meaning": {
+        "ko": "요약을 다시 쓰고 기록에 덧붙인다",
+        "en": "Rewrites topic summaries and appends new evidence lines to the log",
+        "fr": "Réécrit les résumés des sujets et ajoute les nouvelles preuves au journal"
+      },
+      "modifies_source": "no",
+      "creates": "topic_notes",
+      "dest_rule": "wiki_fixed",
+      "uses_ai": "yes",
+      "undo_summary": {
+        "ko": "그 실행의 주제 노트 변경 되돌리기",
+        "en": "Undo that run's topic note changes",
+        "fr": "Annuler les modifications de notes de sujet de cette exécution"
+      },
+      "storage_fields": {
+        "scope_fields": ["notes"],
+        "config_fields": ["profile_id", "wiki_mode", "scope_mode", "guide_note_id", "line", "verb_word"],
+        "result_fields": ["into"],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_wiki",
+      "check_label_key": "roles.cat_wiki",
+      "history_label_key": "roles.cat_wiki"
+    },
+    {
+      "id": "wiki_rewrite",
+      "engine_kind": "wiki",
+      "wiki_mode": "rewrite",
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "주제 노트를 새로 정리한다",
+        "en": "reorganize topic notes",
+        "fr": "réorganiser les notes de sujet"
+      },
+      "one_line_meaning": {
+        "ko": "요약을 다시 쓰고 기록까지 다시 정리한다(겹친 줄 합치기·묵은 줄 내리기) — 기존 내용이 바뀔 수 있음",
+        "en": "Rewrites summaries and reorganizes logs (merging duplicates and archiving old lines) — may alter existing content",
+        "fr": "Réécrit les résumés et réorganise les journaux (fusion des doublons et archivage) — peut modifier l'existant"
+      },
+      "modifies_source": "topic_note",
+      "creates": "topic_notes",
+      "dest_rule": "wiki_fixed",
+      "uses_ai": "yes",
+      "undo_summary": {
+        "ko": "이전 판으로(필수)",
+        "en": "Restore the previous version (required)",
+        "fr": "Restaurer la version précédente (requis)"
+      },
+      "storage_fields": {
+        "scope_fields": ["notes"],
+        "config_fields": ["profile_id", "wiki_mode", "scope_mode", "guide_note_id", "line", "verb_word"],
+        "result_fields": ["into"],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_wiki_rewrite",
+      "check_label_key": "roles.vc_wiki_rewrite",
+      "history_label_key": "roles.vc_wiki_rewrite"
+    },
+    {
+      "id": "lint",
+      "engine_kind": "lint",
+      "wiki_mode": null,
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "점검한다",
+        "en": "inspect",
+        "fr": "inspecter"
+      },
+      "one_line_meaning": {
+        "ko": "위키 폴더의 깨진 링크·고아 쪽·중복 주제를 찾아 목록만 낸다",
+        "en": "Finds broken links, orphan pages, and duplicate topics in the wiki folder and lists them",
+        "fr": "Détecte les liens cassés, pages orphelines et sujets en double dans le dossier wiki et les liste"
+      },
+      "modifies_source": "no",
+      "creates": "lint_report",
+      "dest_rule": "none",
+      "uses_ai": "conditional",
+      "undo_summary": {
+        "ko": "해당 없음",
+        "en": "Not applicable",
+        "fr": "Sans objet"
+      },
+      "storage_fields": {
+        "scope_fields": ["roles", "folders", "missing_folders"],
+        "config_fields": ["line", "verb_word"],
+        "result_fields": [],
+        "input_source": "folder",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_check",
+      "check_label_key": "roles.cat_check",
+      "history_label_key": "roles.cat_check"
+    },
+    {
+      "id": "report",
+      "engine_kind": "report",
+      "wiki_mode": null,
+      "engine_status": "shipped",
+      "canonical": {
+        "ko": "보고서로 묶는다",
+        "en": "bundle into a report",
+        "fr": "regrouper en rapport"
+      },
+      "one_line_meaning": {
+        "ko": "대상 노트들을 보고서 노트 하나로 묶는다",
+        "en": "Bundles target notes into a single report note",
+        "fr": "Regroupe les notes cibles en une seule note de rapport"
+      },
+      "modifies_source": "no",
+      "creates": "report_note",
+      "dest_rule": "required",
+      "uses_ai": "yes",
+      "undo_summary": {
+        "ko": "만든 노트 지우기",
+        "en": "Delete the created note",
+        "fr": "Supprimer la note créée"
+      },
+      "storage_fields": {
+        "scope_fields": ["notes"],
+        "config_fields": ["scope_mode", "guide_note_id", "line", "verb_word"],
+        "result_fields": ["into"],
+        "input_source": "folder_or_prev",
+        "planned_scope_fields": [],
+        "planned_config_fields": []
+      },
+      "preview_label_key": "roles.v_report",
+      "check_label_key": "roles.work_report",
+      "history_label_key": "roles.work_report"
+    }
+  ]
+}

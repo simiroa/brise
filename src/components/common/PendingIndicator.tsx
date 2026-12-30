@@ -23,7 +23,7 @@ export function PendingIndicator({ active, style }: PendingIndicatorProps) {
         left: 0,
         right: 0,
         height: 2,
-        zIndex: "var(--z-dropdown)",
+        zIndex: "var(--z-overlay)",
         overflow: "hidden",
         pointerEvents: "none",
         background: "transparent",

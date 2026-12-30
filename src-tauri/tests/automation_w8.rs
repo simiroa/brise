@@ -104,7 +104,7 @@ fn go_with(w: &World, fake: &Fake, req: RunRequest) -> RunOutcome {
 }
 
 fn go(w: &World, fake: &Fake) -> RunOutcome {
-    go_with(w, fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None })
+    go_with(w, fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None })
 }
 
 fn count(w: &World, sql: &str, p: impl rusqlite::Params) -> i64 {
@@ -146,6 +146,7 @@ fn knowledge_log_all(input: &Value) -> String {
 
 /// 정상 노트 A·B 로 "수면" 주제 노트(태그 수면)를 먼저 만들어 둔다. 반환: 주제 노트 id.
 fn existing_topic(w: &World) -> String {
+    common::seed_tags(&mut w.state.db.lock(), &w.ws, &["수면"]);
     add_note(w, "낮잠", "낮잠이 좋다", false);
     add_note(w, "커피", "커피를 줄였다", false);
     let fake = Fake::new(|system, user| {
@@ -252,7 +253,7 @@ fn w8_an_isolation_schema_failure_is_unsure_the_note_stays_and_the_log_has_only_
     let out = go(&w, &bad);
     assert_eq!(out.status, "ok");
     assert_eq!(folder_of(&w, &t), w.source, "unsure 는 제자리");
-    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger WHERE note_id=?1", [&t]), 1, "다시 부르지 않도록 원장에 남는다");
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger WHERE automation_id IN (SELECT id FROM automations WHERE kind='tidy') AND note_id=?1", [&t]), 1, "다시 부르지 않도록 원장에 남는다");
     assert_eq!(count(&w, "SELECT COUNT(*) FROM note_tags WHERE note_id=?1", [&t]), 0);
     let (kind, outcome): (String, String) = w.state.db.lock().query_row("SELECT kind, outcome FROM automation_events WHERE kind='unsure'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!((kind.as_str(), outcome.as_str()), ("unsure", "not_json"));
@@ -263,7 +264,7 @@ fn w8_isolation_is_cached_by_content_hash_so_a_tainted_note_costs_one_call() {
     let w = world();
     let t = add_note(&w, "캐시 글", &hostile_body(), true);
     let fake = Fake::new(|system, _| Ok(iso_reply(system, json!({}))));
-    let dry = go_with(&w, &fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None });
+    let dry = go_with(&w, &fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None, resort: None });
     assert_eq!((dry.counters.ai_calls, fake.calls()), (1, 1));
     assert_eq!(folder_of(&w, &t), w.source, "dry_run 은 안 옮긴다");
     // 진짜 실행은 캐시를 쓴다 — 격리 호출이 더 없다.
@@ -272,14 +273,14 @@ fn w8_isolation_is_cached_by_content_hash_so_a_tainted_note_costs_one_call() {
     assert_eq!(folder_of(&w, &t), w.material);
     // 본문이 바뀌면 해시가 달라져 다시 부른다.
     let t2 = add_note(&w, "바뀔 글", "처음 본문", true);
-    go_with(&w, &fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None });
+    go_with(&w, &fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None, resort: None });
     assert_eq!(fake.calls(), 2);
     {
         let mut conn = w.state.db.lock();
         let sid: String = conn.query_row("SELECT id FROM sections WHERE note_id=?1", [&t2], |r| r.get(0)).unwrap();
         sections::update(&mut conn, &sid, None, Some("바뀐 본문".into()), None).unwrap();
     }
-    go_with(&w, &fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None });
+    go_with(&w, &fake, RunRequest { run_id: None, trigger: "manual".into(), dry_run: true, limit: None, resort: None });
     assert_eq!(fake.calls(), 3);
 }
 
@@ -295,8 +296,8 @@ fn w8_isolation_counts_toward_the_daily_call_cap() {
     settings::set(&mut conn, &e).unwrap();
     drop(conn);
     let fake = Fake::new(|system, _| Ok(iso_reply(system, json!({}))));
-    let out = go(&w, &fake);
-    assert_eq!((out.counters.notes_scanned, fake.calls()), (2, 2));
+    go(&w, &fake);
+    assert_eq!((count(&w, "SELECT COUNT(*) FROM automation_ledger WHERE automation_id IN (SELECT id FROM automations WHERE kind='tidy')", []), fake.calls()), (2, 2));
     assert_eq!(runs::calls_today(&w.state.db.lock(), &{
         let d = chrono::Local::now();
         d.format("%Y-%m-%d").to_string()

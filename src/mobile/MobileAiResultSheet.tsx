@@ -62,6 +62,7 @@ export function MobileAiResultSheet() {
   return (
     <MobileModal
       title={modalTitle}
+      placement="bottom"
       onClose={abort}
       footer={
         session.status === "pending" ? (

@@ -20,7 +20,7 @@
   "detected_header": "Found in the text",
   "detected_accept": "Add this place",
   "detected_dismiss": "Hide suggestion",
-  "chip_hint": "Places tied to this note. Add one main region plus waypoints to find it on the map and region filter. Places detected in the text appear below as suggestions.",
+  "chip_hint": "Places tied to this note. Add a main region and waypoints to find it on the map and region filter.",
   "chip_caption": "Click the map to add a place",
   "auto_detect": "Auto-detect",
   "auto_detect_hint": "Find places in the text and suggest them",

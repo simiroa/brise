@@ -22,6 +22,7 @@ declare module "@tiptap/core" {
 
 const MAX_INDENT = 6;
 const EMPTY_PARAGRAPH_MARKDOWN = "&nbsp;";
+const NBSP_CHAR = "\u00A0";
 
 function clampIndent(value: unknown): number {
   const parsed = Number.parseInt(String(value ?? 0), 10);
@@ -95,25 +96,52 @@ const formatNodeAttributes = {
   },
 };
 
-export const BriseParagraph = Paragraph.extend({
-  addAttributes() {
-    return { ...this.parent?.(), ...formatNodeAttributes };
-  },
-  renderHTML({ node, HTMLAttributes }) {
-    return ["p", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, formatAttributes(node.toJSON())), 0];
-  },
-  renderMarkdown: (node, h, ctx) => {
-    if (isFormatted(node)) return renderHtmlIsland(node);
-    const content = Array.isArray(node.content) ? node.content : [];
-    if (content.length === 0) {
-      const previousContent = Array.isArray(ctx?.previousNode?.content) ? ctx.previousNode.content : [];
-      return ctx?.previousNode?.type === "paragraph" && previousContent.length === 0
-        ? EMPTY_PARAGRAPH_MARKDOWN
-        : "";
-    }
-    return h.renderChildren(content);
-  },
-});
+function createBriseParagraph(inlineImages: boolean) {
+  return Paragraph.extend({
+    addAttributes() {
+      return { ...this.parent?.(), ...formatNodeAttributes };
+    },
+    renderHTML({ node, HTMLAttributes }) {
+      return ["p", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, formatAttributes(node.toJSON())), 0];
+    },
+    parseMarkdown: (token, helpers) => {
+      const tokens = token.tokens || [];
+      // 기본 Paragraph.parseMarkdown 은 image 가 블록일 때만 단락을 벗긴다 — inline:true(데스크톱)에서 벗기면 doc 직계에 image 가 앉아 스키마가 깨진다(W3 Q2).
+      if (!inlineImages && tokens.length === 1 && tokens[0].type === "image") {
+        return helpers.parseChildren([tokens[0]]);
+      }
+      const content = helpers.parseInline(tokens);
+      if (
+        tokens.length === 1 &&
+        tokens[0].type === "text" &&
+        (tokens[0].raw === EMPTY_PARAGRAPH_MARKDOWN ||
+          tokens[0].text === EMPTY_PARAGRAPH_MARKDOWN ||
+          tokens[0].raw === NBSP_CHAR ||
+          tokens[0].text === NBSP_CHAR) &&
+        content.length === 1 &&
+        content[0].type === "text" &&
+        (content[0].text === EMPTY_PARAGRAPH_MARKDOWN || content[0].text === NBSP_CHAR)
+      ) {
+        return helpers.createNode("paragraph", undefined, []);
+      }
+      return helpers.createNode("paragraph", undefined, content);
+    },
+    renderMarkdown: (node, h, ctx) => {
+      if (isFormatted(node)) return renderHtmlIsland(node);
+      const content = Array.isArray(node.content) ? node.content : [];
+      if (content.length === 0) {
+        const previousContent = Array.isArray(ctx?.previousNode?.content) ? ctx.previousNode.content : [];
+        return ctx?.previousNode?.type === "paragraph" && previousContent.length === 0
+          ? EMPTY_PARAGRAPH_MARKDOWN
+          : "";
+      }
+      return h.renderChildren(content);
+    },
+  });
+}
+
+export const BriseParagraph = createBriseParagraph(false);
+export const BriseInlineParagraph = createBriseParagraph(true);
 
 export const BriseHeading = Heading.extend({
   addAttributes() {

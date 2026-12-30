@@ -75,6 +75,53 @@ export function uploadMetaQuery(meta?: UploadMeta): string {
  * (2026-07-30) — NOT multipart: the filename travels as a query param and the request body is the
  * raw file bytes (`body: axum::body::Bytes` server-side).
  */
+const MIME_EXT: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/bmp": ".bmp",
+  "image/tiff": ".tiff",
+  "image/svg+xml": ".svg",
+  "audio/mp4": ".m4a",
+  "audio/x-m4a": ".m4a",
+  "audio/m4a": ".m4a",
+  "audio/mpeg": ".mp3",
+  "audio/webm": ".weba",
+  "audio/ogg": ".ogg",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+  "audio/aac": ".aac",
+  "audio/flac": ".flac",
+  "application/pdf": ".pdf",
+};
+
+/**
+ * Android Photo Picker / content:// 파일은 확장자 없는 이름("1000012345")이나 "blob" 으로 올 수 있다.
+ * 서버 `kind_from_ext` 가 파일명 확장자로 image/audio/doc 을 가르므로, 확장자가 빠진 경우 MIME → kind 순으로 보충한다.
+ */
+export function normalizeUploadFilename(
+  file: Pick<File, "name" | "type">,
+  kind?: "photo" | "audio" | "file",
+): string {
+  const mime = (file.type || "").split(";")[0].trim().toLowerCase();
+  const raw = (file.name || "").trim();
+  const base =
+    !raw || raw === "blob"
+      ? kind === "photo" || mime.startsWith("image/")
+        ? "photo"
+        : kind === "audio" || mime.startsWith("audio/")
+          ? "audio"
+          : "attachment"
+      : raw;
+  if (/\.[a-z0-9]{1,8}$/i.test(base)) return base;
+  const ext = MIME_EXT[mime] ?? (kind === "photo" ? ".jpg" : kind === "audio" ? ".m4a" : "");
+  return ext ? `${base}${ext}` : base;
+}
+
 export async function uploadAttachment(
   noteId: string,
   file: File,
@@ -82,8 +129,18 @@ export async function uploadAttachment(
   uploadId?: string,
 ): Promise<Attachment> {
   if (file.size > ATTACHMENT_MAX_BYTES) throw new AttachmentTooLargeError("file too large");
-  const url = `/api/v1/notes/${encodeURIComponent(noteId)}/attachments?filename=${encodeURIComponent(file.name)}${uploadMetaQuery(meta)}`;
+  let body: BodyInit = file;
+  let byteSize = file.size;
+  if (typeof file.arrayBuffer === "function") {
+    const buf = await file.arrayBuffer();
+    if (buf.byteLength > ATTACHMENT_MAX_BYTES) throw new AttachmentTooLargeError("file too large");
+    body = buf;
+    byteSize = buf.byteLength;
+  }
+  const name = normalizeUploadFilename(file);
+  const url = `/api/v1/notes/${encodeURIComponent(noteId)}/attachments?filename=${encodeURIComponent(name)}${uploadMetaQuery(meta)}`;
   const headers = authHeaders();
+  headers["Content-Type"] = file.type || "application/octet-stream";
   if (uploadId) {
     headers["X-Upload-Id"] = uploadId;
   }
@@ -92,9 +149,9 @@ export async function uploadAttachment(
     {
       method: "POST",
       headers,
-      body: file, // raw bytes — fetch streams a File/Blob body directly, no FormData wrapper
+      body, // Android WebView content:// handle 무효화를 피하기 위해 바이트 버퍼를 직접 전송한다
     },
-    uploadTimeoutMs(file.size),
+    uploadTimeoutMs(byteSize),
   );
   if (res.status === 413) throw new AttachmentTooLargeError("file too large");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

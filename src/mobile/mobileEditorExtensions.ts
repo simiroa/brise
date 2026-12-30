@@ -1,4 +1,5 @@
 import StarterKit from "@tiptap/starter-kit";
+import CodeBlock from "@tiptap/extension-code-block";
 import { Markdown } from "@tiptap/markdown";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
@@ -7,7 +8,8 @@ import type { Extensions } from "@tiptap/core";
 import { BriseImage } from "../components/editor/imageExtension";
 import { BriseHeading, BriseParagraph, ParagraphFormatCommands } from "../components/editor/paragraphFormat";
 import { FootnoteMark } from "../components/editor/footnoteMark";
-import { BriseDateMark } from "../lib/mdSerialize";
+import { BriseDateMark, BrisePoint } from "../lib/mdSerialize";
+import { codeBlockNodeView, selectAdjacentLive, type LiveNoteId } from "../components/editor/codeBlockView";
 
 /**
  * 폰 에디터의 **스키마(body_md 직렬화에 영향 주는) 확장 목록** — MobileNote.tsx 의 useEditor 와
@@ -18,7 +20,7 @@ import { BriseDateMark } from "../lib/mdSerialize";
  *
  * | 데스크톱                          | 폰                         | 처리 |
  * |-----------------------------------|----------------------------|------|
- * | StarterKit(codeBlock:false)       | StarterKit(codeBlock 기본) | 같은 노드 이름·같은 ``` 직렬화 — OK |
+ * | StarterKit(codeBlock:false) + CodeBlockWithCopy | 같은 CodeBlock(강조·복사 없음) | 같은 노드 이름·같은 ``` 직렬화 — OK. 살아 있는 보기 카드도 같은 NodeView |
  * | Markdown/TaskList/TaskItem/Link   | 동일                       | OK |
  * | BriseImage inline:true            | inline:false               | 한 문단 안 이미지 여러 장은 문단이 갈린다(유실 아님) — 한계로 남김 |
  * | FootnoteMark                      | 동일                       | OK |
@@ -30,11 +32,27 @@ import { BriseDateMark } from "../lib/mdSerialize";
  * | Typography                        | 없음                       | 입력 규칙뿐 — 직렬화 무관 |
  * | EmojiRender/SlashCommand/WikiLink/HashTag/DateNudge | 없음 | Decoration·입력 보조뿐 — 직렬화 무관 |
  */
-export function createMobileSchemaExtensions(): Extensions {
+/** 폰 본문의 코드 블록 — 스키마는 StarterKit 의 것 그대로, `live` 를 준 화면(노트 본문)에서만 ```brise-view 가 읽기 카드다(W10). */
+const MobileCodeBlock = CodeBlock.extend<{ live: LiveNoteId | null }>({
+  addOptions() {
+    return { ...this.parent?.(), live: null } as { live: LiveNoteId | null };
+  },
+  addNodeView() {
+    return this.options.live ? codeBlockNodeView({ copy: false, live: this.options.live }) : null;
+  },
+  addKeyboardShortcuts() {
+    const parent = this.parent?.() ?? {};
+    if (!this.options.live) return parent;
+    return { ...parent, Backspace: (p) => selectAdjacentLive(this.editor, -1) || (parent.Backspace?.(p) ?? false) };
+  },
+});
+
+export function createMobileSchemaExtensions(live: LiveNoteId | null = null): Extensions {
   return [
     // link:false — StarterKit 3.x 가 기본으로 Link(openOnClick:true)를 끼워 오는데, 아래에서 명시
     // 등록한 Link 로 대체한다(붙여넣은 URL 이 window.open 으로 열리는 회귀 방지, 815b5c5).
-    StarterKit.configure({ link: false, heading: false, paragraph: false }),
+    StarterKit.configure({ codeBlock: false, link: false, heading: false, paragraph: false }),
+    MobileCodeBlock.configure({ live }),
     BriseParagraph,
     BriseHeading,
     ParagraphFormatCommands,
@@ -50,5 +68,7 @@ export function createMobileSchemaExtensions(): Extensions {
     // W0: `<span data-date="id">` 앵커. 스키마 전용 BriseDateMark — 데스크톱 DateMark 의 클릭은
     // 데스크톱 팝오버(openDateEntry)라 폰에서 쓸 수 없다. 없으면 파서가 span 을 버려 저장 때 앵커가 끊긴다.
     BriseDateMark,
+    // 포인트(PLAN-2026-12-07-points): `<span data-point="id">` — 없으면 파서가 span 을 버려 폰에서 저장할 때 위치 기록이 사라진다.
+    BrisePoint,
   ];
 }

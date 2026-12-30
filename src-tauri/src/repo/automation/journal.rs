@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 pub const JOURNAL_RETENTION_DAYS: i64 = 90;
 
 fn sha(v: &Value) -> String {
-    format!("{:x}", Sha256::digest(serde_json::to_string(v).unwrap_or_default().as_bytes()))
+    hex::encode(Sha256::digest(serde_json::to_string(v).unwrap_or_default().as_bytes()))
 }
 
 fn meta_fields(p: &AiPlanActionPayload) -> Vec<&'static str> {
@@ -186,6 +186,62 @@ pub fn record(tx: &Transaction<'_>, run_id: &str, kind: &str, note_id: &str, p: 
     Ok(())
 }
 
+/// 노트 변화 트리거(X2, `roles::event_scan`)의 자기 흡수 — `since` 이후(같은 순간 포함) **브레인 자동화**(surface='brain' 실행 — 챗 계획·수집은 아님)가 이 노트에 한
+/// `event` 종류의 쓰기 중 가장 최근 것이 **아직 서 있나**(지금 상태 해시 == 쓴 직후 해시 — 되돌리기와 같은 판정). 서 있으면 지금 모습은 자동화가 만든 것이라 이벤트가 아니다.
+/// 그 뒤 사람이 같은 곳을 고쳤으면 해시가 달라 false(사람 변화로 본다). 종류: edit = 본문·제목 쓰기 · tag/status = 그 칸을 건드린 set_meta · moved = move_note.
+pub(crate) fn automation_write_stands(conn: &Connection, note_id: &str, event: &str, since: &str) -> AppResult<bool> {
+    const BODY: [&str; 7] = ["create_note", "update_note", "append_section", "append_to_section", "update_section", "todo_toggle", "merge_notes"];
+    let mut stmt = conn
+        .prepare(
+            "SELECT j.kind, j.before_json, j.after_hash, j.section_id FROM automation_journal j JOIN automation_runs r ON r.id=j.run_id JOIN automations a ON a.id=r.automation_id
+             JOIN automation_kinds k ON k.id=a.kind WHERE k.surface='brain' AND j.note_id=?1 AND j.at >= ?2 ORDER BY j.at DESC, j.seq DESC",
+        )
+        .map_err(dberr)?;
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, Value, Option<String>, Option<String>)> = stmt
+        .query_map(params![note_id, since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))
+        .map_err(dberr)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?
+        .into_iter()
+        .map(|(k, b, a, s)| (k, b.as_deref().and_then(|b| serde_json::from_str::<Value>(b).ok()).unwrap_or(Value::Null), a, s))
+        .collect();
+    let relevant = |kind: &str, post: &Value| {
+        let touched = |f: &str| post.get("touched").and_then(Value::as_array).is_some_and(|a| a.iter().any(|t| t.as_str() == Some(f)));
+        match event {
+            "edit" => BODY.contains(&kind) || (kind == "set_meta" && touched("title")),
+            "tag" => kind == "set_meta" && touched("tags"),
+            "status" => kind == "set_meta" && touched("status"),
+            "moved" => kind == "move_note",
+            _ => false,
+        }
+    };
+    let Some((kind, before, after, _)) = rows.iter().find(|(k, b, ..)| relevant(k, &b["post"])) else { return Ok(false) };
+    let Some(h) = after.as_deref().filter(|h| !h.is_empty()) else { return Ok(false) };
+    if h != sha(&state(conn, kind, note_id, &before["post"])?) {
+        return Ok(false);
+    }
+    // 고치기(edit)는 섹션 단위로도 — 그 사이 자동화가 쓴 섹션 **밖의** 섹션이 바뀌었으면 사람 변화가 섞였다(흡수 안 함). 노트 전체 쓰기(만들기·합치기)는 섹션을 가리지 않는다.
+    if event == "edit" && !rows.iter().any(|(k, ..)| matches!(k.as_str(), "create_note" | "merge_notes")) {
+        let mine: Vec<String> = rows
+            .iter()
+            .filter(|(k, b, ..)| relevant(k, &b["post"]))
+            .filter_map(|(_, b, _, s)| s.clone().or_else(|| b["pre"]["section_id"].as_str().map(str::to_string)))
+            .collect();
+        let other: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sections WHERE note_id=?1 AND updated_at >= ?2 AND id NOT IN (SELECT value FROM json_each(?3)))",
+                params![note_id, since, serde_json::to_string(&mine).unwrap_or_else(|_| "[]".into())],
+                |r| r.get(0),
+            )
+            .map_err(dberr)?;
+        if other {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// 엔진 수준 기록(씨앗 등 plan_apply 밖의 쓰기). 해시는 의미가 없어 빈 문자열 — 충돌 판정이 없다.
 pub fn record_raw(conn: &Connection, run_id: &str, kind: &str, note_id: &str, pre: Value, now: &str) -> AppResult<()> {
     conn.execute(
@@ -321,6 +377,12 @@ fn undo_one(conn: &mut Connection, e: &Entry, now: &str) -> AppResult<Outcome> {
     if !note_exists(conn) {
         return Ok(Outcome::Unrestorable);
     }
+    // 휴지통 노트의 본문은 고쳐 쓸 수 없다(섹션 쓰기가 거절한다) — 복원 불가로 세고 다음 줄로(레드팀 U1).
+    if matches!(e.kind.as_str(), "append_to_section" | "update_section" | "todo_toggle" | "append_section" | "update_note")
+        && conn.query_row("SELECT deleted_at IS NOT NULL FROM notes WHERE id=?1", [note_id], |r| r.get::<_, bool>(0)).map_err(dberr)?
+    {
+        return Ok(Outcome::Unrestorable);
+    }
     // 현재 상태가 쓴 직후와 같을 때만(R14) — 다르면 사람이 그 뒤에 고친 것이다.
     if sha(&state(conn, &e.kind, note_id, &e.post)?) != e.after_hash {
         return Ok(Outcome::Conflict);
@@ -443,7 +505,12 @@ pub fn undo(conn: &mut Connection, run_id: &str, note_ids: Option<&[String]>, no
             }
         }
         let skip = |report: &mut UndoReport, reason: &str| report.skipped.push(UndoSkip { note_id: e.note_id.clone(), kind: e.kind.clone(), reason: reason.into() });
-        match undo_one(conn, e, now)? {
+        // 한 줄의 고장이 나머지 되돌리기를 막지 않는다 — 그 줄은 복원 불가로 세고 저널에 남긴다(레드팀 U1).
+        let outcome = undo_one(conn, e, now).unwrap_or_else(|err| {
+            crate::diag::warn("automation", "undo_line_failed", format!("{}: {}", e.kind, err.code()));
+            Outcome::Unrestorable
+        });
+        match outcome {
             Outcome::Done => {
                 conn.execute("DELETE FROM automation_journal WHERE run_id=?1 AND seq=?2", params![run_id, e.seq]).map_err(dberr)?;
                 report.undone += 1;
@@ -679,5 +746,35 @@ mod changes_tests {
         let left = changes(&conn, Some("run1"), None, None).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].note_id, b);
+    }
+
+    /// 레드팀 U1 — 섹션 쓰기 셋 중 가운데 노트가 휴지통에 갔다 → 되돌리기는 Ok, 나머지 둘은 복원, 복원 불가 1(예전엔 한 줄 Err 로 전체 중단).
+    #[test]
+    fn u1_one_trashed_note_does_not_abort_the_rest_of_the_undo() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        crate::db::migrations::run(&mut conn).unwrap();
+        let ws = crate::repo::workspaces::create(&mut conn, "노트북").unwrap().id;
+        conn.execute("INSERT INTO folders(id, workspace_id, name, position, created_at) VALUES ('f', ?1, '폴더', 0, 'x')", [&ws]).unwrap();
+        let now = "2026-12-14T01:00:00.000Z";
+        let mut ids = vec![];
+        for t in ["가", "나", "다"] {
+            let n = crate::repo::notes::create(&mut conn, "f", Some(t.into()), None).unwrap();
+            let (id, sid) = (n.note.id.clone(), n.sections[0].id.clone());
+            let p = AiPlanActionPayload { note_id: Some(id.clone()), section_id: Some(sid.clone()), ..Default::default() };
+            let tx = conn.transaction().unwrap();
+            let pre = snapshot(&tx, "update_section", &p).unwrap();
+            sections::write_body_tx(&tx, &id, &sid, "AI 가 쓴 본문", now).unwrap();
+            record(&tx, "run1", "update_section", &id, &p, pre, now).unwrap();
+            tx.commit().unwrap();
+            ids.push((id, sid));
+        }
+        crate::repo::notes::delete(&mut conn, &ids[1].0).unwrap();
+        let rep = undo(&mut conn, "run1", None, now).expect("한 줄 실패가 전체를 멈추지 않는다");
+        assert_eq!((rep.undone, rep.unrestorable), (2, 1), "{rep:?}");
+        let body = |c: &Connection, sid: &str| c.query_row("SELECT body_md FROM sections WHERE id=?1", [sid], |r| r.get::<_, String>(0)).unwrap();
+        assert_ne!(body(&conn, &ids[0].1), "AI 가 쓴 본문");
+        assert_ne!(body(&conn, &ids[2].1), "AI 가 쓴 본문");
+        assert_eq!(pending_count(&conn, "run1").unwrap(), 1, "복원 못 한 줄은 저널에 남는다");
     }
 }

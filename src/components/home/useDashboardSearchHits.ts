@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useSearchStore } from "../../stores/search";
+import { useFilterAxes, useSearchStore } from "../../stores/search";
 import { createMatchesTagRegion } from "../leftpanel/notetree/filtering";
 
 /**
@@ -28,16 +28,9 @@ import { createMatchesTagRegion } from "../leftpanel/notetree/filtering";
 export function useDashboardSearchOrderedHits(): string[] | null {
   const query = useSearchStore((s) => s.query);
   const searchResults = useSearchStore((s) => s.searchResults);
-  const selectedTags = useSearchStore((s) => s.selectedTags);
-  const tagMode = useSearchStore((s) => s.tagMode);
-  const regionFilter = useSearchStore((s) => s.regionFilter);
-  const statusFilter = useSearchStore((s) => s.statusFilter);
-  const dateRange = useSearchStore((s) => s.dateRange);
+  const axes = useFilterAxes();
 
-  const matchesTagRegion = useMemo(
-    () => createMatchesTagRegion({ selectedTags, tagMode, regionFilter, statusFilter, dateRange }),
-    [selectedTags, tagMode, regionFilter, statusFilter, dateRange],
-  );
+  const matchesTagRegion = useMemo(() => createMatchesTagRegion(axes), [axes]);
 
   return useMemo(() => {
     if (query.trim() === "") return null;

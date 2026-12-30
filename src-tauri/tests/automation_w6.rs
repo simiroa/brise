@@ -96,7 +96,7 @@ fn go(w: &World, fake: &Fake) -> brise_lib::automation::run::RunOutcome {
     let clock = later;
     let beat = || {};
     let env = Env { db: &w.state.db, transport: fake, geo: &Geo, creds: &creds, clock: &clock, beat: &beat };
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(run_tidy(&env, &w.ws, &RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None })).unwrap()
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(run_tidy(&env, &w.ws, &RunRequest { run_id: None, trigger: "manual".into(), dry_run: false, limit: None, resort: None })).unwrap()
 }
 
 fn count(w: &World, sql: &str, p: impl rusqlite::Params) -> i64 {
@@ -112,7 +112,27 @@ fn folder_of(w: &World, n: &str) -> String {
 }
 
 fn undo(w: &World, run_id: &str, only: Option<&[String]>) -> AppResult<journal::UndoReport> {
-    journal::undo(&mut w.state.db.lock(), run_id, only, &brise_lib::util::now_iso())
+    // 단계마다 실행이 따로다 — 사슬 전체를 뒤 단계부터 되돌린다(화면은 실행 하나씩 되돌린다). 되돌릴 줄이 없는 단계(점검 등)는 건너뛴다.
+    let mut conn = w.state.db.lock();
+    let mut sum: Option<journal::UndoReport> = None;
+    let mut runs = common::chain_runs(&conn, run_id);
+    if runs.is_empty() {
+        runs.push(run_id.to_string()); // 수동 계획 — 실행 기록 없이 저널만 있다
+    }
+    for id in runs {
+        match journal::undo(&mut conn, &id, only, &brise_lib::util::now_iso()) {
+            Ok(r) => {
+                let s = sum.get_or_insert_with(Default::default);
+                s.undone += r.undone;
+                s.conflicts += r.conflicts;
+                s.unrestorable += r.unrestorable;
+                s.skipped.extend(r.skipped);
+            }
+            Err(AppError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    sum.ok_or_else(|| AppError::NotFound(format!("nothing to undo for run: {run_id}")))
 }
 
 fn events(w: &World, kind: &str) -> i64 {
@@ -169,7 +189,7 @@ fn w6_undo_reverts_move_and_meta_and_releases_the_ledger() {
     assert_eq!(count(&w, "SELECT COUNT(*) FROM note_tags WHERE note_id=?1", [&a]), 0);
     assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_ledger", []), 0, "되돌리면 원장도 풀린다(L1 ⓕ — R14 번복)");
     assert_eq!(text(&w, "SELECT status FROM automation_runs WHERE id=?1", [&out.run_id]), "undone");
-    assert_eq!(events(&w, "undo"), 1);
+    assert_eq!(events(&w, "undo"), 2, "되돌린 단계 실행마다 하나(분류·위키)");
     // 두 번 되돌릴 수는 없다.
     assert!(matches!(undo(&w, &out.run_id, None), Err(AppError::NotFound(_))));
     // 원장이 풀렸으니 다음 실행이 한 번 다시 분류한다.
@@ -197,7 +217,7 @@ fn w6_undoing_a_topic_made_from_a_seed_removes_it_and_brings_the_seed_back() {
     assert_eq!((rep.conflicts, rep.unrestorable), (0, 0), "{rep:?}");
     assert_eq!(count(&w, "SELECT COUNT(*) FROM notes WHERE id=?1 AND deleted_at IS NOT NULL", [&topic]), 1, "주제 노트는 휴지통으로");
     assert_eq!(count(&w, "SELECT COUNT(*) FROM attachments WHERE note_id=?1 AND kind='internal'", [&topic]), 0, "링크 첨부도 되돌린다");
-    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_section_roles", []), 0, "섹션 역할 행 정리");
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1", [&topic]), 0, "섹션 역할 행 정리");
     assert_eq!(folder_of(&w, &b), w.source, "옮긴 노트도 원위치");
     assert_eq!(count(&w, "SELECT COUNT(*) FROM automation_seeds WHERE note_id=?1", [&a]), 1, "씨앗이 되살아난다");
     assert_eq!(text(&w, "SELECT body_md FROM sections WHERE note_id=?1", [&w.index]), index_with_seed, "목차도 이전 실행 직후로");
@@ -312,6 +332,7 @@ fn w6_automation_writes_are_logged_with_an_actor_and_hidden_from_the_human_activ
 #[test]
 fn w6_override_signals_record_ids_and_kinds_only() {
     let w = world();
+    common::seed_tags(&mut w.state.db.lock(), &w.ws, &["여행", "새태그"]);
     let a = add_note(&w, &w.source, "여행", "부산 다녀옴");
     let b = add_note(&w, &w.source, "회의", "회의록");
     let out = go(&w, &script(vec![("여행", "자료", json!({ "tags": ["여행"] })), ("회의", "자료", hint())], no_knowledge));

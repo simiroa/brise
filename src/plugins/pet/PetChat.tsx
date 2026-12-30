@@ -32,7 +32,7 @@ export interface PetChatItem {
   imagePreview?: string;
   /** pet_messages.meta.failed — muted failure bubble */
   failed?: boolean;
-  /** create_section — session-only body (not in meta). Chip inserts if not yet applied. */
+  /** create_section body (meta.section_body when it fits). Chip inserts if not yet applied. */
   sectionTitle?: string;
   sectionBody?: string;
   sectionInserted?: boolean;

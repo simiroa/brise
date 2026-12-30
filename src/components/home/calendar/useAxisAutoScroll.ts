@@ -60,11 +60,26 @@ export function useAxisAutoScroll(
    *  가만히 있으면 pointermove 가 안 오므로, 이것을 루프가 대신 불러야 미리보기가 축과 같이
    *  움직인다(안 그러면 칩이 커서를 놓치고 위로 흘러간다). */
   const autoScrollResync = useRef<(() => void) | null>(null);
-  const stopAutoScroll = () => {
+  /** 이번 드래그의 손이 축 **밖에 있었던 적이 있나 / 안쪽(가장자리 띠가 아닌 곳)을 지난 적이 있나**. 밖에서 들어와 아직 안쪽을
+   *  못 지났으면 띠에 있어도 밀지 않는다. 종일 카드는 축 위 스트립에서 끌려와 반드시 위쪽 띠를 지나 들어온다 — 거기 머무르면
+   *  (목표가 보이는 창 맨 위 근처이거나 들어오며 잠깐 멈추면) 축이 00:00 쪽으로 흘러 고스트가 손에서 도망가고, 놓으면 엉뚱한
+   *  이른 시각이 저장됐다(2026-11-21 오너 제보 "종일 항목 끌어 놓기가 가끔 안 된다"). 안쪽을 한 번 지나면 그 드래그 끝까지
+   *  예전처럼 민다 — 위로 밀다 툴바로 살짝 넘어갔다 돌아와도. 축 안에서 시작한 칩·빈 곳 드래그는 처음부터 안쪽이라 그대로다
+   *  (띠 안에서 바로 시작한 경우도 밖에 있던 적이 없어 그대로). */
+  const seenOutside = useRef(false);
+  const seenInterior = useRef(false);
+  /** 루프만 끊는다 — 드래그 도중(가장자리를 벗어남)에도 불린다. */
+  const haltLoop = () => {
     autoScrollResync.current = null;
     if (!autoScroll.current) return;
     cancelAnimationFrame(autoScroll.current.id);
     autoScroll.current = null;
+  };
+  /** 드래그가 끝났다(드롭·취소) — 루프를 끊고 이번 드래그의 기억도 버린다. 다음 드래그가 앞 드래그의 "밖에서 왔다"를 물려받지 않게. */
+  const stopAutoScroll = () => {
+    haltLoop();
+    seenOutside.current = false;
+    seenInterior.current = false;
   };
   // 언마운트(날짜를 바꾸거나 목록을 펼쳐 축이 사라지는 경우)에도 루프는 끊어져야 한다.
   useEffect(() => stopAutoScroll, []);
@@ -84,27 +99,23 @@ export function useAxisAutoScroll(
     if (!el) return;
     const box = el.getBoundingClientRect();
     const edge = autoScrollEdgePx(box.height);
-    const dir =
-      clientY < box.top || clientY > box.bottom
-        ? 0
-        : clientY <= box.top + edge
-          ? -1
-          : clientY >= box.bottom - edge
-            ? 1
-            : 0;
-    if (dir === 0) {
-      stopAutoScroll();
+    const outside = clientY < box.top || clientY > box.bottom;
+    const dir = outside ? 0 : clientY <= box.top + edge ? -1 : clientY >= box.bottom - edge ? 1 : 0;
+    if (outside) seenOutside.current = true;
+    else if (dir === 0) seenInterior.current = true;
+    if (dir === 0 || (seenOutside.current && !seenInterior.current)) {
+      haltLoop();
       return;
     }
     // 같은 방향으로 이미 돌고 있으면 루프는 그대로 두고 손 높이와 resync 만 갈아 끼운다(아래).
     if (autoScroll.current?.dir !== dir) {
-      stopAutoScroll();
+      haltLoop();
       const now = performance.now();
       autoScroll.current = { id: 0, dir, since: now, clientY, last: now, acc: 0 };
       autoScroll.current.id = requestAnimationFrame(frame);
     }
     autoScroll.current!.clientY = clientY;
-    // **stopAutoScroll 뒤에** 얹는다 — 그쪽이 이 자리를 비우기 때문이다(순서를 뒤집으면 방금
+    // **haltLoop 뒤에** 얹는다 — 그쪽이 이 자리를 비우기 때문이다(순서를 뒤집으면 방금
     // 넣은 resync 가 지워져 미리보기가 축을 따라오지 않는다. 실제로 그렇게 한 번 틀렸다).
     autoScrollResync.current = resync;
   };
@@ -114,7 +125,7 @@ export function useAxisAutoScroll(
     const st = autoScroll.current;
     const cur = axisRef.current;
     if (!st || !cur) {
-      stopAutoScroll();
+      haltLoop();
       return;
     }
     st.id = requestAnimationFrame(frame);

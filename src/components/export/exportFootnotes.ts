@@ -169,7 +169,7 @@ function withMarkers(node: PmNode, nb: Numbering): PmNode {
   let changed = false;
   const next: PmNode[] = [];
   for (let i = 0; i < kids.length; i++) {
-    const child = kids[i];
+    const child: PmNode = kids[i];
     if (child.type === "citation") {
       // 인용 칩 → `[n]`(출처 목록에 있을 때) 또는 지움. 같은 열쇠가 다시 나오면 같은 번호(각주와 같은 규칙).
       const cid = `${CITE_PREFIX}${citationKeyOf(child) ?? ""}`;

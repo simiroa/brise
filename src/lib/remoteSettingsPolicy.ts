@@ -27,6 +27,12 @@ const BLOCKED_EXACT: ReadonlySet<string> = new Set([
   "ai_api_key",
   // 비활성 프로바이더 키 보관함(lib/aiProviderSwitch.ts) — 전환 한 번이면 ai_api_key/ai_endpoint 로 올라온다.
   "ai_provider_creds",
+  // AI 프로필(W1) — 키 포함 목록과 기본 지정(remote_policy.rs 와 한 쌍).
+  "ai_profiles",
+  "ai_default_profile",
+  // 메인 프로필 이름·하루 한도(PLAN-2026-11-20, remote_policy.rs 와 한 쌍).
+  "ai_main_profile_name",
+  "ai_main_daily_call_cap",
   // 웹 검색(W7) — 키는 비밀, 제공자를 돌리면 검색어가 가는 곳이 바뀐다(remote_policy.rs 와 한 쌍).
   "web_search_provider",
   "web_search_creds",
@@ -43,7 +49,19 @@ const BLOCKED_EXACT: ReadonlySet<string> = new Set([
   // 세컨드 브레인 — 이 기기에서 백그라운드 AI 를 돌리는 스위치·상한(remote_policy.rs 와 한 쌍).
   "brain_enabled",
   "brain_daily_call_cap",
-  "brain_light_model",
+  // 레드팀(AUDIT-2026-11-30 §3.4) — 조용한 시간·승인 모아 보기·묶음/위키/목차 포인터·내 폼 프리셋(remote_policy.rs 와 한 쌍).
+  "brain_quiet_hours",
+  "brain_review_digest_at",
+  "brain_review_digest_mark",
+  "brain_folder_id",
+  "wiki_folder_id",
+  "wiki_index_note_id",
+  "brain_form_presets",
+  // 서비스별 AI 프로필 선택(remote_policy.rs 와 한 쌍).
+  "chat_ai_profile",
+  "pet_ai_profile",
+  "collect_ai_profile",
+  "link_ai_profile",
   "ai_judge_modes",
   "ai_judge_baseline",
   // 이 기기에서 실행되는 프로그램 경로(LibreOffice) — 슬라이드 미리보기가 그대로 spawn 한다.

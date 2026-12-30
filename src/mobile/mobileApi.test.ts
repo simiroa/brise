@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-import { uploadAttachment, AttachmentTooLargeError, ATTACHMENT_MAX_BYTES, fetchPing, uploadTimeoutMs } from "./mobileApi";
+import { uploadAttachment, AttachmentTooLargeError, ATTACHMENT_MAX_BYTES, fetchPing, normalizeUploadFilename, uploadTimeoutMs } from "./mobileApi";
 
 beforeEach(() => {
   sessionStorage.setItem("brise_sync_token", "tok-abc");
@@ -48,7 +48,19 @@ describe("uploadAttachment", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/v1/notes/n1/attachments?filename=photo.png");
     expect(init.method).toBe("POST");
-    expect(init.body).toBe(file); // raw bytes, not FormData — the shipped contract (handlers/attachments.rs::attachment_upload)
+    expect(init.headers["Content-Type"]).toBe("image/png");
+    expect(init.body).toBeInstanceOf(ArrayBuffer);
+    expect((init.body as ArrayBuffer).byteLength).toBe(3);
+  });
+
+  it("normalizes extensionless Android picker filenames from MIME before upload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 201, json: async () => ({ id: "a1" }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await uploadAttachment("n1", fakeFile("1000012345", 4, "image/jpeg"));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/notes/n1/attachments?filename=1000012345.jpg");
+    expect(normalizeUploadFilename({ name: "", type: "image/webp" }, "photo")).toBe("photo.webp");
+    expect(normalizeUploadFilename({ name: "blob", type: "audio/webm;codecs=opus" }, "audio")).toBe("audio.weba");
   });
 
   it("sends X-Upload-Id header when uploadId is provided (idempotency key for retry)", async () => {

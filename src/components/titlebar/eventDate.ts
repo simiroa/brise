@@ -3,13 +3,15 @@
  * Format matches the timeline zoom header notation the doc specifies (`1592` -> `1592.05` ->
  * `1592.05.13`) so the badge and the timeline headers read the same way everywhere in the app.
  */
+import { pad2 } from "../../lib/dateUtils";
+
 export type EventDate = { year: number; month: number | null; day: number | null };
 
 export function formatEventDate(year: number, month: number | null, day: number | null): string {
   if (month === null) return String(year);
-  const m = String(month).padStart(2, "0");
+  const m = pad2(month);
   if (day === null) return `${year}.${m}`;
-  return `${year}.${m}.${String(day).padStart(2, "0")}`;
+  return `${year}.${m}.${pad2(day)}`;
 }
 
 /**
@@ -115,7 +117,7 @@ export function parseTimeInput(raw: string): string | null {
   }
   if (!(hour >= 0 && hour <= 23)) return null;
   if (!(min >= 0 && min <= 59)) return null;
-  return `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+  return `${pad2(hour)}:${pad2(min)}`;
 }
 
 /**
@@ -127,8 +129,7 @@ export function parseTimeInput(raw: string): string | null {
 export function toDateInputValue(year: number | null, month: number | null, day: number | null): string {
   // `== null`: 값이 IPC 를 건너와 필드가 아예 없을 수도 있다(undefined) — null 과 같이 "정밀도 없음"으로 본다.
   if (year == null || month == null || day == null || year < 1 || year > 9999) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${String(year).padStart(4, "0")}-${pad(month)}-${pad(day)}`;
+  return `${String(year).padStart(4, "0")}-${pad2(month)}-${pad2(day)}`;
 }
 
 /** Parses `<input type="date">`'s onChange value ("YYYY-MM-DD"). Null for empty/malformed. */

@@ -1,0 +1,15 @@
+/* 시·분 휠 팝오버(TimeField, PLAN-2026-11-27 A1) — 두 열을 휠로 굴려 눌러 고른다. 열은 네이티브 스크롤 + scroll-snap(라이브러리 없음). */
+.tf-pop { display: flex; gap: var(--space-1); padding: var(--space-2); }
+.tf-col {
+  display: flex; flex-direction: column; gap: var(--space-2xs);
+  height: calc(var(--ctrl-h) * 7); overflow-y: auto; scroll-snap-type: y proximity; scrollbar-width: none;
+  padding: calc(var(--ctrl-h) * 3) 0; /* 첫·끝 칸도 가운데로 올 수 있게 */
+}
+.tf-col::-webkit-scrollbar { display: none; }
+.tf-cell {
+  flex: none; min-width: 3.2em; height: var(--ctrl-h); scroll-snap-align: center;
+  border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted);
+  font: inherit; font-size: var(--text-sm); font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.tf-cell:hover { background: var(--hover); color: var(--text); }
+.tf-cell[data-selected] { background: var(--sel); color: var(--accent-ink); font-weight: 600; }

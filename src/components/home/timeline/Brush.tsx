@@ -25,6 +25,7 @@ export function TimelineBrush({
   trackRef,
   full,
   view,
+  today,
   width = 0,
   marks = [],
   hitTicks,
@@ -33,6 +34,7 @@ export function TimelineBrush({
   trackRef: React.RefObject<HTMLDivElement | null>;
   full: YearRange;
   view: YearRange;
+  today?: number;
   width?: number;
   marks?: { left: number; width: number; key: string }[];
   hitTicks?: BrushHitTick[];
@@ -43,6 +45,10 @@ export function TimelineBrush({
   const activeView = localView ?? view;
   const lf = fullSpan > 0 ? ((activeView.from - full.from) / fullSpan) * 100 : 0;
   const tf = fullSpan > 0 ? ((activeView.to - full.from) / fullSpan) * 100 : 100;
+  const todayPct =
+    today != null && fullSpan > 0 && today >= full.from && today <= full.to
+      ? ((today - full.from) / fullSpan) * 100
+      : null;
 
   const dragRef = useRef<
     | { kind: "body"; startX: number; startFrom: number; startTo: number; currentFrom: number; currentTo: number }
@@ -168,34 +174,56 @@ export function TimelineBrush({
       onPointerDown={onTrackDown}
       style={{
         position: "relative",
-        height: 46,
+        height: 36,
         flex: "none",
         minWidth: 0,
+        borderRadius: "var(--radius-sm)",
+        background: "color-mix(in srgb, var(--text) 4%, transparent)",
+        border: "1px solid color-mix(in srgb, var(--line) 70%, transparent)",
+        boxSizing: "border-box",
         userSelect: "none",
         touchAction: "none",
       }}
     >
-      {/* Item position marks (above the track line). */}
+      {/* Item position marks — lower band, deliberately faint (W8 Q12). */}
       {marks.map((m) => (
         <div
           key={m.key}
           aria-hidden
           style={{
             position: "absolute",
-            top: 15,
+            bottom: 4,
             left: m.left,
             width: m.width,
-            height: 8,
+            height: 10,
             borderRadius: 1,
-            background: "color-mix(in srgb, var(--accent) 45%, transparent)",
+            background: "color-mix(in srgb, var(--text) 24%, transparent)",
             pointerEvents: "none",
           }}
         />
       ))}
 
-      {/* Search-hit ticks (above the density marks). Shared `--search-hit` token with the sidebar
-          rail. Click/keyboard brackets the view to the tick's year range — ticks compress ≤128
-          buckets, so open-note would be wrong here. */}
+      {/* Today position mark on the minimap. */}
+      {todayPct != null && (
+        <div
+          aria-hidden
+          data-testid="timeline-brush-today"
+          style={{
+            position: "absolute",
+            top: 4,
+            bottom: 4,
+            left: `${todayPct}%`,
+            width: 2,
+            transform: "translateX(-50%)",
+            borderRadius: 1,
+            background: "var(--accent)",
+            pointerEvents: "none",
+            zIndex: 1,
+          }}
+        />
+      )}
+
+      {/* Search-hit ticks (above density marks). */}
       {hitTicks?.map((tick) => (
         <button
           key={tick.key}
@@ -216,10 +244,10 @@ export function TimelineBrush({
           }}
           style={{
             position: "absolute",
-            top: 4,
+            top: 2,
             left: tick.left,
             width: 4,
-            height: 12,
+            height: 10,
             margin: 0,
             padding: 0,
             border: "none",
@@ -231,20 +259,7 @@ export function TimelineBrush({
         />
       ))}
 
-      {/* Thin track line — same as TimelineFilter. */}
-      <div
-        style={{
-          position: "absolute",
-          left: 0,
-          right: 0,
-          top: 22,
-          height: 2,
-          background: "var(--line)",
-          pointerEvents: "none",
-        }}
-      />
-
-      {/* Viewport brush window */}
+      {/* Single translucent viewport window (double-line inner track removed, W8 Q12). */}
       <div
         data-brush-window
         data-testid="timeline-brush-window"
@@ -252,27 +267,20 @@ export function TimelineBrush({
         onPointerDown={startBody}
         style={{
           position: "absolute",
-          top: 12,
+          top: 3,
+          bottom: 3,
           left: `${lf}%`,
           width: `${Math.max(0, tf - lf)}%`,
-          height: 22,
+          minWidth: 12,
+          borderRadius: "var(--radius-sm)",
+          background: "color-mix(in srgb, var(--accent) 18%, transparent)",
+          border: "1px solid color-mix(in srgb, var(--accent) 55%, transparent)",
+          boxSizing: "border-box",
           cursor: "grab",
           touchAction: "none",
+          zIndex: 3,
         }}
       >
-        <div
-          style={{
-            position: "absolute",
-            left: 7,
-            right: 7,
-            top: 7,
-            height: 8,
-            background: "color-mix(in srgb, var(--accent) 28%, transparent)",
-            borderTop: "1px solid var(--accent)",
-            borderBottom: "1px solid var(--accent)",
-            pointerEvents: "none",
-          }}
-        />
         <div
           data-testid="timeline-brush-from"
           title="from"
@@ -280,7 +288,7 @@ export function TimelineBrush({
           onPointerDown={startHandle("from")}
           style={handleStyle(0)}
         >
-          <div style={{ width: 2, height: 10, background: "var(--surface-base)" }} />
+          <div style={handlePillStyle} />
         </div>
         <div
           data-testid="timeline-brush-to"
@@ -289,7 +297,7 @@ export function TimelineBrush({
           onPointerDown={startHandle("to")}
           style={handleStyle(100)}
         >
-          <div style={{ width: 2, height: 10, background: "var(--surface-base)" }} />
+          <div style={handlePillStyle} />
         </div>
       </div>
 
@@ -301,20 +309,26 @@ export function TimelineBrush({
   );
 }
 
+const handlePillStyle: React.CSSProperties = {
+  width: 4,
+  height: 18,
+  borderRadius: 2,
+  background: "var(--accent)",
+};
+
 function handleStyle(leftPct: number): React.CSSProperties {
   return {
     position: "absolute",
-    top: -2,
+    top: 0,
+    bottom: 0,
     left: `${leftPct}%`,
-    transform: leftPct === 100 ? "translateX(-100%)" : undefined,
-    width: 16,
-    height: 26,
-    background: "var(--accent)",
-    borderRadius: 3,
+    transform: "translateX(-50%)",
+    width: 10,
+    background: "transparent",
     cursor: "ew-resize",
     display: "grid",
     placeItems: "center",
     touchAction: "none",
-    zIndex: 3,
+    zIndex: 1,
   };
 }

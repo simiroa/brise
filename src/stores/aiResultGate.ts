@@ -1,3 +1,4 @@
+import { clearOneShotProfile } from "../lib/oneShotProfile";
 import { create } from "zustand";
 import { t } from "../i18n/t";
 import { callSilent, emitNotice, registerFlush } from "../lib/invoke";
@@ -58,6 +59,8 @@ export interface AiResultGateSession {
   embedded?: boolean;
   /** 결과의 원본 값(apply 에 넘기는 그것) — AI 모달의 버전 비교가 예전 결과를 생성 없이 다시 삽입할 때 쓴다. */
   resultRaw?: unknown;
+  /** 제자리 교체 대상의 현재 본문 — 있으면 결과 화면이 통째 미리보기 대신 줄 diff 를 보인다(HTML 계열 섹션 AI 수정). */
+  compareBase?: string;
 }
 
 interface AiResultGateState {
@@ -268,6 +271,7 @@ export function openAiResultGate(opts: {
   target: string;
   kind: AiResultGateKind;
   noteTitle?: string;
+  compareBase?: string;
 }): AiResultGateHandle {
   const id = ++sessionSeq;
   // 이전 세션이 아직 결정을 기다리고 있으면(빠른 연속 클릭) 그 호출자를 영원히 멈춰 두지 않고
@@ -290,6 +294,7 @@ export function openAiResultGate(opts: {
       noteTitle: opts.noteTitle,
       target: opts.target,
       kind: opts.kind,
+      compareBase: opts.compareBase,
       status: "pending",
       startedAt,
       attempt: 1,
@@ -424,6 +429,8 @@ export async function runWithAiResultGate<T>(
     /** 사람이 이미 검토한 결과를 다시 적용한다(AI 모달의 이전 버전 삽입) — 게이트를 열지 않는다. 제자리
      *  교체라도 같다: 검토는 이미 그 결과를 보고 [삽입]을 누른 것으로 끝났다. generate 는 캐시를 돌려준다. */
     reviewed?: boolean;
+    /** 교체 대상의 현재 본문 — 결과 화면이 줄 diff 로 보여 준다. */
+    compareBase?: string;
   },
   generate: (
     requestId: string,
@@ -479,7 +486,13 @@ export async function runWithAiResultGate<T>(
       if (decision === "discard") return false;
       if (decision === "retry") {
         gate.setPending();
-        genPromise = generate(gate.requestId(), (attempt, maxAttempts) => gate.setProgress(attempt, maxAttempts));
+        // 한도 실패의 [다른 프로필로 다시] 가 건 한 건짜리 프로필 — generate 가 집어 가지 못하고 던지거나 끝나도 남지 않게 비운다.
+        try {
+          genPromise = generate(gate.requestId(), (attempt, maxAttempts) => gate.setProgress(attempt, maxAttempts)).finally(clearOneShotProfile);
+        } catch (e) {
+          clearOneShotProfile();
+          throw e;
+        }
         continue;
       }
       // insert
@@ -487,6 +500,7 @@ export async function runWithAiResultGate<T>(
       return (await apply(outcome.raw)) !== false;
     }
   } finally {
+    clearOneShotProfile();
     gate.close();
   }
 }

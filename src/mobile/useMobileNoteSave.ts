@@ -13,6 +13,8 @@ import { useRef, useState } from "react";
 import { useNotesStore } from "../stores/notes";
 import { patchSectionBodyCache } from "../lib/sectionBodyCache";
 import { heldConflictBodies } from "../lib/sectionTokens";
+import { saveCopyAsNote } from "./conflictCopy";
+import type { QueueSection } from "./syncQueue";
 import { emitNotice, flushAll } from "../lib/invoke";
 import { reportFallback } from "../lib/diag";
 import { mdSerializeEditor } from "../lib/mdSerialize";
@@ -23,12 +25,34 @@ import { clearAllSaveFailures, clearSaveFailed, markSaveFailed, noteHasSaveFailu
 import { putStashes, removeStash, stashesForNote, type NewUnsavedStash } from "./unsavedStash";
 import { storedTitleOrEmpty } from "../lib/noteTitle";
 
-export function useMobileNoteSave(ed: MobileBodyEditor) {
+export interface QueueSaveBridge {
+  isActive: () => boolean;
+  canFallbackToQueue: () => boolean;
+  activateFromCurrentDraft: () => void;
+  persist: (force?: boolean) => Promise<boolean>;
+}
+
+function syncSectionBodyInStore(sectionId: string, bodyMd: string): void {
+  const n = useNotesStore.getState().activeNote;
+  if (!n) return;
+  const nextSections = n.sections.map((s) => (s.id === sectionId ? { ...s, body_md: bodyMd } : s));
+  useNotesStore.setState({
+    activeNote: { ...n, sections: nextSections },
+    activeBodyEmpty: nextSections.every((s) => s.body_md.replace(/<[^>]*>/g, "").trim().length === 0),
+  });
+}
+
+export function useMobileNoteSave(
+  ed: MobileBodyEditor,
+  opts?: { queueDraft?: QueueSaveBridge; onQueueFallback?: () => Promise<void> },
+) {
   const { editor, sectionRef, readOnlyRef, timeoutRef, flushRef } = ed;
 
   // V5: 저장 실패. bodyUnsavedRef = "이 기기에만 있는 본문"(나가기 차단의 근거 — 메타데이터 실패는
-  // 낙관적 갱신이 되돌려져 글이 사라지지 않으므로 여기 안 센다). savedState 는 배너 표시용.
-  const savedState = useNotesStore((s) => s.savedState);
+  // 낙관적 갱신이 되돌려져 글이 사라지지 않으므로 여기 안 센다). savedState 는 실패 여부만 구독해
+  // 키 입력·700ms 자동 저장마다 MobileNote 전체가 다시 그려지는 것을 막는다(MobileSaveStatus 가 직접 구독).
+  const saveFailed = useNotesStore((s) => s.savedState === "failed");
+  const savedState = saveFailed ? ("failed" as const) : ("saved" as const);
   // D2②: 다른 기기가 먼저 써서 저장이 거부된 섹션. bodyUnsavedRef·savedState 는 섹션 하나짜리 값이라
   // 다른 섹션의 저장이 성공하면 풀린다 — 충돌 본문은 스토어 게이트에만 남으므로 배너·나가기 차단은 이 값을 직접 본다.
   const saveConflict = useNotesStore((s) => s.saveConflict);
@@ -62,10 +86,20 @@ export function useMobileNoteSave(ed: MobileBodyEditor) {
     const run = writeChainRef.current.then(async () => {
       const sec = sectionRef.current;
       if (!sec) return;
-      if (sec.kind === "diagram" || sec.kind === "sheet" || readOnlyRef.current) return;
+      if (sec.kind !== "text" || readOnlyRef.current) return;
       if (!editor || editor.isDestroyed) return;
       const body_md = mdSerializeEditor(editor);
       const store = useNotesStore.getState();
+      if (opts?.queueDraft?.isActive()) {
+        sec.body = body_md;
+        syncSectionBodyInStore(sec.id, body_md);
+        store.setSavedState("saving");
+        const ok = await opts.queueDraft.persist(false);
+        clearSaveFailed(sec.id);
+        bodyUnsavedRef.current = !ok;
+        useNotesStore.getState().setSavedState(ok ? "saved" : "failed");
+        return;
+      }
       if (unchangedSinceLoad(sec, body_md, editor)) {
         // 에디터 본문이 서버가 아는 본문과 같다(또는 그 본문을 칠한 뒤 바뀐 게 없다 — 정규형이 아닌 원문) — 이 섹션의 실패는 풀린다(되돌려 쓴 경우). 다른 곳의 실패가 남았으면 "saved" 로 말하지 않는다.
         clearSaveFailed(sec.id);
@@ -101,6 +135,18 @@ export function useMobileNoteSave(ed: MobileBodyEditor) {
         patchSectionBodyCache(sec.id, body_md);
         useNotesStore.getState().setSavedState(noteFailure() ? "failed" : "saved");
       } else {
+        if (useNotesStore.getState().activeDraft && opts?.queueDraft?.canFallbackToQueue()) {
+          opts.queueDraft.activateFromCurrentDraft();
+          sec.body = body_md;
+          syncSectionBodyInStore(sec.id, body_md);
+          const qOk = await opts.queueDraft.persist(false);
+          clearSaveFailed(sec.id);
+          clearSaveFailed(live.id);
+          bodyUnsavedRef.current = !qOk;
+          useNotesStore.getState().setSavedState(qOk ? "saved" : "failed");
+          if (qOk) await opts.onQueueFallback?.();
+          return;
+        }
         // 되돌려야 다음 flush(다시 시도·나가기)가 "이미 같음" 으로 건너뛰지 않고 다시 보낸다.
         sec.body = prev;
         if (live !== sec && live.body === body_md) live.body = prev;
@@ -152,7 +198,7 @@ export function useMobileNoteSave(ed: MobileBodyEditor) {
     const nameOf = (id: string) => note.sections.find((s) => s.id === id)?.name ?? "";
     const out: NewUnsavedStash[] = [];
     const covered = new Set<string>();
-    if (bodyUnsavedRef.current && sec && sec.kind !== "diagram" && sec.kind !== "sheet" && !readOnlyRef.current) {
+    if (bodyUnsavedRef.current && sec && sec.kind === "text" && !readOnlyRef.current) {
       const bodyMd = mdSerializeEditor(editor);
       if (bodyMd.trim()) {
         // 초안은 제목이 따로 저장되지 않는다 — 가져온 글의 제목(공유한 페이지 제목 등)이 복구 섹션 이름으로 살아남게 한다.
@@ -259,11 +305,26 @@ export function useMobileNoteSave(ed: MobileBodyEditor) {
 
   // D2② 충돌 배너. 본문은 스토어 게이트가 쥔 값(먼저 flushAll 로 모은다) — 클립보드는 쓰지 않는다
   // (폰은 http://100.x 비보안 컨텍스트라 Clipboard API 가 없다).
-  const handleConflict = async (mode: "copy" | "overwrite") => {
+  const handleConflict = async (pick: "copy" | "overwrite" | "reload") => {
     setRetrying(true);
     try {
+      // 사본(W4): 내 본문을 **새 노트**(대기열)로 남긴 뒤에만 서버 최신을 받는다 — 같은 노트의 새 섹션이던 옛 "copy" 는 서버가 닿아야 해서
+      // 오프라인에서 못 쓴다. 사본이 거절되면 충돌·내 글이 그대로 남는다(여기서 끝).
+      let mode: "copy" | "overwrite" | "reload" = pick;
+      if (pick === "copy") {
+        await flushAll(); // 디바운스 대기분까지 게이트로 모은다
+        const st = useNotesStore.getState();
+        const secs = st.activeNote?.sections ?? [];
+        const parts: QueueSection[] = heldConflictBodies().map(([sid, body]) => ({
+          kind: (secs.find((s) => s.id === sid)?.kind ?? "text") as QueueSection["kind"],
+          body,
+        }));
+        if (!(await saveCopyAsNote(parts, { title: st.activeNote?.note.title, folderId: st.activeNote?.note.folder_id }))) return;
+        emitNotice(t("mobile.save_conflict_copied"));
+        mode = "reload";
+      }
       if (!(await useNotesStore.getState().resolveSaveConflict(mode))) return;
-      if (mode === "copy") {
+      if (mode === "copy" || mode === "reload") {
         // 다시 읽은 서버본을 그린다. 실패 뒤 sec.body 가 옛 값으로 되돌려져 있어 note-load 효과가
         // "같음"으로 건너뛸 수 있다(원격 변경이 정렬뿐이면) — 그러면 내 본문이 남아 다음 저장이 덮는다.
         const cur = sectionRef.current;

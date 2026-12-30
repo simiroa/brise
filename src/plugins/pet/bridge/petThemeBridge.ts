@@ -18,6 +18,7 @@
  * App.tsx 는 마운트 시(펫이 켜져 있을 때만) listenPetThemeBridge() 를 한 번 등록한다 — UI가 없어
  * 컴포넌트일 이유가 없다. plugins/pet/bridge/petSuggestionsBridge.ts 와 같은 패턴.
  */
+import { joinSectionsText } from "../../../lib/sectionPlainText";
 import { emit } from "@tauri-apps/api/event";
 import { call, emitNotice, flushAll } from "../../../lib/invoke";
 import { createInboxMemo } from "../../../lib/noteActions";
@@ -53,7 +54,7 @@ const UNTITLED_LABEL = "(제목 없음)";
 function buildPrompt(notes: NoteDetail[]): string {
   const context = notes
     .map((n) => {
-      const body = n.sections.map((s) => s.body_md).join("\n\n");
+      const body = joinSectionsText(n.sections);
       return `제목: ${n.note.title || UNTITLED_LABEL}\n${body}`;
     })
     .join("\n\n---\n\n");

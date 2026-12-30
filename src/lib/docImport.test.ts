@@ -18,12 +18,7 @@ vi.mock("./diag", () => ({
   reportFallback: (...args: unknown[]) => reportFallbackMock(...args),
 }));
 
-const mdSerializeHtmlMock = vi.fn((html: string) => `md:${html}`);
-vi.mock("./mdSerialize", () => ({
-  mdSerializeHtml: (html: string) => mdSerializeHtmlMock(html),
-}));
-
-import { addDropped, droppedNotice, importOneFile } from "./docImport";
+import { addDropped, droppedNotice, importOneFile, oversizeNotice } from "./docImport";
 import { t } from "../i18n/t";
 
 const richOut = (over: Record<string, unknown> = {}) => ({
@@ -31,6 +26,7 @@ const richOut = (over: Record<string, unknown> = {}) => ({
   html: "<p>본문</p>",
   image_count: 0,
   dropped: [],
+  images: [],
   ...over,
 });
 
@@ -54,13 +50,11 @@ describe("importOneFile", () => {
     callMock.mockReset();
     callSilentMock.mockReset();
     reportFallbackMock.mockReset();
-    mdSerializeHtmlMock.mockReset();
-    mdSerializeHtmlMock.mockImplementation((html: string) => `md:${html}`);
     setupCall();
   });
 
   describe.each(["hwpx", "docx"])("%s - 서식형", (ext) => {
-    it("doc_import_html(callSilent) -> mdSerializeHtml -> section_create_with_body, 텍스트 추출은 부르지 않는다", async () => {
+    it("doc_import_html(callSilent) -> section_create_with_body(kind page), 텍스트 추출은 부르지 않는다", async () => {
       callSilentMock.mockResolvedValue(
         richOut({ name: "회의록", html: "<p>안녕</p>", dropped: [{ kind: "equation", count: 2 }] }),
       );
@@ -71,11 +65,11 @@ describe("importOneFile", () => {
         note_id: "n1",
         file_path: `C:/docs/회의록.${ext}`,
       });
-      expect(mdSerializeHtmlMock).toHaveBeenCalledWith("<p>안녕</p>");
       expect(callMock).toHaveBeenCalledWith("section_create_with_body", {
         note_id: "n1",
         name: "회의록",
-        body_md: "md:<p>안녕</p>",
+        body_md: "<p>안녕</p>",
+        kind: "page",
       });
       expect(callCmds()).toEqual(["section_create_with_body"]);
       expect(out.sections.map((s) => s.name)).toEqual(["회의록"]);
@@ -132,27 +126,28 @@ describe("importOneFile", () => {
       expect(callCmds()).toEqual(["section_import_file"]);
     });
 
-    it("직렬화가 던지면 <ext>_rich_serialize_failed(확장자·에러 이름만) 뒤 후퇴한다", async () => {
-      callSilentMock.mockResolvedValue(richOut());
-      mdSerializeHtmlMock.mockImplementation(() => {
-        throw new TypeError("Unexpected <p>본문 조각이 들어 있는 메시지");
+    it("본문이 비면(글자도 그림도 없음) 빈 섹션을 만들지 않고 <ext>_rich_empty 뒤 후퇴하고 첨부를 정리한다", async () => {
+      callSilentMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "doc_import_html") return richOut({ html: "<p> </p>", attachment_ids: ["att1"] });
+        return { removed: true };
       });
-
-      await importOneFile("n1", `a.${ext}`);
-
-      expect(reportFallbackMock).toHaveBeenCalledWith("doc-import", `${ext}_rich_serialize_failed`, `ext=${ext} error=TypeError`);
-      expect(JSON.stringify(reportFallbackMock.mock.calls)).not.toContain("본문");
-      expect(callCmds()).toEqual(["section_import_file"]);
-    });
-
-    it("직렬화 결과가 비면 빈 섹션을 만들지 않고 <ext>_rich_empty 뒤 후퇴한다", async () => {
-      callSilentMock.mockResolvedValue(richOut());
-      mdSerializeHtmlMock.mockImplementation(() => "  \n");
 
       await importOneFile("n1", `a.${ext}`);
 
       expect(reportFallbackMock).toHaveBeenCalledWith("doc-import", `${ext}_rich_empty`, expect.stringContaining(`ext=${ext}`));
       expect(callCmds()).toEqual(["section_import_file"]);
+      expect(callSilentMock).toHaveBeenCalledWith("attachment_remove", { id: "att1" });
+    });
+
+    it("그림은 att:<id> 로 바꿔 page 섹션 본문에 싣는다", async () => {
+      callSilentMock.mockResolvedValue(
+        richOut({ html: '<p>가</p><img src="n/0-a.png" data-rel-path="n/0-a.png">', images: [{ rel_path: "n/0-a.png", attachment_id: "att9" }] }),
+      );
+      await importOneFile("n1", `a.${ext}`);
+      const args = callMock.mock.calls.find((c) => c[0] === "section_create_with_body")![1] as { body_md: string; kind: string };
+      expect(args.kind).toBe("page");
+      expect(args.body_md).toContain('src="att:att9"');
+      expect(args.body_md).not.toContain("data-rel-path");
     });
 
     it("section_create_with_body 가 실패하면 후퇴하지 않고 그대로 던진다 (call() 이 이미 토스트를 띄웠다)", async () => {
@@ -166,33 +161,6 @@ describe("importOneFile", () => {
 
       expect(callCmds()).toEqual(["section_create_with_body"]);
       expect(reportFallbackMock).not.toHaveBeenCalled();
-    });
-
-    it("직렬화 실패 시 생성된 첨부들을 attachment_remove 로 정리한다 (R-4)", async () => {
-      callSilentMock.mockImplementation(async (cmd: string) => {
-        if (cmd === "doc_import_html") return richOut({ attachment_ids: ["att1", "att2"] });
-        return { removed: true };
-      });
-      mdSerializeHtmlMock.mockImplementation(() => {
-        throw new TypeError("serialize error");
-      });
-
-      await importOneFile("n1", `a.${ext}`);
-
-      expect(callSilentMock).toHaveBeenCalledWith("attachment_remove", { id: "att1" });
-      expect(callSilentMock).toHaveBeenCalledWith("attachment_remove", { id: "att2" });
-    });
-
-    it("직렬화 결과가 비었을 때 생성된 첨부들을 정리한다 (R-4)", async () => {
-      callSilentMock.mockImplementation(async (cmd: string) => {
-        if (cmd === "doc_import_html") return richOut({ attachment_ids: ["att1"] });
-        return { removed: true };
-      });
-      mdSerializeHtmlMock.mockImplementation(() => "   ");
-
-      await importOneFile("n1", `a.${ext}`);
-
-      expect(callSilentMock).toHaveBeenCalledWith("attachment_remove", { id: "att1" });
     });
 
     it("section_create_with_body 실패 시에도 생성된 첨부들을 정리하고 던진다 (R-4)", async () => {
@@ -212,7 +180,7 @@ describe("importOneFile", () => {
   });
 
   describe("그 밖의 확장자", () => {
-    it.each(["a.md", "a.txt", "a.pdf", "a.pptx", "a.csv", "noext", "a.hwp", "a.docx.bak"])(
+    it.each(["a.md", "a.txt", "a.pdf", "a.csv", "noext", "a.docx.bak"])(
       "%s - section_import_file 그대로, doc_import_html 도 직렬화도 진단도 건드리지 않는다",
       async (path) => {
         const out = await importOneFile("n1", path);
@@ -220,11 +188,20 @@ describe("importOneFile", () => {
         expect(callMock).toHaveBeenCalledWith("section_import_file", { note_id: "n1", file_path: path });
         expect(callCmds()).toEqual(["section_import_file"]);
         expect(callSilentMock).not.toHaveBeenCalled();
-        expect(mdSerializeHtmlMock).not.toHaveBeenCalled();
         expect(reportFallbackMock).not.toHaveBeenCalled();
         expect(out.dropped).toEqual([]);
       },
     );
+
+    it("pptx·pdf - 곧바로 글자 추출(section_import_file) — 슬라이드·쪽 그림 섹션을 만들지 않는다", async () => {
+      callMock.mockImplementation(async (_c: string, a: { file_path: string }) => ({ sections: [{ id: `text-${a.file_path}` }], truncated: false }));
+      for (const f of ["C:\\덱\\분기 보고.pptx", "C:/x/a.pdf"]) {
+        const out = await importOneFile("n1", f);
+        expect(out.sections.map((s) => s.id)).toEqual([`text-${f}`]);
+        expect(out.fellBackToText).toBeUndefined();
+      }
+      expect(callMock.mock.calls.map((c) => c[0])).toEqual(["section_import_file", "section_import_file"]);
+    });
 
     it("텍스트 추출 결과(여러 섹션 · truncated)를 그대로 돌려준다", async () => {
       callMock.mockResolvedValue({ sections: [{ id: "w1" }, { id: "w2" }], truncated: true });
@@ -298,5 +275,57 @@ describe("addDropped / droppedNotice", () => {
         5,
       ),
     );
+  });
+});
+
+describe.each(["html", "htm"])(".%s - 그림만 첨부로 꺼내는 갈래", (ext) => {
+  beforeEach(() => {
+    callMock.mockReset();
+    callSilentMock.mockReset();
+    reportFallbackMock.mockReset();
+    setupCall();
+  });
+
+  it("Rust 가 돌려준 본문을 그대로 넣는다 — importedDocHtml 을 거치지 않아 att: 그림이 남고 표 스타일이 안 바뀐다", async () => {
+    const html = '<table><tr><td>가</td></tr></table><img src="att:a1">';
+    callSilentMock.mockResolvedValue(richOut({ html, image_count: 1, attachment_ids: ["a1"] }));
+    const out = await importOneFile("n1", `C:/docs/보고서.${ext}`);
+    expect(callSilentMock).toHaveBeenCalledWith("doc_import_html", { note_id: "n1", file_path: `C:/docs/보고서.${ext}` });
+    expect(callMock).toHaveBeenCalledWith("section_create_with_body", { note_id: "n1", name: "문서", body_md: html, kind: "page" });
+    expect(out.imagesImported).toBe(1);
+    expect(out.oversizeKb).toBeUndefined();
+  });
+
+  it("거절하면 지금처럼 텍스트 가져오기(section_import_file)로 물러난다", async () => {
+    callSilentMock.mockRejectedValue({ code: "IO", message: "x" });
+    const out = await importOneFile("n1", `C:/docs/a.${ext}`);
+    expect(callCmds()).toEqual(["section_import_file"]);
+    expect(out.fellBackToText).toBe(true);
+  });
+
+  it("그림을 꺼낸 뒤에도 512KB 를 넘으면 크기를 알린다", async () => {
+    callSilentMock.mockResolvedValue(richOut({ html: `<p>${"가".repeat(200 * 1024)}</p>` }));
+    const out = await importOneFile("n1", `a.${ext}`);
+    expect(out.oversizeKb).toBeGreaterThan(512);
+    expect(oversizeNotice(out.oversizeKb!)).toContain(String(out.oversizeKb));
+  });
+});
+
+describe("droppedNotice — .html 그림 알림", () => {
+  it("가져온 것과 빠진 것을 한 문장으로", () => {
+    const acc = new Map<string, number>();
+    addDropped(acc, [
+      { kind: "image_remote", count: 2 },
+      { kind: "image_missing", count: 1 },
+    ]);
+    const msg = droppedNotice(acc, 3)!;
+    expect(msg).toContain("3");
+    expect(msg).toContain(`${t("editor.doc_import_kind_image_remote")} 2`);
+    expect(msg).toContain(`${t("editor.doc_import_kind_image_missing")} 1`);
+  });
+
+  it("빠진 것이 없으면 가져온 수만", () => {
+    expect(droppedNotice(new Map(), 2)).toBe(t("editor.doc_import_images", { n: 2 }));
+    expect(droppedNotice(new Map(), 0)).toBeNull();
   });
 });

@@ -19,6 +19,71 @@ pub(crate) const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 /// 중간에 끊을 방법이 없다.
 const MAX_PDF_BYTES: u64 = 200 * 1024 * 1024;
 
+/// pdf-extract 는 모르는 글꼴 인코딩(한글 PDF 의 `KSCms-UHC-H` 등)을 만나면 **에러가 아니라 panic** 한다. 이 추출은 동기 커맨드(메인 스레드)에서도 불려
+/// panic 이 unwind 못 하는 경계를 넘으면 앱 전체가 즉시 종료된다(실측: 한글 PDF 를 섹션으로 가져오다 앱이 죽음) — 여기서 붙잡아 에러로 바꾼다.
+/// PDF 글은 시각 줄마다 개행이 들어 있어 그대로면 문단이 줄 단위로 쪼개진다. 줄 길이(중앙값)와 끝 글자·시작 글자로 문단을 다시 묶는다 —
+/// 새 문단: 목록·조항 표지(1. · 가. · ① · - · 제3조 …)로 시작 / 앞 줄이 문장 부호로 끝나고 중앙값보다 짧음 / 앞 줄이 아주 짧은 제목 줄 / 빈 줄·쪽 나눔.
+/// 나머지는 앞 줄에 공백으로 잇는다. 휴리스틱이라 틀릴 수 있다(편집 가능한 글이 목적, 쪽 모양 보존은 "쪽 보기").
+pub(crate) fn reflow_pdf_text(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end()).collect();
+    let mut lens: Vec<usize> = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.chars().count()).collect();
+    if lens.is_empty() {
+        return String::new();
+    }
+    lens.sort_unstable();
+    let median = lens[lens.len() / 2].max(1);
+    let marker = |l: &str| {
+        let s = l.trim_start();
+        let mut it = s.chars();
+        let c0 = it.next().unwrap_or(' ');
+        let rest: String = it.clone().take(3).collect();
+        matches!(c0, '-' | '•' | '·' | '※' | '*' | '▶' | '■' | '□' | '○' | '●' | '◆' | '#' | '①'..='⑳' | '㉮'..='㉻')
+            || (c0.is_ascii_digit() && (rest.starts_with('.') || rest.starts_with(')') || rest.chars().nth(1).is_some_and(|c| c == '.' || c == ')')))
+            || (('가'..='힣').contains(&c0) && (rest.starts_with('.') || rest.starts_with(')')))
+            || s.starts_with("제") && s.chars().skip(1).take(4).any(|c| c == '조' || c == '장' || c == '항')
+    };
+    let ends_sentence = |l: &str| l.trim_end().chars().last().is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '…' | ':' | ';' | '"' | '”' | '\'' | '’' | ')' | ']' | '」' | '』'));
+    let mut paras: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_len = 0usize;
+    let mut prev_end = false;
+    let mut prev_marker = false;
+    for raw in lines {
+        let l = raw.trim();
+        if l.is_empty() || l.contains('\u{c}') {
+            if !cur.is_empty() {
+                paras.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let len = l.chars().count();
+        let new_para = !cur.is_empty() && (marker(l) || (prev_end && prev_len * 10 < median * 8) || prev_len * 10 < median * 3 || (prev_marker && !prev_end && prev_len <= 24));
+        if new_para {
+            paras.push(std::mem::take(&mut cur));
+        }
+        if cur.is_empty() {
+            cur.push_str(l);
+        } else {
+            cur.push(' ');
+            cur.push_str(l);
+        }
+        prev_len = len;
+        prev_end = ends_sentence(l);
+        prev_marker = marker(l);
+    }
+    if !cur.is_empty() {
+        paras.push(cur);
+    }
+    paras.join("\n\n")
+}
+
+fn extract_pdf_text(p: &std::path::Path) -> AppResult<String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pdf_extract::extract_text(p))) {
+        Ok(r) => r.map_err(|e| AppError::Io(format!("pdf extraction failed: {e}"))),
+        Err(_) => Err(AppError::Validation("pdf extraction failed: unsupported font encoding".to_string())),
+    }
+}
+
 /// zip 엔트리를 예산 안에서만 푼다. 예산은 한 문서 전체가 공유한다 — 슬라이드 하나하나는 작아도
 /// 수천 장이면 같은 문제가 되기 때문. 바이트 그대로 돌려주는 쪽(hwpx 그림 BinData 도 이걸 쓴다)이
 /// 핵심이고, 텍스트 XML 용 `read_entry_capped` 는 그 위에 얹은 얇은 래퍼다.
@@ -90,7 +155,7 @@ pub fn extract_markdown(path: &str) -> AppResult<(String, bool)> {
                     MAX_PDF_BYTES / (1024 * 1024)
                 )));
             }
-            pdf_extract::extract_text(p).map_err(|e| AppError::Io(format!("pdf extraction failed: {e}")))?
+            reflow_pdf_text(&extract_pdf_text(p)?)
         }
         "docx" => extract_docx(p)?,
         "hwpx" => extract_hwpx(p)?,
@@ -244,6 +309,39 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reflow_joins_wrapped_lines_and_keeps_markers_and_headings() {
+        let raw = "회칙 제정\n제1조 목적\n본 모임은 친목을 도모하고 서로 도움을 주는 것을 목적으로 하며 정기 모임과\n경조사를 함께 챙긴다.\n제2조 회원\n회원은 본 회칙에 동의한 성신고등학교 동창으로 하고 창립 회원은 별도로 작성한 명단에\n기록한다.\n1. 가입\n2. 탈퇴";
+        let out = super::reflow_pdf_text(raw);
+        let paras: Vec<&str> = out.split("\n\n").collect();
+        assert!(paras.contains(&"본 모임은 친목을 도모하고 서로 도움을 주는 것을 목적으로 하며 정기 모임과 경조사를 함께 챙긴다."), "{out}");
+        assert!(paras.contains(&"회원은 본 회칙에 동의한 성신고등학교 동창으로 하고 창립 회원은 별도로 작성한 명단에 기록한다."), "{out}");
+        assert!(paras.contains(&"제1조 목적") && paras.contains(&"1. 가입") && paras.contains(&"2. 탈퇴"), "{out}");
+        assert_eq!(super::reflow_pdf_text("   \n\n"), "");
+    }
+
+
+    /// 한글 PDF 의 `KSCms-UHC-H` 인코딩에서 pdf-extract 가 panic 하던 것 — 앱이 통째로 죽던 사고(2026-12). 에러로 돌아와야 한다.
+    #[test]
+    fn test_pdf_with_unsupported_font_encoding_errors_instead_of_panicking() {
+        let pdf = "%PDF-1.4\n\
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n\
+4 0 obj<</Length 36>>stream\n\
+BT /F1 12 Tf 10 100 Td <0001> Tj ET\n\
+endstream endobj\n\
+5 0 obj<</Type/Font/Subtype/Type0/BaseFont/Batang/Encoding/KSCms-UHC-H/DescendantFonts[6 0 R]>>endobj\n\
+6 0 obj<</Type/Font/Subtype/CIDFontType2/BaseFont/Batang/CIDSystemInfo<</Registry(Adobe)/Ordering(Korea1)/Supplement 1>>>>endobj\n\
+trailer<</Root 1 0 R/Size 7>>\n%%EOF\n";
+        let mut f = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::io::Write::write_all(&mut f, pdf.as_bytes()).unwrap();
+        // 패닉이 새면 이 테스트가 죽는다. 이 합성 PDF 가 panic 을 일으키지 않아 Ok 여도 정상(추출 가능한 글자가 없을 뿐).
+        let r = extract_markdown(&f.path().to_string_lossy());
+        if let Err(e) = r {
+            assert!(!format!("{e:?}").is_empty());
+        }
+    }
     use super::test_support::build_zip;
     use super::*;
     use std::io::Write;

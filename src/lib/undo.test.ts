@@ -7,11 +7,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // vi.fn()` placed above vi.mock() would still be in the temporal dead zone when undo.ts's
 // module-load side effect calls it — vi.hoisted() is Vitest's mechanism for state that must be
 // ready before any imports evaluate.
-const registerFlushMock = vi.hoisted(() => vi.fn());
+const registeredFlushes = vi.hoisted(() => new Set<() => Promise<unknown>>());
 
 vi.mock("./invoke", () => ({
   registerFlush: (f: () => Promise<unknown>) => {
-    registerFlushMock(f);
+    registeredFlushes.add(f);
     return () => {};
   },
 }));
@@ -19,6 +19,7 @@ vi.mock("./invoke", () => ({
 import {
   scheduleUndoableDelete,
   flushPendingDeletes,
+  holdUndoTimers,
   onUndoToast,
   onUndoToastDismiss,
   showUndoToast,
@@ -35,7 +36,7 @@ describe("undo.ts — Tier 1 undo-on-delete primitive", () => {
   });
 
   it("registers flushPendingDeletes with invoke.ts's registerFlush at module load (window-close flush)", () => {
-    expect(registerFlushMock).toHaveBeenCalledWith(flushPendingDeletes);
+    expect(registeredFlushes.has(flushPendingDeletes)).toBe(true);
   });
 
   it("scheduling then advancing 5s runs commit() and dismisses the toast, without restoring", async () => {
@@ -152,6 +153,44 @@ describe("undo.ts — Tier 1 undo-on-delete primitive", () => {
 
     expect(onRestore).toHaveBeenCalledTimes(1);
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("holdUndoTimers stops the delayed commit while toasts are fanned out, resumes with what was left, and flush still commits", async () => {
+    const commit = vi.fn().mockResolvedValue(undefined);
+    scheduleUndoableDelete({ commit, onRestore: vi.fn(), label: "held" });
+    await vi.advanceTimersByTimeAsync(4000);
+    holdUndoTimers(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(commit).not.toHaveBeenCalled();
+
+    const late = vi.fn().mockResolvedValue(undefined);
+    scheduleUndoableDelete({ commit: late, onRestore: vi.fn(), label: "scheduled while held" });
+    holdUndoTimers(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(late).not.toHaveBeenCalled();
+
+    holdUndoTimers(true);
+    await flushPendingDeletes();
+    expect(late).toHaveBeenCalledTimes(1);
+    holdUndoTimers(false);
+  });
+
+  it("one undo never runs twice: the button clears the Ctrl+Z slot, and Ctrl+Z closes the toast", () => {
+    const cb = vi.fn();
+    const dismissed: number[] = [];
+    const toasts: Array<{ id: number; onUndo: () => unknown }> = [];
+    onUndoToast((t) => toasts.push(t));
+    onUndoToastDismiss((id) => dismissed.push(id));
+
+    showUndoToast("button", cb);
+    toasts[0].onUndo();
+    expect(undoLast()).toBe(false);
+    expect(cb).toHaveBeenCalledTimes(1);
+
+    showUndoToast("ctrl+z", cb);
+    expect(undoLast()).toBe(true);
+    expect(dismissed).toEqual([toasts[1].id]);
   });
 
   describe("showUndoToast — Tier 2 undo for actions that already committed (e.g. Trash's soft-delete)", () => {

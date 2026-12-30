@@ -351,6 +351,18 @@ const DEFS: TileDef[] = [
     prompt: "다음 주제로 표나 시트 작성을 시작해줘: {{text:주제}}",
   },
   {
+    // 브리프 문구표(PLAN-2026-11-27 B) — 빈 시트에서 주제로 문구/출처 표를 만든다. 머리글은 lib/phraseSources.ts 가 읽는 이름 그대로.
+    id: "start_phrases",
+    labelKey: "ai.tile_start_phrases",
+    nameKey: "ai.action_start_phrases",
+    icon: "quote",
+    kind: "sheet",
+    targets: ["sheet"],
+    blank: true,
+    prompt:
+      "다음 주제로 브리프 문구표를 만들어줘. 1행은 머리글 '문구'(A1)·'출처'(B1), 2행부터 한 줄짜리 문구 20개(각 80자 이내, 번호·따옴표 없이). 출처는 실제로 확인되는 저자·작품일 때만 적고 지어내지 마: {{text:주제}}",
+  },
+  {
     id: "sheet_sum",
     labelKey: "ai.tile_sheet_sum",
     nameKey: "ai.chip_sheet_sum",
@@ -483,7 +495,7 @@ export const ASKAI_TILE_ORDER: Record<AskAiKind, readonly string[]> = {
   selection: [PROOFREAD_ID, "sel_concise", "sel_tone", "translate", "summarize", "keywords", "list", "table"],
   note: ["start_text", "metadata", "tags", "summarize", "translate", "agent_split", "diagram", "restructure", "polish", "proofread", "keywords", "table", "list", "todo", "auto_footnote", "ask"],
   diagram: [DIAGRAM_EXPAND_BRANCH_ID, DIAGRAM_TO_TASKS_ID, DIAGRAM_TO_ARTICLE_ID, "diagram_align", "diagram_simplify", "diagram_add_node", "diagram_translate", DIAGRAM_TIDY_ID],
-  sheet: ["start_sheet", "sheet_sum", "sheet_formula", "sheet_format", "sheet_outliers", "sheet_headers", "sheet_pivot", "sheet_table", "sheet_translate", "sheet_translate_headers"],
+  sheet: ["start_sheet", "start_phrases", "sheet_sum", "sheet_formula", "sheet_format", "sheet_outliers", "sheet_headers", "sheet_pivot", "sheet_table", "sheet_translate", "sheet_translate_headers"],
   section: ["summarize", "translate", "diagram", "polish", "proofread", "list", "section_restructure", "auto_footnote"],
 };
 
@@ -519,7 +531,10 @@ const LEGACY_CUSTOM_TARGETS: readonly AskAiKind[] = ["note", "section"];
  * `isBlank` — 빈 노트·빈 시트면 시작 프리셋(`blank`)만, 아니면 시작 프리셋을 뺀다.
  * 타일이 없는 빌트인 id(바로 실행 액션의 숨김 자리, stores/aiPresets `isActionSlot`)는 보이지 않는다.
  */
-export function tilesForTarget(kind: AskAiKind, presets: AiActionPreset[], isBlank = false): AiActionPreset[] {
+export function tilesForTarget(kind: AskAiKind, presets: AiActionPreset[], isBlank = false, htmlFamily = false): AiActionPreset[] {
+  // HTML 계열(페이지·슬라이드·문서) 대상 — 글 중심 타일(요약·번역·관계도 …)은 HTML 본문에 헛일이라 이 한 지점에서 뺀다.
+  // 생성·수정은 요청문 입력(composer) 자체가 한다(buildPageAiPrompt). ponytail: 사용자 지정 page 프리셋 대상은 장 단위 수정(W-C) 때.
+  if (htmlFamily) return [];
   const defaults = defaultTileOrder();
   const builtinMap = new Map(defaults.map((p) => [p.id, p]));
   const out: AiActionPreset[] = [];

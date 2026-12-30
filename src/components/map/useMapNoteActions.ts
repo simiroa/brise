@@ -17,6 +17,7 @@ import { call } from "../../lib/invoke";
 import { useNotesStore } from "../../stores/notes";
 import { useSettingsStore } from "../../stores/settings";
 import { bumpNoteQueryVersion } from "../../lib/noteQuery";
+import { createNoteIn, noRefresh } from "../../lib/createNote";
 import type { NoteSummary } from "../../lib/commands.gen";
 import type { CreatePin } from "../home/MapCreatePopover";
 
@@ -79,8 +80,6 @@ export function useMapNoteActions(opts: UseMapNoteActionsOptions = {}): MapNoteA
   const patchNoteSummary = useNotesStore((s) => s.patchNoteSummary);
   const selectNote = useNotesStore((s) => s.selectNote);
   const loadTree = useNotesStore((s) => s.loadTree);
-  const inboxId = useNotesStore((s) => s.inboxId);
-  const ensureInboxId = useNotesStore((s) => s.ensureInboxId);
 
   const [createPin, setCreatePin] = useState<CreatePin | null>(null);
   const [creating, setCreating] = useState(false);
@@ -169,22 +168,21 @@ export function useMapNoteActions(opts: UseMapNoteActionsOptions = {}): MapNoteA
 
   const createNoteAt = useCallback(
     async (lat: number, lng: number, label?: string | null) => {
-      const folderId = inboxId ?? (await ensureInboxId());
       // Title omitted on purpose → backend default, same as CalendarTab/TimelineTab's create.
       // Also deliberately does NOT open the note: pinning several places in a row should not
       // bounce the user into the editor after each one (same call TimelineTab made).
-      const created = await call<{ note: NoteSummary }>("note_create", { folder_id: folderId });
-      await call("note_set_location", { id: created.note.id, lat, lng });
-      onCreated?.(created.note.id);
+      const { id } = await createNoteIn({ afterWrite: noRefresh }); // 트리는 좌표를 붙인 뒤에 읽는다
+      await call("note_set_location", { id, lat, lng });
+      onCreated?.(id);
       // loadTree() first so the note is in noteIndex before refreshRegionFromCoords reads it
       // (and it is what bumps the note-query version for every mounted view).
       await loadTree();
-      await refreshRegionFromCoords(created.note.id, lat, lng, false, label);
+      await refreshRegionFromCoords(id, lat, lng, false, label);
       // Explicit, not relying on loadTree's own bump: the map's marker query is bbox-scoped and
       // must repaint with the new pin even if nothing else about the tree changed.
       bumpNoteQueryVersion();
     },
-    [inboxId, ensureInboxId, loadTree, refreshRegionFromCoords, onCreated]
+    [loadTree, refreshRegionFromCoords, onCreated]
   );
 
   // Drops the temp pin in place without touching the viewport — the point just clicked (or

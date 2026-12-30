@@ -7,12 +7,12 @@
  * React 마운트 없이 입력→출력으로 검증된다.
  */
 import type { CalendarItem, NoteSummary } from "../../../lib/commands.gen";
+import type { FilterAxes } from "../../../stores/search";
+import { createMatchesTagRegion } from "../notetree/filtering";
 
-export type MonthReminderFilter = {
-  selectedTags: string[];
-  tagMode: "or" | "and";
-  statusFilter: string[];
-};
+/** 달 알림은 태그·상태 축만 본다(지역·기간은 달력이 따로 고른다) — 판정은 트리 후처리와 같은 함수. */
+export type MonthReminderFilter = Pick<FilterAxes, "selectedTags" | "tagMode" | "statusFilter"> &
+  Partial<Pick<FilterAxes, "excludedTags" | "excludedStatuses">>;
 
 export function buildMonthReminders(
   items: CalendarItem[],
@@ -31,7 +31,7 @@ export function buildMonthReminders(
   });
 
   const seenIds = new Set<string>();
-  let reminders: NoteSummary[] = [];
+  const reminders: NoteSummary[] = [];
 
   for (const item of reminderItems) {
     if (seenIds.has(item.note_id)) continue;
@@ -74,17 +74,5 @@ export function buildMonthReminders(
     }
   }
 
-  const { selectedTags, tagMode, statusFilter } = filter;
-  if (selectedTags.length > 0) {
-    reminders = reminders.filter((n) => {
-      if (tagMode === "and") {
-        return selectedTags.every((t) => n.tag_names.includes(t));
-      }
-      return selectedTags.some((t) => n.tag_names.includes(t));
-    });
-  }
-  if (statusFilter.length > 0) {
-    reminders = reminders.filter((n) => n.status && statusFilter.includes(n.status));
-  }
-  return reminders;
+  return reminders.filter(createMatchesTagRegion({ ...filter, regionFilter: null }));
 }

@@ -1,0 +1,22 @@
+/* 설정 › 브리프 · 문구 — 소스 목록(PLAN-2026-11-27 B3). 행 = 켜기 · 이름(누르면 미리보기) · 종류·문구 수 · 복제/열기. */
+.phrase-sources { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) 0; }
+.phrase-sources[aria-disabled] { opacity: 0.5; pointer-events: none; }
+.phrase-sources-empty { font-size: var(--text-sm); color: var(--muted); padding: var(--space-2) var(--space-3); }
+.phrase-source { border-radius: var(--radius-sm); }
+.phrase-source[data-on] { background: var(--surface-raised); }
+.phrase-source-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); min-width: 0; }
+.phrase-source-name {
+  flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: var(--space-2);
+  border: none; background: transparent; padding: 0; font: inherit; color: var(--text); text-align: left; cursor: pointer;
+}
+.phrase-source-name:disabled { cursor: default; }
+.phrase-source-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
+.phrase-source-meta { flex: none; font-size: var(--text-xs); color: var(--muted); white-space: nowrap; }
+.phrase-source .btn-sm { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); }
+.phrase-source-preview {
+  list-style: none; margin: 0; padding: 0 var(--space-3) var(--space-3) calc(var(--space-3) * 2 + var(--ctrl-h));
+  display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); color: var(--text); line-height: 1.45;
+}
+.phrase-source-by { color: var(--muted); }
+.phrase-sources-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3) 0; }
+.phrase-sources-actions .btn { display: inline-flex; align-items: center; gap: var(--space-2); }

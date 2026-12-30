@@ -5,7 +5,7 @@ import { useSettingsStore } from "../stores/settings";
 import { useUiStore } from "../stores/ui";
 import { isNoteTabId, useTabsStore } from "../stores/tabs";
 import { EXTRACTABLE_EXTS, fileExt, DOC_IMPORT_HTML_EXTS } from "./fileKinds";
-import { addDropped, droppedNotice, importOneFile } from "./docImport";
+import { addDropped, droppedNotice, importOneFile, oversizeNotice } from "./docImport";
 import type {
   Attachment,
   ExportSectionMdOutput,
@@ -19,6 +19,7 @@ import type {
   SectionImportScanOutput,
   Source,
 } from "./commands.gen";
+import type { SectionKind } from "./sectionKind";
 import { t } from "../i18n/t";
 import { runBatch, type BatchResult } from "./batchActions";
 import { showUndoToast } from "./undo";
@@ -26,6 +27,7 @@ import { emitProgress } from "./progressToast";
 import { announceSaved } from "../components/export/exportSave";
 import { displayTitleOf } from "./noteTitle";
 import { statusLabel } from "./status";
+import { createNoteIn } from "./createNote";
 import { useTaxonomyStore } from "../stores/taxonomy";
 
 /** 3개 미만은 순식간에 끝나 진행 토스트가 깜빡이기만 한다 — 그 아래는 아예 띄우지 않는다.
@@ -152,7 +154,7 @@ export async function appendSectionWithBody(
   noteId: string,
   name: string | undefined,
   bodyMd: string,
-  kind?: "text" | "diagram" | "sheet",
+  kind?: SectionKind,
 ): Promise<Section> {
   await flushAll();
   const section = await call<Section>("section_create_with_body", {
@@ -172,8 +174,12 @@ export async function appendSectionWithBody(
 /** 드롭·추가로 막 들어온 첨부(또는 텍스트 추출 소스)를 어시스트 미리보기에 바로 띄운다 — 접혀 있으면 펼친다.
  *  세 드롭 입구(미리보기 패널·첨부바·에디터 본문)와 파일 추가가 한 곳을 지나가게 하는 관문. */
 export function previewNewAttachment(id: string, kind: "attachment" | "source" = "attachment") {
-  useUiStore.setState({ previewCollapsed: false });
   useUiStore.getState().setPreviewItem({ kind, id });
+}
+
+/** .hwp(5.0) 는 글자 변환기가 없어 섹션으로 못 가져온다 — 첨부로만 들어갔다고 한 줄 알린다(미리보기는 첨부 미리보기가 그린다). 가져오기·드롭 두 입구가 쓴다. */
+export function noticeHwpAttachOnly(paths: readonly string[]): void {
+  if (paths.some((p) => fileExt(p) === "hwp")) emitNotice(t("export.import_hwp_attach_only"));
 }
 
 /**
@@ -262,7 +268,6 @@ export async function importFilesAsSections(noteId: string, paths: string[]): Pr
 }
 
 async function importFilesAsSectionsImpl(noteId: string, paths: string[]): Promise<Section[]> {
-
   let files: string[];
   let skipped: number;
   try {
@@ -284,6 +289,8 @@ async function importFilesAsSectionsImpl(noteId: string, paths: string[]): Promi
   const showProgress =
     files.length >= IMPORT_PROGRESS_MIN_FILES || files.some((f) => DOC_IMPORT_HTML_EXTS.has(fileExt(f)));
   let fellBack = 0;
+  let imagesImported = 0;
+  let oversizeKb = 0;
   let res: BatchResult;
   // runBatch 의 onProgress 는 **한 건이 끝난 뒤** 처음 불린다 — 큰 pdf 한 장이 몇 초 걸리면
   // 그동안 다시 무반응이 되어 이 기능이 없애려던 바로 그 구간이 남는다. 0/N 을 먼저 띄운다.
@@ -299,6 +306,8 @@ async function importFilesAsSectionsImpl(noteId: string, paths: string[]): Promi
         if (out.truncated) anyTruncated = true;
         if (out.fellBackToText) fellBack += 1;
         addDropped(droppedTotals, out.dropped);
+        imagesImported += out.imagesImported ?? 0;
+        oversizeKb = Math.max(oversizeKb, out.oversizeKb ?? 0);
       },
       showProgress
         ? (done, total) => emitProgress(IMPORT_PROGRESS_KEY, t("editor.section_import_progress", { done, total }))
@@ -308,8 +317,9 @@ async function importFilesAsSectionsImpl(noteId: string, paths: string[]): Promi
     if (showProgress) emitProgress(IMPORT_PROGRESS_KEY, null);
   }
   if (anyTruncated) emitNotice(t("editor.section_import_truncated"));
-  const droppedMsg = droppedNotice(droppedTotals);
+  const droppedMsg = droppedNotice(droppedTotals, imagesImported);
   if (droppedMsg) emitNotice(droppedMsg);
+  if (oversizeKb > 0) emitNotice(oversizeNotice(oversizeKb));
   if (fellBack > 0) emitNotice(t("export.import_fallback_text", { n: fellBack }));
 
   // 문구가 "N개 섹션"이므로 파일 수가 아니라 실제로 만들어진 섹션 수를 센다 — xlsx 는 파일
@@ -390,11 +400,10 @@ export async function exportSectionMd(id: string, sectionName: string): Promise<
   }
 }
 
-/** Create an inbox memo through the shared note mutation layer and refresh the note index. */
+/** 본문이 있는 받은편지함 메모 — 펫·챗의 짧은 이름. */
 export async function createInboxMemo(text: string, title?: string): Promise<PetNoteCreateOutput> {
-  const created = await call<PetNoteCreateOutput>("pet_note_create", { text, title });
-  await useNotesStore.getState().loadTree();
-  return created;
+  const created = await createNoteIn({ body: text, title });
+  return { note_id: created.id, title: created.title };
 }
 
 /**
@@ -540,7 +549,7 @@ export async function setNoteStatus(
       () => {
         // Changed again elsewhere (editor, tree, agent) since this move → don't clobber it.
         const now = useNotesStore.getState().noteIndex.get(id)?.status ?? null;
-        if (now !== status) return;
+        if (now !== status) return false;
         void setNoteStatus(id, prevStatus, { undo: false });
       },
     );

@@ -18,6 +18,7 @@ import { useNotesStore, displayTitle } from "../../stores/notes";
 import type { NoteSummary } from "../../lib/commands.gen";
 import { t } from "../../i18n/t";
 import { call } from "../../lib/invoke";
+import { folderDisplayName } from "../../lib/folderScope";
 import { noteQuery } from "../../lib/noteQuery";
 
 /** Row shape the list actually renders (id/title/folder_id only) */
@@ -59,7 +60,7 @@ export function InternalNotePicker({ excludeNoteId, onPick, onCancel }: Internal
 
   const folderNameById = useMemo(() => {
     const m = new Map<string, string>();
-    for (const f of folders) m.set(f.id, f.name);
+    for (const f of folders) m.set(f.id, folderDisplayName(f));
     return m;
   }, [folders]);
 

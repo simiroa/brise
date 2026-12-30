@@ -4,13 +4,11 @@
  * Schema (one JSON file per pack):
  *   { name: string, items: [{ text: string, source?: string }] }
  *
- * - Bundled: imported from src/assets/phrase-packs/*.json
+ * - Bundled: src/assets/phrase-packs/*.json — phrasePacksBundled.ts 가 들고, 여기서는 동적 import(폰 부팅 번들에서 뺀다)
  * - User: app data dir phrase_packs/*.json via phrase_packs_list command
  * - Parse failures: soft skip + console.warn (never block boot)
  */
 
-import knowledgeRaw from "../assets/phrase-packs/knowledge.json";
-import koHistoryRaw from "../assets/phrase-packs/ko-history.json";
 import { callSilent } from "./invoke";
 
 export interface PhraseItem {
@@ -19,11 +17,11 @@ export interface PhraseItem {
 }
 
 export interface PhrasePack {
-  /** Stable id: "bundled:knowledge" | "bundled:ko-history" | "user:<filename>" */
+  /** Stable id: "bundled:knowledge" | "bundled:ko-history" | "user:<filename>" | "note:<note id>"(문구 노트, lib/phraseSources.ts) */
   id: string;
   name: string;
   items: PhraseItem[];
-  origin: "bundled" | "user";
+  origin: "bundled" | "user" | "note";
 }
 
 /** Off sentinel stored in settings.phrase_pack_id */
@@ -118,18 +116,14 @@ export function parseAiPhraseItems(raw: string): PhraseItem[] {
   return [];
 }
 
-const BUNDLED: PhrasePack[] = [
-  parsePhrasePack(knowledgeRaw, "bundled:knowledge", "bundled"),
-  parsePhrasePack(koHistoryRaw, "bundled:ko-history", "bundled"),
-].filter((p): p is PhrasePack => p !== null);
-
-export function bundledPhrasePacks(): PhrasePack[] {
-  return BUNDLED.slice();
+/** 번들 팩 데이터는 별도 청크 — 문구를 실제로 고를 때만 받는다. */
+export async function bundledPhrasePacks(): Promise<PhrasePack[]> {
+  return (await import("./phrasePacksBundled")).default.slice();
 }
 
-/** Default pack id when setting is unset. */
+/** Default pack id when setting is unset (번들 첫 팩 — phrasePacksBundled.ts 의 첫 항목과 짝, 테스트가 확인). */
 export function defaultPhrasePackId(): string {
-  return BUNDLED[0]?.id ?? PHRASE_PACK_OFF;
+  return "bundled:knowledge";
 }
 
 interface UserPackWire {
@@ -163,7 +157,7 @@ export async function loadUserPhrasePacks(): Promise<PhrasePack[]> {
 
 export async function loadAllPhrasePacks(): Promise<PhrasePack[]> {
   const user = await loadUserPhrasePacks();
-  return [...bundledPhrasePacks(), ...user];
+  return [...(await bundledPhrasePacks()), ...user];
 }
 
 export function findPack(packs: PhrasePack[], id: string | null | undefined): PhrasePack | null {

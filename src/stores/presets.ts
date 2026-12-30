@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { call, emitNotice } from "../lib/invoke";
 import { uniqueId } from "../lib/ids";
 import { t } from "../i18n/t";
+import { isHtmlFamilyKind, type SectionKind } from "../lib/sectionKind";
 
 /**
  * Empty-state preset system (빈 노트 프리셋). Two layers:
@@ -33,6 +34,7 @@ export const BUILTIN_PRESET_IDS = [
   "budget",
   "sheet_schedule",
   "sheet_tracker",
+  "sheet_phrases",
   "daily",
   "travel",
   "retro",
@@ -66,6 +68,7 @@ import {
   createEmptySheetJson,
   createScheduleSheetJson,
   createTrackerSheetJson,
+  createPhrasesSheetJson,
 } from "../components/sheet/sheetStarter";
 import { storedTitleOrEmpty } from "../lib/noteTitle";
 
@@ -88,6 +91,7 @@ export const BUILTIN_PRESETS: BuiltinPreset[] = [
   { id: "budget", get bodyMd() { return createBudgetSheetJson(); } },
   { id: "sheet_schedule", get bodyMd() { return createScheduleSheetJson(); } },
   { id: "sheet_tracker", get bodyMd() { return createTrackerSheetJson(); } },
+  { id: "sheet_phrases", get bodyMd() { return createPhrasesSheetJson(); } },
   { id: "daily", get bodyMd() { return dailyPresetBodyMd(); } },
   { id: "travel", get bodyMd() { return travelPresetBodyMd(); } },
   { id: "retro", get bodyMd() { return retroPresetBodyMd(); } },
@@ -172,8 +176,8 @@ function parseHiddenBuiltinIds(raw: unknown): BuiltinPresetId[] {
  *   diagram     — 활성 섹션이 관계도다. 역시 새 섹션으로 추가된다(산문이 mermaid 소스 칸이나 다른
  *                 탭에 조용히 써지는 일이 없다). 고스트를 그릴 EditorContent 자체가 없다.
  */
-export type PresetTargetState = "ready" | "has_content" | "diagram" | "sheet";
-export type EditorKind = "text" | "sheet" | "diagram";
+export type PresetTargetState = "ready" | "has_content" | "diagram" | "sheet" | "slide" | "page";
+export type EditorKind = SectionKind;
 
 interface PresetsState {
   customPresets: CustomPreset[];
@@ -242,6 +246,8 @@ export const usePresetsStore = create<PresetsState>((set, get) => ({
         ? "diagram"
         : kind === "sheet"
         ? "sheet"
+        : isHtmlFamilyKind(kind)
+        ? kind
         : "has_content";
       if (
         cur.activeEditorKind === kind &&
@@ -263,7 +269,7 @@ export const usePresetsStore = create<PresetsState>((set, get) => ({
     set((cur) => {
       if (cur.targetState === s) return {};
       const nextKind: EditorKind =
-        s === "diagram" ? "diagram" : s === "sheet" ? "sheet" : cur.activeEditorKind;
+        s === "diagram" ? "diagram" : s === "sheet" ? "sheet" : isHtmlFamilyKind(s) ? s : cur.activeEditorKind;
       const nextEmpty = s === "ready";
       return {
         targetState: s,

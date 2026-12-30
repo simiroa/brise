@@ -16,7 +16,7 @@ commands:
 
   # PLAN-2026-10-19-briefing-rewrite.md §4.1 — 브리핑 시간축에서 끌어 만든 일정 하나 = 받은편지함 노트 하나.
   briefing_block_create:
-    http: false   # 브리핑 창(데스크톱 전용) 쓰기. 폰은 달력 일정 축에서 결과만 읽는다(§10).
+    http: true   # PLAN-2026-12-02 B1 — 폰 하루 축 끌어 만들기(오너 2026-12-01 A12). 옛 "데스크톱 전용 쓰기" 판단 번복.
     input:
       workspace_id: "uuid|omit=active"
       day: string          # "YYYY-MM-DD" — 대표 날짜(연·월·일 풀 정밀도).
@@ -61,6 +61,12 @@ commands:
       limit: "integer|omit"   # 기본 5, 1..20 로 클램프.
     output:
       items: "RecentWorkNote[]"   # last_at 내림차순(동률은 note_id). 노트당 한 줄.
+    agent:
+      kind: read
+      description: "최근 7일 내 사용자가 직접 생성·편집한 작업 노트 목록을 최신순으로 조회한다."
+      args:
+        workspace_id: "대상 노트북 id (생략 시 활성 노트북)"
+        limit: "최대 반환 개수(1..20, 기본 5)"
     notes: >
       repo::briefing::recent_notes. activity_log 의 kind IN ('create','edit') · note_id NOT NULL 행을 노트별로 묶어
       MAX(created_at)=last_at. 삭제(deleted_at)·보관(archived_at) 노트, 지금 다른 노트북에 있는 노트, 제목·본문이 모두 빈
@@ -68,7 +74,28 @@ commands:
       시각은 브리핑 축 끌기·수집·AI 쓰기로도 바뀌어 "내가 작업한 노트"가 아니다. 활동 기록은 생성과 실제 본문 변경만
       남고 7일(ACTIVITY_RETENTION_DAYS) 보관 — 그보다 오래 손대지 않은 노트는 카드에서 빠진다.
 
+  # PLAN-2026-12-14-brain-reuse W3 — 브리핑 "이어서 보기".
+  briefing_resume:
+    http: true   # 읽기 전용 — briefing_recent_notes 와 같은 자리(폰 브리프 호스트).
+    input:
+      workspace_id: "uuid|omit=active"
+      folder_id: uuid   # 사용자가 고른 폴더. 그 폴더와 하위 폴더 노트만 본다.
+    output:
+      rows: "ResumeRow[]"   # 최대 3줄, 순서 고정: 마지막 작업|최근 변경 → 확정한 결정 → 남은 일. 근거 없는 줄은 없다.
+    agent:
+      kind: read
+      description: "특정 폴더(하위 포함)에서 이어서 볼 마지막 작업·확정한 결정·남은 할 일 3줄 요약을 조회한다."
+      args:
+        workspace_id: "대상 노트북 id (생략 시 활성 노트북)"
+        folder_id: "이어서 볼 기준 폴더 id (folder_list_meta 로 확인)"
+    notes: >
+      repo::briefing::resume. 마지막 작업 = 활동 기록 사람 행(HUMAN_ONLY_SQL)이 보관 창(7일) 안일 때만(kind last_work).
+      창 밖·활동 없음·자동 정돈 행뿐이면 notes.updated_at 으로 kind recent_change — "마지막 작업"이라 단정하지 않는다.
+      결정 = knowledge::current_decisions_in(폴더 범위), section_id 는 chat_decision 섹션이 있을 때만. 남은 일 = 최근 수정
+      50개 노트(RESUME_SCAN_NOTES)의 글 섹션 중 첫 미완료 체크 항목(checklist::scan_checkboxes, ≤60자). 삭제·보관·빈 노트 제외. AI 호출 없음.
+
 shared_types:
   CollectedNote: "{ note_id: uuid, title: string, excerpt: string|null, source_id: string|null, source_name: string|null, source_kind: string|null, collected_at: timestamp, tags: string[] }"
   BriefingNoteQuote: "{ note_id: uuid, title: string, text: string }"
   RecentWorkNote: "{ note_id: uuid, title: string, folder_name: string|null, last_at: timestamp }"
+  ResumeRow: "{ kind: 'last_work'|'recent_change'|'decision'|'open_item', note_id: uuid, section_id: uuid|null, title: string, text: string|null, at: timestamp|null }"

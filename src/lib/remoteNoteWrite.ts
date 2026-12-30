@@ -6,7 +6,7 @@
  * (handleRemoteNoteWrite)에 있어 App.tsx 를 렌더링하지 않고도 테스트할 수 있다.
  *
  * W1(모바일 재편, 2026-09): MobileApp 도 같은 함수를 등록한다. 트리/피드 무효화는 항상
- * `store.loadTree()` 하나로 처리한다 — `loadTree()` 자신이 `isBrowser()&&isMobileViewport()` 를
+ * `store.loadTree()` 하나로 처리한다 — `loadTree()` 자신이 `isPhoneApp()` 을
  * 판정해 모바일에서는 folder_list 전수 조회를 건너뛰고 bumpNoteQueryVersion() 만 돈다
  * (stores/notesTree.ts, W2b 통합 웨이브). 이 파일은 그 분기를 몰라도 된다. `RemoteNoteWriteMobileOpts`
  * 는 이제 `onFocusSkipped` 하나만 나른다 — 포커스 보호로 reloadActive() 를 건너뛴 경우 MobileNote
@@ -175,7 +175,7 @@ export function handleRemoteNoteWrite(payload: RemoteNoteWritePayload, opts?: Re
   }
 
   const store = useNotesStore.getState();
-  // loadTree() 는 이제 스스로 isBrowser()&&isMobileViewport() 를 판정한다(stores/notesTree.ts) —
+  // loadTree() 는 이제 스스로 isPhoneApp() 을 본다(stores/notesTree.ts) —
   // 모바일에서는 folder_list 를 건너뛰고 bumpNoteQueryVersion() 만 돈다, 데스크톱은 기존 그대로.
   // 그래서 이 함수는 더 이상 그 분기를 몰라도 된다. loadTree() 는 내부에서 이미
   // bumpNoteQueryVersion() 을 부르지만(stores/notesTree.ts), 여기서 한 번 더 부르는 건 무해하고

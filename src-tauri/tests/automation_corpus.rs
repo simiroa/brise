@@ -1483,8 +1483,8 @@ fn chat_answers_live_report() {
             let call = || {
                 rt.block_on(pet_cmd::pet_chat_inner(
                     text.clone(), None, None, None, None, None, None, false, &state,
-                    &repo_ai::RealTextTransport::new(None),
-                    &repo_ai::RealVisionTransport::new(None),
+                    &repo_ai::gateway::Gateway::eval_text(),
+                    &repo_ai::gateway::Gateway::eval_vision(),
                 ))
             };
             let t = Instant::now();

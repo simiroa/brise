@@ -3,12 +3,14 @@ import { render, screen, act, waitFor, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { useSettingsStore } from "../../stores/settings";
 import { useAiStore } from "../../stores/ai";
-import { AiProviderSection } from "./AiProviderSection";
+import { AiProviderSection, ollamaModelOptions, OLLAMA_RECOMMENDED } from "./AiProviderSection";
 
 /** 메모리 DB — settings_get_all / settings_set 을 흉내 낸다. 나머지 커맨드는 그냥 통과. */
 let db: Record<string, unknown> = {};
 let failSet: ((entries: Record<string, unknown>) => boolean) | null = null;
+let usageResp: unknown = undefined;
 const callMock = vi.fn(async (cmd: string, args?: { entries?: Record<string, unknown> }) => {
+  if (cmd === "ai_profile_usage") return usageResp;
   if (cmd === "settings_get_all") return { settings: JSON.parse(JSON.stringify(db)) };
   if (cmd === "settings_set") {
     if (failSet?.(args!.entries!)) throw new Error("VALIDATION");
@@ -24,6 +26,8 @@ vi.mock("../../lib/invoke", () => ({
   flushAll: vi.fn().mockResolvedValue(undefined),
   registerFlush: vi.fn(),
 }));
+const notifyMock = vi.fn();
+vi.mock("../../lib/useFeatureBrief", () => ({ useFeatureBriefTrigger: () => (...a: unknown[]) => notifyMock(...a) }));
 const reportFallbackMock = vi.fn();
 vi.mock("../../lib/diag", () => ({ reportFallback: (...a: unknown[]) => reportFallbackMock(...a) }));
 
@@ -48,9 +52,11 @@ async function renderLoaded(stored: Record<string, unknown>) {
 
 beforeEach(() => {
   db = {};
+  usageResp = undefined;
   failSet = null;
   callMock.mockClear();
   reportFallbackMock.mockClear();
+  notifyMock.mockClear();
   useAiStore.setState({
     aiReachable: null,
     aiReachableChecking: false,
@@ -289,12 +295,200 @@ describe("AiProviderSection — hero, badge, tiles, groups", () => {
     expect(screen.getByTestId("settings-ai-provider-card").textContent).toContain("Default");
   });
 
-  it("splits the body into auth / models / diag sub-groups and the link-model placeholder is translated", async () => {
+  it("splits the body into auth / models / diag sub-groups; the link-model row moved to the collect page", async () => {
     await renderLoaded({ ai_provider: "gemini" });
     expect(screen.getByTestId("settings-ai-group-auth")).toBeTruthy();
     expect(screen.getByTestId("settings-ai-group-models")).toBeTruthy();
     expect(screen.getByTestId("settings-ai-group-diag")).toBeTruthy();
-    expect(screen.getByTestId("settings-link-suggestions-model").getAttribute("placeholder")).toBe("e.g. gemini-3.1-flash-lite, llama3.2");
+    expect(screen.queryByTestId("settings-link-suggestions-model")).toBeNull();
     expect(screen.getByRole("radio", { name: "Gemini" }).getAttribute("aria-checked")).toBe("true");
+  });
+});
+
+describe("ollamaModelOptions — 권장 모델", () => {
+  it("권장 모델을 권장 순서대로 앞에 두고 표시를 붙인다, 나머지는 그대로", () => {
+    const opts = ollamaModelOptions(["llama3.2", "qwen3.5:4b", "gemma4:e2b"], "권장");
+    expect(opts.map((o) => o.value)).toEqual(["gemma4:e2b", "qwen3.5:4b", "llama3.2"]);
+    expect(opts[0].label).toBe("gemma4:e2b · 권장");
+    expect(opts[2].label).toBe("llama3.2");
+  });
+  it("첫 권장 = 백엔드 기본값(DEFAULT_OLLAMA_MODEL)", () => {
+    expect(OLLAMA_RECOMMENDED[0]).toBe("gemma4:e2b");
+  });
+});
+
+
+// PLAN-2026-11-20 W1 — 폼은 관리 카드에서 고른 프로필에 묶인다.
+describe("AiProviderSection — 고른 프로필에 바인딩", () => {
+  const work = { id: "work", name: "회사", provider: "openai", endpoint: "", api_key: "sk-w", model: "gpt-4o", model_fallback: "gpt-mini", daily_call_cap: 5 };
+  beforeEach(() => {
+    useSettingsStore.setState({ aiEnabled: true } as any);
+  });
+  const open = async (stored: Record<string, unknown>) => {
+    db = { ...stored };
+    render(<AiProviderSection />);
+    await screen.findByTestId("ai-profile-row-work");
+  };
+  const pickWork = async () => {
+    await userEvent.click(screen.getByTestId("ai-profile-row-work"));
+    await waitFor(() => expect((screen.getByLabelText("API Key") as HTMLInputElement).value).toBe("sk-w"));
+  };
+
+  it("처음엔 기본 프로필을 고르고, 제목이 그 이름을 보인다", async () => {
+    await open({ ai_provider: "ollama", ai_default_profile: "work", ai_profiles: [work] });
+    await waitFor(() => expect((screen.getByLabelText("API Key") as HTMLInputElement).value).toBe("sk-w"));
+    expect(screen.getByTestId("settings-ai-selected-title").textContent).toContain("회사");
+  });
+
+  it("추가 프로필의 모델을 고치면 그 항목만 바뀌고 모르는 필드는 남는다 — 메인 ai_* 는 안 건드린다", async () => {
+    await open({ ai_provider: "ollama", ai_model: "main-m", ai_profiles: [work] });
+    await pickWork();
+    const model = screen.getByLabelText("Model") as HTMLInputElement;
+    await userEvent.clear(model);
+    await userEvent.type(model, "gpt-4.1-mini");
+    await userEvent.tab();
+    await waitFor(() => expect(settingsSets()).toContainEqual({ ai_profiles: [{ ...work, model: "gpt-4.1-mini" }] }));
+    expect(settingsSets().some((e) => "ai_model" in e || "ai_api_key" in e)).toBe(false);
+    expect(db.ai_model).toBe("main-m");
+  });
+
+  it("메인 이름을 바꾸면 ai_main_profile_name 으로 저장되고 관리 카드 줄에 보인다", async () => {
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    const name = screen.getByLabelText("Name") as HTMLInputElement;
+    await userEvent.type(name, "내 서버");
+    await userEvent.tab();
+    await waitFor(() => expect(settingsSets()).toContainEqual({ ai_main_profile_name: "내 서버" }));
+    await waitFor(() => expect(screen.getByTestId("ai-profile-row-main").textContent).toContain("내 서버"));
+  });
+
+  it("추가 프로필의 이름은 비울 수 없다 — 빈 채로 떠나면 되돌린다", async () => {
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    await pickWork();
+    const name = screen.getByLabelText("Name") as HTMLInputElement;
+    await userEvent.clear(name);
+    await userEvent.tab();
+    await waitFor(() => expect(name.value).toBe("회사"));
+    expect(settingsSets()).toHaveLength(0);
+  });
+
+  it("추가 프로필의 프로바이더 전환은 키 보관함(ai_provider_creds)·메인 키를 건드리지 않고 항목만 바꾼다", async () => {
+    await open({ ai_provider: "gemini", ai_api_key: "main-key", ai_profiles: [work] });
+    await pickWork();
+    await userEvent.click(screen.getByRole("radio", { name: "Claude" }));
+    await waitFor(() => expect(settingsSets()).toContainEqual({ ai_profiles: [{ ...work, provider: "claude", api_key: "", endpoint: "" }] }));
+    expect(settingsSets().some((e) => "ai_provider_creds" in e || "ai_provider" in e || "ai_api_key" in e)).toBe(false);
+    expect(db.ai_api_key).toBe("main-key");
+  });
+
+  it("작동 안내는 편집한 프로필이 기본일 때만 뜬다", async () => {
+    // 기본 = 메인(Ollama). 추가 프로필(Ollama)을 Gemini 로 바꿔도 데이터 지도는 안 바뀐다 → 안내 없음.
+    await open({ ai_provider: "ollama", ai_profiles: [{ ...work, provider: "ollama", api_key: "" }] });
+    await userEvent.click(screen.getByTestId("ai-profile-row-work"));
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Ollama" }).getAttribute("aria-checked")).toBe("true"));
+    await userEvent.click(screen.getByRole("radio", { name: "Gemini" }));
+    await waitFor(() => expect(settingsSets().length).toBe(1));
+    expect(notifyMock).not.toHaveBeenCalled();
+  });
+
+  it("기본이 추가 프로필이면 그 프로필의 전환이 안내를 부른다", async () => {
+    await open({ ai_provider: "ollama", ai_default_profile: "work", ai_profiles: [{ ...work, provider: "ollama", api_key: "" }] });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Ollama" }).getAttribute("aria-checked")).toBe("true"));
+    await userEvent.click(screen.getByRole("radio", { name: "Gemini" }));
+    await waitFor(() => expect(notifyMock).toHaveBeenCalledWith("ai", false, true));
+  });
+
+  it("추가 프로필 저장이 실패하면 칸이 마지막 저장값으로 돌아간다", async () => {
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    await pickWork();
+    failSet = (e) => "ai_profiles" in e;
+    const key = screen.getByLabelText("API Key") as HTMLInputElement;
+    await userEvent.clear(key);
+    await userEvent.type(key, "bad");
+    await userEvent.tab();
+    await waitFor(() => expect(key.value).toBe("sk-w"));
+  });
+
+  it("대체 모델 줄은 프로필마다 있고 — 메인은 ai_model_fallback, 추가는 그 항목의 model_fallback", async () => {
+    await open({ ai_provider: "gemini", ai_model_fallback: "main-fb", ai_profiles: [work] });
+    expect((screen.getByPlaceholderText("gemma-4-31b") as HTMLInputElement).value).toBe("main-fb");
+    await pickWork();
+    const fb = screen.getByPlaceholderText("gemma-4-31b") as HTMLInputElement;
+    expect(fb.value).toBe("gpt-mini");
+    await userEvent.clear(fb);
+    await userEvent.type(fb, "gpt-nano");
+    await userEvent.tab();
+    await waitFor(() => expect(settingsSets()).toContainEqual({ ai_profiles: [{ ...work, model_fallback: "gpt-nano" }] }));
+    expect(settingsSets().some((e) => "ai_model_fallback" in e)).toBe(false);
+  });
+
+  const stat = (o: Record<string, unknown> = {}) => ({ calls: 0, ok: 0, err: 0, tokens_in: 0, tokens_out: 0, estimated_calls: 0, ...o });
+
+  it("사용량: 오늘·7일 호출, 성공률, 평균 응답, 토큰, 상위 기능 — 고른 프로필 id 로 7일을 읽는다", async () => {
+    usageResp = {
+      today: stat({ calls: 3, ok: 3 }),
+      window: stat({ calls: 20, ok: 19, err: 1, tokens_in: 12_400, tokens_out: 800, ms_p50: 2100 }),
+      top_features: [{ feature: "summarize_note", calls: 12 }, { feature: "chat:turn", calls: 6 }],
+      cap: 0,
+    };
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    await pickWork();
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("ai_profile_usage", { profile_id: "work", days: 7 }));
+    await waitFor(() => expect(screen.getByTestId("ai-usage-calls").textContent).toBe("Today 3 · 7 days 20"));
+    expect(screen.getByTestId("ai-usage-success").textContent).toBe("95%");
+    expect(screen.getByTestId("ai-usage-latency").textContent).toBe("2.1 s");
+    expect(screen.getByTestId("ai-usage-tokens").textContent).toBe("In 12k · out 800"); // 어림 아님 → ≈ 없음
+    expect(screen.queryByTestId("ai-usage-estimated-note")).toBeNull();
+    expect(screen.getByTestId("ai-usage-top").textContent).toContain("Summarize Note");
+  });
+
+  it("사용량: 어림 호출이 섞이면 ≈ 를 붙이고 한 줄로 뜻을 말한다", async () => {
+    usageResp = { today: stat(), window: stat({ calls: 4, ok: 4, tokens_in: 500, tokens_out: 90, estimated_calls: 2 }), top_features: [], cap: 0 };
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    await waitFor(() => expect(screen.getByTestId("ai-usage-tokens").textContent).toBe("≈ In 500 · out 90"));
+    expect(screen.getByTestId("ai-usage-estimated-note")).toBeTruthy();
+  });
+
+  it("[기록 보기] 는 프로필 id 를 남기고 히스토리 창을 연다", async () => {
+    localStorage.removeItem("brise.ai_history_profile");
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    await pickWork();
+    await userEvent.click(screen.getByTestId("ai-usage-history"));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith("ai_history_window_open", {}));
+    expect(JSON.parse(localStorage.getItem("brise.ai_history_profile")!).id).toBe("work");
+    localStorage.removeItem("brise.ai_history_profile");
+  });
+
+  it("하루 한도: 메인은 ai_main_daily_call_cap, 추가는 항목의 daily_call_cap — 비우면 0(없음)", async () => {
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    const cap = screen.getByLabelText("Daily call limit") as HTMLInputElement;
+    await userEvent.type(cap, "50");
+    await userEvent.tab();
+    await waitFor(() => expect(settingsSets()).toContainEqual({ ai_main_daily_call_cap: 50 }));
+    await pickWork();
+    await waitFor(() => expect((screen.getByLabelText("Daily call limit") as HTMLInputElement).value).toBe("5"));
+    const cap2 = screen.getByLabelText("Daily call limit") as HTMLInputElement;
+    await userEvent.clear(cap2);
+    await userEvent.tab();
+    await waitFor(() => expect(settingsSets()).toContainEqual({ ai_profiles: [{ ...work, daily_call_cap: 0 }] }));
+  });
+
+  it("하루 한도: 숫자가 아니면 저장하지 않고 되돌린다", async () => {
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    const cap = screen.getByLabelText("Daily call limit") as HTMLInputElement;
+    await userEvent.type(cap, "abc");
+    await userEvent.tab();
+    await waitFor(() => expect(cap.value).toBe(""));
+    expect(settingsSets()).toHaveLength(0);
+  });
+
+  it("이름은 글자가 아니라 UTF-8 바이트 ≤64 — 한글 22자(66바이트)째는 받지 않는다", async () => {
+    await open({ ai_provider: "ollama", ai_profiles: [work] });
+    await pickWork();
+    const name = screen.getByLabelText("Name") as HTMLInputElement;
+    await userEvent.clear(name);
+    await userEvent.type(name, "가".repeat(25));
+    expect(name.value).toBe("가".repeat(21)); // 63바이트
+    await userEvent.tab();
+    await waitFor(() => expect(settingsSets()).toContainEqual({ ai_profiles: [{ ...work, name: "가".repeat(21) }] }));
   });
 });

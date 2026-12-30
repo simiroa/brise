@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ContextMenuShell } from "./ContextMenuShell";
-import { IconAi, IconExternalLink, IconLink } from "../icons";
+import { IconAi, IconExternalLink, IconHelp, IconLink } from "../icons";
+import { openGuide } from "../../stores/featureBrief";
 import { t } from "../../i18n/t";
 import { emitNotice } from "../../lib/invoke";
 import { importLinksToSections, type LinkImportMode } from "../../lib/linkImport";
@@ -141,6 +142,21 @@ export function LinkNudge({ ctx, onClose }: { ctx: LinkNudgeCtx | null; onClose:
           <span>{t("attachments.preview_open_browser")}</span>
         </button>
       )}
+
+      {/* 맨 아래 "이건 왜 떴나요" — 작동 안내(자동으로 바뀌는 것 › 링크 제안 칸)를 연다(DESIGN §안내 "여는 손잡이"). */}
+      <button
+        type="button"
+        className="menu-row menu-item"
+        data-testid="link-nudge-why"
+        onClick={() => {
+          onClose();
+          openGuide("nudge_link");
+        }}
+        style={rowStyle}
+      >
+        <IconHelp size={15} strokeWidth={1.8} />
+        <span>{t("guide.why_shown")}</span>
+      </button>
     </ContextMenuShell>
   );
 }

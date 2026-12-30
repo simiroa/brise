@@ -45,6 +45,8 @@ export function NotificationsCard() {
             onCommit={(v) => void setReminderAllDayAt(v)}
             ariaLabel={t("settings.notifications_all_day_at")}
             data-testid="settings-notifications-all-day-at"
+            // 설정 행 오른쪽 열 폭 — 위아래 드롭다운(Select)과 줄을 맞춘다(PLAN-2026-11-27 A3).
+            style={{ width: "var(--settings-ctrl-w)" }}
           />
         }
       />

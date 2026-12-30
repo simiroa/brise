@@ -3,5 +3,7 @@
   "close_all": "Fermer tout",
   "close_others": "Fermer les autres",
   "reopen_closed": "Rouvrir l'onglet fermé",
-  "close_tab": "Fermer l’onglet {{title}}"
+  "close_tab": "Fermer l’onglet {{title}}",
+  "scroll_left": "Onglets précédents",
+  "scroll_right": "Onglets suivants"
 }

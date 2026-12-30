@@ -174,6 +174,7 @@ pub fn collect(config: &str, ctx: &CollectCtx) -> AppResult<Vec<CollectedItem>> 
             }
             parts.extend(group.skips);
             CollectedItem {
+                subtitle_failure: None,
                 guid: format!("claude:{project}:{date}"),
                 title: format!("클로드 프롬프트 — {project} {date}"),
                 body_md,

@@ -2,7 +2,7 @@
   "note_tree": "Notes",
   "search_results": "Résultats",
   "favorites": "Favoris",
-  "inbox": "Boîte de réception",
+  "inbox": "À trier",
   "n_notes": "{{n}} notes",
   "n_folders": "{{n}} dossiers",
   "add_folder": "Nouveau dossier",
@@ -22,8 +22,12 @@
   "notes_fallback": "Notes",
   "empty_workspace": "Aucune note pour l'instant. Ajoutez un dossier avec + ci-dessus, puis créez une note.",
   "backup_nudge_message": "Cette mise à jour réécrit le formatage des anciennes notes à la prochaine modification. Pensez à faire une sauvegarde d'abord.",
+  "backup_nudge_title": "Sauvegarde conseillée",
   "parent_folder": "Dossier parent",
   "parent_folder_none": "Aucun (niveau supérieur)",
   "parent_folder_has_children": "Un dossier qui contient des sous-dossiers ne peut pas être placé dans un autre dossier",
-  "folder_excluded_inherited": "exclu par le dossier parent"
+  "folder_excluded_inherited": "exclu par le dossier parent",
+  "folders_section": "Dossiers",
+  "recent": "Récents",
+  "wiki": "Wiki"
 }

@@ -18,6 +18,7 @@ import { IconEraser, IconPlus } from "../icons";
 import { useWeatherLocation } from "../home/useWeatherLocation";
 import { fetchDailyForecast, type DailyForecast } from "../../lib/weather";
 import { NoteDatesList } from "../../lazySurfaces";
+import { pad2 } from "../../lib/dateUtils";
 
 
 // 노트의 연도가 가질 수 있는 범위 = DB 제약 그대로(notes.sql: CHECK year BETWEEN -9999 AND 9999).
@@ -40,7 +41,7 @@ const fallbackFieldStyle: React.CSSProperties = {
 
 /** "YYYY-MM-DD" — DateRangeCalendar 의 관련 날짜 점 표시용 키일 뿐, 커맨드 페이로드가 아니다. */
 function isoFromParts(year: number, month: number, day: number): string {
-  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return `${String(year).padStart(4, "0")}-${pad2(month)}-${pad2(day)}`;
 }
 
 export type DatesPanelSeed = EventEnd & {

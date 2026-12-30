@@ -167,6 +167,21 @@ pub fn attachment_add_chart(
     Ok(att)
 }
 
+/// 북마크(V138) — attachment_add_chart 와 같은 규약.
+#[tauri::command(rename_all = "snake_case")]
+pub fn attachment_add_bookmark(
+    state: State<AppState>,
+    note_id: String,
+    section_id: String,
+    anchor: String,
+    name: String,
+) -> Result<Attachment, AppError> {
+    let conn = state.db.lock();
+    let att = attachments::add_bookmark(&conn, &note_id, &section_id, &anchor, &name)?;
+    crate::events::publish(Some(&note_id), false);
+    Ok(att)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn attachment_remove(state: State<AppState>, id: String) -> Result<Deleted, AppError> {
     let mut conn = state.db.lock();

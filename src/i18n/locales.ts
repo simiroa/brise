@@ -27,12 +27,20 @@ export function normalizeLang(lang: string | null | undefined): string {
 
 // 받아 둔 사전은 모듈 인스턴스가 아니라 전역에 둔다 — 앱에선 차이가 없고(인스턴스 하나), 테스트가
 // vi.resetModules() 로 모듈을 새로 불러와도 setup 이 받아 둔 사전이 남는다(안 그러면 t() 가 키를 돌려준다).
-const store = ((globalThis as { __briseLocales?: { dicts: Record<string, Dict>; inflight: Record<string, Promise<void>> } })
-  .__briseLocales ??= { dicts: {}, inflight: {} });
+const store = ((globalThis as { __briseLocales?: { dicts: Record<string, Dict>; inflight: Record<string, Promise<void>>; extra: Record<string, Dict> } })
+  .__briseLocales ??= { dicts: {}, inflight: {}, extra: {} });
 const { dicts, inflight } = store;
 
 export function getDict(lang: string): Dict | undefined {
   return dicts[normalizeLang(lang)];
+}
+
+/** 지연 청크가 들고 온 네임스페이스(lazyNamespaces.ts) — 이미 받은 사전에는 바로, 나중에 받는 사전에는 받을 때 붙는다. */
+export function addNamespace(ns: string, byLang: Record<string, Dict>): void {
+  for (const [l, d] of Object.entries(byLang)) {
+    (store.extra[l] ??= {})[ns] = d;
+    if (dicts[l]) dicts[l][ns] = d;
+  }
 }
 
 const readyWaiters: Array<() => void> = [];
@@ -54,7 +62,7 @@ export function ensureLocale(lang: string): Promise<void> {
   if (!inflight[l]) {
     inflight[l] = LOADERS[l]().then(
       (m) => {
-        dicts[l] = m.default;
+        dicts[l] = { ...m.default, ...store.extra[l] };
         for (const cb of readyWaiters.splice(0)) cb();
       },
       (e: unknown) => {

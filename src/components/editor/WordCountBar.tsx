@@ -29,7 +29,7 @@ function readCounts(editor: Editor, locale: string): Counts {
   return { full, selection: countDocText(selectionText, locale) };
 }
 
-/** 본문(또는 선택) 글자·단어 수 — 에디터 컬럼 맨 아래(`.section-statusbar` 바로 아래, 별도 행).
+/** 본문(또는 선택) 글자·단어 수 — 본문 우하단 ? 패널의 한 조각(열린 동안만 마운트).
  *  큰 문서에서 매 트랜잭션 동기 재계산을 피하려고 update/selectionUpdate 를 250ms 디바운스로만
  *  구독한다(마운트 직후 한 번은 즉시 계산 — 섹션을 이미 연 상태에서 켰을 때 빈 칸으로 안 보이게). */
 export function WordCountBar({ editor }: { editor: Editor }) {
@@ -72,8 +72,7 @@ export function WordCountBar({ editor }: { editor: Editor }) {
         words: counts.full.words.toLocaleString(uiLang),
       });
 
-  // 상태줄(.section-statusbar) **안**의 한 칸으로 그린다 — 글꼴·색·간격은 상태줄이 자기 span 들에
-  // 주는 것을 그대로 받는다(따로 행을 만들지 않는다: 같은 정보가 두 줄에 걸쳐 보이지 않게).
+  // ? 패널의 정보 줄 안 한 칸 — 글꼴·색·간격은 그 줄이 준다.
   return (
     <span data-testid="editor-word-count" aria-live="off" style={{ fontVariantNumeric: "tabular-nums" }}>
       {label}

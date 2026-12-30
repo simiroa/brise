@@ -259,6 +259,7 @@ export function ModalShell({ title, ariaLabel, onClose, width = 560, height, dis
         )}
       </div>
     </div>,
+    // z-ok: 스크림 자체가 떠 있는 층이다
     document.body,
   );
 }

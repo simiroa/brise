@@ -85,6 +85,18 @@ describe("SyncSection", () => {
     expect(screen.getByTestId("settings-sync-copy-url").getAttribute("title")).toBe("Copy Access URL");
   });
 
+  it("단계 확인 줄이 실제 상태로 ✓ 를 가른다", async () => {
+    callMock.mockResolvedValue(runningStatus);
+    const { unmount } = render(<SyncSection />);
+    expect((await screen.findByTestId("settings-sync-step-tailscale")).getAttribute("data-ok")).toBe("true");
+    expect(screen.getByTestId("settings-sync-step-server").getAttribute("data-ok")).toBe("true");
+    unmount();
+    callMock.mockResolvedValue({ ...runningStatus, bound_addr: "127.0.0.1:7332" });
+    render(<SyncSection />);
+    expect((await screen.findByTestId("settings-sync-step-tailscale")).getAttribute("data-ok")).toBe("false");
+    expect(screen.getByTestId("settings-sync-step-server").getAttribute("data-ok")).toBe("true");
+  });
+
   it("shows the no-Tailscale warning when bound to loopback and opens one-time dialog on enable", async () => {
     callMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_status") return disabledStatus;
@@ -106,7 +118,7 @@ describe("SyncSection", () => {
     expect(screen.queryByTestId("settings-sync-tailscale-close-btn")).toBeNull();
 
     // 인라인 경고는 계속 상주
-    expect(screen.getByText(/No Tailscale interface found/)).toBeTruthy();
+    expect(screen.getByText(/No Tailscale found/)).toBeTruthy();
   });
 
   it("renders the QR code svg (token-embedded URL) when running", async () => {
@@ -115,7 +127,6 @@ describe("SyncSection", () => {
 
     await screen.findByText(runningStatus.url);
     expect(container.querySelector('[data-testid="qr-svg"]')).toBeTruthy();
-    expect(await screen.findByText("Scan with your phone camera to open it instantly")).toBeTruthy();
   });
 
   it("shows no QR code when disabled", async () => {

@@ -323,7 +323,7 @@ describe("TitleBar 잠금 아이콘 — 즐겨찾기 좌측, 상시 표시, 클�
     const { container } = render(<TitleBar />);
     const meta = container.querySelector('[data-testid="titlebar-meta-fixed"]')!.parentElement as HTMLElement;
     expect(meta.style.pointerEvents).toBe("none");
-    const titleInput = container.querySelector("input") as HTMLInputElement;
+    const titleInput = container.querySelector("textarea.tb-title-input") as HTMLTextAreaElement;
     expect(titleInput.readOnly).toBe(true);
     // 즐겨찾기 버튼은 잠금과 무관하게 계속 눌려야 한다(예외) — 별도 컨테이너라 pointerEvents가 없다.
     const favBtn = screen.getByTitle("Favorite");

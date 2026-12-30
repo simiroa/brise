@@ -1,0 +1,16 @@
+/* 눌렀을 때의 짧은 확인 모션 — 체크 그리기(CheckDraw)·복사됨 전환(CopyFeedback·codeBlockView). 값은 토스트(Toast.css)와 같다. */
+.check-draw.is-drawing path{stroke-dasharray:1;animation:check-draw .4s cubic-bezier(.2,.8,.2,1) both}
+@keyframes check-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+
+.copy-icon{display:inline-grid;place-items:center}
+.copy-icon>*{grid-area:1/1}
+.copy-icon>:first-child{display:grid;transition:opacity .25s cubic-bezier(.2,.8,.2,1),transform .45s cubic-bezier(.34,1.6,.5,1)} /* type-scale-exempt: 토스트(Lucian #435)와 같은 전환 값 */
+.copy-icon[data-on="true"]>:first-child{opacity:0;transform:scale(.4) rotate(90deg)}
+
+.swap-text{display:inline-block;animation:swap-text .35s cubic-bezier(.2,.8,.2,1)}
+@keyframes swap-text{from{opacity:0;transform:translateY(7px);filter:blur(3px)}}
+
+@media (prefers-reduced-motion:reduce){
+  .check-draw.is-drawing path,.swap-text{animation:none}
+  .copy-icon>:first-child{transition:none}
+}

@@ -182,7 +182,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
     expect(tileIds()).toEqual(expected("selection"));
     r2.unmount();
 
-    render(<AskAiModal target={{ kind: "section", sectionId: "t1", sectionName: "Sheet", sectionBody: "", isDiagram: false, diagramMounted: false, isSheet: true, sheetMounted: true }} onClose={() => {}} />);
+    render(<AskAiModal target={{ kind: "section", sectionId: "t1", sectionName: "Sheet", sectionBody: "", sectionKind: "sheet", mounted: true }} onClose={() => {}} />);
     expect(tileIds()).toEqual(expected("sheet", true));
     expect(tileIds()).toContain("start_sheet");
   });
@@ -207,7 +207,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
     expect(ctxLabels().map((c) => c.text)).toEqual([expect.stringContaining("Selected text")]);
     r1.unmount();
 
-    const r2 = render(<AskAiModal target={{ kind: "section", sectionId: "s1", sectionName: "Overview", sectionBody: "hello world", isDiagram: false, diagramMounted: false }} onClose={() => {}} />);
+    const r2 = render(<AskAiModal target={{ kind: "section", sectionId: "s1", sectionName: "Overview", sectionBody: "hello world", sectionKind: "text", mounted: false }} onClose={() => {}} />);
     expect(ctxLabels().map((c) => c.text)).toEqual([expect.stringContaining("Overview")]);
     r2.unmount();
 
@@ -313,7 +313,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
     fireEvent.click(screen.getByTestId("askai-where"));
     fireEvent.click(screen.getByText("New note"));
     const folder = screen.getByTestId("askai-folder");
-    expect(folder.textContent).toBe("Inbox");
+    expect(folder.textContent).toBe("Unsorted");
     fireEvent.click(folder);
     fireEvent.click(screen.getByText("Work"));
 
@@ -383,7 +383,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
     expect(tileIds()).toEqual(["start_text"]);
     expect(screen.queryByTestId("askai-ctxstrip")).toBeNull();
     expect(screen.getByTestId("askai-where").textContent).toBe("New note");
-    expect(screen.getByTestId("askai-folder").textContent).toBe("Inbox");
+    expect(screen.getByTestId("askai-folder").textContent).toBe("Unsorted");
     fireEvent.click(screen.getByTestId("askai-where"));
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["New note"]);
   });
@@ -391,7 +391,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
   it("diagram target that is not mounted: the replace option is disabled with a hint and the default falls to new section", () => {
     render(
       <AskAiModal
-        target={{ kind: "section", sectionId: "d1", sectionName: "Flow", sectionBody: "{}", isDiagram: true, diagramMounted: false }}
+        target={{ kind: "section", sectionId: "d1", sectionName: "Flow", sectionBody: "{}", sectionKind: "diagram", mounted: false }}
         onClose={() => {}}
       />,
     );
@@ -452,7 +452,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
     expect(editorOf().getText()).toBe("\uc774\uac78\ub85c \ub0b4\uc77c \uc77c\uc815 \uc9c0\uc5b4\uc918 ");
     expect(ctxLabels().map((c) => c.text)).toEqual([
       expect.stringContaining("Note 1"),
-      expect.stringContaining("Inbox"),
+      expect.stringContaining("Unsorted"),
       expect.stringContaining("Weather"),
     ]);
 
@@ -692,7 +692,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
     });
 
     it("format chips are only for new content — a replace (section) result offers no 시트로/관계도로", async () => {
-      render(<AskAiModal target={{ kind: "section", sectionId: "s1", sectionName: "Overview", sectionBody: "hello world", isDiagram: false, diagramMounted: false }} onClose={() => {}} />);
+      render(<AskAiModal target={{ kind: "section", sectionId: "s1", sectionName: "Overview", sectionBody: "hello world", sectionKind: "text", mounted: false }} onClose={() => {}} />);
       await act(async () => {
         fireEvent.click(screen.getByTestId("askai-tile-summarize"));
       });
@@ -1291,7 +1291,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
       });
 
       it("위치가 교체 대상이면 형식 드롭다운 대신 고정 라벨이 표시됨", async () => {
-        const sectionTarget: AskAiTarget = { kind: "section", sectionId: "s1", sectionName: "Intro", sectionBody: "Hello", isDiagram: false, diagramMounted: false, isSheet: false, sheetMounted: false };
+        const sectionTarget: AskAiTarget = { kind: "section", sectionId: "s1", sectionName: "Intro", sectionBody: "Hello", sectionKind: "text", mounted: false };
         render(<AskAiModal target={sectionTarget} onClose={() => {}} />);
         fireEvent.click(screen.getByTestId("askai-where"));
         const whereList = screen.getByTestId("askai-where-list");
@@ -1421,7 +1421,7 @@ describe("AskAiModal — preset stamp composer (owner: ONE modal, tiles are sent
       unmount();
 
       // 관계도 대상 — 커스텀 프리셋의 옛 기본 자리(노트·섹션)에는 관계도가 없어, 대상을 적어야 타일로 뜬다.
-      const diagram: AskAiTarget = { kind: "section", sectionId: "d1", sectionName: "Flow", sectionBody: "{}", isDiagram: true, diagramMounted: true };
+      const diagram: AskAiTarget = { kind: "section", sectionId: "d1", sectionName: "Flow", sectionBody: "{}", sectionKind: "diagram", mounted: true };
       render(<AskAiModal target={diagram} onClose={() => {}} />);
       fireEvent.click(screen.getByLabelText("Add"));
       expect(JSON.parse((await screen.findByTestId("preset-modal-stub")).dataset.autoAdd!)).toEqual({ kind: "diagram", targets: ["diagram"] });

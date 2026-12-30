@@ -2,11 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import { isTextSelection, type Editor } from "@tiptap/core";
 import type { ResolvedPos } from "@tiptap/pm/model";
 import { CellSelection, TableMap } from "@tiptap/pm/tables";
-import { BubbleMenu } from "@tiptap/react/menus";
 import { useEditorState } from "@tiptap/react";
 import { t } from "../../../i18n/t";
 import { ContextMenuShell } from "../../common/ContextMenuShell";
-import { createStableRectAnchor } from "../stableAnchor";
 import { ToolbarDivider } from "./buttons";
 import { ensureAiAskGate } from "../../../stores/ai";
 import { PromptDialog } from "../../PromptDialog";
@@ -19,8 +17,8 @@ import { TableAiModal } from "../TableAiModal";
  * mdSerialize.test.ts's HTML-island findings) and NO resize (Table stays `resizable: false`,
  * EditorPanel.tsx).
  *
- * Exported standalone (not just as part of TableBubbleMenu below) so tests can render it with a
- * real Editor and click a button without mounting the BubbleMenu/portal machinery — same
+ * Exported standalone (도크의 표 맥락 — dock/TableDockTools.tsx — 이 쓴다) so tests can render it with a
+ * real Editor and click a button without mounting the dock — same
  * "extract the pure/testable piece" pattern EditorPanel.tsx already uses for e.g.
  * resolveGhostPreview.
  */
@@ -233,108 +231,15 @@ export function TableMenuButtons({
   );
 }
 
-/** 스크롤 지문 — EditorPanel.tsx's own viewportEpochOf, duplicated here (3 lines) rather than
- *  imported: that file imports FROM this one (TableBubbleMenu), so the reverse import would be
- *  circular. */
-function viewportEpochOf(editor: { view: { dom: HTMLElement } }): number {
-  return Math.round(editor.view.dom.getBoundingClientRect().top);
-}
-
 /** Exported for testing. Walks up from a resolved position to the nearest ancestor "table" node,
  *  returning its start position (nodeDOM(pos) resolves to the actual <table> DOM element) — or
  *  null when the position isn't inside one. Returns null (not a crash) for an AllSelection
- *  (Ctrl+A): $from there is doc.resolve(0), whose depth is 0, so the loop body never runs —
- *  BubbleMenuPlugin treats a null getReferencedVirtualElement result as "use the default anchor",
- *  not an error (verified against @tiptap/extension-bubble-menu's source). */
+ *  (Ctrl+A): $from there is doc.resolve(0), whose depth is 0, so the loop body never runs. */
 export function findTableAncestorPos($from: ResolvedPos): number | null {
   for (let d = $from.depth; d > 0; d--) {
     if ($from.node(d).type.name === "table") return $from.before(d);
   }
   return null;
-}
-
-/**
- * Floating table menu — shows when the caret/selection is inside a table, but NOT when there's
- * an active non-empty text selection inside a cell (isTextSelection + !empty) — that case is the
- * text-formatting BubbleMenu's job (TextBubbleMenu.tsx), and the two menus' anchors sit close
- * enough (table-top vs. selection-rect, both `placement:"top"`) to visibly stack for a first-row
- * cell if both were allowed to show. A plain caret (empty selection) or a cross-cell
- * CellSelection (not a TextSelection) still shows this menu — those aren't the text menu's
- * territory. Anchored to the table's own top edge (not the caret) so it doesn't jump around as
- * the selection moves within the same table — same stable-rect-anchor pattern as
- * ImageBubble.tsx/TextBubbleMenu.tsx.
- */
-export function TableBubbleMenu({
-  editor,
-  scrollEl,
-}: {
-  editor: Editor;
-  // N1-3: see ImageBubble.tsx — same scrollTarget wiring, same reason (this menu's own
-  // BubbleMenuPlugin instance otherwise defaults to listening on `window`, which never fires
-  // when the editor's `.scroll.editor-desktop` container scrolls).
-  scrollEl: HTMLElement | null;
-}) {
-  const anchorRef = useRef(createStableRectAnchor());
-  const [aiOpen, setAiOpen] = useState(false);
-  const [fillOpen, setFillOpen] = useState(false);
-
-  const openAi = async () => {
-    if (await ensureAiAskGate()) setAiOpen(true);
-  };
-
-  const getReferencedVirtualElement = () => {
-    const tablePos = findTableAncestorPos(editor.state.selection.$from);
-    if (tablePos == null) return null;
-    const rect = anchorRef.current(
-      tablePos,
-      tablePos,
-      () => {
-        const dom = editor.view.nodeDOM(tablePos) as HTMLElement | null;
-        return (dom ?? editor.view.dom).getBoundingClientRect();
-      },
-      viewportEpochOf(editor),
-    );
-    return { getBoundingClientRect: () => rect, getClientRects: () => [rect] };
-  };
-
-  return (
-    <>
-    <BubbleMenu
-      editor={editor}
-      appendTo={() => document.body}
-      options={{ strategy: "fixed", placement: "top", offset: 8, scrollTarget: scrollEl ?? undefined }}
-      shouldShow={({ editor: ed, state }) =>
-        ed.isActive("table") && !(isTextSelection(state.selection) && !state.selection.empty)
-      }
-      getReferencedVirtualElement={getReferencedVirtualElement}
-      className="overlay"
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "var(--space-2xs)",
-        padding: 4,
-        borderRadius: "var(--radius-pill)", // 가로 툴바형 — 외곽선·배경은 .overlay 레시피
-        boxShadow: "var(--shadow-lg)",
-        zIndex: "var(--z-dropdown)",
-      }}
-    >
-      <TableMenuButtons editor={editor} onAi={() => void openAi()} onFill={() => setFillOpen(true)} />
-    </BubbleMenu>
-    {fillOpen && (
-      <PromptDialog
-        title={t("editor.table_cell_fill")}
-        mode="input"
-        placeholder={t("editor.table_cell_fill_placeholder")}
-        onCancel={() => setFillOpen(false)}
-        onSubmit={(value) => {
-          fillSelectedTableCells(editor, typeof value === "string" ? value : "");
-          setFillOpen(false);
-        }}
-      />
-    )}
-    {aiOpen && <TableAiModal editor={editor} onClose={() => setAiOpen(false)} />}
-    </>
-  );
 }
 
 export type TableContextMenuOpen = (e: MouseEvent) => void;

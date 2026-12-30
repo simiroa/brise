@@ -12,7 +12,7 @@ import { Extension, type Editor, type Range } from "@tiptap/core";
 import { ReactRenderer } from "@tiptap/react";
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
-import { flipMenuPos, listenOutside } from "../../../lib/ui";
+import { flipMenuPos, listenOutside, popoverRoot } from "../../../lib/ui";
 import { t } from "../../../i18n/t";
 
 export interface CtxItem {
@@ -116,7 +116,7 @@ function render(pluginKey: PluginKey) {
       popup = document.createElement("div");
       popup.className = "overlay askai-slash-menu";
       popup.appendChild(component.element);
-      document.body.appendChild(popup);
+      popoverRoot(props.editor.view.dom).appendChild(popup);
       stopOutside = listenOutside(
         (el) => !popup || !editor || popup.contains(el) || editor.view.dom.contains(el),
         () => editor?.view.dispatch(editor.state.tr.setMeta(pluginKey, { exit: true })),

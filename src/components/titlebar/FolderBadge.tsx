@@ -2,11 +2,11 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Folder } from "../../lib/commands.gen";
 import { moveNote } from "../../lib/noteActions";
-import { folderPathLabel, nestedFolderOrder } from "../../lib/folderScope";
+import { folderDisplayName, folderPathLabel, nestedFolderOrder } from "../../lib/folderScope";
 import { t } from "../../i18n/t";
 import { folderIconComp } from "../../lib/noteIcons";
 import { folderColorOfHue } from "../../stores/notes";
-import { useDismiss, useMenuPos } from "../../lib/ui";
+import { useDismiss, useMenuPos, popoverRoot } from "../../lib/ui";
 import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
 
 /**
@@ -46,7 +46,7 @@ export function FolderBadge({
     () => folders.find((f) => f.id === folderId) ?? null,
     [folders, folderId],
   );
-  const leafName = folder?.name ?? t("note.folder.unknown");
+  const leafName = folder ? folderDisplayName(folder) : t("note.folder.unknown");
   const fullPath = folder ? folderPathLabel(folders, folder.id) : leafName;
 
   const rows = useMemo(() => {
@@ -56,7 +56,8 @@ export function FolderBadge({
     });
     const byId = new Map(sorted.map((f) => [f.id, f]));
     const q = query.trim().toLowerCase();
-    const hit = (f: Folder) => f.name.toLowerCase().includes(q);
+    const hit = (f: Folder) =>
+      f.name.toLowerCase().includes(q) || folderDisplayName(f).toLowerCase().includes(q);
     const nested = nestedFolderOrder(sorted).map((f) => {
       const parent = f.parent_id ? (byId.get(f.parent_id) ?? null) : null;
       return { f, parent, depth: parent ? 1 : 0 };
@@ -131,8 +132,8 @@ export function FolderBadge({
             }
           }
         }}
+        // 마우스 툴팁은 두지 않는다(오너 2026-11-26) — 전체 경로는 화면 낭독기용 이름에만.
         aria-label={tooltip}
-        title={tooltip}
         aria-haspopup="dialog"
         aria-controls={listboxId}
         aria-expanded={open}
@@ -276,13 +277,13 @@ export function FolderBadge({
                         color: folderColorOfHue(f.color_hue),
                       }}
                     />
-                    {f.name}
+                    {folderDisplayName(f)}
                   </button>
                 );
               })}
             </div>
           </div>,
-          document.body,
+          popoverRoot(btnRef.current),
         )}
     </div>
   );

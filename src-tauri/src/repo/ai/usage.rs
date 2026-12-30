@@ -60,6 +60,93 @@ pub fn upsert_daily(conn: &Connection, d: &UsageDelta) -> AppResult<()> {
     Ok(())
 }
 
+/// 프로필 축 upsert(PLAN-2026-11-20 W2, V132 `ai_usage_profile_daily`) — `upsert_daily` 와 같은 합산·p50 규칙을 (day, profile_id, feature) 칸에.
+/// 모델 호출(T2)만 들어온다(T0/T1 은 프로필이 없다).
+pub fn upsert_profile_daily(conn: &Connection, profile_id: &str, d: &UsageDelta) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO ai_usage_profile_daily(day, profile_id, feature, calls, ok, err, tokens_in, tokens_out, estimated_calls, ms_p50)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(day, profile_id, feature) DO UPDATE SET
+           calls = calls + excluded.calls,
+           ok = ok + excluded.ok,
+           err = err + excluded.err,
+           tokens_in = tokens_in + excluded.tokens_in,
+           tokens_out = tokens_out + excluded.tokens_out,
+           estimated_calls = estimated_calls + excluded.estimated_calls,
+           ms_p50 = CASE
+             WHEN excluded.ms_p50 IS NULL THEN ms_p50
+             WHEN ms_p50 IS NULL THEN excluded.ms_p50
+             ELSE ms_p50 + MAX(-MAX(ms_p50 / 8, 1), MIN(MAX(ms_p50 / 8, 1), excluded.ms_p50 - ms_p50))
+           END",
+        params![d.day, profile_id, d.feature, d.calls, d.ok, d.err, d.tokens_in, d.tokens_out, d.estimated_calls, d.ms],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+/// 그 프로필의 `day` 호출 수(기능 합) — 관문의 프로필 하루 한도가 읽는다. 세는 기준은 budget.rs 와 같다(전송기에 닿은 호출, 성공·실패 모두).
+pub fn profile_calls_on(conn: &Connection, profile_id: &str, day: &str) -> AppResult<i64> {
+    conn.query_row("SELECT COALESCE(SUM(calls), 0) FROM ai_usage_profile_daily WHERE day=?1 AND profile_id=?2", params![day, profile_id], |r| r.get(0)).map_err(db)
+}
+
+/// `ai_profile_usage` 한 칸(오늘 또는 창). `ms_p50` = 칸 안 행들의 호출 수 가중 평균(행마다 스트리밍 추정이라 근사의 근사 — 표시용).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct UsageStat {
+    pub calls: i64,
+    pub ok: i64,
+    pub err: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub estimated_calls: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ms_p50: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FeatureCalls {
+    pub feature: String,
+    pub calls: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProfileUsageReport {
+    pub today: UsageStat,
+    pub window: UsageStat,
+    /// 창 안 호출 수 상위 3 기능(내림차순).
+    pub top_features: Vec<FeatureCalls>,
+    /// 그 프로필의 하루 호출 한도(0 = 없음) — 줄 끝 "오늘 n회(/한도)".
+    pub cap: i64,
+}
+
+/// 프로필 사용량(설정 › AI 제공자 › 사용량 묶음) — 전부 `ai_usage_profile_daily` 하나에서. 창 = `today` 포함 최근 `days` 로컬일.
+pub fn profile_report(conn: &Connection, profile_id: &str, days: i64, today: &str, cap: i64) -> AppResult<ProfileUsageReport> {
+    let since = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
+        .map_err(|e| AppError::Validation(format!("bad day {today}: {e}")))?
+        .checked_sub_days(chrono::Days::new(days.max(1) as u64 - 1))
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| today.to_string());
+    let stat = |from: &str| -> AppResult<UsageStat> {
+        conn.query_row(
+            "SELECT COALESCE(SUM(calls),0), COALESCE(SUM(ok),0), COALESCE(SUM(err),0), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
+                    COALESCE(SUM(estimated_calls),0),
+                    CAST(ROUND(SUM(ms_p50 * calls) * 1.0 / NULLIF(SUM(CASE WHEN ms_p50 IS NULL THEN 0 ELSE calls END), 0)) AS INTEGER)
+             FROM ai_usage_profile_daily WHERE profile_id=?1 AND day >= ?2 AND day <= ?3",
+            params![profile_id, from, today],
+            |r| Ok(UsageStat { calls: r.get(0)?, ok: r.get(1)?, err: r.get(2)?, tokens_in: r.get(3)?, tokens_out: r.get(4)?, estimated_calls: r.get(5)?, ms_p50: r.get(6)? }),
+        )
+        .map_err(db)
+    };
+    let mut st = conn
+        .prepare("SELECT feature, SUM(calls) AS n FROM ai_usage_profile_daily WHERE profile_id=?1 AND day >= ?2 AND day <= ?3 GROUP BY feature ORDER BY n DESC, feature LIMIT 3")
+        .map_err(db)?;
+    let top_features = st
+        .query_map(params![profile_id, since, today], |r| Ok(FeatureCalls { feature: r.get(0)?, calls: r.get(1)? }))
+        .map_err(db)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db)?;
+    Ok(ProfileUsageReport { today: stat(today)?, window: stat(&since)?, top_features, cap })
+}
+
 /// T0(코드가 거름)·T1(로컬 판정) 건수 — 자동화(E1)·로컬 판정기(E3)가 부른다. 호출자 연결을 그대로 쓴다.
 pub fn record_tier_skip(conn: &Connection, feature: &str, tier: &'static str, n: i64) -> AppResult<()> {
     if !matches!(tier, "T0" | "T1") {
@@ -112,8 +199,13 @@ pub(super) fn record_finished_call(entry: &super::call_log::CallLogEntry, answer
 
 fn record_finished_call_into(conn: SharedDb, entry: &super::call_log::CallLogEntry, answered_model: &str) -> Option<std::thread::JoinHandle<()>> {
     let delta = delta_for_entry(entry, answered_model, local_day());
+    let profile_id = entry.profile_id.clone();
     std::thread::Builder::new().name("ai-usage-upsert".into()).spawn(move || {
-        let res = upsert_daily(&conn.lock(), &delta);
+        // 같은 잠금 안에서 두 표 — 프로필 축은 관문이 프로필을 실은 호출만(연결 시험·평가 하네스는 None).
+        let res = {
+            let c = conn.lock();
+            upsert_daily(&c, &delta).and_then(|()| profile_id.as_deref().map_or(Ok(()), |p| upsert_profile_daily(&c, p, &delta)))
+        };
         if let Err(e) = res {
             static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let lost = LOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -348,15 +440,18 @@ pub fn report(conn: &Connection, days: i64, today: &str, now_utc: chrono::DateTi
     }
     let mut savings = SavingsEstimate::default();
     for (feature, n) in skipped {
+        let skipped_n = n;
         savings.skipped_calls += n;
+        // 거른 수는 노트 수다 — 분류는 한 호출에 여러 노트를 실으니 그만큼 나눈다(아낀 양을 부풀리지 않게 묶음 최대치로).
+        let n = if feature == "brain:classify" { n as f64 / crate::automation::run::CLASSIFY_PACK_NOTES as f64 } else { n as f64 };
         match remote.get(feature) {
             Some(&(calls, tokens, priced, c)) if calls > 0 => {
-                savings.tokens_saved += (n as f64 * tokens as f64 / calls as f64).round() as i64;
+                savings.tokens_saved += (n * tokens as f64 / calls as f64).round() as i64;
                 if priced > 0 {
-                    savings.cost_saved += n as f64 * c / priced as f64;
+                    savings.cost_saved += n * c / priced as f64;
                 }
             }
-            _ => savings.unestimated_calls += n,
+            _ => savings.unestimated_calls += skipped_n,
         }
     }
     Ok(EfficiencyReport {
@@ -584,6 +679,52 @@ mod tests {
         assert_eq!((calls, tin), (2, 80));
     }
 
+    // PLAN-2026-11-20 W2: 같은 지점(call_log::finish)에서 프로필 축 표에도 — 프로필이 있는 호출만.
+    #[test]
+    fn a_finished_call_with_a_profile_also_reaches_the_profile_table() {
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&mut c).unwrap();
+        let shared: SharedDb = std::sync::Arc::new(parking_lot::Mutex::new(c));
+        let mut with = sample_finished("chat");
+        with.profile_id = Some("work".into());
+        let mut failed = with.clone();
+        failed.outcome = Some("error".into());
+        for e in [&with, &failed, &sample_finished("chat")] {
+            record_finished_call_into(shared.clone(), e, "gpt-4o-mini").unwrap().join().unwrap();
+        }
+        let conn = shared.lock();
+        let row: (i64, i64, i64, i64, Option<i64>) = conn
+            .query_row("SELECT calls, ok, err, tokens_in, ms_p50 FROM ai_usage_profile_daily WHERE profile_id='work' AND feature='chat'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap();
+        assert_eq!(row, (2, 1, 1, 80, Some(10)), "성공·실패 모두 센다(한도 규칙과 같다)");
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM ai_usage_profile_daily", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1, "프로필 없는 호출은 프로필 표에 안 들어간다");
+        let daily: i64 = conn.query_row("SELECT SUM(calls) FROM ai_usage_daily", [], |r| r.get(0)).unwrap();
+        assert_eq!(daily, 3, "기존 표는 그대로 전부");
+        assert_eq!(profile_calls_on(&conn, "work", &local_day()).unwrap(), 2);
+    }
+
+    #[test]
+    fn profile_report_sums_today_and_the_window_and_ranks_features() {
+        let c = conn();
+        let add = |day: &str, profile: &str, feature: &str, calls: i64, ok: i64, ms: Option<i64>| {
+            let d = UsageDelta { day: day.into(), feature: feature.into(), tier: "T2", calls, ok, err: calls - ok, tokens_in: calls * 10, tokens_out: calls, estimated_calls: 1, ms, ..Default::default() };
+            upsert_profile_daily(&c, profile, &d).unwrap();
+        };
+        add("2026-11-21", "work", "chat", 4, 3, Some(100));
+        add("2026-11-21", "work", "link:summary", 1, 1, None);
+        add("2026-11-18", "work", "brain:classify", 6, 6, Some(300));
+        add("2026-11-10", "work", "chat", 50, 50, Some(1)); // 창 밖
+        add("2026-11-21", "other", "chat", 9, 9, Some(1)); // 다른 프로필
+        let r = profile_report(&c, "work", 7, "2026-11-21", 20).unwrap();
+        assert_eq!(r.today, UsageStat { calls: 5, ok: 4, err: 1, tokens_in: 50, tokens_out: 5, estimated_calls: 2, ms_p50: Some(100) });
+        assert_eq!((r.window.calls, r.window.ok, r.window.ms_p50), (11, 10, Some(220)), "p50 = 호출 수 가중 평균(100×4+300×6)/10");
+        assert_eq!(r.top_features.iter().map(|f| (f.feature.as_str(), f.calls)).collect::<Vec<_>>(), vec![("brain:classify", 6), ("chat", 4), ("link:summary", 1)]);
+        assert_eq!(r.cap, 20);
+        let empty = profile_report(&c, "nobody", 7, "2026-11-21", 0).unwrap();
+        assert_eq!((empty.today, empty.top_features.len()), (UsageStat::default(), 0));
+    }
+
     #[test]
     fn ai_model_prices_round_trips_through_settings_and_bad_shapes_are_rejected() {
         let mut c = conn();
@@ -644,6 +785,7 @@ mod tests {
             tokens_in: Some(7),
             tokens_out: Some(3),
             tokens_estimated: true,
+            profile_id: None,
         };
         let d = delta_for_entry(&e, "fallback", "2026-11-03".into());
         assert_eq!((d.feature.as_str(), d.model.as_str(), d.ok, d.err, d.estimated_calls), ("brain", "fallback", 0, 1, 1));

@@ -13,6 +13,8 @@ const YEAR_MAX: i64 = 9999;
 //
 // Request carries the full view state. Implemented axes: folder scope, year range,
 // favourites, tags (OR), region (single), statuses (OR), coordinates (has/none/bbox).
+// Tags/statuses/region also take an exclusion (PLAN-2026-11-23-filter-axes W1): a note that has
+// **no value** on that axis never matches an exclusion — `NOT IN` alone would drop NULLs too.
 // Axes compose with AND across axes and OR within multi-value axes — same as
 // createMatchesTagRegion + year/fav + map viewport. Unimplemented axes that are
 // *active* (non-default) return VALIDATION. Text search still reserved.
@@ -76,6 +78,8 @@ pub struct NoteQuery {
     pub tags: Vec<String>,
     /// Mode for tag matching: OR (default) vs AND.
     pub tag_mode: TagMode,
+    /// Drop notes carrying ANY of these tags (empty = off). Untagged notes always survive.
+    pub exclude_tags: Vec<String>,
     /// Region axis:
     /// - `RegionFilterSpec::Any` (default) = no region filter
     /// - `None` = no primary and no waypoints (`{kind:"none"}`)
@@ -84,6 +88,8 @@ pub struct NoteQuery {
     /// Status keys OR-match (empty = no status axis). Each value is a built-in key or a
     /// `workspace_statuses.id` — stored as-is on `notes.status`.
     pub statuses: Vec<String>,
+    /// Drop notes whose status is one of these (empty = off). Notes with no status survive.
+    pub exclude_statuses: Vec<String>,
     /// Coordinate axis (map views). See [`CoordsFilterSpec`].
     pub coords: CoordsFilterSpec,
     /// Later wave: free-text search (folds into this endpoint eventually). Non-empty → VALIDATION.
@@ -133,6 +139,10 @@ pub enum RegionFilterSpec {
     /// Notes with no region set.
     None,
     Eq(String),
+    /// Exclusion of `None` — notes with a primary region or any waypoint.
+    HasAny,
+    /// Exclusion of `Eq` — neither primary nor any waypoint is `name`. Notes with no region survive.
+    NotEq(String),
 }
 
 #[derive(Debug, Clone)]
@@ -415,6 +425,20 @@ fn query_where_clause(ws: &str, q: &NoteQuery) -> AppResult<(String, Vec<Value>)
             binds.push(Value::Text(name.clone()));
         }
     }
+    // note_tags.note_id is never NULL, so NOT IN is safe here; untagged notes are not in the set.
+    if !q.exclude_tags.is_empty() {
+        let placeholders = std::iter::repeat_n("?", q.exclude_tags.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        clauses.push(format!(
+            "n.id NOT IN (SELECT nt.note_id FROM note_tags nt \
+             JOIN tags tg ON tg.id = nt.tag_id \
+             WHERE tg.name IN ({placeholders}))"
+        ));
+        for name in &q.exclude_tags {
+            binds.push(Value::Text(name.clone()));
+        }
+    }
 
     // Region — single-select tagged union (client RegionFilter).
     // D4 multi-region: filter matches the **union** of primary (`notes.region`) and waypoints
@@ -438,6 +462,23 @@ fn query_where_clause(ws: &str, q: &NoteQuery) -> AppResult<(String, Vec<Value>)
             binds.push(Value::Text(name.clone()));
             binds.push(Value::Text(name.clone()));
         }
+        RegionFilterSpec::HasAny => {
+            clauses.push(
+                "(n.region IS NOT NULL OR EXISTS (\
+                 SELECT 1 FROM note_regions nr WHERE nr.note_id = n.id))"
+                    .into(),
+            );
+        }
+        RegionFilterSpec::NotEq(name) => {
+            // `n.region <> ?` alone is NULL for region-less notes — they must survive an exclusion.
+            clauses.push(
+                "((n.region IS NULL OR n.region <> ?) AND NOT EXISTS (\
+                 SELECT 1 FROM note_regions nr WHERE nr.note_id = n.id AND nr.name = ?))"
+                    .into(),
+            );
+            binds.push(Value::Text(name.clone()));
+            binds.push(Value::Text(name.clone()));
+        }
     }
 
     // Statuses OR — built-in keys or workspace_statuses ids stored on notes.status.
@@ -448,6 +489,15 @@ fn query_where_clause(ws: &str, q: &NoteQuery) -> AppResult<(String, Vec<Value>)
             .join(",");
         clauses.push(format!("n.status IN ({placeholders})"));
         for s in &q.statuses {
+            binds.push(Value::Text(s.clone()));
+        }
+    }
+    if !q.exclude_statuses.is_empty() {
+        let placeholders = std::iter::repeat_n("?", q.exclude_statuses.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        clauses.push(format!("(n.status IS NULL OR n.status NOT IN ({placeholders}))"));
+        for s in &q.exclude_statuses {
             binds.push(Value::Text(s.clone()));
         }
     }
@@ -488,6 +538,14 @@ fn query_where_clause(ws: &str, q: &NoteQuery) -> AppResult<(String, Vec<Value>)
 }
 
 fn validate_note_query_bounds(q: &NoteQuery) -> AppResult<()> {
+    // The same value on both sides of an axis can only ever match nothing — a client bug, not a query.
+    for (axis, incl, excl) in [("tags", &q.tags, &q.exclude_tags), ("statuses", &q.statuses, &q.exclude_statuses)] {
+        if let Some(v) = excl.iter().find(|v| incl.contains(v)) {
+            return Err(AppError::Validation(format!(
+                "note_query: '{v}' is both included and excluded in {axis}"
+            )));
+        }
+    }
     if let (Some(from), Some(to)) = (q.year_from, q.year_to) {
         if from > to {
             return Err(AppError::Validation(format!(
@@ -1718,6 +1776,101 @@ mod tests {
             },
             &["n5", "n6"],
         );
+    }
+
+    // ── filter-axes W1: exclusions. A note with no value on an axis never matches an exclusion. ──
+
+    #[test]
+    fn test_note_query_exclude_tags_keeps_untagged() {
+        let (conn, ws, _, _, _) = fixture_tag_region_status();
+        let q = |tags: Vec<&str>, exclude: Vec<&str>| NoteQuery {
+            workspace_id: Some(ws.clone()),
+            tags: tags.into_iter().map(String::from).collect(),
+            exclude_tags: exclude.into_iter().map(String::from).collect(),
+            ..Default::default()
+        };
+        // n1·n3 carry alpha. Untagged n4·n5·n6 stay.
+        assert_titles(&conn, q(vec![], vec!["alpha"]), &["n2", "n4", "n5", "n6"]);
+        // Any one of the excluded tags is enough to drop a note.
+        assert_titles(&conn, q(vec![], vec!["alpha", "beta"]), &["n4", "n5", "n6"]);
+        // Include beta, exclude alpha → n3 (both) drops, n2 stays.
+        assert_titles(&conn, q(vec!["beta"], vec!["alpha"]), &["n2"]);
+    }
+
+    #[test]
+    fn test_note_query_exclude_statuses_keeps_statusless() {
+        let (conn, ws, _, custom_id, orphan_id) = fixture_tag_region_status();
+        let q = |exclude: Vec<String>| NoteQuery {
+            workspace_id: Some(ws.clone()),
+            exclude_statuses: exclude,
+            ..Default::default()
+        };
+        // n5 has status NULL — `NOT IN` alone would have dropped it.
+        assert_titles(&conn, q(vec!["done".into()]), &["n2", "n3", "n4", "n5", "n6"]);
+        assert_titles(&conn, q(vec![custom_id, orphan_id]), &["n1", "n2", "n4", "n5"]);
+    }
+
+    #[test]
+    fn test_note_query_region_exclusions_are_exact_complements() {
+        let (mut conn, ws, folder_id, _, _) = fixture_tag_region_status();
+        let q = |region: RegionFilterSpec| NoteQuery {
+            workspace_id: Some(ws.clone()),
+            region,
+            ..Default::default()
+        };
+        assert_titles(&conn, q(RegionFilterSpec::NotEq("Joseon".into())), &["n2", "n4", "n5", "n6"]);
+        assert_titles(&conn, q(RegionFilterSpec::HasAny), &["n1", "n3", "n4"]);
+
+        // A waypoint counts like the primary (D4 union) — on both sides.
+        let n2_id: String = conn
+            .query_row(
+                "SELECT id FROM notes WHERE title = 'n2' AND folder_id = ?1 AND deleted_at IS NULL",
+                [&folder_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        crate::repo::notes::region_add(&mut conn, &n2_id, "Joseon", 37.5, 127.0, 0).unwrap();
+        let all = server_titles(&conn, q(RegionFilterSpec::Any));
+        for (incl, excl) in [
+            (RegionFilterSpec::Eq("Joseon".into()), RegionFilterSpec::NotEq("Joseon".into())),
+            (RegionFilterSpec::None, RegionFilterSpec::HasAny),
+        ] {
+            let mut union = server_titles(&conn, q(incl));
+            let excluded = server_titles(&conn, q(excl));
+            assert!(union.iter().all(|t| !excluded.contains(t)), "include and exclude overlap");
+            union.extend(excluded);
+            union.sort();
+            assert_eq!(union, all);
+        }
+        assert_titles(&conn, q(RegionFilterSpec::NotEq("Joseon".into())), &["n4", "n5", "n6"]);
+    }
+
+    #[test]
+    fn test_note_query_exclusion_total_matches_window() {
+        let (conn, ws, _, _, _) = fixture_tag_region_status();
+        let r = query(
+            &conn,
+            NoteQuery {
+                workspace_id: Some(ws),
+                exclude_tags: vec!["alpha".into()],
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.notes.len(), 2);
+        assert_eq!(r.total, 4);
+    }
+
+    #[test]
+    fn test_note_query_same_value_included_and_excluded_is_validation() {
+        let (conn, ws, _, _, _) = fixture_tag_region_status();
+        for q in [
+            NoteQuery { workspace_id: Some(ws.clone()), tags: vec!["alpha".into()], exclude_tags: vec!["alpha".into()], ..Default::default() },
+            NoteQuery { workspace_id: Some(ws.clone()), statuses: vec!["done".into()], exclude_statuses: vec!["done".into()], ..Default::default() },
+        ] {
+            assert!(matches!(query(&conn, q), Err(AppError::Validation(_))));
+        }
     }
 
     #[test]

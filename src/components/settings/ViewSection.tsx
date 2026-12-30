@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { t } from "../../i18n/t";
+import { useFeatureBriefTrigger } from "../../lib/useFeatureBrief";
 import { useSettingsStore } from "../../stores/settings";
 import { SettingsRow } from "./SettingsRow";
 import { Toggle } from "./Toggle";
@@ -32,6 +33,7 @@ import { SettingsCard } from "./SettingsCard";
 export function ViewSection() {
   const regionEnabled = useSettingsStore((s) => s.regionEnabled);
   const setRegionEnabled = useSettingsStore((s) => s.setRegionEnabled);
+  const notifyFeatureBrief = useFeatureBriefTrigger();
   const uiLang = useSettingsStore((s) => s.uiLang);
 
   const { resolved, forecast, status, localTimeStr, timezone } = useWeatherReadout();
@@ -56,7 +58,10 @@ export function ViewSection() {
             control={
               <Toggle
                 checked={regionEnabled}
-                onChange={(next) => void setRegionEnabled(next)}
+                onChange={(next) => {
+                  notifyFeatureBrief("location", regionEnabled, next);
+                  void setRegionEnabled(next);
+                }}
                 aria-label={t("settings.region_enabled")}
                 data-testid="settings-switch-region-enabled"
               />

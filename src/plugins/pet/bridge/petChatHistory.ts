@@ -4,6 +4,7 @@ import type { PetChatItem } from "../PetChat";
 import { PET_EVENT } from "./petEvents";
 import { parseContextChips, type ContextChip } from "../../../lib/chatContext";
 import type { RunDraft, ScheduleDraft, ScheduleDone } from "../../../lib/chatSchedule";
+import type { ChatWritesApplied } from "../../../lib/chatWrites";
 
 /** Broadcast after a successful pet_chat / clear / rewind / delete. Both webviews receive it. */
 export const PET_CHAT_UPDATED_EVENT = PET_EVENT.chatUpdated;
@@ -46,7 +47,9 @@ export type ChatHistoryItem = PetChatItem & {
   displayText?: string;
   /** 그 턴에 붙었던 칩(프리셋·노트·첨부) — 유저 행 meta.context. */
   context?: ContextChip[];
-  /** 섹션 칩을 눌러 만든 결과(세션 한정) — 칩 자리에 "추가함 · 열기 · 되돌리기"가 남는다. */
+  /** 본문이 meta 에 안 들어간 만들기 제안의 제목 줄(표시 전용, 영속: meta.section_outline). */
+  sectionOutline?: string[];
+  /** 섹션 칩을 눌러 만든 결과(영속: meta.section_done) — 칩 자리에 "추가함 · 열기 · 되돌리기"가 남는다. */
   /** newNote — 열린 노트가 없어 받은편지함 메모로 만들었다(되돌리기 = note_delete). */
   sectionDone?: { noteId: string; sectionId: string; newNote?: boolean };
   /** 섹션 넣기·되돌리기 진행 중 — 칩을 비활성으로(세션 한정). */
@@ -59,6 +62,8 @@ export type ChatHistoryItem = PetChatItem & {
   capability?: string;
   /** 학습 지식으로 답한 턴 — "최신 아님" 배지(영속: meta.stale_knowledge). */
   staleKnowledge?: boolean;
+  /** 모델이 낸 다음 질문 한 줄 — 빈 입력창 문장 제안(영속: meta.next, W13). 바깥 글을 읽은 턴엔 Rust 가 비운다. */
+  next?: string;
   /** 이 턴에 읽기 도구가 돌려준 값 — 보기 칩의 재료(영속: meta.views, 8KB 안으로 잘려 있다). */
   views?: PetChatView[];
   /** 이 턴에 쓴 웹 출처(영속: meta.web_sources) — 섹션 출처 줄의 재료. */
@@ -77,6 +82,10 @@ export type ChatHistoryItem = PetChatItem & {
   plannedWrites?: PlannedWrite[];
   /** 저장 상한 때문에 args 를 덜어 낸 제안(영속: meta.planned_truncated) — 요약만, 적용 불가(다시 실행 안내). */
   plannedStubs?: PlannedWrite[];
+  /** 쓰기 제안을 적용한 기록(영속: meta.writes_applied, C1) — 앱을 다시 켜도 칩이 "적용됨"이고 두 번 적용되지 않는다. */
+  writesApplied?: ChatWritesApplied;
+  /** 바깥 글(웹·수집 노트)을 읽은 턴의 노트·섹션 칩(영속: meta.from_web, C3) — 배지. */
+  fromWeb?: boolean;
   /** 화면 안의 안정 키(영속 안 함) — 같은 행이 다시 읽혀도 React 가 말풍선을 다시 만들지 않게. */
   localId?: string;
 };
@@ -113,6 +122,7 @@ function extraFields(src: ChatHistoryItem | undefined): Partial<ChatHistoryItem>
   if (src.collectResult !== undefined) out.collectResult = src.collectResult;
   if (src.capability !== undefined) out.capability = src.capability;
   if (src.staleKnowledge !== undefined) out.staleKnowledge = src.staleKnowledge;
+  if (src.next !== undefined) out.next = src.next;
   if (src.views !== undefined) out.views = src.views;
   if (src.webSources !== undefined) out.webSources = src.webSources;
   if (src.viewsTruncated !== undefined) out.viewsTruncated = src.viewsTruncated;
@@ -122,6 +132,8 @@ function extraFields(src: ChatHistoryItem | undefined): Partial<ChatHistoryItem>
   if (src.memoryDraft !== undefined) out.memoryDraft = src.memoryDraft;
   if (src.plannedWrites !== undefined) out.plannedWrites = src.plannedWrites;
   if (src.plannedStubs !== undefined) out.plannedStubs = src.plannedStubs;
+  if (src.writesApplied !== undefined) out.writesApplied = src.writesApplied;
+  if (src.fromWeb !== undefined) out.fromWeb = src.fromWeb;
   return out;
 }
 
@@ -229,6 +241,7 @@ export function parsePetMessageMeta(raw: string | undefined | null): Partial<Cha
     if (parsed.failed === true) out.failed = true;
     if (typeof parsed.capability === "string" && parsed.capability) out.capability = parsed.capability;
     if (parsed.stale_knowledge === true) out.staleKnowledge = true;
+    if (typeof parsed.next === "string" && parsed.next) out.next = parsed.next;
     const views = parseViews(parsed.views);
     if (views.length) out.views = views;
     if (Array.isArray(parsed.web_sources)) {
@@ -247,6 +260,13 @@ export function parsePetMessageMeta(raw: string | undefined | null): Partial<Cha
       // 잘린 것(args 없음)은 따로 — 세션 캐시의 전체 args 를 서버 meta 가 덮지 않게.
       if (ws.length) out[parsed.planned_truncated === true ? "plannedStubs" : "plannedWrites"] = ws;
     }
+    const wa = parsed.writes_applied as { applied?: unknown; undo_token?: unknown; hunks?: unknown; section_updated_at?: unknown } | undefined;
+    if (wa && typeof wa.applied === "number" && typeof wa.undo_token === "string") {
+      out.writesApplied = { applied: wa.applied, undoToken: wa.undo_token };
+      if (Array.isArray(wa.hunks)) out.writesApplied.hunks = wa.hunks.map((h) => h === true);
+      if (typeof wa.section_updated_at === "string") out.writesApplied.sectionUpdatedAt = wa.section_updated_at;
+    }
+    if (parsed.from_web === true) out.fromWeb = true;
     const sc = parsed.scheduled as Partial<ChatScheduledMeta> | undefined;
     if (sc && typeof sc.preset_id === "string") {
       out.scheduled = {
@@ -269,6 +289,14 @@ export function parsePetMessageMeta(raw: string | undefined | null): Partial<Cha
     }
     if (typeof parsed.section_title === "string" && parsed.section_title) {
       out.sectionTitle = parsed.section_title;
+    }
+    // 만들기 본문(W7) — 8KB 를 넘으면 서버가 제목 줄만 남긴다(표시 전용, 넣기 없음).
+    if (typeof parsed.section_body === "string" && parsed.section_body) out.sectionBody = parsed.section_body;
+    if (Array.isArray(parsed.section_outline)) out.sectionOutline = parsed.section_outline.filter((x): x is string => typeof x === "string");
+    const sd = parsed.section_done as { note_id?: unknown; section_id?: unknown; new_note?: unknown } | undefined;
+    if (sd && typeof sd.note_id === "string" && sd.note_id) {
+      out.sectionInserted = true;
+      out.sectionDone = { noteId: sd.note_id, sectionId: typeof sd.section_id === "string" ? sd.section_id : "", ...(sd.new_note === true ? { newNote: true } : {}) };
     }
     return out;
   } catch {
@@ -311,8 +339,10 @@ export function resetChatExtrasCache(): void {
 /**
  * Merge persisted history with in-memory extras (search cards, plan chips, thumbs).
  * 1. createdAt + role
- * 2. unused extra with the same role+text
- * 3. from the end: last unused extra of that role
+ * 2. unused **unsaved** extra with the same role+text
+ * 3. from the end: last unused unsaved extra of that role
+ * 2·3단계는 아직 저장 안 된(persisted 아닌) 로컬 항목만 — 저장된 항목은 created_at 으로 이미 맞았어야 한다. 안 맞으면 다른
+ * 세션의 행이다(다른 창이 세션을 바꿈): 글이나 자리로 붙이면 남의 보기·[적용] 카드가 이 답에 새고 캐시에도 남는다.
  * Then overlay the session cache keyed by created_at+role.
  * Server `meta` JSON wins over cache/extras for display/plan/hits/failed.
  */
@@ -336,7 +366,7 @@ export function applyHistory(messages: PetMessage[], extras?: ChatHistoryItem[])
     if (picked[i]) continue;
     const m = messages[i];
     const idx = list.findIndex(
-      (p, j) => !used.has(j) && p.role === m.role && p.text === m.text,
+      (p, j) => !used.has(j) && !p.persisted && p.role === m.role && p.text === m.text,
     );
     if (idx >= 0) {
       used.add(idx);
@@ -348,7 +378,7 @@ export function applyHistory(messages: PetMessage[], extras?: ChatHistoryItem[])
     if (picked[i]) continue;
     const role = messages[i].role;
     for (let j = list.length - 1; j >= 0; j--) {
-      if (used.has(j) || list[j].role !== role) continue;
+      if (used.has(j) || list[j].persisted || list[j].role !== role) continue;
       used.add(j);
       picked[i] = list[j];
       break;

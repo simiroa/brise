@@ -1,11 +1,18 @@
 // repo/automation — 세컨드 브레인(자동화) 저장 계층과 켜기/끄기(PLAN-2026-10-28-second-brain-M1 §2 W3).
 //   def.rs   — 자동화(역할) 정의: 기본 역할 심기(레지스트리 automation/registry.rs) · 켜짐 · 저장 관문(레지스트리 검증·조이기만·순환 거부).
 //   brain.rs — 켜기(역할 폴더·rules 템플릿·정의·위키 목차를 한 트랜잭션) · 끄기 · 상태.
+//   groups.rs — 그룹(V122): 트리거·켜짐·순서의 실체, 행 = 단계. 화면 계산 규칙(roleGroups.ts) 그대로 이관·동기화.
+//   passed.rs — 검사 통과 버전(V123): [정리·검사] 규칙 + 통과 사본. 예약·[지금 실행]은 사본으로 돈다.
 // 표 SSOT = specs/db/schemas/automation_v2.sql (마이그레이션 V118 — V99 의 automation.sql 을 대체). 워커·저널·되돌리기는 W4·W6.
 pub mod brain;
 pub mod chat_signals;
+pub mod decisions;
 pub mod def;
+pub mod group_io;
+pub mod groups;
 pub mod journal;
+pub mod note_trace;
+pub mod passed;
 pub mod signals;
 pub mod runs;
 

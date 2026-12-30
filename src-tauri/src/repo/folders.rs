@@ -7,13 +7,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// 제외 표식의 **상속** 술어 한 곳(PLAN-2026-10-29-subfolders 0-7) — 유효값 = 자기 OR 부모. SQL 문자열 리터럴로 펼치는 매크로라 `concat!`/`format!` 어느 쪽에도
-/// 들어간다. `$p` 는 `folders` 행의 별칭 접두(`""` 또는 `"f."`), `$flag` 는 `"search_excluded"` | `"ai_excluded"`. 쓰는 쪽은 자기 칸을 먼저 본다:
-/// `… AND {flag} = 0 AND <이 술어>`. 지침(`rules`)은 상속하지 않는다 — 그건 이 술어가 아니라 각 호출자가 자기 폴더 것만 읽는다.
+/// 제외 표식의 **상속** 술어 한 곳(PLAN-2026-10-29-subfolders 0-7) — 유효값 = 자기 OR 부모 OR 조부모(세컨드 브레인 묶음 안은 깊이 2, V128).
+/// SQL 문자열 리터럴로 펼치는 매크로라 `concat!`/`format!` 어느 쪽에도 들어간다. `$p` 는 `folders` 행의 별칭 접두(`""` 또는 `"f."`),
+/// `$flag` 는 `"search_excluded"` | `"ai_excluded"`. 쓰는 쪽은 자기 칸을 먼저 본다: `… AND {flag} = 0 AND <이 술어>`.
+/// 지침(`rules`)은 상속하지 않는다 — 그건 이 술어가 아니라 각 호출자가 자기 폴더 것만 읽는다.
 macro_rules! not_excluded_by_parent {
     ($p:literal, $flag:literal) => {
         concat!(
-            "(", $p, "parent_id IS NULL OR ", $p, "parent_id NOT IN (SELECT id FROM folders WHERE ", $flag, " = 1))"
+            // JOIN 없이 — 검색 SQL 은 계획기가 고를 조인 순서가 없어야 한다(search.rs R9). 중첩 IN 이라 깊이 2 까지 그대로 산다.
+            "(", $p, "parent_id IS NULL OR ", $p, "parent_id NOT IN (SELECT id FROM folders WHERE ", $flag, " = 1 OR parent_id IN (SELECT id FROM folders WHERE ",
+            $flag, " = 1)))"
         )
     };
 }
@@ -51,7 +54,7 @@ pub fn active_workspace_id(conn: &Connection) -> AppResult<String> {
         }
     }
     conn.query_row(
-        "SELECT id FROM workspaces ORDER BY created_at LIMIT 1",
+        &format!("SELECT id FROM workspaces ORDER BY {} LIMIT 1", crate::repo::workspaces::ORDER),
         [],
         |r| r.get::<_, String>(0),
     )
@@ -64,8 +67,8 @@ pub fn active_workspace_id(conn: &Connection) -> AppResult<String> {
 /// 집합을 거르는 쿼리는 [`not_excluded_by_parent!`] 를 쓴다(같은 정의).
 pub fn effective_exclusions(conn: &Connection, folder_id: &str) -> AppResult<Option<(bool, bool)>> {
     conn.query_row(
-        "SELECT f.search_excluded OR COALESCE(p.search_excluded, 0), f.ai_excluded OR COALESCE(p.ai_excluded, 0)
-         FROM folders f LEFT JOIN folders p ON p.id = f.parent_id WHERE f.id = ?1",
+        "SELECT f.search_excluded OR COALESCE(p.search_excluded, 0) OR COALESCE(g.search_excluded, 0), f.ai_excluded OR COALESCE(p.ai_excluded, 0) OR COALESCE(g.ai_excluded, 0)
+         FROM folders f LEFT JOIN folders p ON p.id = f.parent_id LEFT JOIN folders g ON g.id = p.parent_id WHERE f.id = ?1",
         [folder_id],
         |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)),
     )
@@ -84,9 +87,12 @@ pub fn with_children(conn: &Connection, ids: &[String]) -> AppResult<Vec<String>
     }
     // SQLite 바인드 상한(기본 32766)과 거리를 둔다 — 한 번에 500개씩.
     for chunk in ids.chunks(500) {
-        let ph = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
+        // 하위 폴더와 그 하위 폴더(묶음 안 깊이 2, V128) — 같은 자리표시를 두 번 쓴다(?1..?N).
+        let ph = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
         let mut stmt = conn
-            .prepare(&format!("SELECT id FROM folders WHERE parent_id IN ({ph}) ORDER BY position, created_at"))
+            .prepare(&format!(
+                "SELECT c.id FROM folders c LEFT JOIN folders p ON p.id = c.parent_id WHERE c.parent_id IN ({ph}) OR p.parent_id IN ({ph}) ORDER BY c.position, c.created_at"
+            ))
             .map_err(dberr)?;
         let kids: Vec<String> = stmt
             .query_map(rusqlite::params_from_iter(chunk.iter()), |r| r.get(0))
@@ -119,8 +125,8 @@ const FOLDER_SELECT: &str = "SELECT f.id, f.workspace_id, f.name, f.position, f.
         f.search_excluded, f.ai_excluded, f.auto_role, f.parent_id,
         (SELECT COUNT(*) FROM notes n WHERE n.folder_id = f.id),
         COALESCE((SELECT json_extract(bs.value, '$') FROM workspace_settings bs WHERE bs.workspace_id = f.workspace_id AND bs.key = 'brain_folder_id') = f.id, 0),
-        f.search_excluded OR COALESCE(p.search_excluded, 0), f.ai_excluded OR COALESCE(p.ai_excluded, 0)
-     FROM folders f LEFT JOIN folders p ON p.id = f.parent_id";
+        f.search_excluded OR COALESCE(p.search_excluded, 0) OR COALESCE(g.search_excluded, 0), f.ai_excluded OR COALESCE(p.ai_excluded, 0) OR COALESCE(g.ai_excluded, 0)
+     FROM folders f LEFT JOIN folders p ON p.id = f.parent_id LEFT JOIN folders g ON g.id = p.parent_id";
 
 fn map_folder(r: &rusqlite::Row) -> rusqlite::Result<Folder> {
     Ok(Folder {
@@ -1022,15 +1028,29 @@ fn guard_brain_bundle(conn: &Connection, ws: &str, folder: Option<&Folder>, new_
         .filter(|s| !s.is_empty());
     let Some(bundle) = bundle else { return Ok(()) };
     let cur_parent = folder.and_then(|f| f.parent_id.as_deref());
-    let role_folder = matches!(folder.and_then(|f| f.auto_role.as_deref()), Some("material" | "record" | "wiki"));
+    let role = folder.and_then(|f| f.auto_role.as_deref());
+    let role_folder = role.is_some_and(|r| BUNDLE_ROLES.contains(&r));
     if role_folder && cur_parent == Some(bundle.as_str()) && new_parent != Some(bundle.as_str()) {
         return Err(AppError::Validation("brain_bundle_locked: role folders stay inside the Second Brain folder".to_string()));
     }
     if !role_folder && new_parent == Some(bundle.as_str()) && cur_parent != Some(bundle.as_str()) {
-        return Err(AppError::Validation("brain_bundle_locked: only material/record/wiki folders go inside the Second Brain folder".to_string()));
+        return Err(AppError::Validation("brain_bundle_locked: only skeleton folders go inside the Second Brain folder".to_string()));
+    }
+    // 묶음 안 폴더의 하위 폴더(깊이 2, M2) — 받는 쪽은 작업·자료 폴더만, 들어가는 쪽은 역할 없는 폴더만. 깊이 자체는 트리거가 지킨다.
+    if let Some(p) = new_parent.filter(|p| *p != bundle && cur_parent != Some(*p)) {
+        let (grand, prole): (Option<String>, Option<String>) =
+            conn.query_row("SELECT parent_id, auto_role FROM folders WHERE id=?1", [p], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(dberr)?.unwrap_or((None, None));
+        if grand.as_deref() == Some(bundle.as_str()) && (!matches!(prole.as_deref(), Some("work" | "material")) || role.is_some()) {
+            return Err(AppError::Validation("brain_bundle_locked: only plain subfolders go inside work/material folders".to_string()));
+        }
     }
     Ok(())
 }
+
+/// `folders.auto_role` 이 가질 수 있는 값(V128 CHECK 과 같다) — 원천·자료·기록·위키 + 성격 작업·지침·보관(PLAN-2026-11-18-brain-methods M2).
+pub const AUTO_ROLES: [&str; 7] = ["source", "material", "record", "wiki", "work", "guide", "archive"];
+/// 세컨드 브레인 묶음 안에 들어가는 골격 폴더의 역할(원천만 밖). 들어가면 잠긴다(밖으로 못 나간다).
+pub const BUNDLE_ROLES: [&str; 6] = ["material", "record", "wiki", "work", "guide", "archive"];
 
 /// 부모를 바꾸는 경로(set_parent·move_to)가 지나는 한 곳 — 묶음 잠금 + 역할 폴더를 AI 제외 부모 아래로 넣지 않기. 넣으면 상속(자기 OR 부모)으로
 /// 역할이 조용히 멈춘다(`set_auto_role` 이 제외 폴더에 역할을 거부하는 것과 같은 규칙의 반대 방향).
@@ -1112,10 +1132,14 @@ pub fn move_to(conn: &mut Connection, id: &str, parent_id: Option<&str>, before_
             list.insert(at, id);
         }
         let mut out = Vec::with_capacity(rows.len());
+        // 묶음 안은 깊이 2(V128) — 손주까지 각 부모 바로 뒤에.
         for t in top {
             out.push(t.to_string());
             for k in kids.get(t).map(|v| v.as_slice()).unwrap_or(&[]) {
                 out.push(k.to_string());
+                for g in kids.get(k).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    out.push(g.to_string());
+                }
             }
         }
         out
@@ -1168,7 +1192,7 @@ pub fn set_rules(conn: &mut Connection, id: &str, rules: Option<String>) -> AppR
 /// 이 함수는 **칸만** 바꾼다 — `rules` 템플릿은 `brain_enable` 이 채운다.
 pub fn set_auto_role(conn: &Connection, folder_id: &str, role: Option<&str>) -> AppResult<Folder> {
     if let Some(r) = role {
-        if !matches!(r, "source" | "material" | "record" | "wiki") {
+        if !AUTO_ROLES.contains(&r) {
             return Err(AppError::Validation(format!("invalid folder role: {r}")));
         }
     }

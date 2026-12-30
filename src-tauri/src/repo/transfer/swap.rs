@@ -1,7 +1,7 @@
 // repo::transfer::swap — 라이브 상태(DB + attachments/ + workspace_bg/)를 스테이징본으로 통째로 갈아끼우는 공용 부품.
 // backup_restore(zip 에서 — backup.rs)와 db_reset(빈 상태 — reset.rs)이 같은 `swap_live_state` 를 쓰고, 교체 가져오기(import/replace_merge.rs)는
 // 첨부 트리 하나에 `swap_tree` 를 쓴다. 예전엔 이 코드가 backup.rs 안에 있었고 reset.rs 가 그 내부를 집어 썼으며, 스테이징 정리 블록이
-// 손으로 세 번 복사돼 있었다 — 한 곳으로 모은다. 실패 경로의 의미(live_db_touched, diag 코드, 프런트 App.tsx::diagNoticeMessage 가 읽는
+// 손으로 세 번 복사돼 있었다 — 한 곳으로 모은다. 실패 경로의 의미(live_db_touched, diag 코드, 프런트 lib/diagNotices.ts::diagNoticeMessage 가 읽는
 // 알림 코드 db_connection_lost·swap_recovery_failed)는 이동 전과 같다.
 use crate::db::{self, migrations};
 use crate::error::{db as dberr, io, AppError, AppResult};
@@ -9,12 +9,20 @@ use crate::util::new_id;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
-/// 검증 통과 후 스왑에 쓸 준비된(스테이징) 경로들. 이 셋이 모두 채워진 뒤에야 라이브 상태를 건드린다.
+pub(super) const PHRASE_PACKS_DIR: &str = "phrase_packs";
+
+pub(super) fn phrase_packs_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(PHRASE_PACKS_DIR)
+}
+
+/// 검증 통과 후 스왑에 쓸 준비된(스테이징) 경로들. 이 셋(+ 선택적인 phrase_packs)이 모두 채워진 뒤에야 라이브 상태를 건드린다.
 /// backup_restore(zip 에서)와 db_reset(빈 DB 로 — reset.rs)이 같이 쓴다.
 pub(super) struct Staged {
     pub(super) db_path: PathBuf,
     pub(super) att_path: PathBuf,
     pub(super) bg_path: PathBuf,
+    /// 옛 백업 ZIP 에 phrase_packs/ 가 없으면 None — 기존 로컬 문구 묶음을 그대로 둔다.
+    pub(super) phrase_packs_path: Option<PathBuf>,
 }
 
 impl Staged {
@@ -29,6 +37,9 @@ impl Staged {
         }
         let _ = std::fs::remove_dir_all(&self.att_path); // silent-ok: 같은 이유
         let _ = std::fs::remove_dir_all(&self.bg_path); // silent-ok: 같은 이유
+        if let Some(ref pp) = self.phrase_packs_path {
+            let _ = std::fs::remove_dir_all(pp); // silent-ok: 같은 이유
+        }
     }
 }
 
@@ -121,12 +132,16 @@ pub(super) fn swap_live_state(
     let live_db = db::db_path(data_dir);
     let old_att = attachments_sibling(data_dir, &format!("attachments.old-{}", new_id()));
     let old_bg = data_dir.join(format!("workspace_bg.old-{}", new_id()));
+    let old_pp = data_dir.join(format!("phrase_packs.old-{}", new_id()));
     let live_att = db::attachments_dir(data_dir);
     let live_bg = db::workspace_bg_dir(data_dir);
+    let live_pp = phrase_packs_dir(data_dir);
     // 라이브 DB 파일(또는 그 -wal/-shm)을 실제로 건드렸는가 — 아래 실패 경로가 안전 스냅샷을 되 복사할지의 근거다.
     // 사이드카·본 파일 삭제가 공유 위반(Windows os error 32)으로 첫 삭제에서 막힌 경우엔 라이브 DB 는 그대로이고,
     // 그때 스냅샷을 덮어쓰면 멀쩡한 DB 를 (방금 찍은 것이라도) 스냅샷으로 갈아엎는 불필요한 쓰기가 된다.
     let live_db_touched = std::cell::Cell::new(false);
+    let pp_swapped = std::cell::Cell::new(false);
+    let pp_had_live = std::cell::Cell::new(false);
     let outcome: AppResult<Connection> = (|| {
         for ext in ["-wal", "-shm"] {
             let sidecar = data_dir.join(format!("{}{ext}", db::DB_FILE));
@@ -146,6 +161,11 @@ pub(super) fn swap_live_state(
         // old 자리에서 되돌린다.
         swap_tree(&live_att, &staged.att_path, &old_att, &format!("{op} attachments"))?;
         swap_tree(&live_bg, &staged.bg_path, &old_bg, &format!("{op} workspace_bg"))?;
+        if let Some(ref staged_pp) = staged.phrase_packs_path {
+            let had = swap_tree(&live_pp, staged_pp, &old_pp, &format!("{op} phrase_packs"))?;
+            pp_had_live.set(had);
+            pp_swapped.set(true);
+        }
 
         let mut new_conn = db::open(&live_db)?;
         migrations::run(&mut new_conn)?;
@@ -195,13 +215,14 @@ pub(super) fn swap_live_state(
             // 먹는 잔여물이라 기록은 남긴다(파일 이름만 — 전체 경로 금지).
             discard_old_tree(&old_att, &format!("{op} attachments.old"));
             discard_old_tree(&old_bg, &format!("{op} workspace_bg.old"));
+            discard_old_tree(&old_pp, &format!("{op} phrase_packs.old"));
             Ok(())
         }
         Err(e) => {
-            // 디렉토리부터 제자리로 — DB 를 아래에서 스냅샷으로 되돌리므로 첨부·배경도 옛 트리여야
+            // 디렉토리부터 제자리로 — DB 를 아래에서 스냅샷으로 되돌리므로 첨부·배경·문구 묶음도 옛 트리여야
             // 짝이 맞는다. old 가 있다는 건 이번 호출의 rename(live → old)이 성공했다는 뜻이고,
             // 그때 live 자리는 비었거나 스테이징 사본이다(지워도 되는 쪽).
-            for (old, live, label) in [(&old_att, &live_att, "attachments"), (&old_bg, &live_bg, "workspace_bg")] {
+            for (old, live, label) in [(&old_att, &live_att, "attachments"), (&old_bg, &live_bg, "workspace_bg"), (&old_pp, &live_pp, "phrase_packs")] {
                 if !old.exists() {
                     continue;
                 }
@@ -213,6 +234,11 @@ pub(super) fn swap_live_state(
                 })();
                 if let Err(re) = back {
                     crate::diag::warn("backup", "tree_rollback_failed", format!("{op} {label}: {re}"));
+                }
+            }
+            if pp_swapped.get() && !pp_had_live.get() && live_pp.exists() {
+                if let Err(re) = std::fs::remove_dir_all(&live_pp) {
+                    crate::diag::warn("backup", "tree_rollback_failed", format!("{op} phrase_packs remove: {re}"));
                 }
             }
             // ponytail: 이 지점의 실패(rename/재오픈/마이그레이션)는 이미 검증을 마친 스테이징
@@ -246,7 +272,7 @@ pub(super) fn swap_live_state(
                     false
                 }
             };
-            // 두 사고는 사용자가 해야 할 말이 다르다 — 코드를 나눈다(프런트 App.tsx::diagNoticeMessage 에 전용 문구).
+            // 두 사고는 사용자가 해야 할 말이 다르다 — 코드를 나눈다(프런트 lib/diagNotices.ts::diagNoticeMessage 에 전용 문구).
             // db_connection_lost: 지금 RAM 위에서 돈다(쓴 건 사라진다) / swap_recovery_failed: 디스크 DB 는 열렸지만 이전 상태로 못 돌렸다.
             if !reopened {
                 crate::diag::notify_user(
@@ -284,6 +310,9 @@ pub(super) fn swap_live_state(
             if old_bg.exists() {
                 msg.push_str(&format!(" Previous workspace_bg preserved at: {}.", old_bg.display()));
             }
+            if old_pp.exists() {
+                msg.push_str(&format!(" Previous phrase_packs preserved at: {}.", old_pp.display()));
+            }
             // 스왑 전 단계에서 실패했으면 스테이징 잔여물이 남는다 — 지워도 되는 사본이다.
             staged.discard();
             Err(AppError::Db(msg))
@@ -312,7 +341,7 @@ mod tests {
         let staged_att = dd.join("att.incoming");
         std::fs::create_dir_all(&staged_att).unwrap();
         std::fs::write(staged_att.join("new.txt"), b"new").unwrap();
-        let staged = Staged { db_path: staged_db, att_path: staged_att, bg_path: dd.join("missing-bg") };
+        let staged = Staged { db_path: staged_db, att_path: staged_att, bg_path: dd.join("missing-bg"), phrase_packs_path: None };
 
         assert!(swap_live_state(&mut conn, dd, staged, &safety, &[], "test").is_err());
 
@@ -337,7 +366,7 @@ mod tests {
         std::fs::copy(&safety, &staged_db).unwrap();
         let staged_att = dd.join("att.incoming");
         std::fs::create_dir_all(&staged_att).unwrap();
-        let staged = Staged { db_path: staged_db, att_path: staged_att, bg_path: dd.join("missing-bg") };
+        let staged = Staged { db_path: staged_db, att_path: staged_att, bg_path: dd.join("missing-bg"), phrase_packs_path: None };
         (conn, safety, staged)
     }
 
@@ -453,7 +482,8 @@ mod tests {
         assert!(err.is_err());
         assert_eq!(std::fs::read(live.join("keep.txt")).unwrap(), b"keep", "라이브가 제자리로 돌아왔다");
         assert!(!old.exists(), "되돌렸으니 old 에는 아무것도 없다");
-        assert!(diag_with("tree_swap_failed", &ctx), "실패는 diag 에 남는다");
+        // 같은 코드가 60초 안에 다시 오면 diag 는 첫 글에 횟수만 올린다 — 다른 테스트가 먼저 남겼으면 ctx 가 안 보이므로 코드만 본다.
+        assert!(diag_with("tree_swap_failed", ""), "실패는 diag 에 남는다");
     }
 
     /// Staged::discard — DB·사이드카·두 트리를 모두 지운다(이미 없는 것은 무시).
@@ -461,7 +491,7 @@ mod tests {
     fn staged_discard_removes_db_sidecars_and_both_trees() {
         let dir = tempfile::tempdir().unwrap();
         let dd = dir.path();
-        let staged = Staged { db_path: dd.join("s.db"), att_path: dd.join("s-att"), bg_path: dd.join("s-bg") };
+        let staged = Staged { db_path: dd.join("s.db"), att_path: dd.join("s-att"), bg_path: dd.join("s-bg"), phrase_packs_path: None };
         std::fs::write(&staged.db_path, b"db").unwrap();
         std::fs::write(dd.join("s.db-wal"), b"w").unwrap();
         std::fs::write(dd.join("s.db-shm"), b"s").unwrap();
@@ -471,5 +501,65 @@ mod tests {
         for p in [&staged.db_path, &staged.att_path, &staged.bg_path, &dd.join("s.db-wal"), &dd.join("s.db-shm")] {
             assert!(!p.exists(), "{p:?}");
         }
+    }
+
+    #[test]
+    fn swap_failure_after_phrase_packs_swap_rolls_back_existing_and_absent_trees() {
+        // Case 1: phrase_packs existed beforehand -> restored cleanly.
+        let data_dir = tempfile::tempdir().unwrap();
+        let dd = data_dir.path();
+        let mut conn = db::bootstrap(dd).unwrap();
+        let pp_live = phrase_packs_dir(dd);
+        std::fs::create_dir_all(&pp_live).unwrap();
+        std::fs::write(pp_live.join("keep.json"), b"old-pack").unwrap();
+        let safety = db::snapshot_backup(&conn, &db::backups_dir(dd)).unwrap();
+        // Force failure after phrase_packs swap by giving an invalid SQLite staged DB.
+        let staged_db = dd.join("bad-staged.db");
+        std::fs::write(&staged_db, b"not a sqlite db").unwrap();
+        let staged_att = dd.join("att.incoming");
+        let staged_bg = dd.join("bg.incoming");
+        let staged_pp = dd.join("pp.incoming");
+        std::fs::create_dir_all(&staged_att).unwrap();
+        std::fs::create_dir_all(&staged_bg).unwrap();
+        std::fs::create_dir_all(&staged_pp).unwrap();
+        std::fs::write(staged_pp.join("new.json"), b"new-pack").unwrap();
+        let staged = Staged { db_path: staged_db, att_path: staged_att, bg_path: staged_bg, phrase_packs_path: Some(staged_pp) };
+
+        assert!(swap_live_state(&mut conn, dd, staged, &safety, &[], "test-pp-existing").is_err());
+        assert_eq!(std::fs::read(pp_live.join("keep.json")).unwrap(), b"old-pack");
+        assert!(!pp_live.join("new.json").exists());
+        let leftovers: Vec<String> = std::fs::read_dir(dd)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.contains(".old-") || n.ends_with(".incoming"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // Case 2: phrase_packs did NOT exist beforehand -> removed cleanly on rollback.
+        let data_dir2 = tempfile::tempdir().unwrap();
+        let dd2 = data_dir2.path();
+        let mut conn2 = db::bootstrap(dd2).unwrap();
+        let pp_live2 = phrase_packs_dir(dd2);
+        assert!(!pp_live2.exists());
+        let safety2 = db::snapshot_backup(&conn2, &db::backups_dir(dd2)).unwrap();
+        let staged_db2 = dd2.join("bad-staged.db");
+        std::fs::write(&staged_db2, b"not a sqlite db").unwrap();
+        let staged_att2 = dd2.join("att.incoming");
+        let staged_bg2 = dd2.join("bg.incoming");
+        let staged_pp2 = dd2.join("pp.incoming");
+        std::fs::create_dir_all(&staged_att2).unwrap();
+        std::fs::create_dir_all(&staged_bg2).unwrap();
+        std::fs::create_dir_all(&staged_pp2).unwrap();
+        std::fs::write(staged_pp2.join("new.json"), b"new-pack").unwrap();
+        let staged2 = Staged { db_path: staged_db2, att_path: staged_att2, bg_path: staged_bg2, phrase_packs_path: Some(staged_pp2) };
+
+        assert!(swap_live_state(&mut conn2, dd2, staged2, &safety2, &[], "test-pp-absent").is_err());
+        assert!(!pp_live2.exists(), "phrase_packs must stay absent when rollback runs");
+        let leftovers2: Vec<String> = std::fs::read_dir(dd2)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.contains(".old-") || n.ends_with(".incoming"))
+            .collect();
+        assert!(leftovers2.is_empty(), "{leftovers2:?}");
     }
 }

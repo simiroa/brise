@@ -277,6 +277,17 @@ describe("workspaces store", () => {
     expect(callMock).not.toHaveBeenCalledWith("workspace_delete", expect.anything());
   });
 
+  it("reorder() reorders optimistically, sends the ids, and rolls back when the call fails", async () => {
+    useWorkspacesStore.setState({ workspaces: [ws("a", "A"), ws("b", "B"), ws("c", "C")] });
+    await useWorkspacesStore.getState().reorder(["c", "a", "b"]);
+    expect(callMock).toHaveBeenCalledWith("workspace_reorder", { ids: ["c", "a", "b"] });
+    expect(useWorkspacesStore.getState().workspaces.map((w) => w.id)).toEqual(["c", "a", "b"]);
+
+    callMock.mockImplementationOnce(() => Promise.reject(new Error("boom")));
+    await useWorkspacesStore.getState().reorder(["b", "c", "a"]);
+    expect(useWorkspacesStore.getState().workspaces.map((w) => w.id)).toEqual(["c", "a", "b"]);
+  });
+
   it("setBgImage() calls workspace_set_bg_image with the file path then reloads the list", async () => {
     responses.workspace_set_bg_image = ws("a", "Korean History", 0, "a/bg.png");
     responses.workspace_list = {

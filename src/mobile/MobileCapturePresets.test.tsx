@@ -1,10 +1,13 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MobileCapturePresets } from "./MobileCapturePresets";
 import { usePresetsStore, travelPresetBodyMd, type CustomPreset } from "../stores/presets";
 import { t } from "../i18n/t";
+import { useSettingsStore } from "../stores/settings";
 
 const CUSTOM: CustomPreset[] = [{ id: "p1", name: "My Preset", bodyMd: "<p>hi</p>" }];
+
+beforeEach(() => useSettingsStore.setState({ aiEnabled: true }));
 
 describe("MobileCapturePresets", () => {
   it("shows builtin chips on the surface and keeps AI + custom presets behind 더보기", () => {
@@ -89,6 +92,13 @@ describe("MobileCapturePresets", () => {
     expect(aiRow.disabled).toBe(true);
     fireEvent.click(aiRow);
     expect(screen.queryByPlaceholderText("What's this note about?")).toBeNull();
+  });
+
+  it("AI 꺼짐(설정): 더보기 시트에 AI 시작 줄이 없다(M1-3)", () => {
+    useSettingsStore.setState({ aiEnabled: false });
+    render(<MobileCapturePresets customPresets={[]} todoBodyMd="<ul></ul>" aiReady={false} onApply={vi.fn()} onGenerateAi={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("mobile-preset-more"));
+    expect(screen.queryByText("Start with AI")).toBeNull();
   });
 
   it("AI-start: typing a topic, generating, and applying calls onGenerateAi then onApply with the generated body", async () => {

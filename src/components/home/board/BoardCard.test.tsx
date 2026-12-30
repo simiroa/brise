@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, fireEvent } from "@testing-library/react";
+import { render, fireEvent, act } from "@testing-library/react";
 import { BoardCard } from "./BoardCard";
+import { cancelLongPress } from "../../../lib/longPress";
 import { useSettingsStore } from "../../../stores/settings";
 import type { BoardNote } from "../../../lib/commands.gen";
 
@@ -74,7 +75,7 @@ describe("BoardCard — 제목 표시는 displayTitle 판정을 거친다", () =
     expect(card.textContent).not.toContain("Untitled Note");
 
     fireEvent.pointerDown(card, { button: 0 });
-    expect(startNoteDragMock).toHaveBeenCalledWith(expect.anything(), "n1", "제목 없음");
+    expect(startNoteDragMock).toHaveBeenCalledWith(expect.anything(), "n1", "제목 없음", expect.anything());
   });
 
   it("실제 제목은 그대로 그린다", () => {
@@ -121,5 +122,52 @@ describe("BoardCard — 한 번 클릭·Space 로 펼친다(2026-11-10)", () => 
     fireEvent.keyDown(card, { key: "Enter" });
     expect(open).toHaveBeenCalledWith("n1");
     expect(toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("길게 누르면 열고(방사 효과가 서고) 뒤따르는 click 은 삼킨다; 일찍 떼면 평범한 클릭", () => {
+    cancelLongPress(); // 앞 테스트가 pointerup 없이 끝나 남긴 무장 상태(모듈 전역)를 비운다
+    vi.useFakeTimers();
+    try {
+      const { card, toggle, open } = setup();
+      fireEvent.pointerDown(card, { button: 0, clientX: 5, clientY: 5 });
+      expect(card.getAttribute("data-pressing")).toBe("1");
+      act(() => void vi.advanceTimersByTime(250));
+      expect(card.getAttribute("data-pressing")).toBeNull();
+      expect(card.getAttribute("data-fired")).toBe("1");
+      expect(open).not.toHaveBeenCalled(); // 안쪽 빛이 가장 밝아진 다음(120ms) 넘어간다
+      act(() => void vi.advanceTimersByTime(120));
+      expect(open).toHaveBeenCalledWith("n1");
+      fireEvent.pointerUp(card);
+      fireEvent.click(card);
+      expect(toggle).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(card, { button: 0, clientX: 5, clientY: 5 });
+      act(() => void vi.advanceTimersByTime(100));
+      fireEvent.pointerUp(card);
+      act(() => void vi.advanceTimersByTime(500));
+      expect(open).toHaveBeenCalledTimes(1);
+      fireEvent.click(card);
+      expect(toggle).toHaveBeenCalledWith("n1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("체크 배지에서 시작한 누름은 길게 누르기가 아니다", () => {
+    cancelLongPress();
+    vi.useFakeTimers();
+    try {
+      const h = { open: vi.fn() };
+      const n = { ...note("t"), items: [{ section_id: "s", line_index: 0, text: "a", checked: false }], unchecked_count: 1 };
+      const r = render(
+        <BoardCard note={n} columnStatus={null} expanded={false} onToggleExpand={() => {}} onSelect={() => {}} onOpen={h.open}
+          onToggleTodo={() => {}} onContextMenu={() => {}} onDragStartCollapse={() => {}} />,
+      );
+      fireEvent.pointerDown(r.getByTestId("board-unchecked-badge"), { button: 0 });
+      act(() => void vi.advanceTimersByTime(500));
+      expect(h.open).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

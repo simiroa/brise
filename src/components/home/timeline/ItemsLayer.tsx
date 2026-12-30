@@ -25,7 +25,10 @@
  */
 import React from "react";
 import { displayTitle } from "../../../stores/notes";
+import { t } from "../../../i18n/t";
+import { clamp } from "../../../lib/ui";
 import type { TimelineEra } from "../../../lib/commands.gen";
+import type { AnchorRect } from "../CreatePopover";
 import { formatTimelineTick, formatYearRange } from "../dateFmt";
 import {
   AXIS_HEIGHT,
@@ -43,6 +46,7 @@ import {
   yearToX,
   formatBucketLabel,
   type LaneGeometry,
+  type OverflowCluster,
   type PackedItem,
   type YearRange,
 } from "./layout";
@@ -80,6 +84,7 @@ export function ItemsLayer({
   folderColor,
   buckets,
   items,
+  overflows = [],
   searchHits,
   ghost,
   resize,
@@ -94,6 +99,9 @@ export function ItemsLayer({
   focusedNoteId,
   onFocusNote,
   onOpenNote,
+  onOpenOverflow,
+  onZoomBucket,
+  onRequestDelete,
 }: {
   ticks: number[];
   /** Unlabeled second-tier gridlines (layout.ts file header #5b) — fainter, no axis label. */
@@ -106,6 +114,7 @@ export function ItemsLayer({
   folderColor: (folderId: string) => string;
   buckets: YearBucket[];
   items: PackedItem[];
+  overflows?: OverflowCluster[];
   /** Dashboard global search hits (HomeTab), or null when no query is active — dims non-matching
    *  items in place (uncapped mode only; capped mode has no individual items, see TimelineTab). */
   searchHits: Set<string> | null;
@@ -131,21 +140,15 @@ export function ItemsLayer({
   onFocusNote: (noteId: string) => void;
   /** Double-click — opens the note tab. */
   onOpenNote: (noteId: string) => void;
+  onOpenOverflow?: (cluster: OverflowCluster, anchor: AnchorRect) => void;
+  onZoomBucket?: (from: number, to: number) => void;
+  onRequestDelete?: (noteId: string) => void;
 }) {
   // Single row (2026-08-09) — geo.tops/heights always have exactly one entry.
   const rowTop = geo.tops[0] ?? 0;
   const rowHeight = geo.heights[0] ?? LANE_HEIGHT;
   return (
     <>
-      {/* One scoped rule set for the whole layer (MonthGrid/PhraseRow pattern) — bar edge handles
-          reveal on hover with no per-item React state. */}
-      <style>{`
-        .tl-bar-handle{opacity:0;transition:opacity var(--dur-fast) ease}
-        .tl-bar:hover .tl-bar-handle,
-        .tl-bar-handle:hover,
-        .tl-bar[data-resizing="true"] .tl-bar-handle{opacity:1}
-      `}</style>
-
       {/* hoverTick changes on every canvas mouse-move — GridLines is the only thing that reads it,
           kept as its own component (sibling of ItemsList, not a parent) so a hover tick never
           forces the memoized items list to re-render (see ItemsList below and its file header). */}
@@ -163,6 +166,7 @@ export function ItemsLayer({
         eras={eras}
         buckets={buckets}
         items={items}
+        overflows={overflows}
         searchHits={searchHits}
         ghost={ghost}
         resize={resize}
@@ -177,6 +181,9 @@ export function ItemsLayer({
         folderColor={folderColor}
         onFocusNote={onFocusNote}
         onOpenNote={onOpenNote}
+        onOpenOverflow={onOpenOverflow}
+        onZoomBucket={onZoomBucket}
+        onRequestDelete={onRequestDelete}
       />
     </>
   );
@@ -194,6 +201,7 @@ const ItemsList = React.memo(function ItemsList({
   eras,
   buckets,
   items,
+  overflows,
   searchHits,
   ghost,
   resize,
@@ -208,12 +216,16 @@ const ItemsList = React.memo(function ItemsList({
   folderColor,
   onFocusNote,
   onOpenNote,
+  onOpenOverflow,
+  onZoomBucket,
+  onRequestDelete,
 }: {
   rowTop: number;
   rowHeight: number;
   eras: TimelineEra[];
   buckets: YearBucket[];
   items: PackedItem[];
+  overflows: OverflowCluster[];
   searchHits: Set<string> | null;
   ghost: GhostRange | null;
   resize: ResizeState | null;
@@ -228,6 +240,9 @@ const ItemsList = React.memo(function ItemsList({
   folderColor: (folderId: string) => string;
   onFocusNote: (noteId: string) => void;
   onOpenNote: (noteId: string) => void;
+  onOpenOverflow?: (cluster: OverflowCluster, anchor: AnchorRect) => void;
+  onZoomBucket?: (from: number, to: number) => void;
+  onRequestDelete?: (noteId: string) => void;
 }) {
   const itemTop = (it: { subLane: number }) => rowTop + it.subLane * SUB_LANE_PITCH;
   return (
@@ -239,7 +254,14 @@ const ItemsList = React.memo(function ItemsList({
       ))}
 
       {buckets.map((b) => (
-        <BucketMark key={b.year} bucket={b} top={rowTop} view={view} width={width} />
+        <BucketMark
+          key={b.year}
+          bucket={b}
+          top={rowTop}
+          view={view}
+          width={width}
+          onZoomBucket={onZoomBucket}
+        />
       ))}
 
       {items.map((it) => {
@@ -272,9 +294,32 @@ const ItemsList = React.memo(function ItemsList({
             focused={focusedNoteId === it.noteId}
             onFocusNote={onFocusNote}
             onOpenNote={onOpenNote}
+            onRequestDelete={onRequestDelete}
           />
         );
       })}
+
+      {overflows.map((cluster) => (
+        <button
+          key={cluster.id}
+          type="button"
+          data-testid="timeline-overflow-chip"
+          data-tl-control="true"
+          className="tl-overflow-chip"
+          aria-label={t("home.timeline_overflow_aria", { n: String(cluster.items.length) })}
+          style={{
+            top: rowTop + cluster.subLane * SUB_LANE_PITCH,
+            left: clamp(yearToX(cluster.anchorYear, view.from, view.to, width), 4, Math.max(4, width - 52)),
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            onOpenOverflow?.(cluster, { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+          }}
+        >
+          +{cluster.items.length}
+        </button>
+      ))}
 
       {/* In-flight edge resize: same chip the ghost uses, so "drawing a period" and "adjusting a
           period" read identically. Rendered here rather than inside the bar because a bar can be
@@ -386,7 +431,7 @@ function GridLines({
               // Deliberately fainter than a labeled tick: dense enough to read as a month/day
               // grid, weak enough that the labeled tier still frames it.
               background: hot
-                ? "color-mix(in srgb, var(--accent) 55%, transparent)"
+                ? "color-mix(in srgb, var(--text) 22%, transparent)"
                 : "color-mix(in srgb, var(--line) 40%, transparent)",
               pointerEvents: "none",
             }}
@@ -408,7 +453,7 @@ function GridLines({
               left: yearToX(y, view.from, view.to, width),
               width: 1,
               background: hot
-                ? "color-mix(in srgb, var(--accent) 55%, transparent)"
+                ? "color-mix(in srgb, var(--text) 22%, transparent)"
                 : "var(--line)",
               pointerEvents: "none",
             }}
@@ -554,16 +599,16 @@ function EraBand({
   );
 }
 
-/** Max/min painted height for the density bar — must fit inside a single LANE_HEIGHT row (used to
- *  grow up to 92px against the whole canvas). */
-const BUCKET_MIN_H = 6;
-const BUCKET_MAX_H = LANE_HEIGHT - 12;
+/** Max/min painted height for the density bar — fits inside a single LANE_HEIGHT row while leaving room for count labels. */
+const BUCKET_MIN_H = 18;
+const BUCKET_MAX_H = 38;
 
 function BucketMark({
   bucket,
   top,
   view,
   width,
+  onZoomBucket,
 }: {
   bucket: YearBucket;
   /** The row's top (see layout.ts VERTICAL ANCHOR RULE) — growing DOWNWARD instead of up from the
@@ -571,37 +616,45 @@ function BucketMark({
   top: number;
   view: YearRange;
   width: number;
+  onZoomBucket?: (from: number, to: number) => void;
 }) {
   const bucketEnd = bucket.endYear ?? bucket.year + 1;
   if (!itemIntersectsView(bucket.year, bucketEnd, view.from, view.to)) return null;
 
   const left = yearToX(bucket.year, view.from, view.to, width);
   const right = yearToX(bucketEnd, view.from, view.to, width);
-  const barWidth = Math.max(3, Math.round(right - left) - 1);
+  const barWidth = Math.max(16, Math.round(right - left) - 1);
 
   const hFrac = Math.min(1, Math.log10(bucket.count + 1) / 2);
   const h = BUCKET_MIN_H + hFrac * (BUCKET_MAX_H - BUCKET_MIN_H);
 
-  const title =
+  const label =
     Number.isInteger(bucket.year) && (bucket.endYear == null || bucket.endYear === bucket.year + 1)
-      ? `${bucket.year}: ${bucket.count}`
-      : `${formatBucketLabel(bucket.year, bucketEnd)}: ${bucket.count}`;
+      ? `${bucket.year}`
+      : formatBucketLabel(bucket.year, bucketEnd);
+  const title = `${label}: ${bucket.count}`;
 
   return (
-    <div
+    <button
+      type="button"
       data-testid="timeline-bucket"
+      data-tl-control="true"
+      className="tl-bucket"
       title={title}
+      aria-label={t("home.timeline_bucket_zoom", { label, n: String(bucket.count) })}
+      onClick={(e) => {
+        e.stopPropagation();
+        onZoomBucket?.(bucket.year, bucketEnd);
+      }}
       style={{
-        position: "absolute",
         left: Math.round(left),
         top,
         width: barWidth,
         height: h,
-        background: "color-mix(in srgb, var(--accent) 45%, transparent)",
-        borderRadius: "0 0 1px 1px",
-        pointerEvents: "none",
       }}
-    />
+    >
+      <span className="tl-bucket-count">{bucket.count}</span>
+    </button>
   );
 }
 
@@ -661,6 +714,7 @@ const TimelineItem = React.memo(function TimelineItem({
   focused = false,
   onFocusNote,
   onOpenNote,
+  onRequestDelete,
 }: {
   item: PackedItem;
   /** Canvas-absolute row top: row top + sub-lane offset (see ItemsLayer's itemTop). */
@@ -689,6 +743,7 @@ const TimelineItem = React.memo(function TimelineItem({
    *  stay referentially stable and React.memo can actually skip re-rendering on hover. */
   onFocusNote: (noteId: string) => void;
   onOpenNote: (noteId: string) => void;
+  onRequestDelete?: (noteId: string) => void;
 }) {
   const left = yearToX(item.startYear, view.from, view.to, width);
   // Tooltip band — same inclusive date range the resize chip shows, at the axis's granularity.
@@ -759,6 +814,10 @@ const TimelineItem = React.memo(function TimelineItem({
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onOpenNote(item.noteId);
+          } else if (e.key === "Delete" || e.key === "Backspace") {
+            e.preventDefault();
+            e.stopPropagation();
+            onRequestDelete?.(item.noteId);
           }
         }}
         style={{
@@ -825,6 +884,10 @@ const TimelineItem = React.memo(function TimelineItem({
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onOpenNote(item.noteId);
+        } else if (e.key === "Delete" || e.key === "Backspace") {
+          e.preventDefault();
+          e.stopPropagation();
+          onRequestDelete?.(item.noteId);
         }
       }}
       style={{

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useEditor, useEditorState } from "@tiptap/react";
 import { t } from "../../../i18n/t";
-import { useFloatingPopover } from "../../../lib/ui";
+import { useFloatingPopover, popoverRoot } from "../../../lib/ui";
 import { markCoverageRatio, markPressFromRatio } from "./markCoverage";
 import { ToolbarButton, ToolbarDropdownTrigger, type ToolbarPress } from "../../common/toolbar";
 import { IconCode, IconClearFormat } from "../../icons";
@@ -11,7 +11,7 @@ import { FluidHoverHighlight, useFluidHover } from "../../common/FluidHover";
 
 type Editor = NonNullable<ReturnType<typeof useEditor>>;
 
-type MenuItem = {
+export type MenuItem = {
   key: string;
   label: string;
   active?: boolean;
@@ -111,10 +111,18 @@ function ToolbarMenu({
             </button>
           ))}
         </div>,
-        document.body,
+        popoverRoot(anchorRef.current),
       )}
     </div>
   );
+}
+
+/** 목록 항목 들여쓰기(in)/내어쓰기(out) — 문단 메뉴와 도크 목록 맥락이 같은 동작을 쓴다. */
+export function shiftListItem(editor: Editor, direction: "in" | "out"): void {
+  const item = editor.isActive("taskList") ? "taskItem" : "listItem";
+  const chain = editor.chain().focus();
+  if (direction === "in") chain.sinkListItem(item).run();
+  else chain.liftListItem(item).run();
 }
 
 export function ParagraphFormatMenu({ editor }: { editor: Editor }) {
@@ -135,12 +143,7 @@ export function ParagraphFormatMenu({ editor }: { editor: Editor }) {
     },
   });
 
-  const setListDepth = (direction: "in" | "out") => {
-    const item = state.inTaskList ? "taskItem" : "listItem";
-    const chain = editor.chain().focus();
-    if (direction === "in") chain.sinkListItem(item).run();
-    else chain.liftListItem(item).run();
-  };
+  const setListDepth = (direction: "in" | "out") => shiftListItem(editor, direction);
 
   const items: MenuItem[] = [
     { key: "p", label: t("editor.normal"), active: state.kind === "p", disabled: !state.formatAllowed, run: () => editor.chain().focus().setParagraph().run() },
@@ -174,7 +177,7 @@ export function ParagraphFormatMenu({ editor }: { editor: Editor }) {
  * 정한다 — 한 드롭다운에 섞여 있으면 제목 고르러 연 메뉴에서 정렬이 같은 목록에 끼어 보인다.
  * 판정(어떤 블록에 정렬이 허용되는가)은 문단 메뉴와 같은 규칙을 쓴다: 목록·인용·코드블록은 제외.
  */
-export function AlignFormatMenu({ editor }: { editor: Editor }) {
+export function useAlignMenuItems(editor: Editor): MenuItem[] {
   const state = useEditorState({
     editor,
     selector: ({ editor: ed }) => {
@@ -192,18 +195,21 @@ export function AlignFormatMenu({ editor }: { editor: Editor }) {
     },
   });
 
-  const items: MenuItem[] = TEXT_ALIGNS.map((alignment) => ({
+  return TEXT_ALIGNS.map((alignment) => ({
     key: `align-${alignment}`,
     label: t(`editor.align_${alignment}`),
     active: state.textAlign === alignment,
     disabled: !state.allowed,
     run: () => editor.chain().focus().setTextAlign(alignment).run(),
   }));
+}
 
+export function AlignFormatMenu({ editor }: { editor: Editor }) {
+  const items = useAlignMenuItems(editor);
   return <ToolbarMenu label={t("editor.align_menu")} items={items} testid="align-format-menu" />;
 }
 
-export function BlockFormatMenu({ editor }: { editor: Editor }) {
+export function useBlockMenuItems(editor: Editor): MenuItem[] {
   const active = useEditorState({
     editor,
     selector: ({ editor: ed }) => ({
@@ -215,7 +221,7 @@ export function BlockFormatMenu({ editor }: { editor: Editor }) {
     }),
   });
 
-  const items: MenuItem[] = [
+  return [
     {
       key: "paragraph",
       label: t("editor.normal"),
@@ -228,7 +234,10 @@ export function BlockFormatMenu({ editor }: { editor: Editor }) {
     { key: "orderedList", label: t("editor.ordered_list"), active: active.orderedList, run: () => editor.chain().focus().toggleOrderedList().run() },
     { key: "taskList", label: t("editor.task"), active: active.taskList, run: () => editor.chain().focus().toggleTaskList().run() },
   ];
+}
 
+export function BlockFormatMenu({ editor }: { editor: Editor }) {
+  const items = useBlockMenuItems(editor);
   return <ToolbarMenu label={t("editor.block_menu")} items={items} testid="block-format-menu" />;
 }
 
@@ -251,6 +260,15 @@ export function InlineCodeButton({ editor }: { editor: Editor }) {
 }
 
 export function ClearFormattingButton({ editor }: { editor: Editor }) {
+  return (
+    <ToolbarButton testid="clear-formatting" title={t("editor.clear_formatting")} onClick={() => clearFormatting(editor)}>
+      <IconClearFormat size={15} strokeWidth={2} />
+    </ToolbarButton>
+  );
+}
+
+/** 서식 지우기 — 버튼과 도크 ⋯ 메뉴가 같은 동작을 쓴다. */
+export function clearFormatting(editor: Editor): void {
   // Bug fix: this chain used to only unset MARKS (bold/italic/.../link) — codeBlock and
   // blockquote are NODE types (StarterKit's Blockquote, CodeBlockLowlight/CodeBlockWithCopy —
   // see editorExtensions.ts), so neither was ever touched and both survived "clear formatting"
@@ -261,7 +279,7 @@ export function ClearFormattingButton({ editor }: { editor: Editor }) {
   // the mark unsets, matching TipTap's own clear-formatting recipe: marks resolve against the
   // pre-lift positions, so unsetting them first avoids the node lift remapping positions out from
   // under a mark command still queued in the same chain.
-  const clear = () => editor.chain().focus()
+  editor.chain().focus()
     .unsetBold()
     .unsetItalic()
     .unsetUnderline()
@@ -272,14 +290,4 @@ export function ClearFormattingButton({ editor }: { editor: Editor }) {
     .unsetLink()
     .clearNodes()
     .run();
-
-  return (
-    <ToolbarButton
-      testid="clear-formatting"
-      title={t("editor.clear_formatting")}
-      onClick={clear}
-    >
-      <IconClearFormat size={15} strokeWidth={2} />
-    </ToolbarButton>
-  );
 }

@@ -1,4 +1,5 @@
 import { t } from "../../i18n/t";
+import { GuideLink } from "../guide/GuideLink";
 import { attachmentAddItems, type AttachmentAddHandlers } from "./attachmentAddItems";
 
 type AttachmentsEmptyStateProps = AttachmentAddHandlers;
@@ -34,6 +35,7 @@ export function AttachmentsEmptyState({ onAddFile, onAddNote, onAddLink, onPaste
       <span style={{ color: "var(--faint)", fontSize: "var(--text-sm)" }}>
         {t("attachments.empty_hint")}
       </span>
+      <GuideLink id="notebook" testId="attachments-empty-guide" />
     </div>
   );
 }

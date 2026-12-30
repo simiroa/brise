@@ -1,0 +1,20 @@
+{
+  "title": "Connecter le téléphone",
+  "version": "App mobile v{{version}}",
+  "sha": "Fichier d’installation sha256 {{sha}}",
+  "url_label": "Adresse du fichier (APK direct)",
+  "off": "Activez le serveur de synchronisation pour voir le QR",
+  "loopback": "Tailscale est désactivé : impossible de créer un QR que le téléphone peut ouvrir. Activez Tailscale sur ce PC.",
+  "tailscale_link": "Télécharger Tailscale",
+  "steps_title": "Étapes pour connecter le téléphone",
+  "step1": "Installez Tailscale sur le téléphone et connectez-vous avec le même compte que ce PC.",
+  "step2_apk": "Scannez le QR avec l’appareil photo. Sur la page qui s’ouvre, touchez « Installer l’app » ou « Ouvrir dans l’app ».",
+  "step2_web": "Scannez le QR avec l’appareil photo. Sur la page qui s’ouvre, touchez « Ouvrir dans le navigateur ».",
+  "trouble_title": "Si l’installation est bloquée",
+  "trouble_browser": "Le navigateur peut avertir que « ce type de fichier peut endommager l’appareil ». Choisissez « Continuer » ou « Conserver ».",
+  "trouble_protect": "Si Play Protect avertit, choisissez « Détails → Installer quand même ».",
+  "trouble_unknown": "L’emplacement varie selon le fabricant. En général Paramètres → Applications → Accès spécial → Installer des applis inconnues, pour le navigateur utilisé.",
+  "trouble_url": "Utilisez « Copier l’adresse » sur la page pour l’ouvrir dans le navigateur du téléphone.",
+  "trouble_nolink": "Si l’app s’ouvre sans connexion juste après l’installation, revenez au navigateur et touchez « Ouvrir dans l’app », ou acceptez la proposition de l’app.",
+  "advanced_title": "Avancé"
+}

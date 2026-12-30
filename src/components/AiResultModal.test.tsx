@@ -38,6 +38,7 @@ import { primaryGuard } from "./ai/AiResultPanel";
 import { openAiResultGate, useAiResultGateStore } from "../stores/aiResultGate";
 import { useSettingsStore } from "../stores/settings";
 import { t } from "../i18n/t";
+import { takeOneShotProfile } from "../lib/oneShotProfile";
 
 // PLAN-2026-09-05 §2 (트랙 B) — 대기/결과/실패 3상태 + 버튼이 올바른 decide() 값을 보내는지만
 // 검증한다. runAiAction.ts 쪽 테스트가 이 결정들이 실제로 insert/replaceSection 호출 여부를
@@ -210,6 +211,26 @@ describe("AiResultModal", () => {
     await userEvent.click(screen.getByTestId("ai-result-retry"));
 
     expect(await decision).toBe("retry");
+  });
+
+  // PLAN-2026-11-20 W2 — 프로필 하루 한도 실패 줄: 프로필 고르기 + [다른 프로필로 다시] (이번 한 건만, 설정은 그대로).
+  it("한도 실패: 프로필을 골라 [다른 프로필로 다시] 를 누르면 retry 결정 + 그 프로필이 다음 호출 한 건에 걸린다", async () => {
+    callSilentMock.mockResolvedValue({ settings: { ai_profiles: [{ id: "work", name: "회사", provider: "openai" }] } });
+    takeOneShotProfile();
+    const gate = openAiResultGate({ title: "요약", target: "새 섹션으로 삽입 예정", kind: "text" });
+    gate.setError("profile_cap_reached: today's AI call limit (5) for this profile is used up");
+    const decision = gate.waitDecision();
+    render(<AiResultModal />);
+
+    expect(screen.getByText(t("aiResult.error_hint_profile_cap"))).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: t("settings.ai_profile_select_label") }));
+    await userEvent.click(await screen.findByRole("option", { name: "회사" }));
+    await userEvent.click(screen.getByTestId("ai-result-retry"));
+
+    expect(await decision).toBe("retry");
+    expect(callOnlyMock).not.toHaveBeenCalledWith("settings_set", expect.anything()); // 저장된 설정은 안 바뀐다
+    expect(takeOneShotProfile()).toBe("work");
+    expect(takeOneShotProfile()).toBeNull(); // 한 번만
   });
 
   it("결과 상태: 빈 결과면 [삽입] 대신 [다시 생성]이 주 버튼으로 뜨고 안내 문구가 뜬다", async () => {

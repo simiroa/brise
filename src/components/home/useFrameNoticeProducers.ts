@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 import { installBackupNudgeNotice } from "../../lib/backupNudge";
 import { installPetSuggestionNotices } from "./petSuggestionNotices";
+import { installFrameNoticeBroadcast } from "../../lib/frameNoticesBridge";
+import { installUpdateNotices } from "../../lib/updateNotice";
+import { installReminderNotices } from "../../lib/reminderNotices";
 
 /**
  * 프레임 알림(lib/frameNotices.ts)의 생산자를 메인 창에 건다 — 벨이 마운트 지점일 뿐 로직은 각 생산자 모듈에 있다(백업 권유는
@@ -9,7 +12,8 @@ import { installPetSuggestionNotices } from "./petSuggestionNotices";
  */
 export function useFrameNoticeProducers(): void {
   useEffect(() => {
-    const offs = [installBackupNudgeNotice(), installPetSuggestionNotices()];
+    // 방송 = 브리핑 독립 창의 '알림·일정' 카드가 이 목록의 거울을 갖는다(lib/frameNoticesBridge.ts).
+    const offs = [installBackupNudgeNotice(), installPetSuggestionNotices(), installUpdateNotices(), installReminderNotices(), installFrameNoticeBroadcast()];
     return () => offs.forEach((off) => off());
   }, []);
 }

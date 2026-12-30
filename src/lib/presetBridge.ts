@@ -119,6 +119,9 @@ export async function applySheetPreset(req: SheetPresetApplyRequest): Promise<vo
 type SectionNavigator = (sectionId: string) => Promise<void>;
 
 let sectionNavigator: SectionNavigator = async () => {};
+// 섹션 지정 이동(검색·각주·포인트 등)은 노트 전환 직후에도 마지막 섹션 복원보다 우선해야 한다.
+let pendingSectionTarget: { id: string; at: number } | null = null;
+const PENDING_SECTION_TTL_MS = 3000;
 
 export function registerSectionNavigator(fn: SectionNavigator): () => void {
   sectionNavigator = fn;
@@ -127,6 +130,28 @@ export function registerSectionNavigator(fn: SectionNavigator): () => void {
   };
 }
 
+export function clearPendingSectionTarget(sectionId?: string): void {
+  if (!sectionId || pendingSectionTarget?.id === sectionId) {
+    pendingSectionTarget = null;
+  }
+}
+
+export function peekPendingSectionTarget<T extends { id: string }>(sections: readonly T[]): T | undefined {
+  if (!pendingSectionTarget) return undefined;
+  if (Date.now() - pendingSectionTarget.at >= PENDING_SECTION_TTL_MS) {
+    pendingSectionTarget = null;
+    return undefined;
+  }
+  return sections.find((s) => s.id === pendingSectionTarget!.id);
+}
+
+export function consumePendingSectionTarget<T extends { id: string }>(sections: readonly T[]): T | undefined {
+  const match = peekPendingSectionTarget(sections);
+  if (match) pendingSectionTarget = null;
+  return match;
+}
+
 export async function navigateToSection(sectionId: string): Promise<void> {
+  pendingSectionTarget = { id: sectionId, at: Date.now() };
   await sectionNavigator(sectionId);
 }

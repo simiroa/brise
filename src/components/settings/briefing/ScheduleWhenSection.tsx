@@ -73,6 +73,8 @@ export function ScheduleWhenSection() {
               onCommit={(v) => void setTime(v)}
               ariaLabel={t("settings.briefing_time")}
               data-testid="briefing-time-input"
+              // 설정 행 오른쪽 열 폭 — 위아래 드롭다운(Select)과 줄을 맞춘다(PLAN-2026-11-27 A3).
+              style={{ width: "var(--settings-ctrl-w)" }}
             />
           }
         />
@@ -104,6 +106,8 @@ export function ScheduleWhenSection() {
               onCommit={(v) => void setEveningTime(v)}
               ariaLabel={t("settings.briefing_evening_time")}
               data-testid="briefing-evening-time-input"
+              // 설정 행 오른쪽 열 폭 — 위아래 드롭다운(Select)과 줄을 맞춘다(PLAN-2026-11-27 A3).
+              style={{ width: "var(--settings-ctrl-w)" }}
             />
           }
         />

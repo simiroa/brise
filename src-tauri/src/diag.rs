@@ -111,6 +111,22 @@ fn drain_pending_notices(dir: &Path) -> Vec<Notice> {
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// data_dir 의 JSONL 파일에 한 줄 붙이고 최근 `keep` 줄만 남긴다(진단 보조 기록용 — 예: 다듬기 거절 기록).
+/// `init` 전(단위 테스트)이면 아무것도 안 한다. 실패는 삼킨다 — 기록이 본 동작을 막지 않는다.
+pub fn append_capped_jsonl(file: &str, value: &serde_json::Value, keep: usize) {
+    let Some(dir) = LOG_DIR.get() else { return };
+    append_capped_at(&dir.join(file), value, keep);
+}
+
+fn append_capped_at(path: &Path, value: &serde_json::Value, keep: usize) {
+    let mut lines: Vec<String> = std::fs::read_to_string(path).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default();
+    lines.push(value.to_string());
+    let start = lines.len().saturating_sub(keep);
+    let _ = std::fs::write(path, lines[start..].join("
+") + "
+"); // silent-ok: 보조 기록 — 못 쓰면 진단 탭의 warn 만 남는다
+}
+
 /// diag_status 출력의 log_dir — 설정 안 됐으면 빈 문자열(에러 아님).
 pub fn log_dir_display() -> String {
     LOG_DIR.get().map(|p| p.display().to_string()).unwrap_or_default()
@@ -531,6 +547,20 @@ pub fn install_panic_hook() {
         record_from("rust", Level::Error, "panic", "panic", &format!("{msg} at {location}"));
         previous(info);
     }));
+}
+
+#[cfg(test)]
+mod capped_jsonl_tests {
+    #[test]
+    fn keeps_only_the_latest_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.jsonl");
+        for i in 0..5 {
+            super::append_capped_at(&p, &serde_json::json!({ "i": i }), 3);
+        }
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(t.lines().collect::<Vec<_>>(), vec![r#"{"i":2}"#, r#"{"i":3}"#, r#"{"i":4}"#]);
+    }
 }
 
 #[cfg(test)]

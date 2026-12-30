@@ -14,9 +14,9 @@ import { GeneralSection } from "./settings/GeneralSection";
 import { EditorSection } from "./settings/EditorSection";
 import { AppearanceSection } from "./settings/AppearanceSection";
 import { SettingsNav, type SettingsNavItem } from "./settings/SettingsNav";
+import { BackToStack } from "./settings/StackLane";
 import { SettingsHeader } from "./settings/SettingsHeader";
 import { useUpdateStatus } from "./settings/updateStatus";
-import { FeatureBriefModal } from "./onboarding/FeatureBriefModal";
 import { useSettingsBusy } from "./settings/settingsBusy";
 import {
   IconSettings,
@@ -37,8 +37,9 @@ import {
   IconSmile,
   IconEdit,
 } from "./icons";
-import { DashboardSection, ViewSection, NotificationsSection, AiChatSection, LicenseSection, CollectSection, AiPermissionsSection, AiCapabilityCatalog, AiProviderSection, AiPresetsSection, AiActionsCard, DataManagementSection, AttachmentsSection, SyncSection, PetSection, BrainSection } from "../lazySurfaces";
-import { FeatureIntroOverlay, useFeatureIntro } from "./common/FeatureIntro";
+import { DashboardSection, ViewSection, NotificationsSection, AiChatSection, LicenseSection, CollectSection, AiPermissionsSection, AiCapabilityCatalog, AiProviderSection, AiPresetsSection, AiActionsCard, DataManagementSection, AttachmentsSection, SyncSection, PetSection, BrainSection, LazyFeatureBriefModal } from "../lazySurfaces";
+import { useFeatureBriefStore } from "../stores/featureBrief";
+import { openGuide } from "../stores/featureBrief";
 
 // 라이선스 페이지는 고지 요약(noticesSummary.json)만 싣고 전문은 OS 브라우저로 연다 — 그 요약도
 // 페이지를 열기 전엔 필요 없으니 다른 페이지처럼 lazy 로 둔다.
@@ -78,13 +79,11 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
   const updateCheckAuto = useSettingsStore((s) => s.updateCheckAuto);
   const updatePhase = useUpdateStatus((s) => s.phase);
-  // PLAN-2026-09-04-local-import §3b — 첫 부팅 자동 감지가 찾은, 아직 소스로 등록되지 않은 로컬
-  // 후보 개수. 수집 레일 항목에 뱃지로 얹는다(0이면 평범한 라벨).
-  const collectDetectPending = useSettingsStore((s) => s.collectDetectPending);
   // PLAN-2026-08-30 §4 W7 — 소급 금지 시딩(정확히 한 번, 첫 loaded 전환에만). 트리거 자체는
   // 각 섹션(AiPermissionsSection/AiCapabilityCatalog/SyncSection)이 각자의 토글
   // 핸들러에서 useFeatureBriefTrigger()를 부른다 — 여기서는 시딩만.
   useSeedFeatureBriefsOnce();
+  const guideOpen = useFeatureBriefStore((s) => s.activeId !== null);
   // 설정 창이 떴다 — 나머지 설정 페이지(src/lazySurfaces.ts 의 idle:"settings")를 한가할 때 미리 받아 레일을 눌렀을 때
   // 대기 화면(React 19 의 300ms)이 끼지 않게 한다. 태블릿(브라우저 모드)은 받지 않는다.
   useEffect(() => startIdlePreload("settings", isBrowser()), []);
@@ -177,8 +176,18 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   useEffect(() => {
     if (!anchor) return;
     let raf = 0;
-    const start = performance.now();
+    let start = performance.now();
+    let seenVisible = false;
     const tick = () => {
+      // 새로 만든 설정 창은 숨긴 채 그려진 뒤 드러난다 — 숨은 동안 강조하면 사용자가 보기 전에 끝난다. 드러날 때까지 기다린다(시간 초과에 안 센다).
+      if (document.visibilityState === "hidden") {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      if (!seenVisible) {
+        seenVisible = true;
+        start = performance.now(); // ~1초 대기는 드러난 순간부터 센다(숨은 사이 rAF 는 멈춰 있다)
+      }
       const el = document.getElementById(anchorId(anchor.name));
       if (el) {
         // scrollIntoView 는 모든 조상 컨테이너를 스크롤해 설정 창 전체(제목줄 포함)가 위로 밀려 올라간다 —
@@ -214,8 +223,11 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     Omit<SettingsNavItem, "surfaces"> & {
       render: () => ReactNode;
       surfaces?: ReadonlyArray<Pick<PreloadableComponent<ComponentType>, "preload" | "loaded">>;
-      /** 기능 첫 진입 안내 id(lib/featureIntros.ts) — 있으면 처음 열 때 본문 중앙에 뜨고 헤더에 `?`. */
-      intro?: string;
+      /** 제목 옆 ? 가 여는 작동 안내 id(lib/featureBriefs.ts). */
+      guide?: string;
+      /** 레일에 항목을 세우지 않는 "들어가는 장"(PLAN-2026-12-19 G2) — 딥링크·검색·내부 이동으로만 연다. 레일은 `parent` 항목을 켠다. */
+      hidden?: boolean;
+      parent?: string;
     }
   > = [
     // ── 일반 ────────────────────────────────────────────────────────────────
@@ -236,6 +248,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     {
       id: "editor",
       label: t("settings.page_editor"),
+      guide: "nudges",
       group: "general",
       icon: <IconEdit size={12} strokeWidth={2} />,
       render: () => <EditorSection />,
@@ -276,6 +289,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     {
       id: "view",
       label: t("settings.page_view"),
+      guide: "region",
       group: "general",
       icon: <IconMapPin size={12} strokeWidth={2} />,
       // 시간축 배경 루틴 표는 R5 로 "알림" 페이지로 갔다 — 여기는 지역·날씨·달력이다.
@@ -297,17 +311,32 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
     // ── 기능 ────────────────────────────────────────────────────────────────
     // 수집 — 크론잡(정기 수집 소스) 전용 페이지.
-    // PLAN-2026-09-04-local-import §3b: 첫 부팅 자동 감지 뱃지. CollectSection을 한 번 열면
-    // 0으로 돌아가 사라진다.
+    // 자동으로 쌓기(PLAN-2026-12-19 G2) — 모으기(수집, AI 없이)와 정리하기(세컨드 브레인, AI)의 첫 장: 상태 한마디와 스위치만. 자세한 것은 눌러서 들어간다.
+    // 들어가는 장(collect · brain · brain_how · brain_log · brain_adv)은 레일에 없고 id·앵커는 그대로다 — 옛 딥링크·검색이 같은 자리로 온다.
+    {
+      id: "stack",
+      label: t("brain.sk_title"),
+      group: "feature",
+      icon: <IconFileImport size={12} strokeWidth={2} />,
+      surfaces: [BrainSection],
+      guide: "collect",
+      render: () => <BrainSection section="summary" onNavigate={handleSelectPage} />,
+    },
     {
       id: "collect",
       label: t("settings.page_collect"),
       group: "feature",
-      badge: collectDetectPending,
+      hidden: true,
+      parent: "stack",
       icon: <IconFileImport size={12} strokeWidth={2} />,
       surfaces: [CollectSection],
-      intro: "collect_intro",
-      render: () => <CollectSection />,
+      guide: "collect",
+      render: () => (
+        <>
+          <BackToStack onNavigate={handleSelectPage} />
+          <CollectSection />
+        </>
+      ),
     },
 
     // 연결 — 동기화 서버·모바일 연결. 수집 제외 도메인은 수집 페이지(CollectSection)가 싣는다.
@@ -317,7 +346,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
       group: "feature",
       icon: <IconLink size={12} strokeWidth={2} />,
       surfaces: [SyncSection],
-      intro: "sync_intro",
+      guide: "sync",
       render: () => <SyncSection />,
     },
 
@@ -328,6 +357,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     {
       id: "ai",
       label: t("settings.page_ai"),
+      guide: "ai",
       group: "ai",
       icon: <IconSparkles size={12} strokeWidth={2} />,
       // 프로바이더·키·모델 상태와 저장은 AiProviderSection 이 스스로 갖는다(useAiConnectionSettings).
@@ -340,6 +370,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     {
       id: "ai_permissions",
       label: t("settings.page_ai_permissions"),
+      guide: "ai_permissions",
       group: "ai",
       icon: <IconShield size={12} strokeWidth={2} />,
       surfaces: [AiPermissionsSection],
@@ -352,6 +383,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     {
       id: "ai_features",
       label: t("settings.page_ai_features"),
+      guide: "ai_features",
       group: "ai",
       icon: <IconWrench size={12} strokeWidth={2} />,
       surfaces: [AiCapabilityCatalog, AiActionsCard, AiPresetsSection],
@@ -369,25 +401,58 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     {
       id: "ai_chat",
       label: t("settings.page_ai_chat"),
+      guide: "ai_chat",
       group: "ai",
       icon: <IconChat size={12} strokeWidth={2} />,
       surfaces: [AiChatSection],
       render: () => <AiChatSection onNavigate={handleSelectPage} />,
     },
     // 세컨드 브레인(PLAN-2026-10-28 WB1) — 켜기는 기기별, 상태·역할 폴더·기록은 노트북별이라 섞인 페이지 = "notebook".
+    // 딥링크 `brain` 은 예전 한 장짜리 전체 모양 그대로 — 새 장들(brain_how · brain_log · brain_adv)은 그 조각이다.
     {
       id: "brain",
       label: t("brain.page_title"),
+      guide: "automation",
       group: "ai",
+      hidden: true,
+      parent: "stack",
       icon: <IconBook size={12} strokeWidth={2} />,
       surfaces: [BrainSection],
-      render: () => <BrainSection onNavigate={handleSelectPage} />,
+      render: () => (
+        <>
+          <BackToStack onNavigate={handleSelectPage} />
+          <BrainSection onNavigate={handleSelectPage} />
+        </>
+      ),
     },
+    ...(
+      [
+        { id: "brain_how", label: t("brain.sk_how"), section: "how" as const },
+        { id: "brain_log", label: t("brain.sk_log"), section: "log" as const },
+        { id: "brain_adv", label: t("brain.adv_title"), section: "advanced" as const },
+      ] as const
+    ).map((p) => ({
+      id: p.id,
+      label: p.label,
+      guide: "automation",
+      group: "ai" as const,
+      hidden: true,
+      parent: "stack",
+      icon: <IconBook size={12} strokeWidth={2} />,
+      surfaces: [BrainSection],
+      render: () => (
+        <>
+          <BackToStack onNavigate={handleSelectPage} />
+          <BrainSection section={p.section} onNavigate={handleSelectPage} />
+        </>
+      ),
+    })),
 
     // ── 시스템 ──────────────────────────────────────────────────────────────
     {
       id: "data",
       label: t("settings.data_management"),
+      guide: "data",
       group: "system",
       icon: <IconArchive size={12} strokeWidth={2} />,
       // 저장 공간 게이지·저장 및 백업·데이터 이동·위험 작업(개발 빌드면 테스트 DB)까지 DataManagementSection 이 페이지째 그린다.
@@ -423,7 +488,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   const pages = browser ? allPages.filter((p) => BROWSER_SETTINGS_PAGES.includes(p.id)) : allPages;
 
   const activePage = pages.find((p) => p.id === page) ?? pages[0];
-  const intro = useFeatureIntro(activePage?.intro);
   // 검색이 도는 페이지 — 위 pages(브라우저 모드 필터 적용)의 id·라벨.
   const searchPages = pages.map((p) => ({ id: p.id, label: p.label }));
 
@@ -451,16 +515,15 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
         aiEnabled={aiEnabled}
         browser={browser}
         onPick={handleSelectPage}
-        onHelp={activePage?.intro ? intro.show : undefined}
+        onHelp={activePage?.guide ? () => openGuide(activePage.guide!) : undefined}
       />
-      <SettingsNav items={pages} activeId={activePage?.id ?? "appearance"} onSelect={handleSelectPage} />
+      <SettingsNav items={pages.filter((p) => !p.hidden)} activeId={activePage?.parent ?? activePage?.id ?? "appearance"} onSelect={handleSelectPage} />
       {/* 레일 오른쪽 칸은 메인 창의 본문 칸과 같은 관계다(GRILL-2026-10-19 R1-D): 헤더 아래에서 틴트·프레임을
           다 가진 .content-canvas(상·좌 외곽선, 좌상단 라운드, 8px 인셋 — tokens.css 클래스 그대로).
           PLAN-2026-09-15 D10 ③ "프레임을 지워 2단 분리" 는 이 결정으로 대체됐다 — 경계는 레일의
           칠·선이 아니라 본문 캔버스의 외곽선이 만든다(메인 사이드바와 같다). 되돌리지 말 것. */}
       <div style={{ gridColumn: 2, gridRow: 2, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}>
         {/* 기능 첫 진입 안내 — 스크롤 칸 밖(이 칸)을 덮어 본문 중앙에 선다. */}
-        {intro.open && activePage?.intro ? <FeatureIntroOverlay id={activePage.intro} onClose={intro.close} /> : null}
         {/* 본문은 메인 창 본문과 같은 틴트·표면 파생(.content-canvas, tokens.css)을 쓴다 — 오너 2차 QA
             "설정 본문 틴트는 본문과 동기화". overflow 만 인라인으로 덮는다(클래스는 hidden — 여기는
             스크롤 컨테이너다). 스크롤바 자리는 늘 비워 둔다 — 길고 짧은 페이지를 오갈 때 본문 폭이
@@ -494,9 +557,12 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
           </div>
         </div>
       </div>
-      {/* PLAN-2026-08-30 §4 W7 — 단일 마운트 지점. 트리거 지점(위 페이지들)이 여럿이어도 모달은
-          여기 하나뿐이다(useFeatureBriefStore 로 연결) — activeId 가 없으면 스스로 null을 그린다. */}
-      <FeatureBriefModal />
+      {/* 작동 안내 — 설정 창의 마운트 지점(본 창은 App.tsx). 열릴 때만 받는다(부팅 번들 래칫). */}
+      {guideOpen ? (
+        <Suspense fallback={null}>
+          <LazyFeatureBriefModal />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

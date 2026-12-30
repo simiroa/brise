@@ -1,6 +1,6 @@
 [package]
 name = "brise"
-version = "0.6.0"
+version = "0.7.0"
 description = "Brise — History Content Notes"
 license = "Apache-2.0"
 authors = ["Brise"]
@@ -22,6 +22,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3.27.0"
 # tray-icon: close_to_tray 설정(백그라운드 상주) — 창을 닫아도 종료 대신 숨기고, 트레이 아이콘의
 # 열기/동기화 상태/종료 메뉴로 되돌아온다(tray.rs).
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
@@ -29,11 +30,11 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
-rusqlite = { version = "0.40.1", features = ["bundled", "backup"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 thiserror = "2.0.18"
 uuid = { version = "1.24.0", features = ["v4"] }
 chrono = "0.4.45"
-fs4 = "0.13"                                  # db_stats.disk_free_bytes — 저장 게이지 분모(볼륨 여유 공간)
+fs4 = "1.1"                                  # db_stats.disk_free_bytes — 저장 게이지 분모(볼륨 여유 공간)
 tauri-plugin-single-instance = "2.4.3"
 tauri-plugin-dialog = "2.7.2"
 # 일정 알림 OS 토스트(docs/PLAN-schedule-system.md §4.2). Rust 측(repo::schedule 틱 스레드)에서만
@@ -67,11 +68,14 @@ dom_smoothie = "=0.19.0"
 # 이미지 첨부의 EXIF GPS → 노트 경유지 자동 등록(repo::attachments::exif_region). lib 이름은 `exif`.
 kamadak-exif = "0.6"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-sha2 = "0.10"
+sha2 = "0.11"
+hex = "0.4"
 pdf-extract = "0.12.0"
 # deflate 만: 우리가 읽고 쓰는 zip(docx·hwpx·xlsx·노션 내보내기·백업·펫 패키지)은 전부 deflate/stored 다.
 # 기본 기능(bzip2·zstd·lzma·aes 등)을 끄면 크레이트 수십 개가 빠진다. 다른 압축 방식 zip 은 "지원하지 않는 압축"으로 거절된다.
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+# HWP 5.0·HWPX·PDF 쪽 렌더(MIT) — 쪽 보기용 SVG 만 쓴다. default-features=false 로 JS facade·JBIG2/JPEG2000/ICC 코덱은 뺀다(빌드·크기). PDF 는 pdf-import.
+rhwp = { version = "0.9.3", default-features = false, features = ["pdf-import"] }
 quick-xml = "0.41.0"
 # CSV/TSV 섹션 임포트(repo/csv_import.rs)의 인코딩 폴백 — 엑셀 한국어 저장본은 UTF-8이 아니라
 # CP949(EUC-KR 상위호환)로 떨어진다. 순수 Rust, 의존성 없음, 작다.
@@ -101,7 +105,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 include_dir = "0.7"
 # xlsx → 시트 임포트(section_import_file). "dates" 피처로 계산된 날짜 셀을 chrono::NaiveDateTime
 # 으로 받는다(계산된 값을 쓰는 이유: specs/commands/sections.yaml xlsx 규칙).
-calamine = { version = "0.37.0", features = ["dates"] }
+calamine = { version = "0.41.0", features = ["dates"] }
 # 좌표 → IANA 시간대(geo_timezone, repo/geocode.rs). 오프라인 조회(내장 경계 데이터) — 위치를
 # 외부로 보내지 않는다는 프라이버시 방침 때문에 API 붙는 서비스가 아니라 이 크레이트를 골랐다.
 # default(clap CLI 예제 + bundled 데이터)에서 clap 은 끄고 bundled 데이터만 켠다. "full"(전세계
@@ -124,7 +128,6 @@ path = "src/bin/seed_corpus.rs"
 required-features = ["dev-tools"]
 
 [dev-dependencies]
-tempfile = "3.27.0"
 # test-util: repo::geocode 의 429 백오프 재시도 테스트가 #[tokio::test(start_paused = true)] 로
 # 가상 시계 자동 전진을 써서 실제 초 단위 sleep 없이 재시도 경로를 검증한다 — 메인 의존성이 아니라
 # dev-dependency 라 테스트 빌드에만 영향(위 tauri "test" feature 주석과 동일한 이유).
@@ -142,10 +145,10 @@ tauri = { version = "2", features = ["test"] }
 # tauri itself on Windows (see Cargo.lock) — this just promotes it to a direct dependency so we
 # can inspect the Result ourselves. Windows-only: harmless no-op stub on other targets (commands/window.rs).
 [target.'cfg(windows)'.dependencies]
-window-vibrancy = "0.6"
+window-vibrancy = "0.8"
 # 아크릴 가드의 빌드 판정(commands/window.rs::acrylic_supported). window-vibrancy 가 이미 쓰는 크레이트라
 # 새로 받는 것은 없다.
-windows-version = "0.1"
+windows-version = "0.100"
 # 펫 "화면 저장"(docs/PLAN-2026-08-09-pet-capture.md Phase 1, Q8: 캡처 범위 = 활성 창).
 # ponytail: Windows 전용으로 못 박는다 — xcap 의 Linux 백엔드는 libxcb/libxrandr/libdbus/
 # libpipewire/wayland 개발 패키지를 요구하는데 CI(ubuntu-latest, cargo test)에 그게 없고,
@@ -158,3 +161,40 @@ xcap = { version = "0.9", default-features = false }
 # 백트레이스·중단점은 그대로다. 의존성 내부를 스텝 실행해야 할 일이 생기면 이 블록만 지우면 된다.
 [profile.dev.package."*"]
 debug = false
+
+# ponytail: SQLite(C) 만 최적화 컴파일 — dev/test 에서 -O0 SQLite 가 마이그레이션·쿼리 비용의 대부분이었다
+# (cargo test --lib 실측, 2026-11-17). 우리 코드는 그대로 디버그라 중단점·백트레이스는 영향 없다.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+# ponytail: 이미지·압축·XML 의존성도 dev 에서만 최적화한다 — -O0 이미지 디코드·리사이즈(썸네일)와 inflate 가 그림 많은 docx/pptx 가져오기를
+# 수 분으로 늘렸다(실측: 그림 150장 29MB docx 가 dev 에서 135초). 릴리즈는 원래 최적화라 영향 없다. 첫 빌드만 조금 늘고, 의존성은 한 번 컴파일되면 캐시된다.
+# rhwp(HWP 쪽 렌더) — -O0 이면 29쪽 문서 렌더가 수십 초가 된다. 같은 이유로 dev 에서만 최적화.
+[profile.dev.package.rhwp]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package."png@0.18.1"]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.moxcms]
+opt-level = 3
+[profile.dev.package.gif]
+opt-level = 3
+[profile.dev.package.tiff]
+opt-level = 3
+[profile.dev.package.zip]
+opt-level = 3
+[profile.dev.package."quick-xml@0.41.0"]
+opt-level = 3

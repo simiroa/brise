@@ -17,6 +17,7 @@ import { call, emitNotice } from "../lib/invoke";
 import type { Attachment } from "../lib/commands.gen";
 import { PreviewAttachment } from "./PreviewAttachment";
 import { resolvePreviewItem } from "../lib/previewResolver";
+import { useDbDerived } from "../lib/noteDbSections";
 import { DropGhost } from "./attachments/DropGhost";
 import { AssistPanel } from "./assist/AssistPanel";
 import { useFileDropZone } from "../lib/useFileDropZone";
@@ -82,6 +83,8 @@ export function SourcePanel() {
   const hasActiveNote = useNotesStore((s) => !!s.activeNote);
   const previewItem = useUiStore((s) => s.previewItem);
   const hasResolvedPreview = useNotesStore((s) => !!resolvePreviewItem(previewItem, s.activeNote));
+  // 포인트 미리보기 해석은 DB 본문 캐시도 읽는다(noteSections) — 캐시가 바뀌어 결과가 달라질 때도 다시 그린다.
+  useDbDerived(() => !!resolvePreviewItem(previewItem, useNotesStore.getState().activeNote));
 
   // PRESET VISIBILITY RULE — 조건은 정확히 하나다: **지금 미리보기가 실제로 무언가를 그리고 있나.**
   //
@@ -243,6 +246,7 @@ export function SourcePanel() {
       <div
         onClick={exitPreviewExpanded}
         data-testid="preview-expanded-backdrop"
+        data-float-layer=""
         style={{
           position: "fixed",
           inset: 0,
@@ -275,6 +279,7 @@ export function SourcePanel() {
           {dropOverlay}
         </div>
       </div>,
+      // z-ok: 전체 화면 확대 층 자체다(data-float-layer)
       document.body
     );
   }

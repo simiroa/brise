@@ -144,7 +144,7 @@ async function boot() {
     { ErrorBoundary },
     { useSettingsStore },
     { applySavedAppearanceSeed },
-    { initBrowserToken, isBrowser, isMobileViewport },
+    { initBrowserToken, isPhoneApp },
     { registerGlobalErrorHandlers },
   ] = await Promise.all([
     import("./components/Toast"),
@@ -175,7 +175,7 @@ async function boot() {
 
   // 브라우저 모드 + 좁은 뷰포트(폰) = 모바일 레이아웃. 부트 시 1회 판정 — 폰은 뷰포트 클래스가
   // 바뀌지 않고, 데스크톱 브라우저 창을 좁혔다 넓히는 경우는 새로고침으로 충분하다.
-  const mobile = isBrowser() && isMobileViewport();
+  const mobile = isPhoneApp();
   // 화면 청크는 사전을 기다리기 **전에** 받기 시작한다 — 기다린 뒤에 import 하면 폰(tailnet)에서 사전 → 앱
   // 청크가 줄줄이 이어진다. 모바일 청크는 이 분기에서만 받는다(위 Promise.all 에 있던 때는 데스크톱 부팅도 매번
   // 받아 평가했다, 2026-10-22 콜드 스타트 계측). App 청크를 데스크톱 분기에서만 받는 것(W1-(b)-1)과 같은 이유.

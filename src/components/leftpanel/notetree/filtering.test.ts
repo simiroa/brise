@@ -182,4 +182,56 @@ describe("createMatchesTagRegion", () => {
       expect(filter(dummyNote(["alpha"], "2026-07-25T00:00:00.000Z"))).toBe(true);
     });
   });
+  // 서버 note_query 의 W1 테스트와 같은 표 — 두 판정이 어긋나면 키워드를 넣는 순간 결과가 바뀐다.
+  describe("제외 축(filter-axes W2)", () => {
+    const note = (over: Partial<NoteSummary>): NoteSummary => ({ ...dummyNote([]), ...over });
+    const base = { selectedTags: [], regionFilter: null, statusFilter: [] };
+
+    it("제외 태그 — 그 태그가 있는 노트만 빠지고 태그 없는 노트는 남는다", () => {
+      const f = createMatchesTagRegion({ ...base, excludedTags: ["alpha"] });
+      expect(f(note({ tag_names: ["alpha"] }))).toBe(false);
+      expect(f(note({ tag_names: ["alpha", "beta"] }))).toBe(false);
+      expect(f(note({ tag_names: ["beta"] }))).toBe(true);
+      expect(f(note({ tag_names: [] }))).toBe(true);
+    });
+
+    it("제외 상태 — 상태 없는 노트는 남는다", () => {
+      const f = createMatchesTagRegion({ ...base, excludedStatuses: ["done"] });
+      expect(f(note({ status: "done" }))).toBe(false);
+      expect(f(note({ status: "in_progress" }))).toBe(true);
+      expect(f(note({ status: null }))).toBe(true);
+    });
+
+    it("지역 포함·제외는 경유지까지 정확한 여집합", () => {
+      const notes = [
+        note({ region: "Joseon" }),
+        note({ region: null, region_names: ["Joseon"] }),
+        note({ region: "France" }),
+        note({ region: null }),
+      ];
+      for (const rf of [{ kind: "region" as const, name: "Joseon" }, { kind: "none" as const }]) {
+        const inc = createMatchesTagRegion({ ...base, regionFilter: rf });
+        const exc = createMatchesTagRegion({ ...base, regionFilter: { ...rf, exclude: true } });
+        for (const n of notes) expect(inc(n)).toBe(!exc(n));
+      }
+      const notJoseon = createMatchesTagRegion({ ...base, regionFilter: { kind: "region", name: "Joseon", exclude: true } });
+      expect(notes.map(notJoseon)).toEqual([false, false, true, true]);
+    });
+
+    it("포함과 AND — 태그 alpha 포함 + 상태 done 제외", () => {
+      const f = createMatchesTagRegion({ ...base, selectedTags: ["alpha"], excludedStatuses: ["done"] });
+      expect(f(note({ tag_names: ["alpha"], status: "done" }))).toBe(false);
+      expect(f(note({ tag_names: ["alpha"], status: null }))).toBe(true);
+      expect(f(note({ tag_names: [], status: null }))).toBe(false);
+    });
+  });
+  it("직접 지정 기간 — 경계 날짜 포함, 한쪽만도(filter-axes W4)", () => {
+    const f = createMatchesTagRegion({ selectedTags: [], regionFilter: null, statusFilter: [], dateRange: { from: "2026-11-01", to: "2026-11-23" } });
+    expect(f(dummyNote([], "2026-11-01T00:00:00Z"))).toBe(true);
+    expect(f(dummyNote([], "2026-11-23T23:59:59Z"))).toBe(true);
+    expect(f(dummyNote([], "2026-10-31T23:59:59Z"))).toBe(false);
+    expect(f(dummyNote([], "2026-11-24T00:00:00Z"))).toBe(false);
+    const toOnly = createMatchesTagRegion({ selectedTags: [], regionFilter: null, statusFilter: [], dateRange: { to: "2026-11-23" } });
+    expect(toOnly(dummyNote([], "2001-01-01T00:00:00Z"))).toBe(true);
+  });
 });

@@ -241,3 +241,50 @@ fn bundle_locks_role_folders_in_and_other_folders_out() {
     // 다시 켜도(fit_bundle) 막히지 않는다.
     brain::enable(&mut conn, &ws).unwrap();
 }
+
+/// M2(PLAN-2026-11-18-brain-methods): 묶음 안 작업·자료 폴더는 하위 폴더를 받는다(깊이 2) — 그 하위 폴더는 부모 성격을 물려받아 분류 목적지가 되고
+/// 자기 지침이 "들어오는 것"으로 실린다. 기록·지침 폴더 밑, 역할 폴더, 깊이 3 은 거부. 지침 폴더는 어떤 동작도 받지 않는다.
+#[test]
+fn bundle_subfolders_inherit_the_parent_nature_and_become_classify_destinations() {
+    use crate::automation::policy::role_allows;
+    use crate::repo::ai::gate::{self, ActionKind, Role};
+    let (mut conn, ws) = setup();
+    brain::enable(&mut conn, &ws).unwrap();
+    let fs = all(&conn, &ws);
+    let bundle = bundles(&fs)[0].id.clone();
+    let material = by_role(&fs, "material").id.clone();
+    let record = by_role(&fs, "record").id.clone();
+    let locked = |r: crate::error::AppResult<crate::models::Folder>| matches!(r, Err(crate::error::AppError::Validation(m)) if m.starts_with("brain_bundle_locked") || m.contains("folder_nesting:"));
+
+    // 작업 폴더(골격) — 최상위에서 성격을 받고 묶음으로 들어간다(방식 적용 경로와 같다).
+    let work = folders::create(&conn, "1 프로젝트", Some(ws.clone()), None, None, Some("마감이 있는 일".into()), None).unwrap().id;
+    folders::set_auto_role(&conn, &work, Some("work")).unwrap();
+    folders::set_parent(&conn, &work, Some(&bundle)).unwrap();
+    let sub = folders::create(&conn, "앱 출시", Some(ws.clone()), None, None, Some("앱 출시 준비·발표".into()), Some(work.clone())).unwrap().id;
+    let msub = folders::create(&conn, "논문", Some(ws.clone()), None, None, None, Some(material.clone())).unwrap().id;
+    assert_eq!(gate::folder_role(&conn, &sub).unwrap(), Some(Role::Work), "작업 폴더의 하위 폴더 = 작업");
+    assert_eq!(gate::folder_role(&conn, &msub).unwrap(), Some(Role::Material), "지침 없어도 자료 성격을 물려받는다");
+    assert!(gate::folder_allows(&conn, &sub, ActionKind::MoveIn).unwrap());
+    let dests = crate::repo::ai::plan::folder::destination_candidates(&conn, &ws).unwrap();
+    let d = dests.iter().find(|d| d.id == sub).expect("하위 폴더가 분류 목적지");
+    assert_eq!(d.rules.as_deref(), Some("앱 출시 준비·발표"), "하위 폴더 설명 = 분류 기준");
+
+    assert!(locked(folders::create(&conn, "x", Some(ws.clone()), None, None, None, Some(record.clone()))), "기록 폴더는 하위 폴더를 받지 않는다");
+    assert!(locked(folders::create(&conn, "y", Some(ws.clone()), None, None, None, Some(sub.clone()))), "깊이 3 불가");
+    let other_role = folders::create(&conn, "z", Some(ws.clone()), None, None, None, None).unwrap().id;
+    folders::set_auto_role(&conn, &other_role, Some("archive")).unwrap();
+    assert!(locked(folders::set_parent(&conn, &other_role, Some(&work))), "역할 폴더는 하위 폴더로 못 들어간다");
+    // 하위 폴더는 묶음 밖으로 꺼낼 수 있다(잠금은 골격 폴더만) — 꺼내면 상속이 끊긴다.
+    folders::set_parent(&conn, &msub, None).unwrap();
+    assert_eq!(gate::folder_role(&conn, &msub).unwrap(), None);
+    // 지침 성격은 읽기만.
+    for k in [ActionKind::MoveIn, ActionKind::MoveOut, ActionKind::SetMeta, ActionKind::UpdateSection] {
+        assert!(!role_allows(Some(Role::Guide), k));
+    }
+    // 하위 폴더의 하위가 있는 작업 폴더도 노트북 범위 펼치기에 다 잡힌다(손주까지).
+    let scope = folders::with_children(&conn, &[bundle.clone()]).unwrap();
+    assert!(scope.contains(&sub), "묶음 범위 = 손주 포함");
+    // AI 제외는 조부모에서도 내려온다.
+    conn.execute("UPDATE folders SET ai_excluded=1 WHERE id=?1", [&bundle]).unwrap();
+    assert!(gate::is_ai_excluded(&conn, &sub).unwrap());
+}

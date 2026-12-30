@@ -1,105 +1,199 @@
-import { useMemo, useState } from "react";
+import { Suspense, useState } from "react";
 import { t } from "../../i18n/t";
-import { emitNotice } from "../../lib/invoke";
-import { BRAIN_ROLES, openFolderRulesInMain, roleLabel } from "../../lib/brain";
+import { preloadIntentProps } from "../../lib/lazyPreload";
+import { BrainReviewModal, RoleProposalModal, TidyPreviewModal } from "../../lazySurfaces";
 import { AUTOMATION_CLASSIFY_ID, AUTOMATION_KNOWLEDGE_ID } from "../../stores/automationPrompts";
 import { useSettingsStore } from "../../stores/settings";
-import { Pill } from "../common/Pill";
-import { Stat } from "../common/Stat";
-import { Select } from "../Select";
 import { AiInternalInstructionsEditor } from "./AiSettings";
 import { AiOffLink } from "./AiOffLink";
 import { BrainRunHistory } from "./BrainRunHistory";
-import { SettingsRow } from "./SettingsRow";
-import { TimeField } from "../TimeField";
 import { Toggle } from "./Toggle";
-import { linkBtn } from "./shared";
 import { SettingsCard } from "./SettingsCard";
-import { IconAi, IconCalendar, IconFolder, IconHistory, IconSettings } from "../icons";
-import { expectedCallsToday, useBrain } from "./useBrain";
+import { IconBrain, IconLock, IconScroll } from "../icons";
+import { beginLongPress, cancelLongPress, moveLongPress } from "../../lib/longPress";
+import { expectedCallsToday, pickTidyGroup, useBrain } from "./useBrain";
 import { BrainOnboardingModal } from "./BrainOnboardingModal";
+import { BrainFeatureList, BrainReadFeatures } from "./BrainFeatures";
+import { BrainStartModal, type StartPicks } from "./BrainStart";
+import { BrainFoldersCard, BrainUsageCard, type BrainMethodShown } from "./BrainPageCards";
+import { StackCollectLane, StackNav } from "./StackLane";
+import { BandAccordion } from "../brain/BandAccordion";
 import { RolesCard } from "../brain/RolesCard";
 import { formatDateTime } from "../../lib/dateUtils";
-import { SegmentedControl } from "../../components/common/SegmentedControl";
-import { SETTINGS_CTRL_WIDTH } from "../../components/settings/shared";
+import type { ProposedRole } from "../../lib/commands.gen";
 
-/** 처음 켜기 카드(GRILL Q6) — 제목 + 한 줄 설명. 카드 전체가 버튼이다. */
-function StartCard({ testId, title, desc, primary, disabled, onClick }: { testId: string; title: string; desc: string; primary?: boolean; disabled?: boolean; onClick: () => void }) {
+const INSTRUCTION_IDS = [AUTOMATION_CLASSIFY_ID, AUTOMATION_KNOWLEDGE_ID] as const;
+const reviewIntent = preloadIntentProps(BrainReviewModal);
+const proposalIntent = preloadIntentProps(RoleProposalModal);
+
+/**
+ * 내부 지침 잠금(W7, R5) — 잠긴 동안 선택·편집창을 숨긴다. 길게 눌러(포인터) 열거나 Enter → 확인(키보드). 설정 창·섹션을 닫으면(언마운트) 다시 잠긴다.
+ * 툴팁 = 지침 JSON 형식 주의 문구(예전 상단 배너).
+ */
+function InstructionsLock() {
+  const [unlocked, setUnlocked] = useState(false);
+  const [ask, setAsk] = useState(false);
+  if (unlocked) return <AiInternalInstructionsEditor only={INSTRUCTION_IDS} initialId={AUTOMATION_CLASSIFY_ID} hideWarning />;
   return (
-    <button
-      type="button"
-      className={primary ? "btn btn-primary" : "btn"}
-      data-testid={testId}
-      disabled={disabled}
-      onClick={onClick}
-      style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "var(--space-1)", padding: "var(--space-4)", height: "auto", textAlign: "left", whiteSpace: "normal" }}
-    >
-      <span style={{ fontWeight: 600 }}>{title}</span>
-      <span style={{ fontSize: "var(--text-sm)", lineHeight: "var(--lh-ui)", opacity: 0.85 }}>{desc}</span>
-    </button>
+    <div data-testid="brain-instructions-locked" style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+      <button
+        type="button"
+        className="btn btn--sm"
+        data-testid="brain-instructions-lock"
+        aria-label={t("brain.instructions_lock")}
+        title={t("ai.internal_instructions_warning")}
+        onPointerDown={(e) => beginLongPress(() => setUnlocked(true), undefined, e)}
+        onPointerUp={cancelLongPress}
+        onPointerCancel={cancelLongPress}
+        onPointerLeave={cancelLongPress}
+        onPointerMove={moveLongPress}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          setAsk(true);
+        }}
+      >
+        <IconLock size={14} aria-hidden />
+      </button>
+      <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("brain.instructions_unlock_hint")}</span>
+      {ask && (
+        <div role="alertdialog" data-testid="brain-instructions-unlock-confirm" style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+          <span style={{ fontSize: "var(--text-sm)" }}>{t("brain.instructions_unlock_confirm")}</span>
+          <button type="button" className="btn btn--sm" data-testid="brain-instructions-unlock-yes" onClick={() => setUnlocked(true)}>
+            {t("brain.instructions_unlock_yes")}
+          </button>
+          <button type="button" className="btn btn--sm" onClick={() => setAsk(false)}>
+            {t("common.cancel")}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
-const INSTRUCTION_IDS = [AUTOMATION_CLASSIFY_ID, AUTOMATION_KNOWLEDGE_ID] as const;
-
-/** 요일 이름 — 월요일이 0(brain_report_day). 키는 리터럴로 쓴다(i18n 미사용 키 검사). */
-function dayOptions() {
-  return [
-    { value: "0", label: t("brain.day_0") },
-    { value: "1", label: t("brain.day_1") },
-    { value: "2", label: t("brain.day_2") },
-    { value: "3", label: t("brain.day_3") },
-    { value: "4", label: t("brain.day_4") },
-    { value: "5", label: t("brain.day_5") },
-    { value: "6", label: t("brain.day_6") },
-  ];
-}
-
 /**
- * 설정 > AI > 세컨드 브레인 (PLAN-2026-10-28-second-brain-M1 §2 WB1).
- * 켜기(이 PC 에서만) · 상태와 "지금 정돈" · 일정 · 역할 폴더 · 정돈 기록(되돌리기) · 고급(호출 상한·모델·지침).
- * M1 에는 "채우기"(빈 위키를 과거 노트로 채움)가 없다 — M2.
+ * 설정 > AI > 세컨드 브레인 (GRILL-2026-11-11 Q6′, 2026-11-18 M1 카드 재편, PLAN-2026-12-14 W5 첫 화면 단순화) — 제목 줄(이름 · 도움말 · 스위치) +
+ * 상태 띠(대기 · 하는 일(`BrainFeatureList`) · [승인 대기] · [최근 실행·되돌리기]) · 사용법(다음 예약) 아래 [고급 설정]: 호출 한도 · 방식·폴더 · 액션 편집(`RolesCard`) · 쓸 때 지침.
+ * 꺼져 있으면 제목 줄만. 스위치는 이 PC 의 기기 설정과 이 노트북 준비(brain_enable)를 함께 본다 — 켜짐 = 둘 다.
  */
-export function BrainSection({ onNavigate }: { onNavigate?: (page: string) => void } = {}) {
+/** 한 화면에 몰리지 않게 장으로 나눠 그린다(PLAN-2026-12-19 G2) — 없으면 예전 한 장짜리 전체(딥링크 `brain` 의 모양). */
+export type BrainSectionView = "summary" | "how" | "log" | "advanced";
+
+export function BrainSection({ onNavigate, section }: { onNavigate?: (page: string) => void; section?: BrainSectionView } = {}) {
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
   const aiEnabled = useSettingsStore((s) => s.aiEnabled);
-  const { settings, on, firstRun, emptyOn, status, runs, folders, busy, save, enable, startEmpty, disable, runNow, undoRun, setRole, reload } = useBrain(workspaceId);
-  const startDefault = () => void enable().then((ok) => ok && setOnboarding(true));
-
-  const roleFolders = useMemo(() => folders.filter((f) => f.auto_role), [folders]);
-  const wikiTaken = roleFolders.some((f) => f.auto_role === "wiki");
-  // 역할을 줄 수 있는 폴더 — 아직 역할이 없는 사용자 폴더(미분류 폴더 자체는 역할 후보가 아니다).
-  const plainFolders = useMemo(() => folders.filter((f) => !f.auto_role && f.name.trim() !== ""), [folders]);
-  const [pickFolder, setPickFolder] = useState("");
-  const [pickRole, setPickRole] = useState<string>("material");
-  const [capDraft, setCapDraft] = useState<string | null>(null);
-  const [lightDraft, setLightDraft] = useState<string | null>(null);
+  const brain = useBrain(workspaceId);
+  const { settings, on, neverStarted, reviewCount, status, runs, folders, groups, busy, save, enable, disable, runNow, previewTidy, enableAutoTidy, setGroupOn, undoRun, reload } = brain;
+  /** 고급 설정(W5) — 관리 방식·역할 폴더·액션 편집·지침·호출 한도. 접혀도 마운트는 그대로(사용법 카드가 방식 카드의 「하기」를 받는다). */
+  const [advanced, setAdvanced] = useState(false);
+  /** 첫 화면 스위치로 그룹을 바꾸면 액션 카드를 새로 읽게 한다(카드는 자기 목록을 따로 들고 있다). */
+  const [rolesKey, setRolesKey] = useState(0);
+  // 방식을 고르면 옛 내장 정돈 그룹은 꺼져 있고 새 정돈 카드가 받는 일을 한다 — 켜진 쪽을 본다(useBrain.pickTidyGroup).
+  const tidyGroup = pickTidyGroup(groups);
+  // 자동 정돈 = 정돈 액션이 켜져 있고 '직접'이 아님(처음 시작은 '직접'으로 선다 — W5). 목록을 못 읽었으면 켜짐으로 본다(버튼을 숨긴다).
+  const autoTidyOn = !tidyGroup || (tidyGroup.enabled && tidyGroup.trigger_kind !== "manual");
+  const openAdvanced = () => {
+    setAdvanced(true);
+    requestAnimationFrame(() => document.querySelector('[data-testid="brain-advanced"]')?.scrollIntoView?.({ block: "start" }));
+  };
+  /** 열린 변경 미리보기의 실행 id(W2). */
+  const [previewRun, setPreviewRun] = useState<string | null>(null);
   // 켠 직후 세컨드 브레인 온보딩(L5) — 건너뛸 수 있다.
   const [onboarding, setOnboarding] = useState(false);
-
-  const roleOptions = BRAIN_ROLES.map((r) => ({
-    value: r,
-    label: roleLabel(r) ?? r,
-    disabled: r === "wiki" && wikiTaken,
-    title: r === "wiki" && wikiTaken ? t("brain.role_wiki_taken") : undefined,
-  }));
-
-  const commitCap = () => {
-    const n = Number(capDraft);
+  const [modal, setModal] = useState<"review" | null>(null);
+  /** 사용법 「하기」 줄의 방식 — 폴더 카드가 알려 준다(미리 보기 중이면 바꿀 방식). */
+  const [methodShown, setMethodShown] = useState<BrainMethodShown>();
+  // 하루 호출 상한 인라인 편집 — 0 은 세컨드 브레인을 하루 멈추므로 한 번 되묻는다(Q12).
+  const [capDraft, setCapDraft] = useState<string | null>(null);
+  const [capZeroAsk, setCapZeroAsk] = useState(false);
+  const commitCap = (n: number) => {
     setCapDraft(null);
-    if (capDraft === null || !Number.isInteger(n) || n < 1 || n > 10_000 || n === settings.brain_daily_call_cap) return;
-    void save({ brain_daily_call_cap: n });
+    setCapZeroAsk(false);
+    if (n !== settings.brain_daily_call_cap) void save({ brain_daily_call_cap: n });
+  };
+  const onCapBlur = () => {
+    const n = Number(capDraft);
+    if (capDraft === null || capDraft.trim() === "" || !Number.isInteger(n) || n < 0 || n > 10_000) return setCapDraft(null);
+    if (n === 0 && settings.brain_daily_call_cap !== 0) return setCapZeroAsk(true);
+    commitCap(n);
   };
 
-  const commitLight = () => {
-    const m = (lightDraft ?? "").trim();
-    const draft = lightDraft;
-    setLightDraft(null);
-    if (draft === null || m.length > 128 || m === settings.brain_light_model) return;
-    void save({ brain_light_model: m });
+  // 처음 켜기 = 기능 고르기(W5) — [직접 고르기]는 예전 시작 제안 모달(W4, Q3′). 닫으면 저장 0 — 스위치는 꺼진 채다.
+  const [starting, setStarting] = useState<"pick" | "custom" | null>(null);
+  const onFirstEnable = () => setStarting("pick");
+  /**
+   * 시작 성공 뒤 — `useBrain.enable` 처럼 기기 스위치를 켜고 다시 읽는다.
+   * 기본 시작 창(`BrainStartModal`)은 창 안에서 바로 준비 완료 화면으로 넘어가므로 닫지 않고, [직접 고르기](`RoleProposalModal`)만 기존 온보딩을 연다.
+   */
+  const onStartModalComplete = async (): Promise<boolean> => {
+    const ok = await save({ brain_enabled: true });
+    await reload();
+    return ok;
+  };
+  const onCustomStarted = async (picks: StartPicks) => {
+    setStarting(null);
+    if ((await save({ brain_enabled: true })) && picks.tidy) setOnboarding(true);
+    await reload();
+  };
+  const onToggle = (next: boolean) => {
+    if (!next) return void disable();
+    if (neverStarted) return onFirstEnable();
+    void enable();
   };
 
-  const lastTidy = status?.last_tidy_at ? formatDateTime(status.last_tidy_at, useSettingsStore.getState().uiLang) || status.last_tidy_at : t("brain.status_never");
+  const uiLang = useSettingsStore.getState().uiLang;
+  const lastRun = runs.find((r) => !r.dry_run);
+  const lastWhen = lastRun ? formatDateTime(lastRun.finished_at ?? lastRun.started_at, uiLang) || lastRun.started_at : status?.last_tidy_at ? formatDateTime(status.last_tidy_at, uiLang) || status.last_tidy_at : null;
+  const forecast = status ? expectedCallsToday(status) : null;
+  const closeModal = () => setModal(null);
+  const all = !section;
+  const summary = section === "summary";
+
+  const pendingTop = (
+    <div className="bsb__top">
+      <span data-testid="brain-sum-pending">
+        {status ? t("brain.sum_pending_value", { n: status.pending }) : ""}
+        {forecast && <span data-testid="brain-forecast"> · {t(forecast.overflow ? "brain.status_forecast_over" : forecast.lowerBound ? "brain.status_forecast_min" : "brain.status_forecast", { calls: forecast.calls })}</span>}
+      </span>
+    </div>
+  );
+  const featureList = (
+    <BrainFeatureList
+      groups={groups}
+      folders={folders}
+      settings={settings}
+      busy={busy}
+      onToggle={(g, next) => void setGroupOn(g, next).then((ok) => ok && setRolesKey((k) => k + 1))}
+      onAutoTidy={() => void enableAutoTidy().then((ok) => ok && setRolesKey((k) => k + 1))}
+      onEdit={() => (all ? openAdvanced() : onNavigate?.("brain_adv"))}
+    />
+  );
+  // ponytail: 승인 대기 = 확인 요청 덱(BrainReviewModal) 한 곳에서 처리한다 — 합치기·지침 제안을 같은 덱에서 보여 주는 인라인 목록은 덱을 쪼갤 때.
+  const reviewBand = (
+    <BandAccordion testId="brain-band-review" label={t("brain.band_review", { n: reviewCount })} dot={reviewCount > 0} summary={reviewCount === 0 ? t("brain.band_review_none") : undefined}>
+      <span data-testid="brain-sum-review">{reviewCount}</span>
+      <div>
+        <button type="button" className="btn btn--sm" data-testid="brain-review-open" disabled={reviewCount === 0} onClick={() => setModal("review")} {...reviewIntent}>
+          {t("brain.review_open")}
+        </button>
+      </div>
+    </BandAccordion>
+  );
+  const runsBand = (
+    <BandAccordion
+      testId="brain-band-runs"
+      label={t("brain.band_runs")}
+      summary={<span data-testid="brain-sum-recent">{lastWhen ? (lastRun ? t("brain.sum_recent_value", { when: lastWhen, n: lastRun.applied_count }) : lastWhen) : t("brain.status_never")}</span>}
+    >
+      <BrainRunHistory runs={runs} onUndo={undoRun} />
+    </BandAccordion>
+  );
+  const usageCard = <BrainUsageCard folders={folders} groups={groups} settings={settings} reviewCount={reviewCount} onReview={() => setModal("review")} digestAt={settings.brain_review_digest_at} onDigestAt={(v) => void save({ brain_review_digest_at: v })} method={methodShown} />;
+  const readCard = workspaceId ? (
+    <SettingsCard title={t("brain.rf_title")} icon={<IconBrain size={14} strokeWidth={2} />} testId="brain-read-features-card">
+      <BrainReadFeatures workspaceId={workspaceId} folders={folders} />
+    </SettingsCard>
+  ) : null;
 
   return (
     <>
@@ -107,256 +201,188 @@ export function BrainSection({ onNavigate }: { onNavigate?: (page: string) => vo
       {onboarding && (
         <BrainOnboardingModal
           folders={folders}
-          period={settings.brain_tidy_period}
-          onSavePeriod={(p) => save({ brain_tidy_period: p as typeof settings.brain_tidy_period })}
+          pending={status?.pending ?? null}
           onRunTen={() => runNow(10)}
+          onPreview={async () => {
+            const r = await previewTidy(10);
+            if (r.ok) setPreviewRun(r.runId);
+            return r;
+          }}
           onClose={() => setOnboarding(false)}
         />
       )}
-
-      {/* 스위치는 카드 제목 줄 actions, [지금 정돈]·마지막 정돈은 일정 그룹 첫 행(리드 카드 철회, 2026-11-09). */}
-      <SettingsCard
-        title={t("brain.toggle")}
-        icon={<IconAi size={14} strokeWidth={2} />}
-        testId="settings-brain-card"
-        anchor="brain_enabled"
-        actions={
-          firstRun || emptyOn ? undefined : <Toggle
-            checked={on}
-            busy={busy}
-            disabled={!workspaceId}
-            onChange={(next) => (next ? startDefault() : void disable())}
-            aria-label={t("brain.toggle")}
-            data-testid="brain-enabled-toggle"
+      {previewRun && (
+        <Suspense fallback={null}>
+          <TidyPreviewModal
+            runId={previewRun}
+            autoOn={autoTidyOn}
+            onEnableAuto={enableAutoTidy}
+            onUndo={(id) => undoRun(id)}
+            onClose={() => {
+              setPreviewRun(null);
+              void reload();
+            }}
           />
-        }
-      >
-        <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)", lineHeight: "var(--lh-ui)" }} data-testid="brain-desc">
-          {t("brain.toggle_desc")}
-          <br />
-          {t("brain.toggle_device")}
-        </p>
-
-        {firstRun && (
-          <div data-testid="brain-start-choice" style={{ display: "flex", gap: "var(--space-3)", marginTop: "var(--space-5)" }}>
-            <StartCard testId="brain-start-default" title={t("brain.start_default_title")} desc={t("brain.start_default_desc")} primary disabled={busy || !workspaceId} onClick={startDefault} />
-            <StartCard testId="brain-start-empty" title={t("brain.start_empty_title")} desc={t("brain.start_empty_desc")} disabled={busy || !workspaceId} onClick={() => void startEmpty()} />
-          </div>
-        )}
-
-        {emptyOn && (
-          <SettingsRow
-            label={<span data-testid="brain-empty-roles">{t("brain.empty_roles")}</span>}
-            control={
-              <button type="button" className="btn" data-testid="brain-add-default-set" disabled={busy || !workspaceId} onClick={startDefault}>
-                {t("brain.add_default_set")}
-              </button>
-            }
+        </Suspense>
+      )}
+      {starting === "pick" && workspaceId && (
+        <BrainStartModal
+          workspaceId={workspaceId}
+          folders={folders}
+          pending={status?.pending ?? null}
+          onClose={() => setStarting(null)}
+          onStarted={() => onStartModalComplete()}
+          onRunTen={() => runNow(10)}
+          onPreview={async () => {
+            const r = await previewTidy(10);
+            if (r.ok) setPreviewRun(r.runId);
+            return r;
+          }}
+          onCustom={() => setStarting("custom")}
+        />
+      )}
+      {starting === "custom" && workspaceId && (
+        <Suspense fallback={null}>
+          <RoleProposalModal
+            workspaceId={workspaceId}
+            mode="start"
+            folders={folders}
+            onNavigate={onNavigate}
+            onClose={() => setStarting(null)}
+            onApplied={(defs: ProposedRole[]) => void onCustomStarted({ tidy: defs.some((d) => d.builtin === "tidy"), report: defs.some((d) => d.builtin === "report") })}
           />
-        )}
+        </Suspense>
+      )}
+      {modal === "review" && (
+        <Suspense fallback={null}>
+          <BrainReviewModal
+            onClose={() => {
+              closeModal();
+              void reload();
+            }}
+          />
+        </Suspense>
+      )}
 
-        {on && (
-          <div data-testid="brain-status-group" style={{ marginTop: "var(--space-5)" }}>
-              {status ? (
-                <div style={{ display: "flex", gap: "var(--space-3)" }}>
-                  <Stat testId="brain-stat-pending" label={t("brain.stat_pending")} value={t("brain.stat_pending_value", { n: status.pending })} />
-                  <Stat testId="brain-stat-topics" label={t("brain.stat_topics")} value={t("brain.stat_topics_value", { n: status.topics })} />
-                  <Stat testId="brain-stat-calls" label={t("brain.stat_calls")} value={`${status.calls_today} / ${status.call_cap}`} />
-                </div>
-              ) : null}
-              <SettingsRow
-                label={
-                  <span data-testid="brain-status-line">
-                    {status ? t("brain.status_last", { when: lastTidy }) : ""}
-                    {status &&
-                      (() => {
-                        const f = expectedCallsToday(status);
-                        return <span data-testid="brain-forecast"> · {t(f.overflow ? "brain.status_forecast_over" : f.lowerBound ? "brain.status_forecast_min" : "brain.status_forecast", { calls: f.calls })}</span>;
-                      })()}
-                  </span>
-                }
-                control={
-                  <button
-                    type="button"
-                    className="btn"
-                    data-testid="brain-run-now"
-                    disabled={!aiEnabled}
-                    onClick={() => void runNow().then((ok) => ok && emitNotice(t("brain.run_now_started")))}
-                  >
-                    {t("brain.run_now")}
-                  </button>
-                }
-              />
-          </div>
-        )}
-      </SettingsCard>
-
-      {/* 빈 채로 시작한 노트북(Q6)도 역할을 하나씩 넣는다. */}
-      {/* 질문 답변 역할(W5)은 정돈(세컨드 브레인)과 무관하게 돌므로 꺼진 노트북에서도 목록·고치기가 닿아야 한다 — 켜진 뒤엔 아래 묶음 안의 같은 카드. */}
-      {!on && workspaceId && <RolesCard workspaceId={workspaceId} folders={folders} reloadFolders={reload} aiEnabled={aiEnabled} />}
-
-      {on && (
+      {/* 첫 장(summary)·한 장짜리(전체) — 제목 줄 스위치. 전체 모양은 딥링크 `brain` 이 그대로 연다(앵커 이름 불변). */}
+      {(all || summary) && (
         <>
-            <SettingsCard title={t("brain.schedule_title")} icon={<IconCalendar size={14} strokeWidth={2} />} testId="brain-schedule-group">
-              <SettingsRow
-                label={t("brain.tidy_period")}
-                control={
-                  <SegmentedControl width={SETTINGS_CTRL_WIDTH}
-                    value={settings.brain_tidy_period}
-                    onChange={(v) => void save({ brain_tidy_period: v })}
-                    ariaLabel={t("brain.tidy_period")}
-                    options={[
-                      { value: "daily", label: t("brain.period_daily") },
-                      { value: "weekly", label: t("brain.period_weekly") },
-                      { value: "monthly", label: t("brain.period_monthly") },
-                    ]}
-                  />
-                }
-              />
-              <SettingsRow
-                label={t("brain.tidy_at")}
-                control={<TimeField value={settings.brain_tidy_at} onCommit={(v) => void save({ brain_tidy_at: v })} ariaLabel={t("brain.tidy_at")} data-testid="brain-tidy-at" />}
-              />
-              <SettingsRow
-                label={t("brain.report_period")}
-                control={
-                  <SegmentedControl width={SETTINGS_CTRL_WIDTH}
-                    value={settings.brain_report_period}
-                    onChange={(v) => void save({ brain_report_period: v })}
-                    ariaLabel={t("brain.report_period")}
-                    options={[
-                      { value: "twice_daily", label: t("brain.period_twice_daily") },
-                      { value: "daily", label: t("brain.period_daily") },
-                      { value: "weekly", label: t("brain.period_weekly") },
-                      { value: "monthly", label: t("brain.period_monthly") },
-                    ]}
-                  />
-                }
-              />
-              {(settings.brain_report_period === "weekly" || settings.brain_report_period === "monthly") && (
-                <SettingsRow
-                  label={t("brain.report_day")}
-                  control={
-                    <Select
-                      value={String(settings.brain_report_day)}
-                      onChange={(v) => void save({ brain_report_day: Number(v) })}
-                      options={dayOptions()}
-                      ariaLabel={t("brain.report_day")}
-                      testid="brain-report-day"
-                    />
-                  }
-                />
-              )}
-            </SettingsCard>
+          {summary && <StackCollectLane onNavigate={onNavigate} />}
+          <SettingsCard
+            title={t("brain.toggle")}
+            hint={t("brain.help")}
+            icon={<IconBrain size={14} strokeWidth={2} />}
+            testId="settings-brain-card"
+            anchor="brain_enabled"
+            actions={
+              <>
+                <span style={{ display: "inline-flex" }} {...(neverStarted ? proposalIntent : {})}>
+                  <Toggle checked={on} busy={busy} disabled={!workspaceId || (!aiEnabled && !on)} onChange={onToggle} aria-label={t("brain.toggle")} data-testid="brain-enabled-toggle" />
+                </span>
+              </>
+            }
+          >
+            {on && all && (
+              <div className="bsb" data-testid="brain-summary">
+                {pendingTop}
+                {featureList}
+                {reviewBand}
+                {runsBand}
+              </div>
+            )}
+            {summary && (
+              <div className="bsb" data-testid="brain-summary-lines">
+                {on ? (
+                  <>
+                    {pendingTop}
+                    <StackNav testId="stack-nav-how" label={t("brain.sk_how")} value={t("brain.sk_how_hint")} onClick={() => onNavigate?.("brain_how")} />
+                    <StackNav testId="stack-nav-log" label={t("brain.sk_log")} value={lastWhen ?? t("brain.status_never")} onClick={() => onNavigate?.("brain_log")} />
+                  </>
+                ) : (
+                  <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)" }}>{!aiEnabled ? t("brain.sk_ai_off") : t("brain.sk_off")}</p>
+                )}
+              </div>
+            )}
+          </SettingsCard>
+          {summary && on && <StackNav testId="stack-nav-adv" label={t("brain.adv_title")} value={t("brain.sk_adv_hint")} onClick={() => onNavigate?.("brain_adv")} />}
+        </>
+      )}
 
-            <SettingsCard title={t("brain.roles_title")} hint={t("brain.roles_hint")} icon={<IconFolder size={14} strokeWidth={2} />} testId="brain-roles-group">
-              {roleFolders.length === 0 ? (
-                <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("brain.roles_empty")}</p>
-              ) : (
-                <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
-                  {roleFolders.map((f) => (
-                    <li key={f.id} data-testid="brain-role-folder" data-folder-id={f.id} style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
-                      <span style={{ fontSize: "var(--text-md)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.name}</span>
-                      <Pill tone="muted">{roleLabel(f.auto_role)}</Pill>
-                      <span style={{ flex: 1 }} />
-                      <button type="button" style={linkBtn} data-testid="brain-role-rules" onClick={() => void openFolderRulesInMain(f.id)}>
-                        {t("brain.role_open_rules")}
-                      </button>
-                      <button type="button" className="btn btn--sm" data-testid="brain-role-remove" onClick={() => void setRole(f.id, null)}>
-                        {t("brain.role_remove")}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {plainFolders.length > 0 && (
-                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap", marginTop: "var(--space-4)" }}>
-                  <Select
-                    value={pickFolder}
-                    onChange={setPickFolder}
-                    options={plainFolders.map((f) => ({ value: f.id, label: f.name }))}
-                    ariaLabel={t("brain.roles_title")}
-                    testid="brain-role-folder-pick"
-                  />
-                  <Select
-                    value={pickRole}
-                    onChange={setPickRole}
-                    options={roleOptions}
-                    ariaLabel={t("brain.role_label")}
-                    testid="brain-role-pick"
-                  />
-                  <button
-                    type="button"
-                    className="btn"
-                    data-testid="brain-role-add"
-                    disabled={!pickFolder}
-                    onClick={() => void setRole(pickFolder, pickRole).then((ok) => ok && setPickFolder(""))}
-                  >
-                    {t("brain.role_add")}
-                  </button>
-                </div>
-              )}
-            </SettingsCard>
+      {!all && !summary && !on && (
+        <p data-testid="brain-section-off" style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--muted)" }}>
+          {t("brain.sk_off")}
+        </p>
+      )}
 
-            {workspaceId && <RolesCard workspaceId={workspaceId} folders={folders} reloadFolders={reload} aiEnabled={aiEnabled} />}
+      {on && section === "how" && (
+        <>
+          <SettingsCard title={t("brain.sk_features")} icon={<IconBrain size={14} strokeWidth={2} />} testId="brain-features-card">
+            {featureList}
+          </SettingsCard>
+          {usageCard}
+          {workspaceId && <BrainFoldersCard folders={folders} reloadFolders={reload} workspaceId={workspaceId} onMethod={setMethodShown} />}
+          {readCard}
+        </>
+      )}
 
-            <SettingsCard title={t("brain.usage_models_title")} icon={<IconSettings size={14} strokeWidth={2} />} testId="brain-advanced">
-                <SettingsRow
-                  label={t("brain.cap_label")}
-                  hint={t("brain.cap_hint")}
-                  control={
-                    <input
-                      type="number"
-                      className="field"
-                      min={1}
-                      max={10000}
-                      aria-label={t("brain.cap_label")}
-                      data-testid="brain-cap"
-                      value={capDraft ?? String(settings.brain_daily_call_cap)}
-                      onChange={(e) => setCapDraft(e.target.value)}
-                      onBlur={commitCap}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") e.currentTarget.blur();
-                      }}
-                    />
-                  }
-                />
-                <SettingsRow
-                  label={t("brain.light_model_label")}
-                  hint={t("brain.light_model_hint")}
-                  control={
-                    <input
-                      type="text"
-                      className="field"
-                      maxLength={128}
-                      aria-label={t("brain.light_model_label")}
-                      data-testid="brain-light-model"
-                      placeholder={t("brain.light_model_placeholder")}
-                      value={lightDraft ?? settings.brain_light_model}
-                      onChange={(e) => setLightDraft(e.target.value)}
-                      onBlur={commitLight}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") e.currentTarget.blur();
-                      }}
-                    />
-                  }
-                />
-                <SettingsRow
-                  label={t("brain.model_label")}
-                  hint={t("brain.model_hint")}
-                  control={
-                    <button type="button" style={linkBtn} data-testid="brain-model-open" disabled={!onNavigate} onClick={() => onNavigate?.("ai")}>
-                      {t("brain.model_open")}
-                    </button>
-                  }
-                />
-                <p style={{ margin: "var(--space-4) 0", fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("brain.instructions_hint")}</p>
-                <AiInternalInstructionsEditor only={INSTRUCTION_IDS} initialId={AUTOMATION_CLASSIFY_ID} />
-            </SettingsCard>
+      {on && section === "log" && (
+        <SettingsCard title={t("brain.sk_log")} icon={<IconBrain size={14} strokeWidth={2} />} testId="brain-log-card">
+          <div className="bsb">
+            {pendingTop}
+            {reviewBand}
+            {runsBand}
+          </div>
+        </SettingsCard>
+      )}
 
-            <SettingsCard title={t("brain.history_title")} icon={<IconHistory size={14} strokeWidth={2} />} testId="brain-history-group">
-              <BrainRunHistory runs={runs} onUndo={undoRun} />
+      {on && all && usageCard}
+      {on && all && readCard}
+
+      {on && (all || section === "advanced") && (
+        <>
+          {all && (
+            <button type="button" className="btn btn--sm" style={{ alignSelf: "flex-start" }} aria-expanded={advanced} data-testid="brain-advanced-toggle" onClick={() => setAdvanced((o) => !o)}>
+              {advanced ? "▾" : "▸"} {t("brain.adv_title")}
+            </button>
+          )}
+          {/* 접혀도 마운트는 그대로 — 여닫기는 저장하지 않는다(W5). 고급 장(advanced)은 늘 펼쳐 있다. */}
+          <div data-testid="brain-advanced" style={{ display: advanced || !all ? "flex" : "none", flexDirection: "column", gap: "var(--space-4)" }}>
+            <div className="bsb__top">
+              <label className="bsb__cap" title={t("brain.cap_hint")}>
+                {t("brain.cap_label")}
+                <input
+                  type="number"
+                  className="field"
+                  min={0}
+                  max={10000}
+                  aria-label={t("brain.cap_label")}
+                  data-testid="brain-cap"
+                  value={capDraft ?? String(settings.brain_daily_call_cap)}
+                  onChange={(e) => setCapDraft(e.target.value)}
+                  onBlur={onCapBlur}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                  }}
+                />
+              </label>
+            </div>
+            {capZeroAsk && (
+              <div role="alertdialog" data-testid="brain-cap-zero-confirm" style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "var(--text-sm)", color: "var(--muted)" }}>{t("brain.cap_zero_confirm")}</span>
+                <button type="button" className="btn btn--sm" data-testid="brain-cap-zero-yes" onClick={() => commitCap(0)}>
+                  {t("brain.cap_zero_yes")}
+                </button>
+                <button type="button" className="btn btn--sm" data-testid="brain-cap-zero-no" onClick={() => { setCapZeroAsk(false); setCapDraft(null); }}>
+                  {t("common.cancel")}
+                </button>
+              </div>
+            )}
+            {all && workspaceId && <BrainFoldersCard folders={folders} reloadFolders={reload} workspaceId={workspaceId} onMethod={setMethodShown} />}
+            {workspaceId && <RolesCard key={rolesKey} workspaceId={workspaceId} folders={folders} reloadFolders={reload} aiEnabled={aiEnabled} builtin={{ settings, save }} onNavigate={onNavigate} history={{ runs, onUndo: undoRun }} />}
+            <SettingsCard title={t("brain.instructions_title")} hint={t("brain.instructions_hint")} icon={<IconScroll size={14} strokeWidth={2} />} testId="brain-instructions-card">
+              <InstructionsLock />
             </SettingsCard>
+          </div>
         </>
       )}
     </>

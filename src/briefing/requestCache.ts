@@ -3,7 +3,7 @@
  * 모듈 스코프 = 창 단위(창은 별도 웹뷰라 창이 열릴 때마다 비어 시작한다). 진행 중 Promise 도 공유하고,
  * 실패는 캐시하지 않는다. fresh(=사용자 reload·포커스 복귀 뒤 TTL 경과)는 캐시를 우회하고 덮어쓴다.
  * 키 접두: cal:/rt: 일정, habit: 습관, src: 수집 소스, recent: 최근 수집, od: 지난 알림, proposals: 변경 검토 덱.
- * ponytail: 본 창에서의 변경은 이벤트가 아니라 TTL+포커스 복귀(+습관 체크 시 즉시 무효화)로만 반영된다(새 IPC 채널 금지 결정).
+ * 변경 반영: 일정(cal:·od:)과 루틴(rt:)은 scheduleVersion 이, 습관은 notifyHabitsChanged 가 비운다. 그 밖(다른 창의 습관 변경 등)은 TTL+포커스 복귀다.
  */
 export const REQUEST_TTL_MS = 60_000;
 

@@ -6,8 +6,8 @@ use std::path::Path;
 
 const INIT_ROWS: usize = 100;
 const INIT_COLS: usize = 26;
-const MAX_ROWS: usize = 1000;
-const MAX_COLS: usize = 52;
+pub(crate) const MAX_ROWS: usize = 1000;
+pub(crate) const MAX_COLS: usize = 52;
 
 /// CSV/TSV 파일 → 시트 JSON 문자열 + truncated. 구분자는 호출부가 확장자로 결정해 넘긴다
 /// (csv=',' · tsv='\t') — 여기서 추측하지 않는다.
@@ -52,7 +52,7 @@ pub fn rows_to_sheet_json(rows: Vec<Vec<String>>) -> (String, bool) {
 
 /// UTF-8 우선(BOM 제거), 실패 시 CP949 폴백(EUC-KR — WHATWG 정의상 CP949 상위호환이라
 /// encoding_rs::EUC_KR 이 정확히 이 용도). 폴백은 조용히 한다 — 사용자가 할 수 있는 일이 없다.
-fn read_text_with_fallback(path: &Path) -> AppResult<String> {
+pub(crate) fn read_text_with_fallback(path: &Path) -> AppResult<String> {
     let bytes = std::fs::read(path).map_err(crate::error::io)?;
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
     match std::str::from_utf8(bytes) {

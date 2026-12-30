@@ -1,0 +1,188 @@
+/* 대시보드 타임라인 탭 전용 스타일 (W8 Q12) — 색 리터럴 0, 굵기 400/600, 앱 토큰만 사용. */
+
+.tl-bar-handle {
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease;
+}
+.tl-bar:hover .tl-bar-handle,
+.tl-bar-handle:hover,
+.tl-bar[data-resizing="true"] .tl-bar-handle {
+  opacity: 1;
+}
+
+.tl-tick {
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+  transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+.tl-tick[data-major="true"] {
+  color: var(--text);
+}
+.tl-tick:hover,
+.tl-tick[data-hover="true"] {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.tl-today-line {
+  position: absolute;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.tl-today-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 3;
+}
+.tl-today-label {
+  position: absolute;
+  top: var(--space-1);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 18px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.tl-hover-guide {
+  position: absolute;
+  width: 0;
+  border-left: 1px dashed color-mix(in srgb, var(--text) 28%, transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+.tl-hover-label {
+  position: absolute;
+  top: 3px;
+  background: var(--surface-base);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 20px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.tl-bucket {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 42%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  border-top: none;
+  border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--text);
+  padding: 0;
+  transition: background var(--dur-fast) ease;
+}
+.tl-bucket:hover,
+.tl-bucket:focus-visible {
+  background: color-mix(in srgb, var(--accent) 62%, transparent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.tl-bucket-count {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.tl-overflow-chip {
+  position: absolute;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 var(--space-2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+.tl-overflow-chip:hover,
+.tl-overflow-chip:focus-visible {
+  background: var(--hover);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.tl-overflow-pop {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: 248px;
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2);
+  gap: var(--space-1);
+}
+.tl-overflow-head {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 var(--space-1) var(--space-1);
+  border-bottom: 1px solid var(--divider);
+}
+.tl-overflow-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+}
+.tl-overflow-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.tl-overflow-row:hover,
+.tl-overflow-row:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.tl-overflow-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.tl-overflow-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

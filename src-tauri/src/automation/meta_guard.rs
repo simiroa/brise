@@ -4,6 +4,7 @@
 // Approve 일 때 제안(suggestions kind='meta_overwrite')으로 남긴다. 사람은 제안을 수락해야만(`suggestion_set_status` accepted) 값이 바뀐다.
 use super::policy::{self, Action, Ctx, Grade};
 use crate::error::{db as dberr, AppResult};
+use crate::repo::ai::gate::{self, ActionKind};
 use crate::repo::automation::runs;
 use crate::repo::{provenance, suggestions};
 use rusqlite::{Connection, OptionalExtension};
@@ -31,8 +32,37 @@ fn propose(conn: &Connection, ws: &str, automation_id: &str, run_id: &str, note_
     let payload = json!({ "note_id": note_id, "field": field, "value": value, "current": current });
     suggestions::upsert_meta_overwrite(conn, ws, note_id, field, &payload.to_string())?;
     // 확인 필요 목록·브리프 제안 덱에 이 노트가 오르게 한다(수락은 제안 행으로, [확인] 은 목록에서 내리기만).
-    runs::log_event(conn, automation_id, Some(run_id), "unsure", Some("meta_overwrite"), Some(field), Some(note_id), None, &crate::util::now_iso());
+    let now = crate::util::now_iso();
+    runs::log_event(conn, automation_id, Some(run_id), "unsure", Some("meta_overwrite"), Some(field), Some(note_id), None, &now);
+    crate::repo::automation::note_trace::put(conn, note_id, Some(automation_id), Some(run_id), crate::repo::automation::note_trace::act::DEFERRED, crate::repo::automation::note_trace::Reason::HumanMetaProtected, Some(&json!({ "field": field })), &now);
     Ok(())
+}
+
+/// 날짜·지역 칸이 비었나 — (날짜, 지역). 날짜는 늘 값이 있으므로(만든 날 자리표시자) 출처 `default` 가 곧 "빈 칸"이다.
+pub fn empty_fields(conn: &Connection, note_id: &str) -> AppResult<(bool, bool)> {
+    let (date_by, _, _) = provenance::of_note(conn, note_id)?;
+    let region: Option<String> = conn.query_row("SELECT region FROM notes WHERE id=?1", [note_id], |r| r.get(0)).map_err(dberr)?;
+    Ok((date_by == provenance::SetBy::Default.as_str(), region.is_none_or(|r| r.trim().is_empty())))
+}
+
+/// 이 폴더에서 쓸 수 있는 칸만 `p` 에 남긴다 — 메타 폴더는 그대로, 지침 있는 사용자 폴더는 **빈 날짜·지역만**(`FillEmptyMeta`).
+/// 반환 = 쓸 것이 남았나(메타를 아예 못 붙이는 폴더면 false).
+pub fn fit_to_folder(conn: &Connection, folder_id: &str, note_id: &str, p: &mut Value) -> AppResult<bool> {
+    if gate::folder_allows(conn, folder_id, ActionKind::SetMeta)? {
+        return Ok(true);
+    }
+    if !gate::folder_allows(conn, folder_id, ActionKind::FillEmptyMeta)? {
+        return Ok(false);
+    }
+    let (date_empty, region_empty) = empty_fields(conn, note_id)?;
+    let Some(o) = p.as_object_mut() else { return Ok(false) };
+    o.retain(|k, _| match k.as_str() {
+        "note_id" => true,
+        "year" | "month" | "day" | "start_time" => date_empty,
+        "region" | "lat" | "lng" => region_empty,
+        _ => false,
+    });
+    Ok(o.len() > 1)
 }
 
 /// 반환 = 제안으로 돌린 칸 수. `p` 는 호출자가 그대로 `set_meta` 로 적용한다.

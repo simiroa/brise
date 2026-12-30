@@ -1,0 +1,2055 @@
+{
+ "_doc": "화면이 줄에 쓰는 글 → 의도(PLAN-2026-11-17-brain-one-model R1). 생성기 src/components/brain/uiLines.fixture.test.ts — 손으로 고치지 않는다. Rust automation::ui_lines 가 파서·변환으로 의도를 다시 만든다. folders/groups/notes = 시험 어휘.",
+ "folders": [
+  {
+   "id": "fa",
+   "name": "자료"
+  },
+  {
+   "id": "fb",
+   "name": "기록"
+  },
+  {
+   "id": "fw",
+   "name": "위키"
+  },
+  {
+   "id": "fi",
+   "name": "받은편지함"
+  }
+ ],
+ "groups": [
+  {
+   "id": "g0",
+   "name": "이 액션"
+  },
+  {
+   "id": "g1",
+   "name": "주간 정리"
+  }
+ ],
+ "notes": [
+  "요약 지침"
+ ],
+ "cases": [
+  {
+   "id": "when/time-daily",
+   "locale": "ko",
+   "role": "when",
+   "text": "매일 07:00 되면",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-weekdays",
+   "locale": "ko",
+   "role": "when",
+   "text": "평일 07:00 되면",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-weekend",
+   "locale": "ko",
+   "role": "when",
+   "text": "주말 07:00 되면",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=SA,SU",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-mon-wed",
+   "locale": "ko",
+   "role": "when",
+   "text": "매주 월·수 07:00 되면",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,WE",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-two-times",
+   "locale": "ko",
+   "role": "when",
+   "text": "매주 월·수 09:00, 18:00 되면",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,WE",
+     "time": "09:00",
+     "times": [
+      "09:00",
+      "18:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/interval-1",
+   "locale": "ko",
+   "role": "when",
+   "text": "1시간마다 조용한 시간은 쉬고",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "interval_hours": 1,
+     "quiet": true
+    }
+   }
+  },
+  {
+   "id": "when/interval-3-night",
+   "locale": "ko",
+   "role": "when",
+   "text": "3시간마다 밤에도",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "interval_hours": 3,
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/new-0",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 새 노트가 오면 바로",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 0,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-5",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 새 노트가 오면 5분 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 5,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-10",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 새 노트가 오면 10분 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 10,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-30",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 새 노트가 오면 30분 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 30,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-60",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 새 노트가 오면 1시간 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 60,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-1440",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 새 노트가 오면 다음 날",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 1440,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/edit",
+   "locale": "ko",
+   "role": "when",
+   "text": "자료 폴더의 노트가 고쳐지면 10분 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "edit",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/tag",
+   "locale": "ko",
+   "role": "when",
+   "text": "자료 폴더의 노트에 태그가 붙으면 10분 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "tag",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/status",
+   "locale": "ko",
+   "role": "when",
+   "text": "자료 폴더의 노트의 칸반 상태가 바뀌면 10분 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "status",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/moved",
+   "locale": "ko",
+   "role": "when",
+   "text": "다른 폴더에서 자료 폴더로 노트가 옮겨지면 10분 뒤",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "moved",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/count-5",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 노트가 5개 쌓이면",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "count": 5,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/count-1",
+   "locale": "ko",
+   "role": "when",
+   "text": "받은편지함 폴더에 노트가 1개 쌓이면",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "count": 1,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/after-done",
+   "locale": "ko",
+   "role": "when",
+   "text": "「주간 정리」이 끝나면",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "done"
+    }
+   }
+  },
+  {
+   "id": "when/after-ok",
+   "locale": "ko",
+   "role": "when",
+   "text": "「주간 정리」이 성공하면",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "ok"
+    }
+   }
+  },
+  {
+   "id": "when/after-fail",
+   "locale": "ko",
+   "role": "when",
+   "text": "「주간 정리」이 실패하면",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "fail"
+    }
+   }
+  },
+  {
+   "id": "when/manual",
+   "locale": "ko",
+   "role": "when",
+   "text": "직접 실행할 때만",
+   "intent": {
+    "trigger_kind": "manual",
+    "trigger": {}
+   }
+  },
+  {
+   "id": "notify/chat",
+   "locale": "ko",
+   "role": "notify",
+   "text": "챗 카드로 알린다",
+   "intent": {
+    "channel": "chat"
+   }
+  },
+  {
+   "id": "notify/report",
+   "locale": "ko",
+   "role": "notify",
+   "text": "보고서에 한 줄 남긴다",
+   "intent": {
+    "channel": "report"
+   }
+  },
+  {
+   "id": "notify/fail",
+   "locale": "ko",
+   "role": "notify",
+   "text": "실패했을 때만 알린다",
+   "intent": {
+    "channel": "fail"
+   }
+  },
+  {
+   "id": "notify/approve",
+   "locale": "ko",
+   "role": "notify",
+   "text": "승인할 게 생기면 알린다",
+   "intent": {
+    "channel": "approve"
+   }
+  },
+  {
+   "id": "notify/silent",
+   "locale": "ko",
+   "role": "notify",
+   "text": "알리지 않는다",
+   "intent": {
+    "channel": "silent"
+   }
+  },
+  {
+   "id": "step/move",
+   "locale": "ko",
+   "role": "step",
+   "text": "자료 폴더의 노트 전체를 기록 폴더로 옮긴다",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-two-folders",
+   "locale": "ko",
+   "role": "step",
+   "text": "자료·기록 폴더의 노트 전체를 위키 폴더로 옮긴다",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa",
+     "fb"
+    ],
+    "dests": [
+     "fw"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-prev",
+   "locale": "ko",
+   "role": "step",
+   "text": "앞 단계 결과를 기록 폴더로 옮긴다",
+   "intent": {
+    "kind": "move",
+    "input": "prev",
+    "folders": [],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-cond-tag",
+   "locale": "ko",
+   "role": "step",
+   "text": "자료 폴더의 「급함」 태그가 있는 노트 전체를 기록 폴더로 옮긴다",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [
+     {
+      "field": "tag",
+      "op": "has",
+      "value": "급함"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/move-cond-date",
+   "locale": "ko",
+   "role": "step",
+   "text": "자료 폴더의 만든 날 7일 넘게 지난 노트 전체를 기록 폴더로 옮긴다",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [
+     {
+      "field": "created",
+      "op": "before",
+      "n": 7,
+      "unit": "day",
+      "from": "today"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/move-empty",
+   "locale": "ko",
+   "role": "step",
+   "text": "‹폴더 고르기› 폴더의 노트 전체를 ‹옮길 곳› 폴더로 옮긴다",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": [],
+    "holes": true
+   }
+  },
+  {
+   "id": "step/move-instruction",
+   "locale": "ko",
+   "role": "step",
+   "text": "자료 폴더의 노트 전체를 기록 폴더로 옮긴다 · 결정사항만",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [],
+    "instruction": "결정사항만"
+   }
+  },
+  {
+   "id": "step/meta",
+   "locale": "ko",
+   "role": "step",
+   "text": "자료 폴더의 노트 전체에 태그를 단다",
+   "intent": {
+    "kind": "meta",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/meta-prev",
+   "locale": "ko",
+   "role": "step",
+   "text": "앞 단계 결과에 태그를 단다",
+   "intent": {
+    "kind": "meta",
+    "input": "prev",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/meta-cond-tag",
+   "locale": "ko",
+   "role": "step",
+   "text": "자료 폴더의 「급함」 태그가 있는 노트 전체에 태그를 단다",
+   "intent": {
+    "kind": "meta",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [],
+    "conds": [
+     {
+      "field": "tag",
+      "op": "has",
+      "value": "급함"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/tidy",
+   "locale": "ko",
+   "role": "step",
+   "text": "받은편지함 폴더의 노트를 자료·기록 폴더로 분류한다",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [
+     "fi"
+    ],
+    "dests": [
+     "fa",
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/tidy-ai-dest",
+   "locale": "ko",
+   "role": "step",
+   "text": "받은편지함 폴더의 노트를 분류한다",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [
+     "fi"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/tidy-empty",
+   "locale": "ko",
+   "role": "step",
+   "text": "‹정리할 폴더› 폴더의 노트를 분류한다",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": [],
+    "holes": true
+   }
+  },
+  {
+   "id": "step/wiki",
+   "locale": "ko",
+   "role": "step",
+   "text": "주제 노트를 업데이트해 위키 폴더에 둔다",
+   "intent": {
+    "kind": "wiki",
+    "input": "folder",
+    "folders": [],
+    "dests": [
+     "fw"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/wiki-empty",
+   "locale": "ko",
+   "role": "step",
+   "text": "주제 노트를 업데이트한다",
+   "intent": {
+    "kind": "wiki",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/lint",
+   "locale": "ko",
+   "role": "step",
+   "text": "위키 폴더에서 위키를 점검한다",
+   "intent": {
+    "kind": "lint",
+    "input": "folder",
+    "folders": [
+     "fw"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/report",
+   "locale": "ko",
+   "role": "step",
+   "text": "보고서를 써 기록 폴더에 둔다",
+   "intent": {
+    "kind": "report",
+    "input": "folder",
+    "folders": [],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/report-empty",
+   "locale": "ko",
+   "role": "step",
+   "text": "보고서를 쓴다",
+   "intent": {
+    "kind": "report",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "when/time-daily",
+   "locale": "en",
+   "role": "when",
+   "text": "On schedule: every day at 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-weekdays",
+   "locale": "en",
+   "role": "when",
+   "text": "On schedule: weekdays at 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-weekend",
+   "locale": "en",
+   "role": "when",
+   "text": "On schedule: weekends at 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=SA,SU",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-mon-wed",
+   "locale": "en",
+   "role": "when",
+   "text": "On schedule: every Mon·Wed at 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,WE",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-two-times",
+   "locale": "en",
+   "role": "when",
+   "text": "On schedule: every Mon·Wed at 09:00, 18:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,WE",
+     "time": "09:00",
+     "times": [
+      "09:00",
+      "18:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/interval-1",
+   "locale": "en",
+   "role": "when",
+   "text": "Every 1 hour, pausing during quiet hours",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "interval_hours": 1,
+     "quiet": true
+    }
+   }
+  },
+  {
+   "id": "when/interval-3-night",
+   "locale": "en",
+   "role": "when",
+   "text": "Every 3 hours, even at night",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "interval_hours": 3,
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/new-0",
+   "locale": "en",
+   "role": "when",
+   "text": "When a new note arrives in 받은편지함, right away",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 0,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-5",
+   "locale": "en",
+   "role": "when",
+   "text": "When a new note arrives in 받은편지함, after 5 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 5,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-10",
+   "locale": "en",
+   "role": "when",
+   "text": "When a new note arrives in 받은편지함, after 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 10,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-30",
+   "locale": "en",
+   "role": "when",
+   "text": "When a new note arrives in 받은편지함, after 30 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 30,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-60",
+   "locale": "en",
+   "role": "when",
+   "text": "When a new note arrives in 받은편지함, after 1 hour",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 60,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-1440",
+   "locale": "en",
+   "role": "when",
+   "text": "When a new note arrives in 받은편지함, the next day",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 1440,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/edit",
+   "locale": "en",
+   "role": "when",
+   "text": "When a note in 자료 is edited, after 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "edit",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/tag",
+   "locale": "en",
+   "role": "when",
+   "text": "When a note in 자료 gets a tag, after 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "tag",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/status",
+   "locale": "en",
+   "role": "when",
+   "text": "When a note in 자료 has its kanban status changed, after 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "status",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/moved",
+   "locale": "en",
+   "role": "when",
+   "text": "When a note from another folder is moved into 자료, after 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "moved",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/count-5",
+   "locale": "en",
+   "role": "when",
+   "text": "When 5 notes pile up in 받은편지함",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "count": 5,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/count-1",
+   "locale": "en",
+   "role": "when",
+   "text": "When 1 note pile up in 받은편지함",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "count": 1,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/after-done",
+   "locale": "en",
+   "role": "when",
+   "text": "When “주간 정리” finishes",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "done"
+    }
+   }
+  },
+  {
+   "id": "when/after-ok",
+   "locale": "en",
+   "role": "when",
+   "text": "When “주간 정리” succeeds",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "ok"
+    }
+   }
+  },
+  {
+   "id": "when/after-fail",
+   "locale": "en",
+   "role": "when",
+   "text": "When “주간 정리” fails",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "fail"
+    }
+   }
+  },
+  {
+   "id": "when/manual",
+   "locale": "en",
+   "role": "when",
+   "text": "Only when I run it",
+   "intent": {
+    "trigger_kind": "manual",
+    "trigger": {}
+   }
+  },
+  {
+   "id": "notify/chat",
+   "locale": "en",
+   "role": "notify",
+   "text": "Notify in chat",
+   "intent": {
+    "channel": "chat"
+   }
+  },
+  {
+   "id": "notify/report",
+   "locale": "en",
+   "role": "notify",
+   "text": "Add a line to the report",
+   "intent": {
+    "channel": "report"
+   }
+  },
+  {
+   "id": "notify/fail",
+   "locale": "en",
+   "role": "notify",
+   "text": "Notify only on failure",
+   "intent": {
+    "channel": "fail"
+   }
+  },
+  {
+   "id": "notify/approve",
+   "locale": "en",
+   "role": "notify",
+   "text": "Notify when approval is needed",
+   "intent": {
+    "channel": "approve"
+   }
+  },
+  {
+   "id": "notify/silent",
+   "locale": "en",
+   "role": "notify",
+   "text": "Don't notify",
+   "intent": {
+    "channel": "silent"
+   }
+  },
+  {
+   "id": "step/move",
+   "locale": "en",
+   "role": "step",
+   "text": "Move all notes in 자료 to 기록",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-two-folders",
+   "locale": "en",
+   "role": "step",
+   "text": "Move all notes in 자료·기록 to 위키",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa",
+     "fb"
+    ],
+    "dests": [
+     "fw"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-prev",
+   "locale": "en",
+   "role": "step",
+   "text": "Move the previous step's notes to 기록",
+   "intent": {
+    "kind": "move",
+    "input": "prev",
+    "folders": [],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-cond-tag",
+   "locale": "en",
+   "role": "step",
+   "text": "Move all notes in 자료 tagged “급함” to 기록",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [
+     {
+      "field": "tag",
+      "op": "has",
+      "value": "급함"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/move-cond-date",
+   "locale": "en",
+   "role": "step",
+   "text": "Move all notes in 자료 Created over 7 days ago to 기록",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [
+     {
+      "field": "created",
+      "op": "before",
+      "n": 7,
+      "unit": "day",
+      "from": "today"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/move-empty",
+   "locale": "en",
+   "role": "step",
+   "text": "Move all notes in ‹Pick a folder› to ‹Destination›",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": [],
+    "holes": true
+   }
+  },
+  {
+   "id": "step/move-instruction",
+   "locale": "en",
+   "role": "step",
+   "text": "Move all notes in 자료 to 기록 · 결정사항만",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [],
+    "instruction": "결정사항만"
+   }
+  },
+  {
+   "id": "step/meta",
+   "locale": "en",
+   "role": "step",
+   "text": "Tag all notes in 자료",
+   "intent": {
+    "kind": "meta",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/meta-prev",
+   "locale": "en",
+   "role": "step",
+   "text": "Tag the previous step's notes",
+   "intent": {
+    "kind": "meta",
+    "input": "prev",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/meta-cond-tag",
+   "locale": "en",
+   "role": "step",
+   "text": "Tag all notes in 자료 tagged “급함”",
+   "intent": {
+    "kind": "meta",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [],
+    "conds": [
+     {
+      "field": "tag",
+      "op": "has",
+      "value": "급함"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/tidy",
+   "locale": "en",
+   "role": "step",
+   "text": "Sort notes in 받은편지함 into 자료·기록",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [
+     "fi"
+    ],
+    "dests": [
+     "fa",
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/tidy-ai-dest",
+   "locale": "en",
+   "role": "step",
+   "text": "Sort notes in 받은편지함",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [
+     "fi"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/tidy-empty",
+   "locale": "en",
+   "role": "step",
+   "text": "Sort notes in ‹Folders to tidy›",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": [],
+    "holes": true
+   }
+  },
+  {
+   "id": "step/wiki",
+   "locale": "en",
+   "role": "step",
+   "text": "update topic notes in 위키",
+   "intent": {
+    "kind": "wiki",
+    "input": "folder",
+    "folders": [],
+    "dests": [
+     "fw"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/wiki-empty",
+   "locale": "en",
+   "role": "step",
+   "text": "update topic notes",
+   "intent": {
+    "kind": "wiki",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/lint",
+   "locale": "en",
+   "role": "step",
+   "text": "Check the wiki in 위키",
+   "intent": {
+    "kind": "lint",
+    "input": "folder",
+    "folders": [
+     "fw"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/report",
+   "locale": "en",
+   "role": "step",
+   "text": "Write the report in 기록",
+   "intent": {
+    "kind": "report",
+    "input": "folder",
+    "folders": [],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/report-empty",
+   "locale": "en",
+   "role": "step",
+   "text": "Write the report",
+   "intent": {
+    "kind": "report",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "when/time-daily",
+   "locale": "fr",
+   "role": "when",
+   "text": "Planifié : tous les jours à 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-weekdays",
+   "locale": "fr",
+   "role": "when",
+   "text": "Planifié : en semaine à 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-weekend",
+   "locale": "fr",
+   "role": "when",
+   "text": "Planifié : le week-end à 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=SA,SU",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-mon-wed",
+   "locale": "fr",
+   "role": "when",
+   "text": "Planifié : chaque lun·mer à 07:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,WE",
+     "time": "07:00",
+     "times": [
+      "07:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/time-two-times",
+   "locale": "fr",
+   "role": "when",
+   "text": "Planifié : chaque lun·mer à 09:00, 18:00",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=WEEKLY;BYDAY=MO,WE",
+     "time": "09:00",
+     "times": [
+      "09:00",
+      "18:00"
+     ],
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/interval-1",
+   "locale": "fr",
+   "role": "when",
+   "text": "Toutes les 1 h, en pause aux heures calmes",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "interval_hours": 1,
+     "quiet": true
+    }
+   }
+  },
+  {
+   "id": "when/interval-3-night",
+   "locale": "fr",
+   "role": "when",
+   "text": "Toutes les 3 h, même la nuit",
+   "intent": {
+    "trigger_kind": "repeat",
+    "trigger": {
+     "rrule": "FREQ=DAILY",
+     "interval_hours": 3,
+     "quiet": false
+    }
+   }
+  },
+  {
+   "id": "when/new-0",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une nouvelle note arrive dans 받은편지함, tout de suite",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 0,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-5",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une nouvelle note arrive dans 받은편지함, après 5 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 5,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-10",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une nouvelle note arrive dans 받은편지함, après 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 10,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-30",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une nouvelle note arrive dans 받은편지함, après 30 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 30,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-60",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une nouvelle note arrive dans 받은편지함, après 1 h",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 60,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/new-1440",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une nouvelle note arrive dans 받은편지함, le lendemain",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "settle_min": 1440,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/edit",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une note de 자료 est modifiée, après 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "edit",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/tag",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une note de 자료 reçoit une étiquette, après 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "tag",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/status",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une note de 자료 change d’état kanban, après 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "status",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/moved",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand une note d’un autre dossier est déplacée vers 자료, après 10 min",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "moved",
+     "settle_min": 10,
+     "folder": "fa"
+    }
+   }
+  },
+  {
+   "id": "when/count-5",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand 5 notes s'accumulent dans 받은편지함",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "count": 5,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/count-1",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand 1 note s'accumulent dans 받은편지함",
+   "intent": {
+    "trigger_kind": "arrive",
+    "trigger": {
+     "event": "new",
+     "count": 1,
+     "folder": "fi"
+    }
+   }
+  },
+  {
+   "id": "when/after-done",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand « 주간 정리 » se termine",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "done"
+    }
+   }
+  },
+  {
+   "id": "when/after-ok",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand « 주간 정리 » réussit",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "ok"
+    }
+   }
+  },
+  {
+   "id": "when/after-fail",
+   "locale": "fr",
+   "role": "when",
+   "text": "Quand « 주간 정리 » échoue",
+   "intent": {
+    "trigger_kind": "after",
+    "trigger": {
+     "after_group_id": "g1",
+     "on": "fail"
+    }
+   }
+  },
+  {
+   "id": "when/manual",
+   "locale": "fr",
+   "role": "when",
+   "text": "Seulement à la demande",
+   "intent": {
+    "trigger_kind": "manual",
+    "trigger": {}
+   }
+  },
+  {
+   "id": "notify/chat",
+   "locale": "fr",
+   "role": "notify",
+   "text": "Notifier dans le chat",
+   "intent": {
+    "channel": "chat"
+   }
+  },
+  {
+   "id": "notify/report",
+   "locale": "fr",
+   "role": "notify",
+   "text": "Ajouter une ligne au rapport",
+   "intent": {
+    "channel": "report"
+   }
+  },
+  {
+   "id": "notify/fail",
+   "locale": "fr",
+   "role": "notify",
+   "text": "Notifier seulement en cas d'échec",
+   "intent": {
+    "channel": "fail"
+   }
+  },
+  {
+   "id": "notify/approve",
+   "locale": "fr",
+   "role": "notify",
+   "text": "Notifier quand une approbation est requise",
+   "intent": {
+    "channel": "approve"
+   }
+  },
+  {
+   "id": "notify/silent",
+   "locale": "fr",
+   "role": "notify",
+   "text": "Ne pas notifier",
+   "intent": {
+    "channel": "silent"
+   }
+  },
+  {
+   "id": "step/move",
+   "locale": "fr",
+   "role": "step",
+   "text": "Déplacer toutes les notes de 자료 vers 기록",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-two-folders",
+   "locale": "fr",
+   "role": "step",
+   "text": "Déplacer toutes les notes de 자료·기록 vers 위키",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa",
+     "fb"
+    ],
+    "dests": [
+     "fw"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-prev",
+   "locale": "fr",
+   "role": "step",
+   "text": "Déplacer les notes de l'étape précédente vers 기록",
+   "intent": {
+    "kind": "move",
+    "input": "prev",
+    "folders": [],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/move-cond-tag",
+   "locale": "fr",
+   "role": "step",
+   "text": "Déplacer toutes les notes de 자료 étiquetées « 급함 » vers 기록",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [
+     {
+      "field": "tag",
+      "op": "has",
+      "value": "급함"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/move-cond-date",
+   "locale": "fr",
+   "role": "step",
+   "text": "Déplacer toutes les notes de 자료 Créée il y a plus de 7 jours vers 기록",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [
+     {
+      "field": "created",
+      "op": "before",
+      "n": 7,
+      "unit": "day",
+      "from": "today"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/move-empty",
+   "locale": "fr",
+   "role": "step",
+   "text": "Déplacer toutes les notes de ‹Choisir un dossier› vers ‹Destination›",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": [],
+    "holes": true
+   }
+  },
+  {
+   "id": "step/move-instruction",
+   "locale": "fr",
+   "role": "step",
+   "text": "Déplacer toutes les notes de 자료 vers 기록 · 결정사항만",
+   "intent": {
+    "kind": "move",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [
+     "fb"
+    ],
+    "conds": [],
+    "instruction": "결정사항만"
+   }
+  },
+  {
+   "id": "step/meta",
+   "locale": "fr",
+   "role": "step",
+   "text": "Étiqueter toutes les notes de 자료",
+   "intent": {
+    "kind": "meta",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/meta-prev",
+   "locale": "fr",
+   "role": "step",
+   "text": "Étiqueter les notes de l'étape précédente",
+   "intent": {
+    "kind": "meta",
+    "input": "prev",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/meta-cond-tag",
+   "locale": "fr",
+   "role": "step",
+   "text": "Étiqueter toutes les notes de 자료 étiquetées « 급함 »",
+   "intent": {
+    "kind": "meta",
+    "input": "folder",
+    "folders": [
+     "fa"
+    ],
+    "dests": [],
+    "conds": [
+     {
+      "field": "tag",
+      "op": "has",
+      "value": "급함"
+     }
+    ]
+   }
+  },
+  {
+   "id": "step/tidy",
+   "locale": "fr",
+   "role": "step",
+   "text": "Classer les notes de 받은편지함 dans 자료·기록",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [
+     "fi"
+    ],
+    "dests": [
+     "fa",
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/tidy-ai-dest",
+   "locale": "fr",
+   "role": "step",
+   "text": "Classer les notes de 받은편지함",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [
+     "fi"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/tidy-empty",
+   "locale": "fr",
+   "role": "step",
+   "text": "Classer les notes de ‹Dossiers à ranger›",
+   "intent": {
+    "kind": "tidy",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": [],
+    "holes": true
+   }
+  },
+  {
+   "id": "step/wiki",
+   "locale": "fr",
+   "role": "step",
+   "text": "mettre à jour les notes de sujet dans 위키",
+   "intent": {
+    "kind": "wiki",
+    "input": "folder",
+    "folders": [],
+    "dests": [
+     "fw"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/wiki-empty",
+   "locale": "fr",
+   "role": "step",
+   "text": "mettre à jour les notes de sujet",
+   "intent": {
+    "kind": "wiki",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/lint",
+   "locale": "fr",
+   "role": "step",
+   "text": "Vérifier le wiki dans 위키",
+   "intent": {
+    "kind": "lint",
+    "input": "folder",
+    "folders": [
+     "fw"
+    ],
+    "dests": [],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/report",
+   "locale": "fr",
+   "role": "step",
+   "text": "Rédiger le rapport dans 기록",
+   "intent": {
+    "kind": "report",
+    "input": "folder",
+    "folders": [],
+    "dests": [
+     "fb"
+    ],
+    "conds": []
+   }
+  },
+  {
+   "id": "step/report-empty",
+   "locale": "fr",
+   "role": "step",
+   "text": "Rédiger le rapport",
+   "intent": {
+    "kind": "report",
+    "input": "folder",
+    "folders": [],
+    "dests": [],
+    "conds": []
+   }
+  }
+ ]
+}

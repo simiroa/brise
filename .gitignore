@@ -49,3 +49,7 @@ ORIGINAL_REQUEST.md
 
 # tsc -p tsconfig.node.json 이 composite 프로젝트라 저장소 루트에 만든다(커밋 대상 아님)
 tsconfig.node.tsbuildinfo
+
+# 폰 앱(셸) 릴리즈 APK·메타 — build:shell 산출물(바이너리), 커밋하지 않는다
+src-tauri/resources/shell/*.apk
+src-tauri/resources/shell/shell.json

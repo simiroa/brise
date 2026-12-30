@@ -42,6 +42,7 @@ const ENTRIES = [
   { page: "appearance", labelKey: "settings.appearance", keywordKeys: [KW_THEME] },
   { page: "view", labelKey: "settings.page_view" },
   { page: "dashboard", labelKey: "settings.page_dashboard" },
+  { page: "stack", labelKey: "brain.sk_title" },
   { page: "collect", labelKey: "settings.page_collect" },
   { page: "connect", labelKey: "settings.page_connect", keywordKeys: [KW_SYNC] },
   { page: "ai", labelKey: "settings.page_ai", keywordKeys: [KW_AI] },
@@ -57,6 +58,7 @@ const ENTRIES = [
 
   // ── 일반 ──
   { page: "general", anchor: "update_check_auto", labelKey: "settings.update_check_auto", requires: "desktop" },
+  { page: "general", anchor: "update_notes", labelKey: "settings.update_notes_search", requires: "desktop" },
   { page: "general", anchor: "ui_language", labelKey: "settings.ui_language", groupKey: "settings.app_behavior" },
   { page: "general", anchor: "autostart", labelKey: "settings.autostart", groupKey: "settings.app_behavior", requires: "desktop" },
   { page: "general", anchor: "close_to_tray", labelKey: "settings.close_to_tray", groupKey: "settings.app_behavior", requires: "desktop" },
@@ -87,6 +89,8 @@ const ENTRIES = [
   // ── 알림 및 일정 ──
   { page: "notifications", anchor: "week_start", labelKey: "settings.week_start", groupKey: "settings.view_calendar_section" },
   { page: "notifications", anchor: "calendar_axis_tail_hours", labelKey: "settings.calendar_axis_tail", groupKey: "settings.view_calendar_section" },
+  { page: "notifications", anchor: "calendar_work_hours", labelKey: "settings.calendar_work_hours", groupKey: "settings.view_calendar_section" },
+  { page: "notifications", anchor: "calendar_axis_default_range", labelKey: "settings.calendar_axis_default_range", groupKey: "settings.view_calendar_section" },
   { page: "notifications", anchor: "holiday_region", labelKey: "settings.holiday_region", groupKey: "settings.view_calendar_section" },
   { page: "notifications", anchor: "day_marks", labelKey: "dayMarks.section" },
   { page: "notifications", anchor: "routines", labelKey: "settings.timeline_routine_section", requires: "desktop" },
@@ -134,6 +138,7 @@ const ENTRIES = [
   { page: "collect", anchor: "collect_history", labelKey: "settings.collect_history" },
   { page: "collect", anchor: "add", labelKey: "settings.collect_add_source", groupKey: "settings.collect_sources_title" },
   { page: "collect", anchor: "detect", labelKey: "settings.collect_detect_btn", groupKey: "settings.collect_sources_title" },
+  { page: "collect", anchor: "link_ai_profile", labelKey: "settings.ai_profile_label_link" },
   { page: "collect", anchor: "excluded_domains", labelKey: "settings.collect_excluded_section" },
 
   // ── 연결 — 세부 행은 서버가 켜졌을 때만 그려진다(켜졌는지는 IPC 상태라 색인이 모른다) → 앵커 없음 ──
@@ -146,10 +151,10 @@ const ENTRIES = [
   { page: "ai", anchor: "ai_master", labelKey: "settings.enable_ai_features", keywordKeys: [KW_AI] },
   // 키 행은 Ollama 에선 안 그려진다(프로바이더 상태) → 앵커 없음.
   { page: "ai", labelKey: "settings.api_key_label", groupKey: "settings.ai_group_auth", requires: "ai" },
+  { page: "ai", anchor: "ai_profiles", labelKey: "settings.ai_profiles_title", requires: "ai" },
   { page: "ai", anchor: "ai_endpoint", labelKey: "settings.endpoint_label", groupKey: "settings.ai_group_auth", requires: "ai" },
   { page: "ai", anchor: "ai_model", labelKey: "settings.model_label", groupKey: "settings.ai_group_models", requires: "ai" },
   { page: "ai", anchor: "ai_model_fallback", labelKey: "settings.model_fallback_label", groupKey: "settings.ai_group_models", requires: "ai" },
-  { page: "ai", anchor: "ai_link_suggest_model", labelKey: "settings.collect_link_suggest_model", groupKey: "settings.ai_group_models", requires: "ai" },
   { page: "ai", anchor: "ai_test_connection", labelKey: "settings.test_connection", groupKey: "settings.ai_group_diag", requires: "ai" },
 
   // ── AI 권한 ──
@@ -169,6 +174,7 @@ const ENTRIES = [
   { page: "ai_chat", labelKey: "settings.pet_chat_clear", groupKey: "settings.chat_group_assistant" },
   { page: "ai_chat", anchor: "user_name", labelKey: "settings.user_name", groupKey: "settings.chat_group_assistant" },
   { page: "ai_chat", anchor: "ai_chat_sidebar_visible", labelKey: "settings.ai_chat_sidebar_visible", groupKey: "settings.chat_group_assistant" },
+  { page: "ai_chat", anchor: "chat_ghost_suggest", labelKey: "settings.chat_ghost_suggest", groupKey: "settings.chat_group_assistant" },
   { page: "ai_chat", anchor: "chat_permissions", labelKey: "settings.chat_permissions" },
   { page: "ai_chat", anchor: "ai_chat_memory", labelKey: "aiCapabilities.ai_chat_memory_name", groupKey: "settings.chat_memory_title" },
 
@@ -205,11 +211,14 @@ const ENTRIES = [
   { page: "dashboard", anchor: "briefing_evening", labelKey: "settings.briefing_evening", groupKey: "settings.briefing_schedule_section", requires: "desktop" },
   { page: "dashboard", labelKey: "settings.briefing_evening_time", groupKey: "settings.briefing_schedule_section", requires: "desktop" },
   { page: "dashboard", anchor: "briefing_notify", labelKey: "settings.briefing_notify", groupKey: "settings.briefing_schedule_section", keywordKeys: [KW_NOTIFY], requires: "desktop" },
-  { page: "dashboard", anchor: "phrase_packs", labelKey: "settings.phrase_packs", requires: "desktop" },
-  { page: "dashboard", anchor: "phrase_pack_active", labelKey: "settings.phrase_pack_active", groupKey: "settings.phrase_packs", requires: "desktop" },
   { page: "dashboard", anchor: "briefing_cards", labelKey: "settings.briefing_cards_section", requires: "desktop" },
   { page: "dashboard", anchor: "briefing_show_upcoming", labelKey: "settings.briefing_show_upcoming", groupKey: "settings.briefing_cards_section", requires: "desktop" },
   { page: "dashboard", anchor: "briefing_show_collect_review", labelKey: "settings.briefing_show_collect_review", groupKey: "settings.briefing_cards_section", requires: "desktop" },
+  // 블록 표 줄(PLAN-2026-11-27-brief-blocks-table W2) — 옛 "브리프 · 문구" 카드 앵커를 "오늘의 한 문장" 줄이 받는다.
+  { page: "dashboard", anchor: "phrase_packs", labelKey: "settings.brief_block_hero_phrase", groupKey: "settings.briefing_cards_section", requires: "desktop" },
+  { page: "dashboard", anchor: "quick_note_folder", labelKey: "settings.brief_block_quick_note_folder", groupKey: "settings.briefing_cards_section", requires: "desktop" },
+  { page: "dashboard", anchor: "phrase_sources", labelKey: "settings.phrase_sources_title", groupKey: "settings.briefing_cards_section", requires: "desktop" },
+  { page: "dashboard", anchor: "briefing_upcoming_hours", labelKey: "settings.briefing_upcoming_range", groupKey: "settings.briefing_cards_section", requires: "desktop" },
   { page: "dashboard", anchor: "habits", labelKey: "settings.briefing_habits_section", requires: "desktop" },
   { page: "dashboard", anchor: "habits_add", labelKey: "settings.briefing_habit_add", groupKey: "settings.briefing_habits_section", requires: "desktop" },
   // 반복 일정 표(routines)는 4d7e87e5 로 브리핑 페이지에서 빠졌다 — 지금은 "달력 및 일정"(notifications) 페이지에 산다.

@@ -117,23 +117,6 @@ pub struct AiUsageRow {
     pub calls: i64,
 }
 
-fn resolve_active_provider(conn: &rusqlite::Connection) -> String {
-    use rusqlite::OptionalExtension;
-    let json_val: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'ai_provider'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    json_val
-        .and_then(|json| serde_json::from_str::<String>(&json).ok())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "ollama".to_string())
-}
-
 pub fn record_usage(
     conn: &rusqlite::Connection,
     workspace_id: &str,
@@ -212,9 +195,9 @@ pub fn record_history(
         rusqlite::params![workspace_id],
     ).map_err(crate::error::db)?;
 
-    // UPSERT cumulative ai_usage count alongside history
-    let provider = resolve_active_provider(conn);
-    let _ = record_usage(conn, workspace_id, action_type, &provider);
+    // 장부(ai_usage)는 여기서 쓰지 않는다 — 감사 기록은 호출 수가 아니다(적용·거절도 기록된다). 호출은 관문이
+    // 전송기에 닿을 때 센다(`gateway::Counted`·`Gateway::settled`, PLAN-2026-11-14 W1/W7). 예전 부수 기록은 main 의
+    // 프로바이더로 적히고(프로필 무시) 실패를 `let _` 로 버렸다.
 
     Ok(AiHistoryItem {
         id,

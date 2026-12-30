@@ -8,13 +8,16 @@
  */
 import type { CalendarItem, NoteDate } from "../../lib/commands.gen";
 import { toDateInputValue } from "../titlebar/eventDate";
+import { formatHhmm, parseHhmm } from "../../lib/dateUtils";
+// 시각 파서·포매터의 정본은 lib/dateUtils — 달력 쪽 호출자를 위해 여기서도 내보낸다.
+export { formatHhmm, parseHhmm };
 
 /** Re-exported so CalendarTab.tsx's single "./calendarLayout" import doesn't need a second module
  *  — actual implementation lives in leftpanel/expanded/calendarGrid.ts (Wave R1-b dedup, this file
  *  used to hand-carry its own copy of both). */
 export { buildCalendarGridCustom } from "../leftpanel/expanded/calendarGrid";
 
-/** Max chips/bars shown inside a day cell before "+n" overflow. */
+/** 칸 높이를 못 잴 때(첫 렌더·테스트·숨은 탭)의 기본 줄 수. 실제 값은 MonthGrid 가 잰다(PLAN-2026-11-25 W2). */
 export const MAX_CELL_LINES = 3;
 
 export type SpanRole = "st" | "mid" | "en" | "single";
@@ -128,20 +131,63 @@ export type CellVisible = {
 export type DayCellPlan = {
   visibleSpans: Extract<CellLine, { kind: "span" }>[];
   visibleEvents: Extract<CellLine, { kind: "event" }>[];
-  /** Hidden spans + hidden events, folded into one count (dashboard/5bc2be60 QA: the "green bar
-   *  wall" — spans used to render uncapped, so a busy week could push the whole cell past its
-   *  budget with no indication). */
+  /** 숨은 항목 수 = `hidden.length`. 보임 + overflow = 그 날 전체(합계 불변식). */
   overflow: number;
+  /** 숨은 항목(막대 먼저, 그다음 칩) — "+n" 의 title 이 제목을 나열한다. */
+  hidden: CalendarItem[];
 };
 
+type SpanLine = Extract<CellLine, { kind: "span" }>;
+type EventLine = Extract<CellLine, { kind: "event" }>;
+type DayLines = { spans: SpanLine[]; events: EventLine[] };
+
+function splitLines(lines: CellLine[]): DayLines {
+  return {
+    spans: lines.filter((l): l is SpanLine => l.kind === "span"),
+    events: lines.filter((l): l is EventLine => l.kind === "event"),
+  };
+}
+
+function spanTrack(trackOf: Map<string, number>, l: SpanLine): number {
+  return trackOf.get(spanTrackKey(l.item)) ?? trackOf.get(l.item.date_id) ?? trackOf.get(l.item.note_id) ?? 0;
+}
+
 /**
- * Per-day render plan: spans + events share one MAX_CELL_LINES budget instead of spans always
- * rendering in full. A span is visible iff its week-stable track (from assignWeekSpanTracks) is
- * within the budget — keyed off the same trackOf map every day of the week shares, so a bar
- * hidden on Monday is hidden on Tuesday too (no re-kinking as the visible set changes day to
- * day). The event budget is what's left over after the VISIBLE (post-cap) span rows, not the
- * raw max track index — a day whose only visible span sits on track 0 still gets 2 event slots
- * even if some other day this week reserves a much higher track.
+ * 한 주 행의 **막대 트랙 예산** — 이 주의 모든 날이 같은 값을 쓴다(막대는 트랙이 예산 안이면 그 주의 모든 날에서
+ * 보이고, 밖이면 모든 날에서 숨는다 → 막대가 어떤 날만 사라지는 일이 없다).
+ *
+ * 규칙: 이 주 어느 날도 넘치지 않으면(막대 행 + 칩이 `max` 안) 예산 = max. 한 날이라도 넘치면 예산 = max-1 —
+ * 넘친 날의 마지막 한 줄은 "+n" 이 쓰므로 막대 행(≤ max-1)과 겹칠 수 없다. 날마다 따로 정하지 않고 주 단위로
+ * 정하는 이유: 날마다 정하면 같은 막대가 월요일엔 보이고 화요일엔 "+n" 으로 접혀 띠가 끊긴다. 대가는 한 날만
+ * 넘쳐도 그 주 전체의 막대가 한 줄 얕아진다는 것 — 단순하고 검증 가능한 쪽을 골랐다(ponytail: 주 안 날별
+ * 적응형은 막대 일관성과 양립이 안 된다). max ≤ 0 이면 막대 없음(0).
+ */
+function weekBarBudget(days: DayLines[], trackOf: Map<string, number>, max: number): number {
+  if (max <= 0) return 0;
+  const fits = days.every((d) => {
+    const rows = d.spans.length === 0 ? 0 : Math.max(...d.spans.map((l) => spanTrack(trackOf, l))) + 1;
+    return rows <= max && rows + d.events.length <= max;
+  });
+  return fits ? max : max - 1;
+}
+
+/** 한 날의 계획 — 막대는 `bars`(주 예산) 안의 것만, 칩은 남는 줄만큼. 넘치면 마지막 한 줄이 "+n" 이다. */
+function planDay(d: DayLines, trackOf: Map<string, number>, bars: number, max: number): DayCellPlan {
+  const visibleSpans = d.spans.filter((l) => spanTrack(trackOf, l) < bars);
+  const hiddenSpans = d.spans.filter((l) => spanTrack(trackOf, l) >= bars);
+  const rows = visibleSpans.length === 0 ? 0 : Math.max(...visibleSpans.map((l) => spanTrack(trackOf, l))) + 1;
+  const avail = Math.max(0, max - rows);
+  const all = hiddenSpans.length === 0 && d.events.length <= avail;
+  const visibleEvents = all ? d.events : d.events.slice(0, Math.max(0, avail - 1));
+  const hidden = [...hiddenSpans.map((l) => l.item), ...d.events.slice(visibleEvents.length).map((l) => l.item)];
+  return { visibleSpans, visibleEvents, overflow: hidden.length, hidden };
+}
+
+/**
+ * Per-day render plan under a `max`-line budget (줄 수는 칸 높이가 정한다 — MonthGrid 가 잰다, E3).
+ * 막대 트랙은 week-stable(assignWeekSpanTracks) 이고 예산은 weekBarBudget 이 정한다. 이 함수는 한 날만
+ * 보므로 그 날을 한 주로 취급한다 — 주 전체 규칙은 buildMonthDayPlans 가 같은 부품으로 돌린다.
+ * "+n" 은 예산 **안**이다: 다 들어가면 max 줄 전부, 넘치면 (max-1)줄 + "+n".
  */
 export function planDayCell(
   items: CalendarItem[],
@@ -149,22 +195,8 @@ export function planDayCell(
   trackOf: Map<string, number>,
   max: number = MAX_CELL_LINES,
 ): DayCellPlan {
-  const lines = buildCellLines(items, day);
-  const spans = lines.filter((l): l is Extract<CellLine, { kind: "span" }> => l.kind === "span");
-  const events = lines.filter((l): l is Extract<CellLine, { kind: "event" }> => l.kind === "event");
-
-  const trackFor = (l: Extract<CellLine, { kind: "span" }>) =>
-    trackOf.get(spanTrackKey(l.item)) ?? trackOf.get(l.item.date_id) ?? trackOf.get(l.item.note_id) ?? 0;
-  const visibleSpans = spans.filter((l) => trackFor(l) < max);
-  const hiddenSpans = spans.length - visibleSpans.length;
-  const visibleSpanRows =
-    visibleSpans.length === 0 ? 0 : Math.max(...visibleSpans.map(trackFor)) + 1;
-
-  const eventBudget = Math.max(0, max - visibleSpanRows);
-  const visibleEvents = events.slice(0, eventBudget);
-  const hiddenEvents = events.length - visibleEvents.length;
-
-  return { visibleSpans, visibleEvents, overflow: hiddenSpans + hiddenEvents };
+  const d = splitLines(buildCellLines(items, day));
+  return planDay(d, trackOf, weekBarBudget([d], trackOf, max), max);
 }
 
 /** Pre-index items by ISO day across a given list of days for fast O(1) lookups. */
@@ -206,43 +238,35 @@ export function buildMonthDayPlans(
       items,
       week.map((c) => c.day),
     );
+    const days: { day: string; lines: DayLines }[] = [];
+    for (const cell of week) {
+      if (cell.day === null) continue;
+      const rawDayItems = dayIndex.get(cell.day) ?? items;
+      const dayItems = collapseOccurrencesForDay(rawDayItems, cell.day);
+      days.push({ day: cell.day, lines: splitLines(buildCellLinesFromDayItems(dayItems, cell.day)) });
+    }
+    const bars = weekBarBudget(
+      days.map((d) => d.lines),
+      trackOf,
+      max,
+    );
     // Bars whose title this week row already drew. Each cell renders its own clipped piece of a
     // bar, so the title must sit on the FIRST VISIBLE piece in every row — the standard month-view
     // rule. Keying it off the start day ("st") left every later row a nameless band, and when the
     // start week folded the bar into "+n" the name appeared nowhere that month (2026-10-19 screen
     // board). Days run left to right, so "not seen yet" is exactly "first visible in this row".
     const titled = new Set<string>();
-    for (const cell of week) {
-      if (cell.day === null) continue;
-      const rawDayItems = dayIndex.get(cell.day) ?? items;
-      const dayItems = collapseOccurrencesForDay(rawDayItems, cell.day);
-      const lines = buildCellLinesFromDayItems(dayItems, cell.day);
-      const spans = lines.filter((l): l is Extract<CellLine, { kind: "span" }> => l.kind === "span");
-      const events = lines.filter((l): l is Extract<CellLine, { kind: "event" }> => l.kind === "event");
-
-      const trackFor = (l: Extract<CellLine, { kind: "span" }>) =>
-        trackOf.get(spanTrackKey(l.item)) ?? trackOf.get(l.item.date_id) ?? trackOf.get(l.item.note_id) ?? 0;
-      const visibleSpans = spans
-        .filter((l) => trackFor(l) < max)
-        .map((l) => {
+    for (const { day, lines } of days) {
+      const plan = planDay(lines, trackOf, bars, max);
+      plans.set(day, {
+        trackOf,
+        ...plan,
+        visibleSpans: plan.visibleSpans.map((l) => {
           const key = spanTrackKey(l.item);
           const showTitle = !titled.has(key);
           titled.add(key);
           return showTitle === l.showTitle ? l : { ...l, showTitle };
-        });
-      const hiddenSpans = spans.length - visibleSpans.length;
-      const visibleSpanRows =
-        visibleSpans.length === 0 ? 0 : Math.max(...visibleSpans.map(trackFor)) + 1;
-
-      const eventBudget = Math.max(0, max - visibleSpanRows);
-      const visibleEvents = events.slice(0, eventBudget);
-      const hiddenEvents = events.length - visibleEvents.length;
-
-      plans.set(cell.day, {
-        trackOf,
-        visibleSpans,
-        visibleEvents,
-        overflow: hiddenSpans + hiddenEvents,
+        }),
       });
     }
   }
@@ -432,17 +456,6 @@ export function maxAxisScrollTop(contentPx: number, viewPx: number): number {
   return Math.max(0, contentPx - viewPx);
 }
 
-/** "HH:MM" → minutes past midnight. Null on anything else (incl. null/undefined). */
-export function parseHhmm(v: string | null | undefined): number | null {
-  if (!v) return null;
-  const m = /^(\d{2}):(\d{2})$/.exec(v);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h > 23 || min > 59) return null;
-  return h * 60 + min;
-}
-
 export type TimedEvent = {
   /** Unique within the day — a repeating note can contribute several items with one note_id. */
   key: string;
@@ -554,8 +567,13 @@ export function planTimedDay(
     e.lane = layout[i].lane;
   });
 
-  allDay.sort((a, b) => a.title.localeCompare(b.title));
-  return { timed, allDay };
+  // 같은 노트가 이 날 축에 칩을 이미 가졌으면(기간을 이 날에 놓아 만든 관련 행 등) 그 노트의 **기간 카드**는
+  // 종일 칸에서 뺀다 — 칩이 그 노트를 대신 보여주고, 카드가 남으면 같은 날에 또 놓아 행이 둘 생긴다(오너 2026-11-21).
+  // 하루짜리 종일 카드는 남긴다: 그걸 놓으면 새 행이 아니라 그 행에 시각이 얹힌다(planAllDayDrop "update").
+  const onAxis = new Set(timed.map((e) => e.item.note_id));
+  const shownAllDay = allDay.filter((i) => !(i.kind === "span" && onAxis.has(i.note_id)));
+  shownAllDay.sort((a, b) => a.title.localeCompare(b.title));
+  return { timed, allDay: shownAllDay };
 }
 
 // ── 시간축 칩을 위아래로 끌어 시각 바꾸기 (PLAN-2026-09-10 달력 W3) ──────────────────────────
@@ -621,12 +639,6 @@ export function keepDurationMin(
   const e = parseHhmm(endTime);
   if (s === null || e === null || e <= s) return 0;
   return e - s;
-}
-
-/** 분 → "HH:MM" — parseHhmm 의 역함수. */
-export function formatHhmm(min: number): string {
-  const m = Math.max(0, Math.round(min));
-  return `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 }
 
 // ── 손잡이로 시작·끝 따로 조정 · 빈 곳 드래그로 추가 · 현재 시각 눈금 (W5) ────────────────────
@@ -741,63 +753,153 @@ export type LinkableEvent = {
  * 이미 겹쳐 저장된 일정(칩의 원래 범위와 겹치는 것)은 밀지 않는다 — 새 겹침을 만들지 않는 규칙이지 옛 겹침을 고치는
  * 규칙이 아니다.
  */
+export type LinkedMovePlan = {
+  deltaMin: number;
+  linked: { key: string; startMin: number; endMin: number }[];
+  blocked: boolean;
+};
+
+/**
+ * 칩을 `deltaMin` 만큼 옮겼을 때 맞닿거나 겹치는 이웃의 자리 계획(W15 · 2026-12-19 Q7).
+ *
+ * - **반복 일정·여러 날 span (`!linkable`)은 고정 일정**: 남의 드래그로 시각이 밀리지 않는다. 드래그 중인
+ *   칩이 그 위에 걸치면 `blocked: true`(점선·반투명 미리보기, 놓으면 원복)이고, 완전히 건너뛰면 그대로 지나간다.
+ * - **중심선 기준 밀기/교환**: 드래그 시작 스냅샷의 중심 `(nb.startMin + nb.endMin) / 2` 을 아직 넘지
+ *   않았으면 진행 방향으로 **밀고**, 중심선을 지나면 칩 뒤쪽 빈자리로 **맞바꾼다**(겹침 블록이 여러 개면
+ *   순서를 유지해 뒤쪽으로 쌓고, 벽·고정 일정에 걸리면 전체 밀기로 폴백하며 그마저 불가능하면 `blocked: true`).
+ * - **원래부터 겹쳐 있던 일정**은 건드리지 않는다(옛 겹침 정리 용도가 아니다).
+ */
 export function planLinkedMove(
   events: readonly LinkableEvent[],
   key: string,
   deltaMin: number,
   /** 축의 끝 분 — 익일 구간이 있으면 24:00 보다 크다. 기본은 하루(예전 동작). */
   axisEndMin: number = DAY_MIN,
-): { deltaMin: number; linked: { key: string; startMin: number; endMin: number }[] } {
+): LinkedMovePlan {
   const head = events.find((e) => e.key === key);
-  if (!head || deltaMin === 0) return { deltaMin, linked: [] };
+  if (!head || deltaMin === 0) return { deltaMin, linked: [], blocked: false };
   const down = deltaMin > 0;
-  const others = events.filter((e) => e.key !== key);
+  const free = !head.locked && axisEndMin > DAY_MIN;
+  const headBounds = free ? { lo: 0, hi: axisEndMin } : dayBoundsOf(head.startMin, axisEndMin);
+  const headFits = (cand: number) => {
+    const hs = head.startMin + cand;
+    const he = head.endMin + cand;
+    return hs >= headBounds.lo && he <= headBounds.hi && !(free && straddlesMidnight(hs, he));
+  };
+  let d = deltaMin;
+  while (d !== 0 && !headFits(d)) {
+    d += down ? -SNAP_MIN : SNAP_MIN;
+    if (down ? d <= 0 : d >= 0) d = 0;
+  }
+  if (d === 0) return { deltaMin: 0, linked: [], blocked: false };
 
-  // 한 델타를 시뮬레이션한다 — 벽에 걸리면 null.
-  const simulate = (d: number): { key: string; startMin: number; endMin: number }[] | null => {
-    const hs = head.startMin + d;
-    const he = head.endMin + d;
-    const free = !head.locked && axisEndMin > DAY_MIN;
-    const hb = free ? { lo: 0, hi: axisEndMin } : dayBoundsOf(head.startMin, axisEndMin);
-    if (hs < hb.lo || he > hb.hi || (free && straddlesMidnight(hs, he))) return null;
-    // 밀려나는 이웃은 자기 날을 벗어나지 못한다 — 날짜를 바꾸는 쓰기는 주 칩 하나만 한다(자정을 넘으려면 이웃 앞을 지나야 한다).
-    const stays = (nb: LinkableEvent, s: number, e: number) => {
-      const b = dayBoundsOf(nb.startMin, axisEndMin);
-      return s >= b.lo && e <= b.hi;
-    };
+  const hs = head.startMin + d;
+  const he = head.endMin + d;
+  const overlaps = (as: number, ae: number, bs: number, be: number) => as < be && ae > bs;
+  const others = events.filter((e) => e.key !== key);
+  // 원래부터 겹쳐 있던 이웃은 밀기·교환·차단 대상에서 모두 뺀다.
+  const candidates = others.filter((e) => !overlaps(e.startMin, e.endMin, head.startMin, head.endMin));
+  const pinned = candidates.filter((e) => !e.linkable);
+  if (pinned.some((p) => overlaps(hs, he, p.startMin, p.endMin))) {
+    return { deltaMin: d, linked: [], blocked: true };
+  }
+
+  const active = candidates.filter((e) => e.linkable);
+  const hit = active.filter((e) => overlaps(hs, he, e.startMin, e.endMin));
+  if (hit.length === 0) return { deltaMin: d, linked: [], blocked: false };
+
+  const swapped: LinkableEvent[] = [];
+  const pushed: LinkableEvent[] = [];
+  for (const nb of hit) {
+    const mid = (nb.startMin + nb.endMin) / 2;
+    const pastMid = down ? he > mid : hs < mid;
+    if (pastMid) swapped.push(nb);
+    else pushed.push(nb);
+  }
+
+  const stays = (nb: LinkableEvent, s: number, e: number) => {
+    const b = dayBoundsOf(nb.startMin, axisEndMin);
+    return s >= b.lo && e <= b.hi;
+  };
+
+  // swapList/pushList 배치를 시뮬레이션한다 — 경계나 고정 일정에 걸리면 null.
+  const solve = (
+    swapList: readonly LinkableEvent[],
+    pushList: readonly LinkableEvent[],
+  ): { key: string; startMin: number; endMin: number }[] | null => {
+    const taken = new Set<string>();
+    for (const e of swapList) taken.add(e.key);
+    for (const e of pushList) taken.add(e.key);
+    const restBehind = active
+      .filter((e) => !taken.has(e.key) && e.endMin <= hs)
+      .sort((a, b) => b.endMin - a.endMin || b.startMin - a.startMin);
+    const restAhead = active
+      .filter((e) => !taken.has(e.key) && e.startMin >= he)
+      .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+
     const moved: { key: string; startMin: number; endMin: number }[] = [];
-    if (down) {
-      // 칩의 원래 끝 이후에 시작하는 이웃을 시작순으로 — 앞 가장자리가 닿으면 밀고, 간격이 남으면 거기서 끝.
-      let frontier = he;
-      const ahead = others.filter((e) => e.startMin >= head.endMin).sort((a, b) => a.startMin - b.startMin);
-      for (const nb of ahead) {
-        if (nb.startMin >= frontier) break;
-        if (!nb.linkable) return null;
-        const shift = frontier - nb.startMin;
-        if (!stays(nb, nb.startMin + shift, nb.endMin + shift)) return null;
-        moved.push({ key: nb.key, startMin: nb.startMin + shift, endMin: nb.endMin + shift });
-        frontier = nb.endMin + shift;
+    const place = (nb: LinkableEvent, s: number, e: number): boolean => {
+      if (!stays(nb, s, e)) return false;
+      if (pinned.some((p) => overlaps(s, e, p.startMin, p.endMin) && !overlaps(nb.startMin, nb.endMin, p.startMin, p.endMin))) {
+        return false;
       }
-    } else {
-      let frontier = hs;
-      const behind = others.filter((e) => e.endMin <= head.startMin).sort((a, b) => b.endMin - a.endMin);
-      for (const nb of behind) {
-        if (nb.endMin <= frontier) break;
-        if (!nb.linkable) return null;
-        const shift = frontier - nb.endMin; // 음수
-        if (!stays(nb, nb.startMin + shift, nb.endMin + shift)) return null;
-        moved.push({ key: nb.key, startMin: nb.startMin + shift, endMin: nb.endMin + shift });
-        frontier = nb.startMin + shift;
-      }
+      if (s !== nb.startMin || e !== nb.endMin) moved.push({ key: nb.key, startMin: s, endMin: e });
+      return true;
+    };
+
+    const beforeHit = (down ? swapList : pushList).slice().sort((a, b) =>
+      down ? b.startMin - a.startMin || b.endMin - a.endMin : b.endMin - a.endMin || b.startMin - a.startMin,
+    );
+    let backFrontier = hs;
+    for (const nb of beforeHit) {
+      const dur = nb.endMin - nb.startMin;
+      const e = backFrontier;
+      const s = e - dur;
+      if (!place(nb, s, e)) return null;
+      backFrontier = s;
     }
+    for (const nb of restBehind) {
+      if (nb.endMin <= backFrontier) break;
+      const shift = backFrontier - nb.endMin;
+      const s = nb.startMin + shift;
+      const e = nb.endMin + shift;
+      if (!place(nb, s, e)) return null;
+      backFrontier = s;
+    }
+
+    const afterHit = (down ? pushList : swapList).slice().sort((a, b) =>
+      a.startMin - b.startMin || a.endMin - b.endMin,
+    );
+    let frontFrontier = he;
+    for (const nb of afterHit) {
+      const dur = nb.endMin - nb.startMin;
+      const s = frontFrontier;
+      const e = s + dur;
+      if (!place(nb, s, e)) return null;
+      frontFrontier = e;
+    }
+    for (const nb of restAhead) {
+      if (nb.startMin >= frontFrontier) break;
+      const shift = frontFrontier - nb.startMin;
+      const s = nb.startMin + shift;
+      const e = nb.endMin + shift;
+      if (!place(nb, s, e)) return null;
+      frontFrontier = e;
+    }
+
     return moved;
   };
 
-  for (let d = deltaMin; down ? d > 0 : d < 0; d += down ? -SNAP_MIN : SNAP_MIN) {
-    const moved = simulate(d);
-    if (moved) return { deltaMin: d, linked: moved };
+  if (swapped.length > 0) {
+    const res = solve(swapped, pushed);
+    if (res) return { deltaMin: d, linked: res, blocked: false };
+    const fallback = solve([], hit);
+    if (fallback) return { deltaMin: d, linked: fallback, blocked: false };
+    return { deltaMin: d, linked: [], blocked: true };
   }
-  return { deltaMin: 0, linked: [] };
+
+  const res = solve([], hit);
+  return res ? { deltaMin: d, linked: res, blocked: false } : { deltaMin: d, linked: [], blocked: true };
 }
 
 /**
@@ -923,6 +1025,12 @@ export function tickIntervalMinFor(hourRowH: number): 60 | 30 | 15 | 5 {
   return level;
 }
 
+/** 시(時) 라벨을 몇 시간마다 적나 — 시 한 칸이 라벨 한 줄(`labelPx`, 글꼴 배율 포함)보다 낮아지면 2·3·4·6시간 간격으로 솎는다. */
+export function hourLabelStep(hourRowH: number, labelPx: number): 1 | 2 | 3 | 4 | 6 {
+  for (const s of [1, 2, 3, 4] as const) if (hourRowH * s >= labelPx) return s;
+  return 6;
+}
+
 // ── 종일 카드를 축으로 끌어다 놓아 시각을 얹기 (PLAN-2026-09-10 달력 W7) ─────────────────────
 
 /**
@@ -957,12 +1065,12 @@ export type DroppedTimes = Pick<
  *     특정 날의 축에 놓았다는 제스처 자체가 "이 날 이 시각"이라는 뜻이므로 정밀도는 거부의 사유가
  *     아니라 이 제스처가 만들어 주는 것이다. (I1 도 시각에 day 정밀도를 요구한다.)
  *  ⓑ **날짜 있는 하루짜리** → 시각만 얹는다. 날짜 트리플은 손대지 않는다.
- *  ⓒ **여러 날 span** → **시작 시각만**. 범위를 하루로 접으면 사용자가 만든 기간이 조용히
+ *  ⓒ **여러 날 span, 첫날에 놓음** → **시작 시각만**. 범위를 하루로 접으면 사용자가 만든 기간이 조용히
  *     사라지고, 그 행의 `end_time` 은 마지막 날의 시각이라 여기서 쓰면 남의 날짜를 망친다.
- *     ponytail: span 의 **중간 날** 축에 놓아도 고쳐지는 것은 (행이 하나뿐이므로) 첫날의 시작
- *     시각이다 — "이 날만의 시각"을 담을 자리가 스키마에 없다. 그 구분이 필요해지면 그때
- *     그 날짜의 관련 행을 따로 만드는 쪽으로 올린다(행을 쪼개는 결정이라 여기서 못 한다).
+ *  ⓓ **여러 날 span, 첫날 아닌 날에 놓음** → 이 행은 그대로 두고 **놓은 날에 관련 행을 새로 만든다**(`kind: "add"`).
+ *     행이 하나뿐이면 "이 날만의 시각"을 담을 자리가 없어 시각이 첫날로 가버렸다(그릴 2026-09-11 D2, 2026-11-21 개정).
  *
+ * "무엇을 쓰는가"는 전부 여기서 정한다 — 호출부(AllDayStrip)는 kind 대로 실행만 한다.
  * 길이는 축의 기존 규칙대로 MIN_SLOT_MIN — 다만 끝이 자정을 넘으면 "00:00" 이 되어 I3
  * (같은 날이면 start <= end)에 걸리므로 23:59 로 눌러 둔다.
  */
@@ -976,24 +1084,29 @@ export function clampStoredEndMin(min: number): number {
   return Math.min(min, DAY_MIN - 1);
 }
 
-export function planAllDayDrop(row: NoteDate, dayIso: string, startMin: number): DroppedTimes | null {
+export type AllDayDropPlan =
+  /** 이 행을 고친다(commitDateRow). */
+  | { kind: "update"; fields: DroppedTimes }
+  /** 이 행은 그대로, 같은 노트에 놓은 날의 관련 행을 새로 만든다(addDateRow). */
+  | { kind: "add"; fields: DroppedTimes };
+
+export function planAllDayDrop(row: NoteDate, dayIso: string, startMin: number): AllDayDropPlan | null {
   const dropped = parseIsoDay(dayIso);
   if (!dropped) return null;
   const startTime = formatHhmm(startMin);
   const endTime = formatHhmm(clampStoredEndMin(startMin + MIN_SLOT_MIN));
 
-  if (row.month === null || row.day === null) {
-    return {
-      year: dropped.year,
-      month: dropped.month,
-      day: dropped.day,
-      end_year: null,
-      end_month: null,
-      end_day: null,
-      start_time: startTime,
-      end_time: endTime,
-    };
-  }
+  const onDropped: DroppedTimes = {
+    year: dropped.year,
+    month: dropped.month,
+    day: dropped.day,
+    end_year: null,
+    end_month: null,
+    end_day: null,
+    start_time: startTime,
+    end_time: endTime,
+  };
+  if (row.month === null || row.day === null) return { kind: "update", fields: onDropped };
   const dates = {
     year: row.year,
     month: row.month,
@@ -1002,9 +1115,11 @@ export function planAllDayDrop(row: NoteDate, dayIso: string, startMin: number):
     end_month: row.end_month,
     end_day: row.end_day,
   };
-  return rowIsSameDay(row)
-    ? { ...dates, start_time: startTime, end_time: endTime }
-    : { ...dates, start_time: startTime, end_time: row.end_time };
+  if (rowIsSameDay(row)) return { kind: "update", fields: { ...dates, start_time: startTime, end_time: endTime } };
+  const firstDay = row.year === dropped.year && row.month === dropped.month && row.day === dropped.day;
+  return firstDay
+    ? { kind: "update", fields: { ...dates, start_time: startTime, end_time: row.end_time } }
+    : { kind: "add", fields: onDropped };
 }
 
 /** Parse YYYY-MM-DD → { year, month (1-12), day }. Null if malformed. */
@@ -1021,5 +1136,41 @@ export function parseIsoDay(iso: string): { year: number; month: number; day: nu
 /** Inclusive ISO day range as ordered [start, end]. */
 export function orderIsoRange(a: string, b: string): [string, string] {
   return a <= b ? [a, b] : [b, a];
+}
+
+export type SeamFlags = { joinTop: boolean; joinBottom: boolean };
+
+/**
+ * 같은 lane 에서 `a.endMin === b.startMin` 으로 맞닿은 칩 쌍의 인접 모서리를 표시한다.
+ * blocked 미리보기 칩은 떠 있는 상태이므로 이음새를 만들지 않는다.
+ */
+export function computeChipSeams(
+  chips: readonly { key: string; startMin: number; endMin: number; lane: number; blocked?: boolean }[],
+): Map<string, SeamFlags> {
+  const result = new Map<string, SeamFlags>();
+  for (const c of chips) {
+    result.set(c.key, { joinTop: false, joinBottom: false });
+  }
+  const byLaneStarts = new Map<number, Map<number, SeamFlags[]>>();
+  for (const c of chips) {
+    if (c.blocked || c.endMin <= c.startMin) continue;
+    let laneMap = byLaneStarts.get(c.lane);
+    if (!laneMap) {
+      laneMap = new Map();
+      byLaneStarts.set(c.lane, laneMap);
+    }
+    const list = laneMap.get(c.startMin) ?? [];
+    list.push(result.get(c.key)!);
+    laneMap.set(c.startMin, list);
+  }
+  for (const c of chips) {
+    if (c.blocked || c.endMin <= c.startMin) continue;
+    const laneMap = byLaneStarts.get(c.lane);
+    const nextList = laneMap?.get(c.endMin);
+    if (!nextList || nextList.length === 0) continue;
+    result.get(c.key)!.joinBottom = true;
+    for (const flags of nextList) flags.joinTop = true;
+  }
+  return result;
 }
 

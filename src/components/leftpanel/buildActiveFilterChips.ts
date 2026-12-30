@@ -1,5 +1,5 @@
 import { BUILT_IN_STATUSES, builtInStatusLabel, customStatusName } from "../../lib/status";
-import { DATE_RANGE_OPTIONS } from "./yearfilter/DateRangeFilter";
+import { dateRangeLabel } from "./yearfilter/DateRangeFilter";
 import { t } from "../../i18n/t";
 import type { useSearchStore } from "../../stores/search";
 import type { useTaxonomyStore } from "../../stores/taxonomy";
@@ -17,8 +17,12 @@ export type ActiveFilterChipInput = Pick<
   SearchState,
   | "statusFilter"
   | "toggleStatusFilter"
+  | "excludedStatuses"
+  | "toggleExcludedStatus"
   | "selectedTags"
   | "selectTag"
+  | "excludedTags"
+  | "toggleExcludedTag"
   | "regionFilter"
   | "setRegionFilter"
   | "dateRange"
@@ -35,6 +39,7 @@ export type ActiveFilterChipInput = Pick<
 };
 
 /**
+ * 제외 값은 같은 칩에 "제외" 꼬리표(filter_chip_excluded) — 포함 칩 바로 뒤, 같은 축 자리에 선다.
  * One chip per active filter axis — status → tags → region → date range → year (desktop order).
  * Single source of truth for axis labels and clear actions, shared by the desktop sidebar
  * (ActiveFilterChips) and the phone home (MobileActiveFilterChips).
@@ -48,24 +53,33 @@ export function buildActiveFilterChips(s: ActiveFilterChipInput, opts: { include
   if (opts.includeQuery && q !== "") {
     chips.push({ key: "query", label: `“${q}”`, onRemove: () => s.setQuery?.("") });
   }
-  for (const key of s.statusFilter) {
+  const statusLabel = (key: string) => {
     const builtIn = BUILT_IN_STATUSES.find((d) => d.key === key);
-    const label = builtIn ? builtInStatusLabel(builtIn.key) : customStatusName(key, s.customStatuses) ?? key;
-    chips.push({ key: `status:${key}`, label, onRemove: () => s.toggleStatusFilter(key) });
+    return builtIn ? builtInStatusLabel(builtIn.key) : customStatusName(key, s.customStatuses) ?? key;
+  };
+  const excluded = (label: string) => t("search.filter_chip_excluded", { label });
+  for (const key of s.statusFilter) {
+    chips.push({ key: `status:${key}`, label: statusLabel(key), onRemove: () => s.toggleStatusFilter(key) });
+  }
+  for (const key of s.excludedStatuses) {
+    chips.push({ key: `status-x:${key}`, label: excluded(statusLabel(key)), onRemove: () => s.toggleExcludedStatus(key) });
   }
   for (const tag of s.selectedTags) {
     chips.push({ key: `tag:${tag}`, label: `#${tag}`, onRemove: () => s.selectTag(tag, true) });
   }
+  for (const tag of s.excludedTags) {
+    chips.push({ key: `tag-x:${tag}`, label: excluded(`#${tag}`), onRemove: () => s.toggleExcludedTag(tag) });
+  }
   if (s.regionFilter) {
-    const label =
+    const base =
       s.regionFilter.kind === "none"
         ? t("search.region_no_region")
         : t("search.filter_chip_region", { name: s.regionFilter.name });
+    const label = s.regionFilter.exclude ? excluded(base) : base;
     chips.push({ key: "region", label, onRemove: () => s.setRegionFilter(null) });
   }
   if (s.dateRange) {
-    const opt = DATE_RANGE_OPTIONS.find((o) => o.key === s.dateRange);
-    if (opt) chips.push({ key: "date", label: t(opt.labelKey), onRemove: () => s.setDateRangeFilter(null) });
+    chips.push({ key: "date", label: dateRangeLabel(s.dateRange), onRemove: () => s.setDateRangeFilter(null) });
   }
   if (s.yearFrom > s.yearBounds.min || s.yearTo < s.yearBounds.max) {
     chips.push({

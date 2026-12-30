@@ -1,5 +1,6 @@
 import { t } from "../../i18n/t";
 import { IconPlus } from "../icons";
+import { GuideLink } from "../guide/GuideLink";
 
 interface RelatedEmptyStateProps {
   onAddInternal: () => void;
@@ -30,6 +31,7 @@ export function RelatedEmptyState({ onAddInternal }: RelatedEmptyStateProps) {
       <span style={{ color: "var(--faint)", fontSize: "var(--text-sm)" }}>
         {t("related.empty_hint")}
       </span>
+      <GuideLink id="notebook" testId="related-empty-guide" />
     </div>
   );
 }

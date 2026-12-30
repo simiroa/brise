@@ -17,6 +17,10 @@ export interface MapMenuState {
 export interface MapMenuActions {
   addChild: () => void;
   rename: () => void;
+  /** 이 노드를 챗의 맥락으로 — 챗이 없는 창·폰이면 없다. */
+  addToChat?: () => void;
+  /** 이 노드에 북마크(노트 안 지점) — 없으면 항목 없음. */
+  bookmark?: () => void;
   duplicate: () => void;
   remove: () => void;
   removeDeep: () => void;
@@ -93,6 +97,8 @@ export function MapContextMenu({
         <>
           {count === 1 && row("add-child", t("diagram.add_child"), actions.addChild)}
           {count === 1 && row("rename", t("diagram.menu_rename"), actions.rename)}
+          {count === 1 && actions.addToChat && row("add-chat", t("search.chat_add_to"), actions.addToChat)}
+          {count === 1 && actions.bookmark && row("bookmark", t("points.add"), actions.bookmark)}
           {row("duplicate", t("diagram.menu_duplicate"), actions.duplicate)}
           {fold !== "none" && row("fold", fold === "folded" ? t("diagram.menu_unfold") : t("diagram.menu_fold"), actions.toggleFold)}
           <div className="map-menu-line">

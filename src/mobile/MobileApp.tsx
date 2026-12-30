@@ -1,554 +1,458 @@
-import { Suspense, useEffect, useRef, useState } from "react";
-import { useKeyboardOpen } from "./useKeyboardOpen";
-import "../styles/tokens.css";
-import "../styles/mobile.css";
+import { Component, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { useShareIn } from "./useShareIn";
+import { useQuickAction } from "./useQuickAction";
+import type { ImportPlan } from "./mobileImport";
+import { MobileAiResultSheet, MobileBriefTab, MobileChatTab, MobileHabitsTab, MobileNote, MobileNotesTab, MobileQaOverlay, MobileSettings, MobileSyncScreen, tryRecoverChunkError } from "./lazyMobile";
+import { bumpNoteQueryVersion } from "../lib/noteQuery";
+
+type MobileActionLogMod = typeof import("./mobileActionLog");
+import { useBackClosable } from "./useBackClosable";
 import { useNotesStore } from "../stores/notes";
+import { emitNotice, flushAll } from "../lib/invoke";
+import { runGuarded } from "./runGuarded";
+import { preloadIntentProps } from "../lib/lazyPreload";
+import { queueDrafts, type QueueItemV1 } from "./syncQueueRead";
+import "../styles/tokens.css";
+import "../styles/mobileShell.css";
+import { t } from "../i18n/t";
 import { useSettingsStore } from "../stores/settings";
-import { useSearchStore } from "../stores/search";
-import { reportFallback } from "../lib/diag";
-import { flushAll } from "../lib/invoke";
-import { MobileHome } from "./MobileHome";
-import type { MobileNoteHandle } from "./MobileNote";
-import { MobileSearch } from "./MobileSearch";
-import { MobileSettings } from "./MobileSettings";
-import { MobilePostSave } from "./MobilePostSave";
-import { MobileAiResultSheet } from "./MobileAiResultSheet";
-import { MobileAmbient } from "./MobileAmbient";
-import { MobileOfflineBanner } from "./MobileOfflineBanner";
-import { MobileTabBar } from "./MobileTabBar";
-import { MobileImportPendingBar, MobileImportStrip } from "./MobileImportStrip";
-import { cancelCaptureFocus, requestCaptureFocus } from "./mobileCaptureFocus";
-import { useImportLedger } from "./mobileImportLedger";
+import { useKeyboardOpen } from "./useKeyboardOpen";
 import { useMobileBoot } from "./useMobileBoot";
-import { discardImportUploads, retryImportUploads, useMobileImport } from "./useMobileImport";
-import { TAB_ORDER, type HistState, type Screen, type TabScreen } from "./mobileScreens";
-import { MobileNote } from "../lazySurfaces";
-
-// 번들 W1-(b)-3: MobileNote 는 Tiptap(ProseMirror 코어, 실측 704KB)을 정적으로 물고 있다 — 피드만
-// 보는 부팅에도 그게 딸려 오는 걸 막으려고 지연 로드한다(데스크톱 App.tsx 의 EditorPanel 과 같은
-// 패턴, 같은 Suspense fallback={null} 관례). ref(MobileNoteHandle) 는 forwardRef 컴포넌트라 lazy()
-// 경계 뒤에서도 정상 연결된다 — leaveCapture/saveAndLeaveNote 가 그 ref 를 동기적으로 쓰므로
-// MobileApp.test.tsx 의 flushAndMeasure 관련 케이스가 그 연결의 회귀 테스트를 겸한다.
-// ponytail: fallback={null} — 청크가 아직 캐시 안 된 첫 진입에 한 프레임 정도 빈 화면일 수 있다.
-// 탭 전환 슬라이드(220ms)가 대개 그 틈을 가린다고 보고 스켈레톤을 새로 만들지 않았다. 실기에서
-// 느린 회선 첫 진입이 눈에 띄면 그때 로딩 인디케이터를 얹는다(App.tsx 의 다른 lazy 경계 4곳도
-// 전부 같은 fallback={null} 이라 새 관례를 만드는 게 아니라 기존 관례를 따른 것).
-
-
-// History entry shape (HistState, mobileScreens.ts): `idx` = how many entries sit above the home root
-// (home = 0).
-// Stack invariant (V2, standard Android bottom-nav): home is the single root entry; a non-home tab
-// sits at idx 1 and tab<->tab moves REPLACE that entry instead of stacking; tab->home pops back to
-// the root (history.go(-idx)). note/search/postsave push on top of whatever opened them.
-// Layer entries (`{mobileModal:true}`, useBackClosable.ts) are transparent: they carry no `screen`
-// and onPopState ignores pops that land on them. Most layers cover the tab bar, so they are gone
-// before any navigation — but selection mode on 노트 is a layer that leaves the tab bar usable.
-// writeEntry therefore lets a push CONSUME a layer entry on top (replace it): the layer unmounts with
-// the screen it belongs to, and leaving its marker under the new screen would make the next
-// back/go(-idx) land on a dead marker instead of a screen.
-
-// "Long" note threshold for the post-save AI interstitial (owner brief: >= ~200 plain-text chars
-// skip straight back to the destination tab instead; MobilePostSave never mounts for a short note).
-const CAPTURE_LONG_CHARS = 200;
+import type { MobileNoteHandle } from "./MobileNote";
+import { MobileStatusBar } from "./MobileStatusBar";
+import { MobileTabBar, TAB_LABEL_KEY } from "./MobileTabBar";
+import { MobileResumeDock } from "./MobileResumeDock";
+import type { MobileTab } from "./mobileScreens";
+import { useQueueStatus } from "./useQueueStatus";
+import { useChatTabVisible } from "./useChatTabVisible";
 
 /**
- * Screen state machine (3 tabs — home/capture/settings — plus 3 pushed screens — note/search/
- * postsave) + browser-history integration so the phone's back gesture works. tokens.css is
- * imported here rather than relying on App.tsx's import of it: there's no guarantee MobileApp
- * mounts underneath App.tsx, so this component must be able to paint on its own.
- *
- * The slide direction between tabs is derived from TAB_ORDER (mobileScreens.ts): higher index =
- * forward, lower = back.
+ * 폰 껍데기(W1 뼈대 + W2 상태 표시, docs/PLAN-2026-11-28-mobile-restart.md): 상태줄 32 + 머리 줄 56 + 탭 화면 + 하단 탭 다섯.
+ * 노트 탭에만 우하단 쓰기 버튼. 브리프·습관·노트·챗 화면 내용은 다음 웨이브 — 지금은 빈 자리와 제목뿐.
+ * 상태줄을 누르면 연결 화면(하위 화면 — 탭 줄 없이 머리에 뒤로).
+ * tokens.css 를 여기서 직접 불러온다 — 데스크톱 App 밑에 얹힌다는 보장이 없어 이 트리가 혼자 칠할 수 있어야 한다.
  */
+interface NoteViewState {
+  id: string;
+  capture?: boolean;
+  offlineSavedAt?: number;
+  queueDraft?: QueueItemV1 | null;
+  seed?: ImportPlan | null;
+  autoOpen?: "voice";
+}
+
+const FAB_LONG_PRESS_MS = 400;
+const FAB_MOVE_SLOP_PX = 10;
+
+class MobileScreenBoundary extends Component<{ resetKey: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(err: unknown) {
+    tryRecoverChunkError(err, this.props.resetKey);
+  }
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false });
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="mobile-void">
+        <p>{t("mobile.queue_err_generic")}</p>
+        <button type="button" className="mobile-btn" onClick={() => window.location.reload()}>
+          {t("mobile.save_retry")}
+        </button>
+      </div>
+    );
+  }
+}
+
 export function MobileApp() {
-  // t()는 스토어를 구독하지 않는 일반 함수라, load()가 uiLang을 채우기 전(기본 en)에 그려진
-  // 탭 라벨이 영어로 고정된다 — 반응형 구독으로 로드/변경 시 셸 전체가 다시 그려지게 한다.
+  // t() 는 스토어를 구독하지 않는 일반 함수 — load() 가 uiLang 을 채운 뒤 셸이 다시 그려지게 구독한다.
   useSettingsStore((s) => s.uiLang);
-  const [screen, setScreen] = useState<Screen>("home");
-  const [direction, setDirection] = useState<"forward" | "back">("forward");
-  // Outgoing-screen "ghost" for the two-layer slide (tab-to-tab only — see navigate()). Never set
-  // to "capture"/"note": both host a live MobileNote/Tiptap instance, and mounting a second one
-  // just to animate it out would run a second editor (and its note-load/flush effects) against the
-  // same activeNote.
-  const [prevScreen, setPrevScreen] = useState<Screen | null>(null);
-  const prevScreenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [tab, setTab] = useState<MobileTab>("brief");
+  // 챗 탭은 최초 진입 전까지 지연 로드(lazyPreload)를 지키고, 한 번 열리면 탭을 바꿔도 언마운트하지 않아 진행 중인 턴 상태를 유지한다.
+  const [chatMounted, setChatMounted] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  /** 열린 노트(보기·고치기·새 노트·대기열 초안·공유 가져오기 모두 한 화면 — MobileNote). */
+  const [noteView, setNoteView] = useState<NoteViewState | null>(null);
+  const [syncRev, setSyncRev] = useState(0);
+  const [dockRefreshKey, setDockRefreshKey] = useState(0);
+  // 열린 노트 화면의 손잡이 — useMobileBoot 가 원격 쓰기 알림(K1)을, 나가기 관문이 저장 실패 확인을 이 ref 로 한다.
   const noteRef = useRef<MobileNoteHandle>(null);
-  // The popstate listener is registered once, so it can't read `screen` — this ref is how it does.
-  const screenRef = useRef<Screen>("home");
-  screenRef.current = screen;
-
-  // 입력 화면에 열려 있던 노트가 사라졌다(가져온 초안을 손대지 않고 버린 직후 등) — MobileNote 는 activeNote 가 없으면
-  // 그리지 않으므로 그대로 두면 빈 화면이다. 2026-10-07 S22: 버린 뒤 뒤로 pop 이 같은 "capture" 항목에 떨어지면
-  // onPopState 가 "이미 그 화면"이라 아무것도 안 해 빈 입력 화면이 남았다. 어느 경로로 비었든 여기 한 곳에서 새 초안을
-  // 연다(탭으로 입력에 들어올 때와 같은 규칙). "열려 있던 것이 사라질 때"만 — 진입 직후 newNote 가 아직 안 끝난 상태는
-  // 진입 경로 자신이 연다.
-  const captureActiveNoteNull = useNotesStore((s) => s.activeNote === null);
-  const captureHadNoteRef = useRef(false);
-  useEffect(() => {
-    if (screen !== "capture") {
-      captureHadNoteRef.current = false;
-      return;
-    }
-    if (!captureActiveNoteNull) {
-      captureHadNoteRef.current = true;
-      return;
-    }
-    if (!captureHadNoteRef.current) return;
-    // 한 박자 기다린다 — 버리고 나가는 길(leaveCapture → goBack/navigate)이면 그 사이 화면이 바뀌어 이 타이머가
-    // 정리되고 아무것도 안 연다. 화면이 입력에 그대로 남았을 때만(빈 화면이 될 경우만) 새 초안을 연다.
-    const timer = setTimeout(() => {
-      if (screenRef.current !== "capture" || useNotesStore.getState().activeNote) return;
-      captureHadNoteRef.current = false;
-      void useNotesStore
-        .getState()
-        .newNote()
-        .catch((e) => reportFallback("mobile-capture", "reopen_draft_failed", e instanceof Error ? e.message.slice(0, 60) : "error"));
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [screen, captureActiveNoteNull]);
-  // idx of the history entry we are on (see HistState). Ref: onPopState is registered once.
-  const depthRef = useRef(0);
-  // 하드웨어 뒤로가 저장 실패 관문(V5)에 막힌 뒤 사용자가 [그래도 나가기]를 골라 다시 쏜 history.back() 표시 — 그 pop 은 force 다.
-  const leaveAnywayRef = useRef(false);
-  const writeEntry = (mode: "push" | "replace", s: Screen, idx: number) => {
-    const st: HistState = { screen: s, idx };
-    const layerOnTop = !!(history.state as { mobileModal?: boolean } | null)?.mobileModal;
-    if (mode === "push" && !layerOnTop) history.pushState(st, "");
-    else history.replaceState(st, "");
-    depthRef.current = idx;
-  };
-  // Two-layer slide ghost (tab<->tab only, never leaving "capture" — see prevScreen comment).
-  const startGhost = (from: Screen, to: Screen) => {
-    const reducedMotion =
-      typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (!TAB_ORDER.includes(from as TabScreen) || !TAB_ORDER.includes(to as TabScreen)) return;
-    if (from === "capture" || reducedMotion) return;
-    setPrevScreen(from);
-    if (prevScreenTimer.current) clearTimeout(prevScreenTimer.current);
-    prevScreenTimer.current = setTimeout(() => setPrevScreen(null), 220);
-  };
-
-  // V1: the search query is a global store value that home reads as an active filter. Clear it when
-  // the search flow (search + notes opened from its results) is left for anything else — one choke
-  // point for hardware back, header back, tab taps. search -> note keeps it (back returns to the
-  // results); 취소 clears it itself too (harmless duplicate).
-  const inSearchFlow = useRef(false);
-  useEffect(() => {
-    if (screen === "search") inSearchFlow.current = true;
-    else if (screen !== "note" && inSearchFlow.current) {
-      inSearchFlow.current = false;
-      useSearchStore.getState().setQuery("");
-    }
-  }, [screen]);
-
-  useEffect(() => () => {
-    if (prevScreenTimer.current) clearTimeout(prevScreenTimer.current);
-  }, []);
-
+  const openSeq = useRef(0);
+  const busyRef = useRef(new Set<string>()); // runGuarded 의 진행 중 key — 이동 동작 공용
+  /** 하단 칩을 닫은 대상의 key — 새 노트를 열거나 초안이 바뀌면 key 가 달라져 다시 뜬다. */
+  const [dockDismissed, setDockDismissed] = useState<string | null>(null);
   useMobileBoot(noteRef);
+  const keyboardOpen = useKeyboardOpen();
+  const { status } = useQueueStatus();
+  const chatVisible = useChatTabVisible(status);
+  const [qaMode, setQaMode] = useState(() => {
+    try {
+      return localStorage.getItem("brise_mobile_qa_mode") === "1";
+    } catch {
+      return false; // silent-ok: 저장소 접근 불가 시 기본 끔
+    }
+  });
+  const screenId = noteView ? (noteView.capture ? "view:write" : "view:note") : syncOpen ? "view:sync" : `tab:${tab}`;
+  const screenRef = useRef(screenId);
+  screenRef.current = screenId;
+  const logModRef = useRef<MobileActionLogMod | null>(null);
+  const lastQueueSigRef = useRef("");
+  const prevNetRef = useRef<{ reachable: boolean | null; pending: number } | null>(null);
+  const fabHoldRef = useRef<{ timer: number | null; x: number; y: number; fired: boolean }>({
+    timer: null,
+    x: 0,
+    y: 0,
+    fired: false,
+  });
 
-  // 다른 앱에서 "가져오기"로 온 내용 — 입력 화면 초안을 채운다. 입력 화면을 떠나면 노트가 된다(D1, useMobileImport.ts 머리말).
-  // openCapture 는 아래 openImportCapture 를 늦게 부른다(effect 가 돈 뒤에야 쓰인다). popstate 리스너는 한 번만
-  // 등록돼 이 렌더의 imp 를 못 보므로 impRef 로 읽는다.
-  const imp = useMobileImport({ openCapture: (fill, proceed, force) => openImportCapture(fill, proceed, force) });
-  const impRef = useRef(imp);
-  impRef.current = imp;
-  // 가져온 초안으로 입력 화면을 새로 마운트할 때 올리는 키. (자동 포커스는 어느 진입에도 없다 — D2, 오너 2026-10-10.)
-  const [captureKey, setCaptureKey] = useState(0);
-  // 못 올린 가져온 사진 표시줄(O-2) — 활성 노트에 걸린 장부 항목.
-  const importLedger = useImportLedger();
-  const activeNoteId = useNotesStore((s) => s.activeNote?.note.id ?? null);
-  // [버리기](가져오기 띠)는 가져온 내용이 아직 초안일 때만 — 자동 저장이 노트를 만든 뒤 버리기는 노트 삭제라 이 띠의 일이 아니다.
-  const activeDraft = useNotesStore((s) => s.activeDraft);
+  const clearFabHold = () => {
+    if (fabHoldRef.current.timer !== null) {
+      window.clearTimeout(fabHoldRef.current.timer);
+      fabHoldRef.current.timer = null;
+    }
+  };
 
   useEffect(() => {
-    writeEntry("replace", "home", 0);
-    const onPopState = (e: PopStateEvent) => {
-      const st = e.state as Partial<HistState> | null;
-      // Landed on a layer (MobileModal/useBackClosable) marker — a pop between stacked layers, not a
-      // screen navigation. Detect by `mobileModal` only (the entry carries extra fields); the layer
-      // closes itself, we neither navigate nor call back()/go() here.
-      if ((st as { mobileModal?: boolean } | null)?.mobileModal) return;
-      const next = st?.screen ?? "home";
-      // The popped entry describes the screen we are ALREADY on ⇒ this pop removed something
-      // stacked on top of it, not a navigation. MobileModal pushes exactly such a throwaway entry
-      // (so the Android back gesture closes the modal) and pops it again on EVERY close — Esc,
-      // backdrop tap, Cancel — so this fires constantly. Without the guard: on 입력 the branch below
-      // would call newNote() and destroy the draft being typed; on any screen it would flip
-      // `direction` and replay the 200ms slide underneath the open modal.
-      if (next === screenRef.current) return;
-      const leaving = screenRef.current;
-      const fromDepth = depthRef.current;
-      const apply = () => {
-        depthRef.current = st?.idx ?? (next === "home" ? 0 : 1);
-        // Blanket safety net for the hardware-back path: MobileNote's own unmount cleanup does not
-        // flush a pending debounced edit — a fire-and-forget flush here covers the "note"/"capture"
-        // screens without per-screen special-casing.
-        void flushAll();
-        setDirection("back");
-        startGhost(screenRef.current, next);
-        if (next === "capture") {
-          // Tab moves no longer stack, so a "capture" entry is only reachable UNDER a pushed screen
-          // (입력 -> a linked note -> back). Landing on it must never resurrect the note the user
-          // already left; start a fresh draft, same as a tab-bar tap into 입력.
-          void useNotesStore.getState().newNote().then(() => setScreen("capture"));
-          return;
-        }
-        setScreen(next);
-      };
-      if ((leaving === "note" || leaving === "capture") && noteRef.current) {
-        // V5: 하드웨어 뒤로는 이미 pop 됐다. 저장 실패한 본문이 있으면 flush(재시도) 뒤 같은 항목을
-        // 다시 쌓아 화면에 머문다. flush 가 없을 때도 이 await 한 번뿐이라 건강한 경로는 거의 즉시다.
-        void (async () => {
-          // [그래도 나가기]가 다시 쏜 뒤로인가 — 그러면 저장하겠다는 뜻이 아니다(leaveCapture 의 force 와 같다). 읽는 즉시 내린다.
-          const forced = leaveAnywayRef.current;
-          leaveAnywayRef.current = false;
-          await flushAll();
-          if (screenRef.current !== leaving) return; // 그 사이 다른 경로가 이미 화면을 옮겼다
-          if (
-            !forced &&
-            (await blockIfUnsaved("hw_back", () => {
-              leaveAnywayRef.current = true;
-              history.back();
-            }))
-          ) {
-            writeEntry("push", leaving, fromDepth);
-            return;
+    clearFabHold();
+    fabHoldRef.current.fired = false;
+    return clearFabHold;
+  }, [tab, noteView]);
+
+  useEffect(() => {
+    let dead = false;
+    let uninst: (() => void) | null = null;
+    let unsub: (() => void) | null = null;
+    void import("./mobileActionLog")
+      .then((m) => {
+        if (dead) return;
+        // QA 모드일 때만 기록한다 — 설치(click·fetch·console 패치·MutationObserver)도, logModRef 를 통한 행동 기록도.
+        const sync = () => {
+          const on = m.getMobileQaMode();
+          setQaMode(on);
+          if (on && !uninst) {
+            logModRef.current = m;
+            uninst = m.installMobileActionLog();
+            m.setMobileLogScreen(screenRef.current);
+          } else if (!on && uninst) {
+            logModRef.current = null;
+            uninst();
+            uninst = null;
           }
-          // 가져온 초안(D1): 떠나면 노트로 만들고 이미지를 올린다. 못 만들었으면(오프라인 등) 이미 pop 된 항목을 다시 쌓아
-          // 화면에 머문다 — 초안을 "서버에 못 보낸 글"로 표시해 다음 나가기가 V5 관문을 지나게 한다(leaveCapture 와 같은 규칙).
-          // forced([그래도 나가기] 뒤)면 버린다 — 안 그러면 오프라인에서 하드웨어 뒤로가 영영 못 나간다.
-          if (leaving === "capture" && (await impRef.current.settle(!forced)) === "stay") {
-            if (useNotesStore.getState().activeDraft) noteRef.current?.markDraftUnsent?.();
-            writeEntry("push", leaving, fromDepth);
-            return;
-          }
-          apply();
-        })();
-        return;
-      }
-      // MobileNote 가 아직 마운트 전(지연 로드 중)이어도 가져온 초안은 정리한다(위와 같이 노트로 만든다).
-      if (leaving === "capture" && impRef.current.hasSession()) {
-        void impRef.current.settle(true).then((r) => {
-          if (r === "stay") writeEntry("push", leaving, fromDepth);
-          else apply();
-        });
-      } else apply();
+        };
+        sync();
+        unsub = m.subscribeMobileQaMode(sync);
+      })
+      .catch(() => {
+        // silent-ok: QA 로거 지연 로드 실패 시 부팅은 계속 진행
+      });
+    return () => {
+      dead = true;
+      unsub?.();
+      uninst?.();
     };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const navigate = (next: Screen) => {
-    if (next === screen) return;
-    // The "note" screen now sits under the tab bar (see showTabBar below), so a tab tap is a way to
-    // leave a note editor WITHOUT going through handleBack/leaveCapture — and MobileNote's plain
-    // unmount cleanup deliberately does not flush. Same fire-and-forget flush the popstate handler
-    // already does. Callers that swap activeNote BEFORE navigating (enterCapture/openNote) must
-    // await their own flush first — by the time this runs, sectionRef would already point at the
-    // new note's section. See those two functions.
-    void flushAll();
-    // Tab<->tab moves (home/capture/settings) derive direction from left-to-right index order;
-    // every other push (opening note/search/postsave) keeps the old "forward" default — those are
-    // stack pushes, not lateral tab moves, and the owner brief keeps their semantics as-is.
-    // Tab -> home = back to the root entry. The pop's own popstate does the screen swap (flush,
-    // direction "back", ghost) — nothing else to do here.
-    if (next === "home" && depthRef.current > 0) {
-      history.go(-depthRef.current);
+  useEffect(() => {
+    logModRef.current?.setMobileLogScreen(screenId);
+  }, [screenId]);
+
+  useEffect(() => {
+    if (!status) return;
+    const prev = prevNetRef.current;
+    prevNetRef.current = { reachable: status.reachable, pending: status.pending };
+    if (prev) {
+      const reconnected = prev.reachable === false && status.reachable === true;
+      const queueDrained = prev.pending > 0 && status.pending < prev.pending && status.reachable !== false;
+      if (reconnected || queueDrained) {
+        bumpNoteQueryVersion();
+        setSyncRev((r) => r + 1);
+        setDockRefreshKey((r) => r + 1);
+      }
+    }
+    const sig = `${status.reachable}|${status.pending}|${status.stuck}|${status.lastError ?? ""}`;
+    if (sig === lastQueueSigRef.current) return;
+    lastQueueSigRef.current = sig;
+    logModRef.current?.logMobileAction("state", "queue", {
+      reachable: status.reachable,
+      pending: status.pending,
+      stuck: status.stuck,
+      ...(status.lastError ? { err: status.lastError } : {}),
+    });
+  }, [status]);
+  // 챗 탭에 있는데 탭이 접히면 브리프로 — 챗 화면은 마운트된 채라 돌아오면 입력·진행 표시가 남아 있다.
+  useEffect(() => { if (!chatVisible) setTab((cur) => (cur === "chat" ? "brief" : cur)); }, [chatVisible]);
+
+  const startDraftView = async (extra: Omit<NoteViewState, "id" | "capture">) => {
+    void MobileNote.preload();
+    const st = useNotesStore.getState();
+    st.discardDraft?.();
+    await st.newNote();
+    setNoteView({ id: "__draft__", capture: true, ...extra });
+  };
+
+  // 공유해 온 사진·글, 열려 온 .md → 새 노트(MobileNote) 시드. 노트 화면이 닫혀 있을 때만 받는다.
+  // key 에 importId — 셸 배치는 한 번만 당겨 오므로(useShareIn seen) 다른 이동이 도는 중이어도 버리지 않는다.
+  useShareIn(!noteView, (seed) => { void runGuarded(busyRef.current, `share:${seed.importId}`, () => startDraftView({ seed }), t("mobile.open_failed")); });
+  // 바로가기·빠른 설정 타일: 새 메모(또는 음성 메모로 바로 열기). 이미 쓰는 중이면 그 화면을 그대로 둔다.
+  useQuickAction(true, (k) => { if (!noteView) void openDraftScreen(() => startDraftView(k === "voice" ? { autoOpen: "voice" } : {})); });
+  /** 새 쓰기 화면을 여는 길들은 key 하나를 나눠 쓴다 — 연타로 newNote 가 두 번 불리지 않게. */
+  function openDraftScreen(fn: () => Promise<unknown>) {
+    return runGuarded(busyRef.current, "new", fn, t("mobile.open_failed"));
+  }
+
+  // 쓰기 버튼: 이어 쓸 셸 초안이 있어도 새 노트와 똑같이 MobileNote 한 화면으로 연다.
+  const openWrite = () => openDraftScreen(async () => {
+    const drafts = await queueDrafts();
+    if (drafts.length > 0) {
+      logModRef.current?.logMobileAction("nav", "open_write", { resumeDraft: true });
+      await startDraftView({ queueDraft: drafts[drafts.length - 1] });
       return;
     }
-    const curIdx = TAB_ORDER.indexOf(screen as TabScreen);
-    const nextIdx = TAB_ORDER.indexOf(next as TabScreen);
-    const isTabMove = curIdx !== -1 && nextIdx !== -1;
-    const dir: "forward" | "back" = isTabMove ? (nextIdx > curIdx ? "forward" : "back") : "forward";
-    setDirection(dir);
-    startGhost(screen, next);
+    logModRef.current?.logMobileAction("nav", "open_new_note", { offline: status?.reachable === false });
+    await startDraftView({});
+  });
 
-    if (nextIdx !== -1) {
-      // Non-home tab: one entry above the root — push from home, otherwise replace in place.
-      if (depthRef.current === 0) writeEntry("push", next, 1);
-      else writeEntry("replace", next, depthRef.current);
-    } else {
-      writeEntry("push", next, depthRef.current + 1);
+  const openVoiceWrite = () => openDraftScreen(async () => {
+    logModRef.current?.logMobileAction("nav", "open_voice_note", { offline: status?.reachable === false });
+    await startDraftView({ autoOpen: "voice" });
+  });
+
+  const openDraft = (item: QueueItemV1) => openDraftScreen(async () => {
+    logModRef.current?.logMobileAction("nav", "open_draft_resume");
+    await startDraftView({ queueDraft: item });
+  });
+
+  /** 노트 열기 — 쓰던 글을 먼저 모으고 스토어에 노트를 올린 뒤 화면을 바꾼다(첫 await 전에 청크를 받기 시작한다). */
+  // key 에 노트 id — 같은 노트 연타만 버린다(다른 노트를 이어 누르면 selectNote 의 순번이 마지막 것을 이긴다).
+  const openNote = (id: string) => runGuarded(busyRef.current, `open:${id}`, async () => {
+    logModRef.current?.logMobileAction("nav", "open_note");
+    void MobileNote.preload();
+    const seq = ++openSeq.current;
+    await flushAll(); // selectNote가 기존 초안을 정리하기 전에 편집기를 먼저 비운다.
+    if (seq !== openSeq.current) return;
+    const result = await useNotesStore.getState().selectNoteWithResult(id);
+    if (seq !== openSeq.current || result === "superseded") return;
+    const opened = useNotesStore.getState().activeNote;
+    if (result !== "opened" || opened?.note.id !== id) {
+      emitNotice(t("mobile.open_failed"));
+      return;
     }
-    setScreen(next);
-  };
-
-  const goBack = () => {
-    history.back();
-  };
-
-  /**
-   * V5: 나가기 경로 공통 관문. 호출 전에 flush(재시도 1회)가 끝나 있어야 한다. 저장 못 한 본문이 남았으면
-   * 막고(true) 화면에 실패 배너를 띄운다 — proceed 는 사용자가 [그래도 나가기]를 눌렀을 때만 실행된다.
-   * 기록은 reportFallback(본문·경로 없이 어느 출구인지만).
-   */
-  const blockIfUnsaved = async (exit: string, proceed: () => void): Promise<boolean> => {
-    const n = noteRef.current;
-    if (!n?.hasUnsavedFailure?.()) return false;
-    reportFallback("mobile-save", "leave_blocked", exit);
-    n.showLeaveBlocked?.(proceed);
-    return true;
-  };
-
-  // Both of these REPLACE activeNote before navigating, so the flush has to happen (and be awaited)
-  // first: after selectNote/newNote lands, MobileNote's note-load effect has already re-pointed
-  // sectionRef at the new note's section and a late flush would write the old edit to the wrong id.
-  // 노트 화면으로 가는 모든 길(목록·검색·갤러리·위키 링크·입력 탭)이 지나는 곳 — 첫 await 전에 MobileNote 청크를
-  // 받기 시작해 flushAll·selectNote 왕복과 겹치게 한다(폰은 유휴 미리 받기가 없다, lib/lazyPreload.ts).
-  const openNote = async (id: string, force = false) => {
-    void MobileNote.preload();
-    await flushAll();
-    if (!force && (await blockIfUnsaved("open_note", () => void openNote(id, true)))) return;
-    // 입력 화면의 가져온 초안을 selectNote 가 조용히 버리기 전에 노트로 만든다(D1 — 떠나면 노트). 못 만들면 머문다.
-    // force = [그래도 나가기] 뒤 — leaveCapture 와 같이 저장하겠다는 뜻이 아니므로 버린다(오프라인에서 영영 못 나가는 것 방지).
-    if ((await impRef.current.settle(!force)) === "stay") return;
-    cancelCaptureFocus();
-    await useNotesStore.getState().selectNote(id);
-    navigate("note");
-  };
-
-  const enterCapture = async (force = false) => {
-    void MobileNote.preload();
-    await flushAll();
-    if (!force && (await blockIfUnsaved("enter_capture", () => void enterCapture(true)))) return;
-    if ((await impRef.current.settle(!force)) === "stay") return; // force 의 뜻은 openNote 주석
-    await useNotesStore.getState().newNote();
-    requestCaptureFocus(); // O-1: ＋ 로 연 빈 초안만 키보드(useMobileBodyEditor 가 마운트 때 한 번 가져간다)
-    navigate("capture");
-  };
-
-  /**
-   * 가져온 내용으로 입력 화면 열기 — enterCapture 와 같은 절차(flush → 저장 실패 관문 → 새 초안 → 화면 전환)에
-   * 초안 채우기(`fill`)가 끼어든다. 채우기는 **navigate 전에** 끝낸다: MobileNote 가 마운트하며 스토어의 초안을 칠한다.
-   * 이미 입력 화면이면 navigate 가 no-op 라 키를 올려 새 초안으로 다시 마운트시킨다.
-   * @returns false = 저장 실패 관문에 막혔다(사용자가 [그래도 나가기]를 고르면 `proceed` 가 다시 부른다)
-   */
-  const openImportCapture = async (fill: () => Promise<void>, proceed: () => void, force: boolean): Promise<boolean> => {
-    void MobileNote.preload();
-    await flushAll();
-    if (!force && (await blockIfUnsaved("import", proceed))) return false;
-    // 화면에 이전 가져오기가 남아 있으면 그것도 내용이다 — 노트로 만든 뒤 새 것을 채운다(D1). 못 만들면 새 가져오기를 미룬다
-    // (ack 하지 않으므로 다음 트리거가 다시 시도한다).
-    if ((await impRef.current.settle(!force)) === "stay") return false; // force 의 뜻은 openNote 주석
-    await useNotesStore.getState().newNote();
-    await fill();
-    cancelCaptureFocus();
-    if (screenRef.current === "capture") setCaptureKey((k) => k + 1);
-    else navigate("capture");
-    return true;
-  };
-
-  /**
-   * Leaving an EXISTING note (header back). The rule, deliberately different from capture's: flush
-   * the pending debounced edit, then go back where the user came from — never the post-save
-   * interstitial. That screen is a "you just wrote something, want AI to do something with it?"
-   * prompt for a fresh capture; firing it because someone opened a 3-year-old note and backed out
-   * would be a bogus congratulation. Everything is already saved continuously (700ms debounce).
-   * (There used to be a 저장하기 button doing the same; it was removed 2026-10-10.)
-   */
-  const saveAndLeaveNote = async (force = false) => {
-    if (!force) {
-      await noteRef.current?.flushAndMeasure();
-      if (await blockIfUnsaved("note_back", () => void saveAndLeaveNote(true))) return;
-    }
-    goBack();
-  };
-
-  /**
-   * Every exit from the 입력 tab (header back arrow OR a tab-bar tap) routes through here, so a
-   * pending debounced edit always flushes first (MobileNote.flushAndMeasure — its plain unmount
-   * cleanup does not) and so "long" notes get the post-save interstitial no matter which way the
-   * user left. `viaBack`: true for the header back arrow (pop history — matches the "back gesture
-   * returns to 노트 tab" contract), false for a tab-bar tap (push `dest`, a fresh tab entry).
-   */
-  const leaveCapture = async (viaBack: boolean, dest: "home" | "settings" = "home", force = false) => {
-    // V5: 저장 실패면 입력 화면에 머문다(글은 에디터에 그대로). force = [그래도 나가기] 뒤 — 이미 본문을
-    // 클립보드로 건졌고, 저장 안 된 글에 "AI 로 이어서" 안내를 띄우는 건 어색하니 인터스티셜도 건너뛴다.
-    let plainLen = 0;
-    if (!force) {
-      plainLen = (await noteRef.current?.flushAndMeasure()) ?? 0;
-      if (
-        await blockIfUnsaved(viaBack ? "capture_back" : "capture_tab", () => void leaveCapture(viaBack, dest, true))
-      ) {
+    void import("./recentViewed").then((m) => m.rememberViewed(opened)); // 읽기용 사본 — 최근 본 50개(셸이 백그라운드로 최신 유지)
+    setNoteView({ id });
+  }, t("mobile.open_failed"));
+  /** PC 가 안 닿을 때 최근에 본 노트를 **읽기 전용**으로 연다 — 스토어에는 내용 잠금 사본을 올려 모든 편집 길이 막힌다. */
+  const openCached = (id: string) => runGuarded(busyRef.current, `open:${id}`, async () => {
+    logModRef.current?.logMobileAction("nav", "open_cached");
+    const { readCachedNote } = await import("./recentViewed");
+    const c = await readCachedNote(id);
+    if (!c) { emitNotice(t("mobile.offline_notes_empty")); return; }
+    useNotesStore.setState({ activeNote: { ...c.detail, note: { ...c.detail.note, content_locked: true } }, activeDraft: false, savedState: "saved" } as never);
+    setNoteView({ id, offlineSavedAt: c.savedAt });
+  }, t("mobile.open_failed"));
+  /** 노트 나가기 — 오프라인·대기열 초안은 셸 대기열에 seal 하고, 일반 노트는 V5 관문으로 확인한다. */
+  const leaveNote = async (force: boolean) => {
+    const queued = () => !!noteRef.current?.isQueueDraftActive?.();
+    if (!queued()) await noteRef.current?.flushAndMeasure();
+    // 저장 못 한 초안도 같은 길(leaveQueueDraft)로 대기열에 넘긴다. 셸 브리지가 없으면 "not_queue" — 아래 V5 관문으로.
+    const unsentDraft = !force && useNotesStore.getState().activeDraft && !!noteRef.current?.hasUnsavedFailure?.();
+    if (queued() || unsentDraft) {
+      const qRes = await noteRef.current?.leaveQueueDraft?.();
+      if (qRes !== "not_queue") {
+        if (qRes === "closed" || force) {
+          if (force) useNotesStore.getState().discardDraft?.();
+          logModRef.current?.logMobileAction("nav", "close_note", { queueDraft: true, force });
+          setDockRefreshKey((k) => k + 1);
+          setNoteView(null);
+        } else if (noteRef.current?.hasUnsavedFailure?.()) {
+          noteRef.current.showLeaveBlocked?.(() => void closeNote(true)); // 대기열도 못 받았다 — 보관하고 나갈 길을 연다
+        }
         return;
       }
     }
-    // 가져온 초안 정리(D1, 오너 2026-10-10 — 저장하기 버튼이 없어졌으므로 "가져온 내용도 내용"): 떠나면 노트를 만들고 이미지를
-    // 올린다(실패하면 머문다). 버리려면 가져오기 띠의 [버리기]를 누른다.
-    // 반드시 navigate 전에 끝낸다: navigate 의 flushAll 이 초안→노트 교체 도중의 낡은 섹션 id 로 쓰지 않게.
-    // [그래도 나가기](force)는 저장하겠다는 뜻이 아니므로 버린다(네트워크가 막힌 채 영영 못 나가는 것 방지).
-    const settled = await impRef.current.settle(!force);
-    if (settled === "stay") {
-      // 나가며 노트를 못 만들었다(초안이 그대로다). 가져온 내용은 쓰기를 시도한 적이 없어 에디터의 flush 가 "이미 같음" 으로
-      // 건너뛰고 나가기를 통과시킨다 — 다시 "서버에 못 보낸 글"로 표시해 뒤로·탭이 V5 관문을 지나게 한다. 이미 노트가 된 뒤
-      // 사진 업로드만 실패한 경우(초안 아님)는 해당 없다 — 그 사진은 나갈 때 백그라운드로 다시 올린다.
-      if (useNotesStore.getState().activeDraft) noteRef.current?.markDraftUnsent?.();
+    if (!force && noteRef.current?.hasUnsavedFailure?.()) {
+      logModRef.current?.logMobileAction("state", "close_note_blocked");
+      noteRef.current.showLeaveBlocked?.(() => void closeNote(true));
       return;
     }
-    if (settled === "discarded") plainLen = 0; // 아무것도 저장되지 않았다 — "메모가 저장되었습니다" 인터스티셜 금지
-    if (plainLen >= CAPTURE_LONG_CHARS) {
-      // Replace the capture entry with `dest` first (so back-from-postsave lands there directly
-      // instead of re-showing the just-left editor), then push postsave on top.
-      // To home the stack stays [home, postsave] (postsave takes the capture entry's place);
-      // to settings it is [home, settings, postsave].
-      setDirection("forward");
-      if (dest === "home") {
-        writeEntry("replace", "postsave", depthRef.current);
-      } else {
-        writeEntry("replace", dest, depthRef.current);
-        writeEntry("push", "postsave", depthRef.current + 1);
-      }
-      setScreen("postsave");
-      return;
-    }
-    if (viaBack) {
-      goBack();
-    } else {
-      navigate(dest);
-    }
+    logModRef.current?.logMobileAction("nav", "close_note", { force });
+    setDockRefreshKey((k) => k + 1);
+    setNoteView(null);
+  };
+  /** 뒤로·하드웨어 뒤로·설정 이동의 공용 입구 — 연타는 한 번만 돌고, 실패는 새지 않고 화면에 남는다. */
+  const closeNote = (force = false): Promise<void> =>
+    runGuarded(busyRef.current, "close", () => leaveNote(force), t("mobile.write_leave_failed"));
+  useBackClosable(!!noteView, () => void closeNote());
+
+  const qaOverlay = qaMode ? (
+    <Suspense fallback={null}>
+      <MobileQaOverlay status={status} />
+    </Suspense>
+  ) : null;
+
+  const openSettings = () => {
+    setSyncOpen(false);
+    setTab("settings");
   };
 
-  const nextNoteFromPostsave = async () => {
-    void MobileNote.preload();
-    await useNotesStore.getState().newNote();
-    cancelCaptureFocus();
-    // Replaces (not pushes) postsave's entry — back-from-this-capture still lands on whatever was
-    // before postsave, same "back gesture returns to 노트 tab" contract as any other capture entry.
-    writeEntry("replace", "capture", depthRef.current);
-    setDirection("forward");
-    setScreen("capture");
-  };
-
-  const backToFeed = () => {
-    // Pop to the root; onPopState swaps the screen (keeps exactly one home entry).
-    if (depthRef.current > 0) history.go(-depthRef.current);
-    else {
-      setDirection("back");
-      setScreen("home");
-    }
-  };
-
-  const onTabClick = (tab: TabScreen) => {
-    if (tab === screen) return;
-    if (screen === "note") {
-      // V5: 노트 화면에서의 탭 이동도 같은 관문을 지난다(flush → 저장 실패면 머문다).
-      void (async () => {
-        await flushAll();
-        const go = () => (tab === "capture" ? void enterCapture(true) : navigate(tab));
-        if (await blockIfUnsaved("note_tab", go)) return;
-        go();
-      })();
-      return;
-    }
-    if (screen === "capture") {
-      void leaveCapture(false, tab === "settings" ? "settings" : "home");
-      return;
-    }
-    if (tab === "capture") {
-      void enterCapture();
-      return;
-    }
-    navigate(tab);
-  };
-
-  // Owner feedback (2026-07-30, item 1): 노트 보기 and 입력 must be the SAME screen with the SAME
-  // chrome — so "note" keeps the tab bar too, even though it is a pushed screen rather than a tab.
-  // Only the two screens that are genuinely modal to the flow hide it: "search" (its own full-screen
-  // input) and "postsave" (an interstitial whose whole job is to be answered).
-  const showTabBar = screen !== "search" && screen !== "postsave";
-
-  const renderScreen = (s: Screen) => {
-    switch (s) {
-      case "home":
-        return (
-          <MobileHome
-            onOpenNote={(id) => void openNote(id)}
-            onOpenSearch={() => navigate("search")}
-            // 노트 탭 ＋ → 노트 추가 = 탭 바 가운데 ＋ 와 같은 진입(flush → 저장 실패 관문 → 새 초안 → 입력 화면).
-            onNewNote={() => void enterCapture()}
-          />
-        );
-      case "capture":
-        return (
-          <>
-            <MobileImportStrip
-              count={imp.pending}
-              onDrop={imp.dropFiles}
-              canDiscard={imp.active && activeDraft}
-              onDiscard={() => void imp.discard()}
+  if (noteView) {
+    return (
+      <div className="mobile-app" data-kbd={keyboardOpen ? "open" : undefined}>
+        <MobileScreenBoundary resetKey={screenId}>
+          <Suspense fallback={null}>
+            <MobileNote
+              ref={noteRef}
+              capture={noteView.capture}
+              offline={status?.reachable === false}
+              offlineSavedAt={noteView.offlineSavedAt}
+              queueDraft={noteView.queueDraft}
+              seed={noteView.seed}
+              autoOpen={noteView.autoOpen}
+              onBack={() => void closeNote()}
+              onOpenNote={(id) => void openNote(id)}
+              onOpenSettings={() => void closeNote().then(openSettings)}
             />
-            <Suspense fallback={null}>
-              <MobileNote
-                key={captureKey}
-                ref={noteRef}
-                onBack={() => void leaveCapture(true)}
-                capture
-                onOpenNote={(id) => void openNote(id)}
-              />
-            </Suspense>
-          </>
-        );
-      case "settings":
-        return <MobileSettings />;
-      case "note":
-        // Same component, same props shape as "capture" above minus `capture` — the one note screen
-        // the owner asked for. Only the leave RULE differs (see saveAndLeaveNote).
-        return (
-          <>
-            {importLedger.entries
-              .filter((e) => e.noteId === activeNoteId)
-              .map((e) => (
-                <MobileImportPendingBar
-                  key={e.importId}
-                  count={e.files.length}
-                  busy={importLedger.busy.includes(e.importId)}
-                  onRetry={() => retryImportUploads(e)}
-                  onDiscard={() => void discardImportUploads(e.importId)}
-                />
-              ))}
-            <Suspense fallback={null}>
-              <MobileNote
-                ref={noteRef}
-                onBack={() => void saveAndLeaveNote()}
-                onOpenNote={(id) => void openNote(id)}
-              />
-            </Suspense>
-          </>
-        );
-      case "search":
-        return <MobileSearch onOpenNote={(id) => void openNote(id)} onClose={goBack} />;
-      case "postsave":
-        return <MobilePostSave onNextNote={() => void nextNoteFromPostsave()} onBackToFeed={backToFeed} />;
-    }
-  };
+          </Suspense>
+        </MobileScreenBoundary>
+        <Suspense fallback={null}>
+          <MobileAiResultSheet />
+        </Suspense>
+        {qaOverlay}
+      </div>
+    );
+  }
 
-  // 키보드가 열리면 하단 탭·프리셋 칩을 숨긴다(useKeyboardOpen.ts 헤더 참고).
-  const keyboardOpen = useKeyboardOpen();
+  if (syncOpen) {
+    return (
+      <div className="mobile-app" data-kbd={keyboardOpen ? "open" : undefined}>
+        <MobileScreenBoundary resetKey="view:sync">
+          <Suspense fallback={null}>
+            <MobileSyncScreen onClose={() => setSyncOpen(false)} onEdit={(item) => { setSyncOpen(false); void openDraft(item); }} />
+          </Suspense>
+        </MobileScreenBoundary>
+        {qaOverlay}
+      </div>
+    );
+  }
+
+  const selectTab = (next: MobileTab) => {
+    if (next === "chat") setChatMounted(true);
+    setTab(next);
+  };
+  const fabPreload = preloadIntentProps(MobileNote);
 
   return (
     <div className="mobile-app" data-kbd={keyboardOpen ? "open" : undefined}>
-      <MobileOfflineBanner />
-      <div className="mobile-screen-viewport">
-        {prevScreen && (
-          <div className={`mobile-screen mobile-screen--exit-${direction}`}>{renderScreen(prevScreen)}</div>
-        )}
-        <div key={screen} className={`mobile-screen mobile-screen--${direction}`}>
-          {renderScreen(screen)}
-        </div>
-      </div>
+      <MobileStatusBar status={status} onOpenSync={() => setSyncOpen(true)} />
+      {tab !== "habits" && tab !== "chat" && tab !== "settings" && (
+        <header className="mobile-head">
+          <h1>{t(TAB_LABEL_KEY[tab])}</h1>
+        </header>
+      )}
 
-      {showTabBar && <MobileTabBar screen={screen} onTabClick={onTabClick} />}
+      {tab !== "chat" && (
+        <main className="mobile-pane" key={tab}>
+          <MobileScreenBoundary resetKey={tab}>
+            {tab === "brief" ? (
+              <Suspense fallback={null}>
+                <MobileBriefTab status={status} syncRev={syncRev} onOpenNote={(id) => void openNote(id)} />
+              </Suspense>
+            ) : tab === "habits" ? (
+              <Suspense fallback={null}>
+                <MobileHabitsTab status={status} />
+              </Suspense>
+            ) : tab === "settings" ? (
+              <Suspense fallback={null}>
+                <MobileSettings status={status} onOpenSync={() => setSyncOpen(true)} />
+              </Suspense>
+            ) : tab === "notes" ? (
+              <Suspense fallback={null}>
+                <MobileNotesTab status={status} syncRev={syncRev} onOpenNote={(id) => void openNote(id)} onOpenCached={(id) => void openCached(id)} onOpenDraft={(item) => void openDraft(item)} onOpenSettings={openSettings} />
+              </Suspense>
+            ) : (
+              <div className="mobile-void">
+                <p>{t("mobile.shell_empty")}</p>
+              </div>
+            )}
+          </MobileScreenBoundary>
+        </main>
+      )}
 
-      {/* Mounted once, screen-independent — its mere presence is what un-bypasses the AI result
-          gate for the whole mobile tree (see MobileAiResultSheet.tsx's header comment). Renders
-          null while there is no gate session, same "store has state -> sheet shows" contract as
-          every other mobile sheet in this file. */}
-      <MobileAiResultSheet />
+      {chatMounted && (
+        <main className="mobile-pane" hidden={tab !== "chat"} data-testid="mobile-chat-pane">
+          <MobileScreenBoundary resetKey="tab:chat">
+            <Suspense fallback={null}>
+              <MobileChatTab status={status} onOpenNote={(id) => void openNote(id)} />
+            </Suspense>
+          </MobileScreenBoundary>
+        </main>
+      )}
 
-      {/* 배경 신호 — AI 가 일하는 동안 가장자리 빛줄기, 녹음하는 동안 화면 아래 은은한 이퀄라이저 띠. 스스로 스토어를
-          구독해 켜고 끈다(이 컴포넌트는 다시 그려지지 않는다). 고정·터치 통과 레이어라 화면 흐름에 영향 없음. */}
-      <MobileAmbient />
+      {tab === "notes" && (
+        <button
+          type="button"
+          className="mobile-fab"
+          aria-label={t("mobile.write_button")}
+          title={t("mobile.write_button")}
+          onPointerEnter={fabPreload.onPointerEnter}
+          onFocus={fabPreload.onFocus}
+          onPointerDown={(e) => {
+            fabPreload.onPointerDown?.();
+            if (e.pointerType === "mouse" && e.button !== 0) return;
+            clearFabHold();
+            fabHoldRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              fired: false,
+              timer: window.setTimeout(() => {
+                fabHoldRef.current.timer = null;
+                fabHoldRef.current.fired = true;
+                try {
+                  navigator.vibrate?.(15);
+                } catch {
+                  /* silent-ok: vibration blocked/unsupported */
+                }
+                void openVoiceWrite();
+              }, FAB_LONG_PRESS_MS),
+            };
+          }}
+          onPointerMove={(e) => {
+            const h = fabHoldRef.current;
+            if (h.timer !== null && Math.hypot(e.clientX - h.x, e.clientY - h.y) > FAB_MOVE_SLOP_PX) clearFabHold();
+          }}
+          onPointerUp={clearFabHold}
+          onPointerCancel={clearFabHold}
+          onPointerLeave={clearFabHold}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={() => {
+            if (fabHoldRef.current.fired) {
+              fabHoldRef.current.fired = false;
+              return;
+            }
+            void openWrite();
+          }}
+        >
+          <svg className="mobile-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 20h4L19 9l-4-4L4 16z" />
+            <path d="m13.5 6.5 4 4" />
+          </svg>
+        </button>
+      )}
+
+      <MobileResumeDock
+        dismissed={dockDismissed}
+        onDismiss={setDockDismissed}
+        offline={status?.reachable === false}
+        refreshKey={dockRefreshKey}
+        onOpenNote={(id) => void openNote(id)}
+        onOpenCached={(id) => void openCached(id)}
+        onOpenDraft={(item) => void openDraft(item)}
+      />
+      <MobileTabBar tab={tab} onTab={selectTab} chat={chatVisible} />
+      {qaOverlay}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { PRESS_FIRED_MS } from "../../lib/pressFx";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
@@ -30,7 +31,7 @@ const row = (id: string, title: string, days: Days, over: Partial<Row> = {}): Ro
   days: days.map((d) => ({ count: d.done ? 1 : 0, ...d })),
   goal_days: [], // 목표 습관만 채운다(이번 주/이번 달 전체)
   // 주 목표 없는 습관: 오늘이 체크할 수 있는 날이면 갚아야 한다
-  due_today: days.some((d) => d.day === TODAY && d.scheduled),
+  due_today: days.some((d) => d.day === TODAY && d.scheduled), skipped_today: false,
   goal_done: 0,
   streak: 4,
   done_count: days.filter((d) => d.scheduled && d.done).length,
@@ -261,6 +262,19 @@ describe("HabitsCard — 한 줄 카드", () => {
     expect(screen.getByTestId("brf-recap-habits").textContent).toContain("물 마시기");
     rerender(<RemainingHabits week={week(true)} toggle={vi.fn()} />);
     expect(screen.queryByTestId("brf-recap-habits")).toBeNull();
+  });
+});
+
+// B3(PLAN-2026-12-02): 오늘 건너뛴 습관 — 체크 칸 자리에 점선 "건너뜀 · 풀기", 누르면 habit_skip(false) 뒤 다시 읽는다.
+describe("HabitsCard — 오늘 건너뜀(B3)", () => {
+  it("a skipped habit shows the unskip chip instead of the check button; pressing it unskips and reloads", async () => {
+    vi.mocked(call).mockResolvedValue({ habit_id: "h1", day: TODAY, skipped: false });
+    const reload = vi.fn();
+    renderCard(weekOf(row("h1", "운동", [{ day: TODAY, scheduled: false, done: false }], { skipped_today: true, due_today: false })), { reload });
+    expect(screen.queryByTestId("brf-habit-card-toggle")).toBeNull();
+    fireEvent.click(screen.getByTestId("brf-habit-unskip"));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("habit_skip", { habit_id: "h1", day: TODAY, skipped: false }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
   });
 });
 
@@ -499,9 +513,9 @@ describe("HabitsCard — 행 길게 누르기 = 편집 모달", () => {
   it("누르는 동안 data-pressing 이 서고, 떼거나 움직여 취소하면 내려가고, 발동하면 내려가며 data-fired 가 선다", () => {
     renderCard(week(false));
     expect(card().getAttribute("data-pressing")).toBeNull();
-    expect(card().style.getPropertyValue("--press-ms")).toBe("250ms"); // CSS 물결 길이 = 롱프레스 시간
     fireEvent.pointerDown(card(), { button: 0, clientX: 10, clientY: 10 });
     expect(card().getAttribute("data-pressing")).toBe("1");
+    expect(card().style.getPropertyValue("--press-ms")).toBe("250ms"); // CSS 방사 길이 = 롱프레스 시간
     fireEvent.pointerUp(card());
     expect(card().getAttribute("data-pressing")).toBeNull();
     fireEvent.pointerDown(card(), { button: 0, clientX: 10, clientY: 10 });
@@ -514,7 +528,7 @@ describe("HabitsCard — 행 길게 누르기 = 편집 모달", () => {
     act(() => void vi.advanceTimersByTime(250));
     expect(card().getAttribute("data-pressing")).toBeNull();
     expect(card().getAttribute("data-fired")).toBe("1");
-    act(() => void vi.advanceTimersByTime(200));
+    act(() => void vi.advanceTimersByTime(PRESS_FIRED_MS));
     expect(card().getAttribute("data-fired")).toBeNull();
   });
 

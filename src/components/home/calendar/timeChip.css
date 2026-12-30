@@ -7,13 +7,26 @@
  * 뒤를 흐리는 유리(backdrop-filter)는 쓰지 않는다 — 앱 창이 transparent: true 라 WebView2 가 blur 를 화면에
  * 반영하지 않는다(tokens.css 의 "떠 있는 표면은 항상 불투명" 주석, 2026-08-14 실측).
  */
+/* 2026-11-26 오너 실기 — 반투명 + 왼쪽 띠는 가독성이 떨어졌다: **어두운 불투명 면 + 폴더 색 전체 테두리**로 바꾼다(종일 칩
+ * .chip-btn--folder 와 같은 문법). 겹친 칩은 뒤 칩을 가린다 — 호버·선택이면 맨 위로 올라오는 규칙은 그대로다.
+ * 선택은 링이 아니라 살짝 밝아지는 면 + 폴더 색 글로우. 색은 TimeChip 이 style --folder-c 로 준다. */
 .cal-chip {
-  background-color: color-mix(in srgb, var(--surface-base) 70%, transparent);
-  outline: 2px solid transparent;
-  outline-offset: -2px;
+  box-sizing: border-box;
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-sunken);
+  border: 1px solid var(--folder-c, var(--line));
   transition:
-    outline-color var(--dur-med) ease,
+    background-color var(--dur-med) ease,
+    box-shadow var(--dur-med) ease,
     opacity var(--dur-med) ease;
+}
+.cal-chip[data-join-top="true"] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.cal-chip[data-join-bottom="true"] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
 .cal-chip:hover,
 .cal-chip:focus-within,
@@ -22,15 +35,19 @@
 }
 .cal-chip:hover,
 .cal-chip:focus-within {
-  outline-color: var(--muted);
+  background-color: color-mix(in srgb, var(--surface-sunken) 92%, var(--text));
 }
 .cal-chip[data-focused="true"],
 .cal-chip[data-moving="true"] {
-  outline-color: var(--accent);
+  background-color: color-mix(in srgb, var(--surface-sunken) 88%, var(--text));
+  box-shadow: 0 0 0 1px var(--folder-c, var(--accent)), 0 0 10px color-mix(in srgb, var(--folder-c, var(--accent)) 45%, transparent);
 }
 /* 끄는 중인 칩은 이웃 위로 — 이웃은 새 데이터가 와야 다시 자리를 잡는다. */
 .cal-chip[data-moving="true"] {
   z-index: 2;
+}
+.cal-chip[data-blocked="true"] {
+  border-style: dashed;
 }
 /* 설정(⚙) 버튼 — 마우스를 올렸을 때만 보인다(오너 2026-10-27). display:none 이 아니라 투명도라 키보드 포커스(:focus-within)로도
  * 닿는다. 호버가 없는 터치 기기에선 롱프레스가 같은 모달을 여는 길이라 버튼을 숨겨 둔 채로 둔다. */

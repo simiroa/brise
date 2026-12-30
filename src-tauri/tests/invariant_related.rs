@@ -25,18 +25,16 @@ fn tag_overlap_ranks_higher() {
     )
     .unwrap();
 
-    // Y: 태그 공유 0 + 연도차 1(year term = max(0, 10 - 1/10) = 10) → score = 0 + 10 = 10.
-    // 일부러 source(1000)와 정확히 같은 해가 아니라 1년 차이로 둔다 — 정확히 같았다면 신규
-    // event_date_match 신호(+30, 중간 티어)가 붙어 이 시나리오의 취지(하위 티어 안에서
-    // 태그 중첩 vs 연도 근접 비교)와 신규 신호가 뒤섞이게 된다.
-    let y = notes::create(&mut ctx.conn, &ctx.folder_id, Some("Y".into()), Some(999)).unwrap();
-    notes::set_tags(&mut ctx.conn, &y.note.id, vec!["unrelated".into()]).unwrap();
+    // Y: 태그 1개 공유 + 연도차 100(year term = 0) → score = 10. 연도 근접만으로는 후보가 못 되므로(아래
+    // year_proximity_*) 태그 수가 다른 두 후보끼리 비교한다.
+    let y = notes::create(&mut ctx.conn, &ctx.folder_id, Some("Y".into()), Some(900)).unwrap();
+    notes::set_tags(&mut ctx.conn, &y.note.id, vec!["war".into(), "unrelated".into()]).unwrap();
 
     let related = notes::related(&ctx.conn, &source.note.id, 5).unwrap();
     let ids: Vec<&str> = related.iter().map(|n| n.id.as_str()).collect();
     assert_eq!(
         ids[0], x.note.id,
-        "tag overlap (score 20) must outrank max year proximity alone (score 10)"
+        "two shared tags (score 20) must outrank one (score 10)"
     );
     let x_pos = ids.iter().position(|&i| i == x.note.id).unwrap();
     let y_pos = ids.iter().position(|&i| i == y.note.id).unwrap();
@@ -48,21 +46,26 @@ fn year_proximity_tiebreak() {
     let mut ctx = common::setup();
     let source =
         notes::create(&mut ctx.conn, &ctx.folder_id, Some("Source".into()), Some(2000)).unwrap();
+    notes::set_tags(&mut ctx.conn, &source.note.id, vec!["war".into()]).unwrap();
 
-    // A: 태그 공유 0, 연도 완전 일치 → score = 10
+    // 후보 자격은 강한 신호(역링크·공유 첨부·공유 태그)가 하나 이상 있을 때만(2026-12-14 W1a) — 날짜·연도는 순위 가산점이다.
+    // A: 태그 1개 공유, 연도 완전 일치
     let a = notes::create(&mut ctx.conn, &ctx.folder_id, Some("A".into()), Some(2000)).unwrap();
-    // B: 태그 공유 0, 연도차 50 → score = max(0, 10 - 50/10) = 5 (> 0, HAVING 컷오프를 통과해야
-    // "동점(0) 상황의 타이브레이크"가 아니라 "둘 다 score>0인 상태에서 더 가까운 연도가 먼저"를
-    // 검증하는 테스트로 남는다 — 완전히 무관한(score=0) 노트가 배제되는 것은
-    // unrelated_note_is_excluded 가 별도로 검증한다.
+    // B: 태그 1개 공유, 연도차 50 → 같은 태그 점수에서 더 먼 연도가 뒤로 간다.
     let b = notes::create(&mut ctx.conn, &ctx.folder_id, Some("B".into()), Some(1950)).unwrap();
+    for id in [&a.note.id, &b.note.id] {
+        notes::set_tags(&mut ctx.conn, id, vec!["war".into()]).unwrap();
+    }
+    // C: 같은 해지만 공유하는 것이 없다 → 후보가 아니다.
+    let c = notes::create(&mut ctx.conn, &ctx.folder_id, Some("C".into()), Some(2000)).unwrap();
 
     let related = notes::related(&ctx.conn, &source.note.id, 5).unwrap();
     let ids: Vec<&str> = related.iter().map(|n| n.id.as_str()).collect();
     assert_eq!(
         ids[0], a.note.id,
-        "with equal (zero) tag overlap, closer year must rank first"
+        "with equal tag overlap, closer year must rank first"
     );
+    assert!(!ids.contains(&c.note.id.as_str()), "year proximity alone must not make a candidate");
     let a_pos = ids.iter().position(|&i| i == a.note.id).unwrap();
     let b_pos = ids.iter().position(|&i| i == b.note.id).unwrap();
     assert!(a_pos < b_pos);
@@ -127,10 +130,10 @@ fn new_signals_rank_above_existing_tag_tier() {
     attachments::add_internal(&mut ctx.conn, &back.note.id, &source.note.id, "ref to source")
         .unwrap();
 
-    // DATE: no tags, exact same year as source and both at year-only precision (month/day unset)
-    // → shared precision = year, event_date_match fires → score = 30 (event date) + 10 (old
-    // year-proximity max, since year_diff = 0) = 40.
+    // DATE: 1 shared tag (a date match alone is not a candidate, W1a) + exact same year at year-only
+    // precision → event_date_match fires → score = 10 (tag) + 30 (event date) + 10 (year proximity) = 50.
     let date = notes::create(&mut ctx.conn, &ctx.folder_id, Some("Date".into()), Some(1000)).unwrap();
+    notes::set_tags(&mut ctx.conn, &date.note.id, vec!["war".into()]).unwrap();
 
     // FILE: no tags, year far away, shares one attachment (identical bytes → identical
     // content_hash) with source → score = 15 (one shared attachment).

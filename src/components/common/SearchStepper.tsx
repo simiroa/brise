@@ -1,6 +1,7 @@
 // 검색 결과 이동줄 — "n/m" 과 ◀ ▶. 작은 표시 컴포넌트일 뿐이고, 일치 판정·이동은 호출자가 한다
 // (대시보드 HomeTab 검색 로직과는 합치지 않는다).
 import { t } from "../../i18n/t";
+import "./searchStepper.css";
 
 export function SearchStepper({
   index, count, onPrev, onNext, testId = "search-stepper",

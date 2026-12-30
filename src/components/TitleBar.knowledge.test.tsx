@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { NoteDetail, NoteKnowledge } from "../lib/commands.gen";
 
-// 지식 봉투 K1 — 더보기 [확인]·수명 바꾸기, 대체된 노트 머리의 새 판 링크 줄(칩 없음, R7).
+// 지식 봉투 K1 — 더보기 [확인]·노트 맥락, 대체된 노트 머리의 새 판 링크 줄(칩 없음, R7).
 const callMock = vi.fn();
 
 vi.mock("../lib/invoke", () => ({
@@ -74,12 +74,12 @@ describe("TitleBar — 지식 봉투", () => {
     await waitFor(() => expect(screen.getByTestId("titlebar-menu-verify").textContent).toContain("Undo verify"));
   });
 
-  it("음성 — 사람이 쓴 노트엔 [확인]이 없다(등급 대상 아님), 수명 바꾸기는 있다", async () => {
+  it("음성 — 사람이 쓴 노트엔 [확인]이 없다(등급 대상 아님), 노트 맥락은 있다", async () => {
     knowledge(K({ generated_by: "human:local", trust: "authored" }));
     render(<TitleBar />);
     await waitFor(() => expect(callMock).toHaveBeenCalledWith("note_knowledge_get", { note_id: "n1" }));
     openMore();
-    expect(await screen.findByTestId("titlebar-menu-lifecycle")).toBeTruthy();
+    expect(await screen.findByTestId("titlebar-menu-note-context")).toBeTruthy();
     expect(screen.queryByTestId("titlebar-menu-verify")).toBeNull();
   });
 

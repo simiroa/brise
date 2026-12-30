@@ -10,12 +10,43 @@
  * itself rather than pushing that concern onto Calendar/Timeline, which already guard
  * "click elsewhere while popover is open" in their own pointer handlers.
  */
-import { useEffect, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useMenuPos } from "../../lib/ui";
+
+export type AnchorRect = { left: number; right: number; top: number; bottom: number };
+
+/** 대상 사각형 옆(오른쪽 → 왼쪽 → 좁은 창에선 아래·위·화면 안 클램프)에 팝오버 좌표를 둔다. */
+export function placeBesideRect(
+  avoid: AnchorRect,
+  pop: { width: number; height: number },
+  viewport: { width: number; height: number },
+  opts?: { gap?: number; margin?: number },
+): { x: number; y: number } {
+  const gap = opts?.gap ?? 8;
+  const margin = opts?.margin ?? 8;
+  const clampX = (x: number) => Math.max(margin, Math.min(x, viewport.width - pop.width - margin));
+  const clampY = (y: number) => Math.max(margin, Math.min(y, viewport.height - pop.height - margin));
+  if (avoid.right + gap + pop.width <= viewport.width - margin) {
+    return { x: avoid.right + gap, y: clampY(avoid.top) };
+  }
+  if (avoid.left - gap - pop.width >= margin) {
+    return { x: avoid.left - gap - pop.width, y: clampY(avoid.top) };
+  }
+  const x = clampX(avoid.left);
+  if (avoid.bottom + gap + pop.height <= viewport.height - margin) {
+    return { x, y: avoid.bottom + gap };
+  }
+  if (avoid.top - gap - pop.height >= margin) {
+    return { x, y: avoid.top - gap - pop.height };
+  }
+  return { x, y: clampY(avoid.top) };
+}
 
 export interface CreatePopoverProps {
   testId: string;
   anchor: { x: number; y: number } | null;
+  /** 주면 anchor 대신 이 사각형을 피해 오른쪽 → 왼쪽 → 아래/위 순으로 놓는다. */
+  avoidRect?: AnchorRect | null;
   title: ReactNode;
   subtitle?: ReactNode;
   confirmLabel: string;
@@ -23,6 +54,11 @@ export interface CreatePopoverProps {
   confirmTestId: string;
   cancelTestId: string;
   creating?: boolean;
+  confirmDisabled?: boolean;
+  extraAction?: ReactNode;
+  width?: number | string;
+  disableEscape?: boolean;
+  panelRef?: RefObject<HTMLDivElement | null>;
   onConfirm: () => void;
   onCancel: () => void;
   /** Forwarded to the confirm <button> — lets a caller (e.g. Map) autofocus it. */
@@ -40,6 +76,7 @@ export interface CreatePopoverProps {
 export function CreatePopover({
   testId,
   anchor,
+  avoidRect = null,
   title,
   subtitle,
   confirmLabel,
@@ -47,6 +84,11 @@ export function CreatePopover({
   confirmTestId,
   cancelTestId,
   creating = false,
+  confirmDisabled = false,
+  extraAction,
+  width,
+  disableEscape = false,
+  panelRef,
   onConfirm,
   onCancel,
   confirmRef,
@@ -54,22 +96,66 @@ export function CreatePopover({
   containerProps,
   children,
 }: CreatePopoverProps) {
-  const { ref, x, y } = useMenuPos(anchor);
+  const { ref, x: menuX, y: menuY } = useMenuPos(avoidRect ? null : anchor);
+  const localRef = useRef<HTMLDivElement | null>(null);
+  const [besidePos, setBesidePos] = useState<{ x: number; y: number } | null>(null);
+
+  const setRefs = useCallback(
+    (el: HTMLDivElement | null) => {
+      localRef.current = el;
+      (ref as { current: HTMLDivElement | null }).current = el;
+      if (panelRef) (panelRef as { current: HTMLDivElement | null }).current = el;
+    },
+    [ref, panelRef],
+  );
+
+  const aLeft = avoidRect?.left;
+  const aRight = avoidRect?.right;
+  const aTop = avoidRect?.top;
+  const aBottom = avoidRect?.bottom;
+
+  useLayoutEffect(() => {
+    if (aLeft == null || aRight == null || aTop == null || aBottom == null) {
+      setBesidePos(null);
+      return;
+    }
+    const rect: AnchorRect = { left: aLeft, right: aRight, top: aTop, bottom: aBottom };
+    const update = () => {
+      const el = localRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      // overlayIn(scale:.96→1) 진행 중엔 getBoundingClientRect() 가 축소된 폭을 돌려줘 배치가 고스트와 겹친다 — offset 크기로 잰다.
+      setBesidePos(
+        placeBesideRect(
+          rect,
+          { width: el.offsetWidth || r.width || (typeof width === "number" ? width : 220), height: el.offsetHeight || r.height },
+          { width: window.innerWidth, height: window.innerHeight },
+        ),
+      );
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [aLeft, aRight, aTop, aBottom, width]);
 
   useEffect(() => {
+    if (disableEscape) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       onCancel();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  }, [onCancel, disableEscape]);
+
+  const x = avoidRect ? (besidePos?.x ?? avoidRect.right + 8) : menuX;
+  const y = avoidRect ? (besidePos?.y ?? avoidRect.top) : menuY;
 
   return (
     <div
       {...containerProps}
-      ref={ref}
+      ref={setRefs}
       data-testid={testId}
       className="overlay"
       data-float-layer=""
@@ -80,7 +166,9 @@ export function CreatePopover({
         left: x,
         top: y,
         zIndex: "var(--z-modal)",
-        minWidth: 220,
+        ...(width !== undefined ? { width } : {}),
+        minWidth: width ?? 220,
+        maxWidth: "calc(100vw - 16px)",
         padding: "var(--space-5)",
         boxShadow: "var(--shadow-lg)",
         fontSize: "var(--text-sm)",
@@ -99,7 +187,8 @@ export function CreatePopover({
         )}
       </div>
       {children}
-      <div style={{ display: "flex", gap: "var(--space-3)", justifyContent: "flex-end" }}>
+      <div style={{ display: "flex", gap: "var(--space-3)", justifyContent: "flex-end", alignItems: "center" }}>
+        {extraAction != null && <div style={{ marginRight: "auto" }}>{extraAction}</div>}
         <button
           type="button"
           data-testid={cancelTestId}
@@ -114,7 +203,7 @@ export function CreatePopover({
           type="button"
           data-testid={confirmTestId}
           onClick={onConfirm}
-          disabled={creating}
+          disabled={creating || confirmDisabled}
           className="btn btn-primary"
         >
           {confirmLabel}

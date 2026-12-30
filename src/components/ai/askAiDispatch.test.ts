@@ -19,6 +19,7 @@ import { dispatchAskAi, resolveRefs, buildPrompt, whereOptions, defaultWhere } f
 import { __resetSectionTokens, seedSectionTokens, setSectionToken } from "../../lib/sectionTokens";
 import { t } from "../../i18n/t";
 import type { AskAiTarget } from "./askAiTypes";
+import { PAGE_AI_MAX_HTML_CHARS } from "./pageAiResult";
 import { useAiStore, AI_GLOW_KEYS } from "../../stores/ai";
 import { useAiPresetsStore } from "../../stores/aiPresets";
 import { useAiInstructionsStore } from "../../stores/aiInstructions";
@@ -40,10 +41,10 @@ const PRESETS: AiActionPreset[] = [
 ];
 
 const noteTarget: AskAiTarget = { kind: "note", noteId: "note-1", noteTitle: "Note 1" };
-const sectionTarget: AskAiTarget = { kind: "section", sectionId: "s1", sectionName: "Overview", sectionBody: "hello world", isDiagram: false, diagramMounted: false };
+const sectionTarget: AskAiTarget = { kind: "section", sectionId: "s1", sectionName: "Overview", sectionBody: "hello world", sectionKind: "text", mounted: false };
 const selectionTarget: AskAiTarget = { kind: "selection", selectedText: "picked", from: 1, to: 7 };
-const diagramTarget: AskAiTarget = { kind: "section", sectionId: "d1", sectionName: "Flow", sectionBody: "{}", isDiagram: true, diagramMounted: true };
-const sheetTarget: AskAiTarget = { kind: "section", sectionId: "t1", sectionName: "Sheet", sectionBody: "", isDiagram: false, diagramMounted: false, isSheet: true, sheetMounted: false };
+const diagramTarget: AskAiTarget = { kind: "section", sectionId: "d1", sectionName: "Flow", sectionBody: "{}", sectionKind: "diagram", mounted: true };
+const sheetTarget: AskAiTarget = { kind: "section", sectionId: "t1", sectionName: "Sheet", sectionBody: "", sectionKind: "sheet", mounted: false };
 
 const live = { selectionAlive: true, diagramMounted: true, sheetMounted: true };
 const dead = { selectionAlive: false, diagramMounted: false, sheetMounted: false };
@@ -220,6 +221,68 @@ describe("askAiDispatch", () => {
     expect(callMock).toHaveBeenCalledWith("section_update", { id: "s1", body_md: "GENERATED", ai_origin: "prompt" });
     expect(reloadActive).toHaveBeenCalled();
     expect(insertSectionMock).not.toHaveBeenCalled();
+  });
+
+  describe("replace + HTML 계열 섹션(page)", () => {
+    const pageTarget: AskAiTarget = { kind: "section", sectionId: "p1", sectionName: "Page", sectionBody: "<p>old</p>", sectionKind: "page", mounted: true };
+    const mockGenerate = (generated: string) =>
+      callMock.mockImplementation((cmd: string) => {
+        if (cmd === "settings_get_all") return Promise.resolve({ settings: { ai_enabled: false, ai_provider: "ollama", ai_endpoint: "" } });
+        if (cmd === "ai_generate_from_prompt") return Promise.resolve({ generated });
+        if (cmd === "section_update") return Promise.resolve({ updated_at: "now" });
+        return Promise.resolve({});
+      });
+
+    it("whereOptions: 페이지는 이 섹션에 적용 하나뿐(글 섹션·새 노트로 새지 않는다)", () => {
+      const opts = whereOptions(pageTarget, dead);
+      expect(opts.map((o) => o.value)).toEqual(["replace"]);
+      expect(opts[0].disabled).toBeFalsy();
+    });
+
+    it("수정: 규칙 + 기존 HTML + 요청이 한 프롬프트로 가고, 펜스를 벗긴 결과를 스냅샷 뒤에 section_update 로 쓴다", async () => {
+      mockGenerate("```html\n<p>new</p>\n```");
+      await dispatchAskAi({ req: { instruction: "제목을 크게", slots: {} }, refs: [], where: "replace", target: pageTarget, attached: [], title: "수정" });
+      const gen = callMock.mock.calls.find((c) => c[0] === "ai_generate_from_prompt")!;
+      expect(gen[1].prompt).toContain("기존 HTML 페이지를 사용자의 요청에 맞게 수정");
+      expect(gen[1].prompt).toContain("[기존 페이지 HTML]\n<p>old</p>");
+      expect(gen[1].prompt).toContain("[사용자 요청]\n제목을 크게");
+      const cmds = callMock.mock.calls.map((c) => c[0]);
+      expect(cmds.indexOf("note_snapshot_capture")).toBeGreaterThan(-1);
+      expect(cmds.indexOf("note_snapshot_capture")).toBeLessThan(cmds.indexOf("section_update"));
+      expect(callMock).toHaveBeenCalledWith("section_update", { id: "p1", body_md: "<p>new</p>", ai_origin: "prompt" });
+      expect(reloadActive).toHaveBeenCalledWith({ rewritten: ["p1"] });
+      expect(insertSectionMock).not.toHaveBeenCalled();
+    });
+
+    it("B6: 입력 상한 초과 본문은 요청 없이 안내하고, 이하이면 purpose=page 로 정상 요청한다", async () => {
+      mockGenerate("<p>ok</p>");
+      const big: AskAiTarget = { ...pageTarget, sectionBody: "x".repeat(PAGE_AI_MAX_HTML_CHARS + 1) } as AskAiTarget;
+      const r = await dispatchAskAi({ req: { instruction: "고쳐줘", slots: {} }, refs: [], where: "replace", target: big, attached: [], title: "수정" });
+      expect(r).toEqual({ applied: false });
+      expect(callMock.mock.calls.some((c) => c[0] === "ai_generate_from_prompt")).toBe(false);
+      expect(emitNoticeMock).toHaveBeenCalledWith(t("ai.page_input_too_big"));
+      const ok: AskAiTarget = { ...pageTarget, sectionBody: "x".repeat(PAGE_AI_MAX_HTML_CHARS) } as AskAiTarget;
+      await dispatchAskAi({ req: { instruction: "고쳐줘", slots: {} }, refs: [], where: "replace", target: ok, attached: [], title: "수정" });
+      const gen = callMock.mock.calls.find((c) => c[0] === "ai_generate_from_prompt")!;
+      expect(gen[1].purpose).toBe("page");
+    });
+
+    it("빈 페이지는 만들기 규칙을 쓰고, 요청이 비면 호출하지 않는다", async () => {
+      mockGenerate("<h1>hi</h1>");
+      const empty: AskAiTarget = { ...pageTarget, sectionBody: "" } as AskAiTarget;
+      await dispatchAskAi({ req: { instruction: "  ", slots: {} }, refs: [], where: "replace", target: empty, attached: [], title: "만들기" });
+      expect(callMock.mock.calls.some((c) => c[0] === "ai_generate_from_prompt")).toBe(false);
+      await dispatchAskAi({ req: { instruction: "소개 페이지", slots: {} }, refs: [], where: "replace", target: empty, attached: [], title: "만들기" });
+      const gen = callMock.mock.calls.find((c) => c[0] === "ai_generate_from_prompt")!;
+      expect(gen[1].prompt).toContain("요청에 맞는 HTML 페이지를 만드세요");
+      expect(gen[1].prompt).not.toContain("[기존 페이지 HTML]");
+    });
+
+    it("스크립트·외부 주소가 든 결과는 적용 전에 한 줄 알린다", async () => {
+      mockGenerate('<p>a</p><script>x()</script>');
+      await dispatchAskAi({ req: { instruction: "만들어", slots: {} }, refs: [], where: "replace", target: pageTarget, attached: [], title: "수정" });
+      expect(emitNoticeMock).toHaveBeenCalledWith(t("ai.page_result_stripped"));
+    });
   });
 
   // D2② W4 — AI 본문 교체는 AI 가 섹션을 읽은 시점의 토큰을 들고 쓴다. 그 사이 섹션이 바뀌었으면(CONFLICT) 덮지

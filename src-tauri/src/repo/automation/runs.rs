@@ -17,6 +17,8 @@ pub const MAX_CONSECUTIVE_FAILURES: i64 = 5;
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct BrainRun {
     pub id: String,
+    /// 이 실행을 돈 단계 행 id — 액션 모달의 기록이 그룹의 단계 id 로 거른다.
+    pub automation_id: String,
     pub automation_kind: String,
     pub trigger: String,
     pub dry_run: bool,
@@ -66,28 +68,36 @@ pub struct AutomationState {
     pub schedule_watermark: Option<String>,
 }
 
-/// 기본 역할 하나를 **`builtin_key`** 로 찾는다(0-B5 — 같은 kind 의 사용자 역할이 있어도 결정적). 열쇠 = 레지스트리 builtin 의 key('tidy'·'report').
-pub fn state_of(conn: &Connection, workspace_id: &str, builtin_key: &str) -> AppResult<Option<AutomationState>> {
-    conn.query_row(
-        "SELECT a.id, k.surface, s.enabled, s.status, s.fail_count, s.next_try_at, s.running_since, s.schedule_watermark
-         FROM automations a JOIN automation_state s ON s.automation_id=a.id JOIN automation_kinds k ON k.id=a.kind
-         WHERE a.workspace_id=?1 AND a.builtin_key=?2",
-        params![workspace_id, builtin_key],
-        |r| {
-            Ok(AutomationState {
-                id: r.get(0)?,
-                surface: r.get(1)?,
-                enabled: r.get::<_, i64>(2)? != 0,
-                status: r.get(3)?,
-                fail_count: r.get(4)?,
-                next_try_at: r.get(5)?,
-                running_since: r.get(6)?,
-                schedule_watermark: r.get(7)?,
-            })
-        },
-    )
-    .optional()
-    .map_err(dberr)
+const STATE_COLS: &str = "a.id, k.surface, s.enabled, s.status, s.fail_count, s.next_try_at, s.running_since, s.schedule_watermark
+         FROM automations a JOIN automation_state s ON s.automation_id=a.id JOIN automation_kinds k ON k.id=a.kind";
+
+/// 이 노트북의 **`kind` 단계 중 첫 번째**(7차 — 출신 `builtin_key` 가 아니라 유형으로 찾는다: 기본 카드를 지우고 새로 만들어도 같은 길).
+/// 순서 = 기본 세트에서 온 것 먼저 · 그룹 순위 · 단계 순서 · 만든 순서. 노트북 단위 한 곳을 고를 때만(검토 이벤트 주인·자격 지문 등) — 실행은 단계 id 로 간다.
+pub fn state_of(conn: &Connection, workspace_id: &str, kind: &str) -> AppResult<Option<AutomationState>> {
+    let order = if crate::repo::automation::groups::has_groups(conn)? {
+        "LEFT JOIN automation_groups g ON g.id=a.group_id WHERE a.workspace_id=?1 AND a.kind=?2 ORDER BY a.builtin_key IS NULL, g.rank, a.step_no, a.created_at, a.id LIMIT 1"
+    } else {
+        "WHERE a.workspace_id=?1 AND a.kind=?2 ORDER BY a.builtin_key IS NULL, a.created_at, a.id LIMIT 1"
+    };
+    conn.query_row(&format!("SELECT {STATE_COLS} {order}"), params![workspace_id, kind], read_state).optional().map_err(dberr)
+}
+
+/// 단계 하나의 상태(id 로).
+pub fn state_by_id(conn: &Connection, automation_id: &str) -> AppResult<Option<AutomationState>> {
+    conn.query_row(&format!("SELECT {STATE_COLS} WHERE a.id=?1"), [automation_id], read_state).optional().map_err(dberr)
+}
+
+fn read_state(r: &rusqlite::Row<'_>) -> rusqlite::Result<AutomationState> {
+    Ok(AutomationState {
+        id: r.get(0)?,
+        surface: r.get(1)?,
+        enabled: r.get::<_, i64>(2)? != 0,
+        status: r.get(3)?,
+        fail_count: r.get(4)?,
+        next_try_at: r.get(5)?,
+        running_since: r.get(6)?,
+        schedule_watermark: r.get(7)?,
+    })
 }
 
 /// 이 소속(`'brain'`·`'collect'`)의 켜진 행이 있는 노트북 id 들(브레인 일시정지와 별개 — 호출자가 `should_run` 으로 본다).
@@ -95,7 +105,9 @@ pub fn enabled_workspaces(conn: &Connection, surface: &str) -> AppResult<Vec<Str
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT a.workspace_id FROM automations a JOIN automation_state s ON s.automation_id=a.id JOIN automation_kinds k ON k.id=a.kind
-             WHERE s.enabled=1 AND k.surface=?1 ORDER BY a.workspace_id",
+             WHERE s.enabled=1 AND k.surface=?1
+               AND (k.surface<>'brain' OR EXISTS (SELECT 1 FROM workspace_settings w WHERE w.workspace_id=a.workspace_id AND w.key='brain_on' AND w.value<>'\"\"'))
+             ORDER BY a.workspace_id",
         )
         .map_err(dberr)?;
     let rows = stmt.query_map([surface], |r| r.get(0)).map_err(dberr)?.collect::<Result<Vec<String>, _>>().map_err(dberr)?;
@@ -177,6 +189,12 @@ pub fn end_running(conn: &Connection, automation_id: &str, ok: bool, manual: boo
     Ok(paused)
 }
 
+/// 미리 돌려보기(dry_run)의 끝 — 자리(`running_since`)만 풀고 **상태는 건드리지 않는다**(W3 E3): 성공해도 일시정지·재시도 대기를 풀지 않고, 실패해도 연속 실패 셈에 들어가지 않는다.
+pub fn release_running(conn: &Connection, automation_id: &str) -> AppResult<()> {
+    conn.execute("UPDATE automation_state SET running_since=NULL WHERE automation_id=?1", [automation_id]).map_err(dberr)?;
+    Ok(())
+}
+
 /// AI 설정이 바뀌었거나 사용자가 다시 켰을 때 — 멈춘 상태와 재시도 대기를 푼다(R8 자동 재개).
 pub fn resume(conn: &Connection, automation_id: &str) -> AppResult<()> {
     conn.execute(
@@ -255,11 +273,12 @@ fn row_to_run(r: &rusqlite::Row<'_>, with_plan: bool) -> rusqlite::Result<BrainR
         report,
         plan: plan.and_then(|s| serde_json::from_str(&s).ok()),
         pending_undo: 0,
+        automation_id: r.get(16)?,
     })
 }
 
 const RUN_COLS: &str = "r.id, a.kind, r.trigger, r.started_at, r.finished_at, r.status, r.notes_scanned, r.applied_count, r.skipped_count,
-    r.ai_calls, r.model_used, r.redactions, r.error_code, 0, r.report_json, r.plan_json";
+    r.ai_calls, r.model_used, r.redactions, r.error_code, 0, r.report_json, r.plan_json, r.automation_id";
 
 pub fn get_run(conn: &Connection, run_id: &str) -> AppResult<BrainRun> {
     conn.query_row(
@@ -291,6 +310,58 @@ pub fn list_runs(conn: &Connection, workspace_id: &str, surface: &str, limit: i6
     rows.into_iter().map(|r| with_pending(conn, r)).collect()
 }
 
+/// 승인할 것이 생겼나(알림 `approve`) — 이 실행이 남긴 시험 운행 제안·확인 필요(분류 불확실·수상함·사람 값 덮어쓰기 제안)를 노트 수로 + 병합 제안 수.
+pub fn pending_approvals(conn: &Connection, run_id: &str) -> AppResult<i64> {
+    let events: i64 = conn
+        .query_row(
+            "SELECT COUNT(DISTINCT note_id) FROM automation_events WHERE run_id=?1 AND kind IN ('trial_proposed','unsure','suspicious') AND note_id IS NOT NULL",
+            [run_id],
+            |r| r.get(0),
+        )
+        .map_err(dberr)?;
+    let merges: i64 = conn
+        .query_row("SELECT COALESCE(json_array_length(json_extract(report_json,'$.merge_suggestions')), 0) FROM automation_runs WHERE id=?1", [run_id], |r| r.get(0))
+        .optional()
+        .map_err(dberr)?
+        .unwrap_or(0);
+    Ok(events + merges)
+}
+
+/// 실행 하나의 결과 묶음(X1 — 다음 단계의 입력 `prev`): 옮긴·메타를 바꾼 노트(저널 `move_note`·`set_meta`) + `created` 면 만든 노트(저널 `create_note`,
+/// 보고서처럼 plan_apply 로 쓴 것) + 실행 기록의 `report.note_id`(질문 답변처럼 plan_apply 밖에서 쓴 결과 노트). 처음 쓴 순서.
+/// **승인 대기는 빠진다**: 시험 운행 제안·등급 보류는 저널에 안 남고, 같은 실행에서 확인 필요(`unsure`·`suspicious`·`trial_proposed`)가 붙은 노트는 걸러낸다.
+/// 정돈은 `created=false` — 위키 주제·목차 쓰기는 정돈의 "결과 노트"가 아니다(옮기고 꼬리표 단 노트가 결과).
+pub fn result_notes(conn: &Connection, run_id: &str, created: bool) -> AppResult<Vec<String>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT note_id FROM automation_journal WHERE run_id=?1 AND note_id IS NOT NULL AND (kind IN ('move_note','set_meta') OR (?2 AND kind IN ('create_note','update_section','update_note','append_section','append_to_section')))
+               AND note_id NOT IN (SELECT note_id FROM automation_events WHERE run_id=?1 AND note_id IS NOT NULL AND kind IN ('trial_proposed','unsure','suspicious'))
+             GROUP BY note_id ORDER BY MIN(seq)",
+        )
+        .map_err(dberr)?;
+    let mut ids: Vec<String> = stmt.query_map(params![run_id, created], |r| r.get(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    let own: Option<String> = conn
+        .query_row("SELECT json_extract(report_json,'$.note_id') FROM automation_runs WHERE id=?1", [run_id], |r| r.get::<_, Option<String>>(0))
+        .optional()
+        .map_err(dberr)?
+        .flatten();
+    if let Some(n) = own.filter(|n| created && !ids.contains(n)) {
+        ids.push(n);
+    }
+    Ok(ids)
+}
+
+/// 이 자동화의 마지막으로 끝난 실행 id.
+pub fn latest_finished_run(conn: &Connection, automation_id: &str) -> AppResult<Option<String>> {
+    conn.query_row(
+        "SELECT id FROM automation_runs WHERE automation_id=?1 AND finished_at IS NOT NULL ORDER BY started_at DESC, finished_at DESC LIMIT 1",
+        [automation_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(dberr)
+}
+
 pub fn ledger_ids(conn: &Connection, automation_id: &str) -> AppResult<std::collections::HashSet<String>> {
     let mut stmt = conn.prepare("SELECT note_id FROM automation_ledger WHERE automation_id=?1").map_err(dberr)?;
     let rows = stmt.query_map([automation_id], |r| r.get::<_, String>(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
@@ -311,6 +382,36 @@ pub fn ledger_put_as(conn: &Connection, automation_id: &str, note_id: &str, def_
     )
     .map_err(dberr)?;
     Ok(())
+}
+
+/// 다시 나누기(W6)가 본 노트 — 원장 줄을 덮어 `at` 을 지금으로(이미 있던 줄도). 이어서 할 때 `at >= since` 로 건너뛴다.
+#[allow(clippy::too_many_arguments)]
+pub fn ledger_mark(conn: &Connection, automation_id: &str, note_id: &str, def_hash: &str, content_hash: &str, status: &str, run_id: &str, now: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO automation_ledger(automation_id, note_id, def_hash, content_hash, status, run_id, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(automation_id, note_id) DO UPDATE SET def_hash=excluded.def_hash, content_hash=excluded.content_hash, status=excluded.status, run_id=excluded.run_id, at=excluded.at",
+        params![automation_id, note_id, def_hash, content_hash, status, run_id, now],
+    )
+    .map_err(dberr)?;
+    Ok(())
+}
+
+/// 에이전트 규칙 `reprocess_on_change`(7차 Z4) — 이 단계가 **다른 정의로** 처리한 노트(processed, 해시 ≠ 지금)를 원장에서 빼 다시 보게 한다.
+/// 기준선(baseline)·확인 필요(dismissed)는 그대로(원래 안 보는 노트·사람 몫). 해시 '' 줄(7차 전 기록·정의를 모름 — V127 이 비웠다)도 그대로: 규칙을 켠 순간 과거 전부가 다시 과금되지 않게.
+/// 반환: 푼 줄 수.
+pub fn release_changed(conn: &Connection, automation_id: &str, def_hash: &str) -> AppResult<usize> {
+    // ponytail: 푼 줄마다 이유 코드 한 줄(put = 색인 읽기 1 + 쓰기 1) — 정의를 바꾼 뒤 한 번뿐이라 둔다. 수만 줄이면 INSERT…SELECT 한 문장으로.
+    let ids: Vec<String> = {
+        let mut st = conn.prepare("SELECT note_id FROM automation_ledger WHERE automation_id=?1 AND status='processed' AND def_hash<>'' AND def_hash<>?2").map_err(dberr)?;
+        let rows = st.query_map(params![automation_id, def_hash], |r| r.get(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+        rows
+    };
+    let n = conn.execute("DELETE FROM automation_ledger WHERE automation_id=?1 AND status='processed' AND def_hash<>'' AND def_hash<>?2", params![automation_id, def_hash]).map_err(dberr)?;
+    let now = crate::util::now_iso();
+    for id in &ids {
+        super::note_trace::put(conn, id, Some(automation_id), None, super::note_trace::act::RELEASED, super::note_trace::Reason::DefChanged, None, &now);
+    }
+    Ok(n)
 }
 
 /// 원장 풀기(L1 ⓕ) — 노트가 원천 폴더(`auto_role='source'`)로 돌아오면 원장에서 빼 다음 실행이 다시 정돈한다(`dismissed` 도 풀린다).
@@ -334,6 +435,7 @@ pub fn ledger_release_if_source(conn: &Connection, note_id: &str, folder_id: &st
     let n = conn.execute("DELETE FROM automation_ledger WHERE note_id=?1", [note_id]).map_err(dberr)?;
     for aid in &auts {
         log_event(conn, aid, None, "ledger_release", None, None, Some(note_id), None, now);
+        super::note_trace::put(conn, note_id, Some(aid), None, super::note_trace::act::RELEASED, super::note_trace::Reason::UserReleased, None, now);
     }
     Ok(n)
 }
@@ -385,8 +487,9 @@ pub fn log_event(conn: &Connection, automation_id: &str, run_id: Option<&str>, k
 
 /// 오늘(로컬일) **이 기기 전체**(모든 노트북 합계)의 자동화 모델 호출 수 — 하루 상한은 기기 합계다(GRILL Q13, L1 ⓔ).
 /// 상한 판정(`run.rs`)과 상태 줄(`brain::status`)이 이 함수 하나를 본다.
+/// (읽기 지점은 `repo::ai::budget` 하나 — 이 이름은 기존 호출부·테스트 호환용 위임이다.)
 pub fn calls_today(conn: &Connection, day: &str) -> AppResult<i64> {
-    conn.query_row("SELECT COALESCE(SUM(calls), 0) FROM ai_usage WHERE day=?1 AND action_type='automation'", [day], |r| r.get(0)).map_err(dberr)
+    crate::repo::ai::budget::used_on(conn, day)
 }
 
 /// 하루 상한 미리 알림(L1 ⓘ) — 오늘 호출이 상한의 80% 에 닿았거나 밀린 양이 남은 상한을 넘을 때. 순수 판정.
@@ -412,7 +515,7 @@ mod tests {
         let mut c = Connection::open_in_memory().unwrap();
         crate::db::migrations::run(&mut c).unwrap();
         c.execute("INSERT INTO workspaces(id, name, created_at) VALUES ('w','n','t')", []).unwrap();
-        crate::repo::automation::def::ensure_definitions(&c, "w", "2026-10-28T00:00:00Z").unwrap();
+        crate::repo::automation::def::seed_defaults(&c, "w", "2026-10-28T00:00:00Z").unwrap();
         c
     }
 

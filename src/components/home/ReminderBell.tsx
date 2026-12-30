@@ -12,14 +12,18 @@ import React, { useMemo } from "react";
 import { useSettingsStore } from "../../stores/settings";
 import { useNotesStore, displayTitle } from "../../stores/notes";
 import { t } from "../../i18n/t";
-import { dismissNotice, runNoticeAction, useFrameNotices } from "../../lib/frameNotices";
 import type { DueReminder } from "../../lib/commands.gen";
-import { IconBell, IconCheck, IconClose, IconInfo } from "../icons";
+import { IconBell, IconCheck } from "../icons";
+import { FrameNoticeRows } from "./FrameNoticeRows";
+import { useNoticeFeed } from "../../lib/frameNoticesBridge";
 import { Toggle } from "../settings/Toggle";
 import { FrameMenuPop, useFrameMenu } from "../FrameMenu";
 import { useDueReminders } from "./useDueReminders";
 import { useFrameNoticeProducers } from "./useFrameNoticeProducers";
+import { useReviewFeed } from "../../briefing/reviewFeed";
+import { badgeLabel } from "../../lib/badgeLabel";
 import "./reminderBell.css";
+
 
 const rowButtonStyle: React.CSSProperties = {
   display: "flex",
@@ -28,7 +32,7 @@ const rowButtonStyle: React.CSSProperties = {
   width: "100%",
   textAlign: "left",
   border: "none",
-  padding: "var(--space-2) var(--space-2)",
+  padding: 0,
   borderRadius: "var(--radius-sm)",
   font: "inherit",
   fontSize: "var(--text-sm)",
@@ -54,13 +58,13 @@ function Row({
   const testid = item.related_date_id ? `${item.note_id}-${item.related_date_id}` : item.note_id;
   const time = item.fire_at?.slice(11, 16) ?? "";
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+    <div className="reminder-today-row">
       <button
         type="button"
         className="reminder-row-btn"
         data-testid={`home-reminder-item-${testid}`}
         onClick={() => onOpen(item.note_id)}
-        style={{ ...rowButtonStyle, flex: 1, minWidth: 0 }}
+        style={{ ...rowButtonStyle, minWidth: 0 }}
       >
         {time && (
           <span style={{ color: "var(--faint)", fontVariantNumeric: "tabular-nums", flex: "none" }}>
@@ -71,25 +75,24 @@ function Row({
           {displayTitle(item.title)}
         </span>
       </button>
-      <button
-        type="button"
-        className="icon-btn icon-btn--sm"
-        data-testid={`home-reminder-complete-${testid}`}
-        title={t("home.reminder_dismiss")}
-        aria-label={t("home.reminder_dismiss")}
-        onClick={() => onDismiss(item)}
-        style={{ color: "var(--muted)", width: 22, height: 22, flex: "none" }}
-      >
-        <IconCheck size={13} strokeWidth={2} />
-      </button>
+      <div className="reminder-today-tools">
+        <button
+          type="button"
+          className="icon-btn icon-btn--sm"
+          data-testid={`home-reminder-complete-${testid}`}
+          title={t("home.reminder_dismiss")}
+          aria-label={t("home.reminder_dismiss")}
+          onClick={() => onDismiss(item)}
+          style={{ color: "var(--muted)", width: 22, height: 22, minHeight: 22, flex: "none" }}
+        >
+          <IconCheck size={13} strokeWidth={2} />
+        </button>
+      </div>
     </div>
   );
 }
 
-/** 배지 문구 — 세 자리까지, 넘으면 999+. */
-export function badgeLabel(n: number): string {
-  return n > 999 ? "999+" : String(n);
-}
+export { badgeLabel };
 
 export function ReminderBell() {
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
@@ -103,10 +106,13 @@ export function ReminderBell() {
   // 앱 알림(백업 권유·펫 제안·용량 한도) — 목록과 "처음 한 번 토스트"는 lib/frameNotices.ts 가 갖고, 생산자는 각자 모듈이다.
   // 여기는 생산자를 걸고(마운트 지점) 스토어를 그리기만 한다.
   useFrameNoticeProducers();
-  const notices = useFrameNotices((s) => s.notices);
+  const feed = useNoticeFeed("local");
+  const notices = feed.notices;
+  // 변경 검토(세컨드 브레인 제안) — 브리프 카드와 같은 줄·같은 수(QA2 F2). 브레인·"변경 제안" 블록이 꺼지면 비어 있다.
+  const review = useReviewFeed();
 
-  // Badge count now means "needs your attention" (today + overdue + app notices), not just today — D5.
-  const count = items.length + notices.length;
+  // Badge count now means "needs your attention" (today + overdue + app notices + review items), not just today — D5.
+  const count = items.length + notices.length + review.items.length;
   const overdueItems = useMemo(() => items.filter((r) => r.kind === "overdue"), [items]);
   const dueItems = useMemo(() => items.filter((r) => r.kind !== "overdue"), [items]);
 
@@ -154,47 +160,17 @@ export function ReminderBell() {
             {/* 앱 알림은 활동 기록 메뉴와 같은 한 줄 행으로 — 종류 아이콘 · 문구 · 오른쪽 행동 하나. 무시(×)는
                 행에 올렸을 때만 보인다(reminderBell.css). 예전엔 무시 ×가 행동 버튼 바로 옆 별도 줄에 있어
                 오클릭하기 쉬웠다(2026-10-29 시각 QA). */}
-            {notices.length > 0 && (
-              <div
-                data-testid="home-reminder-notices"
-                style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}
-              >
-                {notices.map((n) => (
-                  <div key={n.key} data-testid={`home-notice-${n.key}`} className="reminder-notice">
-                    <IconInfo size={14} strokeWidth={2} style={{ flex: "none", marginTop: "var(--space-2xs)", color: "var(--info)" }} />
-                    <span style={{ flex: 1, minWidth: 0, fontSize: "var(--text-sm)", color: "var(--text)", overflowWrap: "anywhere" }}>
-                      {n.text}
-                    </span>
-                    {n.onAction && (
-                      <button
-                        type="button"
-                        className="icon-btn icon-btn--sm"
-                        data-testid={`home-notice-action-${n.key}`}
-                        disabled={n.busy}
-                        onClick={() => {
-                          setOpen(false);
-                          runNoticeAction(n.key);
-                        }}
-                        style={{ width: "auto", padding: "0 var(--space-2)", whiteSpace: "nowrap", color: "var(--accent-ink)", flex: "none" }}
-                      >
-                        {n.actionLabel}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-btn icon-btn--sm reminder-notice-dismiss"
-                      data-testid={`home-notice-dismiss-${n.key}`}
-                      title={n.dismissLabel}
-                      aria-label={n.dismissLabel}
-                      onClick={() => dismissNotice(n.key)}
-                      style={{ flex: "none" }}
-                    >
-                      <IconClose size={12} strokeWidth={2.2} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <FrameNoticeRows
+              notices={notices}
+              onAction={(key) => {
+                setOpen(false);
+                feed.act(key);
+              }}
+              onDismiss={feed.dismiss}
+              onSnooze={feed.snooze}
+              review={review}
+              onOpenNote={openNote}
+            />
 
             {overdueItems.length > 0 && (
               <div
@@ -217,7 +193,7 @@ export function ReminderBell() {
             )}
 
             <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
-              <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--muted)" }}>
+              <div className="reminder-section-head">
                 {t("home.reminder_today")}
               </div>
               {dueItems.length === 0 ? (

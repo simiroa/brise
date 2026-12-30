@@ -1,0 +1,198 @@
+{
+  "src/assets/weather/icons.tsx": [
+    "wx-cloud",
+    "wx-cloud-sun",
+    "wx-fog",
+    "wx-rain",
+    "wx-showers",
+    "wx-snow",
+    "wx-sun",
+    "wx-sun__core",
+    "wx-thunder"
+  ],
+  "src/briefing/WeatherGlyph.tsx": [
+    "wxg-drops-side",
+    "wxg-moonlit"
+  ],
+  "src/briefing/cards/CollectReviewCard.tsx": [
+    "brf-overdue"
+  ],
+  "src/briefing/cards/HabitsCard.tsx": [
+    "brf-habits"
+  ],
+  "src/briefing/cards/OverdueCard.tsx": [
+    "brf-overdue"
+  ],
+  "src/briefing/cards/ProposalDeck.tsx": [
+    "k"
+  ],
+  "src/components/ImportOptionsModal.tsx": [
+    "import-opts__group"
+  ],
+  "src/components/WorkspaceSwitcher.tsx": [
+    "ws-item-wrap"
+  ],
+  "src/components/ai/AskAiMetaPanel.tsx": [
+    "askai-metapanel"
+  ],
+  "src/components/assist/DiagramAssist.tsx": [
+    "assist-list"
+  ],
+  "src/components/assist/HtmlAssist.tsx": [
+    "assist-list"
+  ],
+  "src/components/assist/SheetAssist.tsx": [
+    "assist-list"
+  ],
+  "src/components/assist/TextAssist.tsx": [
+    "assist-list"
+  ],
+  "src/components/attachments/RelatedTileItem.tsx": [
+    "attach-smart-badge"
+  ],
+  "src/components/brain/CheckList.tsx": [
+    "ckl__go"
+  ],
+  "src/components/brain/DetailFormSection.tsx": [
+    "frm"
+  ],
+  "src/components/common/ContextMenuShell.tsx": [
+    "context-menu-popover"
+  ],
+  "src/components/common/SearchStepper.tsx": [
+    "search-stepper__count"
+  ],
+  "src/components/common/toolbar/ToolbarDivider.tsx": [
+    "toolbar-divider"
+  ],
+  "src/components/diagram/DiagramDock.tsx": [
+    "map-multi-count"
+  ],
+  "src/components/editor/LiveViewCard.tsx": [
+    "live-view__block"
+  ],
+  "src/components/home/calendar/AllDayStrip.tsx": [
+    "cal-month-card"
+  ],
+  "src/components/home/calendar/CalendarControlHeader.tsx": [
+    "home-cal-hgroup"
+  ],
+  "src/components/home/calendar/ChipEventModal.tsx": [
+    "btn-icon"
+  ],
+  "src/components/home/calendar/MonthGrid.tsx": [
+    "home-cal-add",
+    "home-cal-day",
+    "home-cal-dday",
+    "home-cal-event",
+    "home-cal-hdr",
+    "home-cal-holiday",
+    "home-cal-mark",
+    "home-cal-temp",
+    "home-cal-weather"
+  ],
+  "src/components/home/calendar/YearGrid.tsx": [
+    "home-cal-yday",
+    "home-cal-ydow",
+    "home-cal-yremind"
+  ],
+  "src/components/home/timeline/ItemsLayer.tsx": [
+    "tl-bar"
+  ],
+  "src/components/home/timeline/TimelineTimeRuler.tsx": [
+    "tl-tick"
+  ],
+  "src/components/leftpanel/SidebarChat.tsx": [
+    "chat-fail-dock"
+  ],
+  "src/components/leftpanel/chat/ChatFailureCard.tsx": [
+    "chat-fail__more",
+    "chat-fail__raw"
+  ],
+  "src/components/leftpanel/chat/ChatMessage.tsx": [
+    "chat-msg__steps"
+  ],
+  "src/components/leftpanel/chat/ChatViewChecks.tsx": [
+    "chat-row--static"
+  ],
+  "src/components/leftpanel/chat/ReportDeliveryCard.tsx": [
+    "chat-report-deliv__title"
+  ],
+  "src/components/leftpanel/chat/WritePreview.tsx": [
+    "chat-row--static"
+  ],
+  "src/components/leftpanel/chat/chatMdRender.tsx": [
+    "chat-md__remote-image",
+    "language-"
+  ],
+  "src/components/leftpanel/expanded/CalendarExpanded.tsx": [
+    "scroll--slim"
+  ],
+  "src/components/leftpanel/expanded/GalleryExpanded.tsx": [
+    "scroll--slim"
+  ],
+  "src/components/leftpanel/expanded/RegionExpanded.tsx": [
+    "more-row-btn",
+    "scroll--slim"
+  ],
+  "src/components/leftpanel/expanded/TagsExpanded.tsx": [
+    "scroll--slim"
+  ],
+  "src/components/leftpanel/expanded/TimelineExpanded.tsx": [
+    "scroll--slim"
+  ],
+  "src/components/leftpanel/notetree/TreeRowBadges.tsx": [
+    "tree-badges"
+  ],
+  "src/components/leftpanel/notetree/index.tsx": [
+    "scroll--slim"
+  ],
+  "src/components/onboarding/OnboardingArt.tsx": [
+    "ob-ai-svg",
+    "ob-art-",
+    "ob-art-ai",
+    "ob-cn-device-a",
+    "ob-cn-links",
+    "ob-cn-lockbody",
+    "ob-cn-packets",
+    "ob-dt-drop-a",
+    "ob-im-drop-a",
+    "ob-sp-blurbg"
+  ],
+  "src/components/sheet/SheetChart.tsx": [
+    "sheet-chart-empty"
+  ],
+  "src/components/sheet/SheetGhostOverlay.tsx": [
+    "sheet-ghost-overlay"
+  ],
+  "src/components/sheet/SheetPreview.tsx": [
+    "sheet-preview-container",
+    "sheet-preview-table-container"
+  ],
+  "src/components/sheet/charts/kpi.tsx": [
+    "sheet-chart-total-card"
+  ],
+  "src/components/sheet/charts/total.tsx": [
+    "sheet-chart-total-card"
+  ],
+  "src/components/titlebar/TagEditor.tsx": [
+    "tag"
+  ],
+  "src/mobile/HabitMonthGrid.tsx": [
+    "mobile-month-d"
+  ],
+  "src/mobile/MobileBriefReview.tsx": [
+    "k"
+  ],
+  "src/mobile/MobileSheetEdit.tsx": [
+    "mobile-sheet-edit"
+  ],
+  "src/plugins/pet/PetBubbleApp.tsx": [
+    "pet-bubble-win--notice"
+  ],
+  "src/plugins/pet/PetSprite.tsx": [
+    "pet",
+    "pet-root",
+    "pet-shadow"
+  ]
+}

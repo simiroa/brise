@@ -12,10 +12,10 @@ commands:
     output: { ok: boolean }                  # true=발화, false=notifications_enabled 가 꺼져 억제
     errors: []                               # 억제·발화 실패 모두 앱 에러로 승격하지 않는다
     notes: |
-      게이트는 notifications_enabled 마스터 스위치(repo::schedule::NOTIFICATIONS_ENABLED_KEY)다 —
-      schedule 틱과 동일한 읽기 규칙(as_bool, 기본 false)을 커맨드 안에서 다시 본다. 꺼져 있으면
-      ok:false 로 조용히 억제한다("알림 끔"은 사용자 선택이지 실패가 아니다). show() 의 실패도
-      무시한다(repo::schedule::fire 와 같은 태도).
+      게이트는 OS 알림의 단일 관문 commands::notifications::os_notify 가 본다(AUDIT-2026-11-27 A4) —
+      notifications_enabled 마스터 스위치(as_bool, 기본 false). 일정·습관 틱과 화면 저장 알림도 같은
+      함수를 지난다. 꺼져 있으면 ok:false 로 조용히 억제한다("알림 끔"은 사용자 선택이지 실패가
+      아니다). show() 의 실패는 에러로 올리지 않고 진단에만 남긴다.
       첫 호출부는 학습 타이머(src/components/home/space/widgets/StudyTimerWidget.tsx)의 페이즈
       완료 알림이다. 위젯 간 자동 연동 금지 원칙상 이 커맨드가 상태를 저장하지 않는다 — 발화 즉시
       끝나는 편의 함수다.

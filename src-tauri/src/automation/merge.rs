@@ -40,7 +40,7 @@ fn untouched_ai_topic(conn: &Connection, t: &Topic) -> AppResult<bool> {
     }
     let human_section: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sections WHERE note_id=?1 AND ai_origin IS NULL)", [&t.id], |r| r.get(0)).map_err(dberr)?;
     let released: bool = conn
-        .query_row("SELECT EXISTS(SELECT 1 FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.user_released=1)", [&t.id], |r| r.get(0))
+        .query_row(&format!("SELECT EXISTS(SELECT 1 FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.user_released=1 AND r.role IN ({}))", super::slot::WIKI_ROLES_SQL), [&t.id], |r| r.get(0))
         .map_err(dberr)?;
     let locked: bool = conn.query_row("SELECT content_locked=1 FROM notes WHERE id=?1", [&t.id], |r| r.get(0)).map_err(dberr)?;
     let reviewed = crate::repo::knowledge::get(conn, &t.id)?.trust == "reviewed";
@@ -126,6 +126,9 @@ pub fn merge_topics(conn: &mut Connection, run_id: &str, actor: Option<&str>, ke
         let bodies = stmt.query_map(params![drop_id, wiki::PAST_LOG_SUFFIX], |r| r.get::<_, String>(0)).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
         bodies.iter().flat_map(|b| b.lines().filter(|l| wiki::log_line_re().is_match(l.trim())).map(str::to_string).collect::<Vec<_>>()).collect()
     };
+    if keep.log_section.as_ref().is_some_and(|(sid, _)| super::slot::is_released(conn, sid)) {
+        return Err(AppError::Conflict("merge: the keep topic's log section was released by the user".into()));
+    }
     let have: HashSet<String> = keep.logged_ids().into_iter().collect();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(dberr)?;
     // ① 기록 — 남는 쪽 줄 + 아직 없는 출처의 줄, 날짜순(안정 정렬 — 같은 날은 원래 순서). 기록 줄 아닌 줄은 위에 그대로.
@@ -145,13 +148,18 @@ pub fn merge_topics(conn: &mut Connection, run_id: &str, actor: Option<&str>, ke
                 let mut all = fresh;
                 all.sort_by_cached_key(|l| sort_key(&tx, l));
                 let tidy: Option<String> = tx
-                    .query_row("SELECT r.automation_id FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 LIMIT 1", [keep_id], |r| r.get(0))
+                    .query_row(&format!("SELECT r.automation_id FROM automation_section_roles r JOIN sections s ON s.id=r.section_id WHERE s.note_id=?1 AND r.role IN ({}) LIMIT 1", super::slot::WIKI_ROLES_SQL), [keep_id], |r| r.get(0))
                     .optional()
                     .map_err(dberr)?;
                 let tag = tidy.as_deref().map(|t| format!("automation:{t}")).unwrap_or_else(|| "automation".into());
-                let sid = crate::repo::sections::append_text_tx(&tx, keep_id, Some(LOG_SECTION), &all.join("\n"), &tag, now)?;
-                if let Some(t) = &tidy {
-                    tx.execute("INSERT OR IGNORE INTO automation_section_roles(section_id, automation_id, role) VALUES (?1, ?2, 'log')", params![sid, t]).map_err(dberr)?;
+                let body = all.join("\n");
+                match &tidy {
+                    Some(t) => {
+                        super::slot::ensure(&tx, keep_id, "log", Some(t), LOG_SECTION, "text", &body, &tag)?;
+                    }
+                    None => {
+                        crate::repo::sections::append_text_tx(&tx, keep_id, Some(LOG_SECTION), &body, &tag, now)?;
+                    }
                 }
                 journal::record(&tx, run_id, "append_section", keep_id, &AiPlanActionPayload::default(), json!({}), now)?;
             }
@@ -184,8 +192,13 @@ pub fn merge_topics(conn: &mut Connection, run_id: &str, actor: Option<&str>, ke
     crate::repo::fts::fts_upsert(&tx, keep_id)?;
     tx.commit().map_err(dberr)?;
     // ④ 사라지는 쪽은 휴지통(삭제 아님 — 되돌리기·휴지통 복구 둘 다 된다).
+    // 저널 없이 휴지통에 남지 않게 — 기록이 실패하면 되돌린다(함정 9, 분류의 빈 노트 휴지통과 같은 복원 — W3 E4). 휴지통 자체가 실패하면 합치기는 끝났고 노트가 남는다:
+    // 다음 실행이 같은 합치기를 다시 한다(남는 쪽 기록은 출처 id 로 중복이 걸러진다 — 멱등).
     crate::repo::notes::delete_as(conn, drop_id, actor)?;
-    journal::record_trash(conn, run_id, drop_id, now)?;
+    if let Err(e) = journal::record_trash(conn, run_id, drop_id, now) {
+        let _ = crate::repo::notes::restore(conn, drop_id); // silent-ok: 복원 실패는 원 오류가 이미 위로 간다 — 휴지통 30일 복구가 안전망
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -273,6 +286,20 @@ mod tests {
         assert!(!trashed(&w, &running));
         assert_eq!(log_of(&w, &dal), before);
         assert!(!wiki::load_topic(&w.conn, &dal).unwrap().unwrap().matches(&super::super::run::norm_title("러닝")));
+    }
+
+    /// W3 E4 — 합친 뒤 휴지통 저널 기록이 실패하면 사라질 쪽 노트를 복원한다(저널 없는 휴지통 금지 — 되돌리기가 모르는 삭제가 남지 않게).
+    #[test]
+    fn w3_merge_restores_the_dropped_note_when_the_trash_journal_fails() {
+        let mut w = setup();
+        let srcs: Vec<String> = (0..3).map(|i| source(&mut w, &format!("s{i}"), "2026-01-01T00:00:00Z")).collect();
+        let keep = topic(&mut w, "달리기", &[("2026-01-01", srcs[0].as_str()), ("2026-01-02", srcs[1].as_str())]);
+        let drop = topic(&mut w, "러닝", &[("2026-02-01", srcs[2].as_str())]);
+        w.conn.execute("CREATE TRIGGER no_trash_journal BEFORE INSERT ON automation_journal WHEN NEW.kind='delete_note' BEGIN SELECT RAISE(ABORT, 'boom'); END", []).unwrap();
+        let run = runs::create_run(&w.conn, &w.tidy, "schedule", false, "2026-11-03T00:00:00Z").unwrap();
+        let r = merge_topics(&mut w.conn, &run, Some("automation:t"), &keep, &drop, "2026-11-03T00:00:00Z");
+        assert!(r.is_err(), "저널 실패는 오류로 올라온다");
+        assert!(!trashed(&w, &drop), "휴지통에 저널 없이 남지 않는다 — 복원");
     }
 
     /// 둘 다 크면(모델 중복) 제안만 · 꺼낸 주제·사람 검토됨 주제는 병합 0(제안만) · 같은 제목 표기는 크기와 무관하게 자동.

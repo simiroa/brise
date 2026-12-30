@@ -96,6 +96,26 @@ export function isoLocal(d: Date = new Date()): string {
 /** 지금의 로컬 날짜 YYYY-MM-DD. */
 export const todayIso = (): string => isoLocal(new Date());
 
+/** "HH:MM" → minutes past midnight. Null on anything else (incl. null/undefined). */
+export function parseHhmm(v: string | null | undefined): number | null {
+  if (!v) return null;
+  const m = /^(\d{2}):(\d{2})$/.exec(v);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/** 분 → "HH:MM" — parseHhmm 의 역함수. 24시 이상은 00시부터로 접는다. */
+export function formatHhmm(min: number): string {
+  const m = Math.max(0, Math.round(min));
+  return `${pad2(Math.floor(m / 60) % 24)}:${pad2(m % 60)}`;
+}
+
+/** Date 의 로컬 시각 "HH:MM". */
+export const hhmm = (d: Date): string => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
 const LOCALE_BY_UI: Record<string, string> = { ko: "ko-KR", en: "en-US", fr: "fr-FR" };
 
 /** UI 언어("ko"|"en"|"fr") → Intl 로케일. 모르는 값은 en-US. */

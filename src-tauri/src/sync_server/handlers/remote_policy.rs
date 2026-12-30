@@ -21,6 +21,12 @@ pub(super) fn is_remote_blocked_settings_key(k: &str) -> bool {
                 | "ai_api_key"
                 // 비활성 프로바이더 키 보관함 — 전환 한 번이면 ai_api_key/ai_endpoint 로 올라온다.
                 | "ai_provider_creds"
+                // AI 프로필(W1) — 키 포함 목록과 기본 지정. 원격이 기본을 돌리면 모든 AI 호출이 다른 곳으로 간다.
+                | "ai_profiles"
+                | "ai_default_profile"
+                // 메인 프로필 이름·하루 한도(PLAN-2026-11-20) — 프로필 목록과 같은 급(원격이 한도를 풀면 비용이 샌다).
+                | "ai_main_profile_name"
+                | "ai_main_daily_call_cap"
                 // 웹 검색(W7) — 키는 비밀이고, 제공자를 원격이 돌리면 검색어가 가는 곳이 바뀐다.
                 | "web_search_provider"
                 | "web_search_creds"
@@ -35,7 +41,19 @@ pub(super) fn is_remote_blocked_settings_key(k: &str) -> bool {
                 // 세컨드 브레인 — 켜는 것·호출 상한은 이 기기에서 백그라운드로 AI(유료일 수 있다)를 돌리는 스위치다.
                 | "brain_enabled"
                 | "brain_daily_call_cap"
-                | "brain_light_model"
+                // 레드팀(AUDIT-2026-11-30 §3.4): 조용한 시간을 풀면 밤에 돈다 · 승인 모아 보기 · 묶음·위키·목차 포인터 · 내 폼 프리셋(카드 지시문)
+                | "brain_quiet_hours"
+                | "brain_review_digest_at"
+                | "brain_review_digest_mark"
+                | "brain_folder_id"
+                | "wiki_folder_id"
+                | "wiki_index_note_id"
+                | "brain_form_presets"
+                // 서비스별 AI 프로필 선택 — 어느 AI(키·비용)로 보낼지를 원격이 돌리면 안 된다(ai_profiles 와 같은 급).
+                | "chat_ai_profile"
+                | "pet_ai_profile"
+                | "collect_ai_profile"
+                | "link_ai_profile"
                 | "ai_judge_modes"
                 | "ai_judge_baseline"
                 // 이 기기에서 **실행되는 프로그램 경로** — slide_preview_render 가 pptx/odp 미리보기 때
@@ -109,9 +127,34 @@ pub(super) fn strip_remote_ai_overrides(cmd: &str, args: &mut serde_json::Value)
     }
 }
 
+/// 폰의 챗 쓰기 적용은 **한 건만**(PLAN-2026-12-02-body-first-for-mobile B1, 오너 2026-12-01 A4) — 묶음 적용은 데스크톱 모달 몫이다.
+/// 생성 arm 엔 커맨드별 예외 자리가 없어 settings_set 처럼 invoke() 앞에서 거른다. 거부 사유를 돌려주고, 통과면 None.
+/// 8종 tool 은 전부 되돌리기가 있다(저널·실행 토큰) — 그래서 조건은 건수 하나다.
+pub(super) fn remote_chat_plan_apply_error(cmd: &str, args: &serde_json::Value) -> Option<&'static str> {
+    if cmd != "chat_plan_apply" {
+        return None;
+    }
+    match args.get("items").and_then(|v| v.as_array()) {
+        Some(items) if items.len() == 1 => None,
+        _ => Some("chat_plan_apply: the remote API applies exactly one item — apply bundles on the desktop"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 원격 챗 적용 = 정확히 1건. 2건·0건·items 없음은 거부, 다른 커맨드는 건드리지 않는다.
+    #[test]
+    fn remote_chat_plan_apply_allows_exactly_one_item() {
+        let one = serde_json::json!({ "items": [{ "tool": "habit_check", "args": {} }] });
+        let two = serde_json::json!({ "items": [{ "tool": "habit_check", "args": {} }, { "tool": "habit_check", "args": {} }] });
+        assert!(remote_chat_plan_apply_error("chat_plan_apply", &one).is_none());
+        assert!(remote_chat_plan_apply_error("chat_plan_apply", &two).is_some());
+        assert!(remote_chat_plan_apply_error("chat_plan_apply", &serde_json::json!({ "items": [] })).is_some());
+        assert!(remote_chat_plan_apply_error("chat_plan_apply", &serde_json::json!({})).is_some());
+        assert!(remote_chat_plan_apply_error("chat_plan_undo", &two).is_none());
+    }
 
     // is_remote_blocked_settings_key · strip_secret_settings_from_response 의 정상 경로 테스트는
     // 기능 카탈로그(specs/features/sync.yaml)가 handlers.rs 를 verify 경로로 이름 인용하므로

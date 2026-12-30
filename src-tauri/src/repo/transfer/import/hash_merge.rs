@@ -211,7 +211,8 @@ fn update_note_in_place(
     crate::repo::notes::dates::project_primary(tx, existing_id)?;
     // Replace sections wholesale (content is the hash identity). 섹션 역할(automation_section_roles)은 섹션에 FK 가 없어
     // 같이 지우지 않으면 고아로 남는다 — 들어오는 역할은 돌려주는 맵으로 새 섹션에 다시 단다.
-    tx.execute("DELETE FROM automation_section_roles WHERE section_id IN (SELECT id FROM sections WHERE note_id=?1)", [existing_id])
+    // 휴지통 섹션 몫도 함께 — 복구하면 옛 슬롯이 새 섹션과 겹쳐 붙는다.
+    tx.execute("DELETE FROM automation_section_roles WHERE section_id IN (SELECT id FROM sections WHERE note_id=?1 UNION SELECT id FROM section_trash WHERE note_id=?1)", [existing_id])
         .map_err(dberr)?;
     tx.execute("DELETE FROM sections WHERE note_id=?1", [existing_id])
         .map_err(dberr)?;
@@ -379,17 +380,6 @@ struct MergeCtx<'a> {
     skipped: i64,
 }
 
-/// 노트 한 장에 딸린 자식 표들 — 새 note_id 로 다시 심어야 하는 전부.
-/// 슬라이스를 하나씩 넘기면 insert_new_note 의 인자가 열 개가 되므로 묶어서 하나로 넘긴다.
-struct NoteChildren<'a> {
-    sections: &'a [SectionRow],
-    sources: &'a [SourceRow],
-    attachments: &'a [AttachmentRow],
-    note_regions: &'a [NoteRegionRow],
-    note_dates: &'a [NoteDateRow],
-    note_tags: &'a [NoteTagRow],
-    routine_completions: &'a [RoutineCompletionRow],
-}
 
 /// Content-hash merge into an existing notebook (workspace_id = 노트북).
 pub(super) fn import_hash_merge(
@@ -502,7 +492,7 @@ pub(super) fn import_hash_merge(
             skipped: 0,
         };
 
-        let children = NoteChildren {
+        let children = super::IndexedNoteChildren::from_slices(
             sections,
             sources,
             attachments,
@@ -510,7 +500,7 @@ pub(super) fn import_hash_merge(
             note_dates,
             note_tags,
             routine_completions,
-        };
+        );
         // 순서가 계약이다 — 공간 아이템의 source_id 가 note_remap 을 읽으므로 노트가 먼저다.
         merge_notes(&tx, &mut ctx, notes, &children)?;
         rewrite_merged_section_refs(&tx, &ctx)?;
@@ -558,15 +548,11 @@ fn merge_notes(
     tx: &rusqlite::Transaction,
     ctx: &mut MergeCtx,
     notes: &[NoteRow],
-    children: &NoteChildren,
+    children: &super::IndexedNoteChildren,
 ) -> AppResult<()> {
     for note in notes {
-        let note_secs: Vec<&SectionRow> = children
-            .sections
-            .iter()
-            .filter(|s| s.note_id == note.id)
-            .collect();
-        let hash = note_content_hash(&note.title, &note_secs);
+        let note_secs = children.sections(&note.id);
+        let hash = note_content_hash(&note.title, note_secs);
         if ctx.existing_hashes.contains(&hash) {
             if let Some(eid) = ctx.title_to_id.get(&note.title.to_lowercase()).cloned() {
                 ctx.note_remap.insert(note.id.clone(), eid);
@@ -577,7 +563,7 @@ fn merge_notes(
 
         if ctx.update_existing {
             if let Some(existing_id) = ctx.title_to_id.get(&note.title.to_lowercase()).cloned() {
-                update_existing_note(tx, ctx, note, &note_secs, children, &existing_id)?;
+                update_existing_note(tx, ctx, note, note_secs, children, &existing_id)?;
                 ctx.existing_hashes.insert(hash);
                 ctx.note_remap.insert(note.id.clone(), existing_id);
                 ctx.imported += 1;
@@ -585,7 +571,7 @@ fn merge_notes(
             }
         }
 
-        let new_note_id = insert_new_note(tx, ctx, note, &note_secs, children)?;
+        let new_note_id = insert_new_note(tx, ctx, note, note_secs, children)?;
         ctx.existing_hashes.insert(hash);
         ctx.title_to_id
             .entry(note.title.to_lowercase())
@@ -628,7 +614,7 @@ fn update_existing_note(
     ctx: &mut MergeCtx,
     note: &NoteRow,
     note_secs: &[&SectionRow],
-    children: &NoteChildren,
+    children: &super::IndexedNoteChildren,
     existing_id: &str,
 ) -> AppResult<()> {
     let section_map = update_note_in_place(tx, existing_id, note, note_secs, &ctx.status_id_by_bundle)?;
@@ -637,7 +623,7 @@ fn update_existing_note(
     // Tags: replace set.
     tx.execute("DELETE FROM note_tags WHERE note_id=?1", [existing_id])
         .map_err(dberr)?;
-    merge_note_tags(tx, &ctx.tag_id_map, children.note_tags, &note.id, existing_id)?;
+    merge_note_tags(tx, &ctx.tag_id_map, children.note_tags(&note.id), existing_id)?;
     fts::fts_upsert(tx, existing_id)?;
     Ok(())
 }
@@ -648,7 +634,7 @@ fn insert_new_note(
     ctx: &mut MergeCtx,
     note: &NoteRow,
     note_secs: &[&SectionRow],
-    children: &NoteChildren,
+    children: &super::IndexedNoteChildren,
 ) -> AppResult<String> {
     let local_folder = ctx
         .folder_map
@@ -695,13 +681,12 @@ fn insert_new_note(
     };
     super::insert_note(tx, &inserted)?;
 
+    let note_atts = children.attachments(&note.id);
     // 본문의 인라인 이미지는 첨부 rel_path 를 글자 그대로 적는다 — 아래 attachments 루프가
     // 이 노트의 첨부를 새 note_id 디렉토리로 옮기므로 본문도 같은 경로로 고쳐 쓴다
     // (super::rewrite_attachment_rel_paths 주석 — add_notebook 과 같은 구멍이었다).
-    let rel_map: HashMap<String, String> = children
-        .attachments
+    let rel_map: HashMap<String, String> = note_atts
         .iter()
-        .filter(|a| a.note_id == note.id)
         .filter_map(|a| a.rel_path.as_deref())
         .map(|rp| {
             (
@@ -711,22 +696,32 @@ fn insert_new_note(
         })
         .filter(|(old_rel, new_rel)| old_rel != new_rel)
         .collect();
+    // HTML 계열 본문의 `att:<id>` 도 같은 관문(rewrite_section_refs)으로 — 첨부 id 를 먼저 발급해 두고 merge_attachments 가 그대로 쓴다.
+    let att_ids: HashMap<String, String> = note_atts
+        .iter()
+        .map(|a| (a.id.clone(), new_id()))
+        .collect();
+    let mut rel_map = rel_map;
+    for (old, new) in &att_ids {
+        rel_map.insert(format!("att:{old}"), format!("att:{new}"));
+    }
 
     // 자식 표들 — 섹션이 첫째다(첨부의 chart url 이 섹션 id 맵을 읽는다).
     let section_map = merge_sections(tx, note_secs, &new_note_id, &rel_map)?;
-    merge_sources(tx, children.sources, &note.id, &new_note_id)?;
+    merge_sources(tx, children.sources(&note.id), &new_note_id)?;
     merge_attachments(
         tx,
         ctx,
-        children.attachments,
+        note_atts,
         &note.id,
         &new_note_id,
         &section_map,
+        &att_ids,
     )?;
-    merge_note_regions(tx, children.note_regions, &note.id, &new_note_id)?;
-    merge_note_dates(tx, children.note_dates, &note.id, &new_note_id)?;
-    merge_note_tags(tx, &ctx.tag_id_map, children.note_tags, &note.id, &new_note_id)?;
-    merge_routine_completions(tx, children.routine_completions, &note.id, &new_note_id)?;
+    merge_note_regions(tx, children.note_regions(&note.id), &new_note_id)?;
+    merge_note_dates(tx, children.note_dates(&note.id), &new_note_id)?;
+    merge_note_tags(tx, &ctx.tag_id_map, children.note_tags(&note.id), &new_note_id)?;
+    merge_routine_completions(tx, children.routine_completions(&note.id), &new_note_id)?;
     fts::fts_upsert(tx, &new_note_id)?;
     ctx.section_remap.extend(section_map);
     Ok(new_note_id)
@@ -760,11 +755,10 @@ fn merge_sections(
 
 fn merge_sources(
     tx: &rusqlite::Transaction,
-    sources: &[SourceRow],
-    old_note_id: &str,
+    sources: &[&SourceRow],
     new_note_id: &str,
 ) -> AppResult<()> {
-    for s in sources.iter().filter(|s| s.note_id == old_note_id) {
+    for s in sources {
         let src = SourceRow {
             id: new_id(),
             note_id: new_note_id.to_string(),
@@ -784,12 +778,13 @@ fn merge_sources(
 fn merge_attachments(
     tx: &rusqlite::Transaction,
     ctx: &mut MergeCtx,
-    attachments: &[AttachmentRow],
+    attachments: &[&AttachmentRow],
     old_note_id: &str,
     new_note_id: &str,
     section_map: &HashMap<String, String>,
+    att_ids: &HashMap<String, String>,
 ) -> AppResult<()> {
-    for a in attachments.iter().filter(|a| a.note_id == old_note_id) {
+    for a in attachments {
         // rel_path 는 번들 안에서 옛 note_id 디렉토리를 가리킨다 — 이 노트는 방금 새
         // note_id 를 받았으니 DB 행도 같은 remap 을 거쳐야 한다(add_notebook과 동일 버그).
         let rel_path = a
@@ -797,14 +792,14 @@ fn merge_attachments(
             .as_ref()
             .map(|rp| super::remap_attachment_rel_path(rp, old_note_id, new_note_id));
         let att = AttachmentRow {
-            id: new_id(),
+            id: att_ids.get(&a.id).cloned().unwrap_or_else(new_id),
             note_id: new_note_id.to_string(),
             name: a.name.clone(),
             kind: a.kind.clone(),
             rel_path: rel_path.clone(),
             // internal urls may dangle until both sides land — prune later.
             // chart urls carry the section id, which this note just re-issued.
-            url: if a.kind == "chart" {
+            url: if a.kind == "chart" || a.kind == "bookmark" {
                 a.url.as_ref().map(|u| super::remap_chart_url(u, section_map))
             } else {
                 a.url.clone()
@@ -812,6 +807,9 @@ fn merge_attachments(
             size_bytes: a.size_bytes,
             position: a.position,
             created_at: a.created_at.clone(),
+            transcript: a.transcript.clone(),
+            transcript_inserted: a.transcript_inserted,
+            content_hash: a.content_hash.clone(),
         };
         super::insert_attachment(tx, &att)?;
         if let (Some(orig_rel), Some(new_rel)) = (&a.rel_path, &rel_path) {
@@ -823,11 +821,10 @@ fn merge_attachments(
 
 fn merge_note_regions(
     tx: &rusqlite::Transaction,
-    note_regions: &[NoteRegionRow],
-    old_note_id: &str,
+    note_regions: &[&NoteRegionRow],
     new_note_id: &str,
 ) -> AppResult<()> {
-    for r in note_regions.iter().filter(|r| r.note_id == old_note_id) {
+    for r in note_regions {
         let nr = NoteRegionRow {
             id: new_id(),
             note_id: new_note_id.to_string(),
@@ -844,11 +841,10 @@ fn merge_note_regions(
 
 fn merge_note_dates(
     tx: &rusqlite::Transaction,
-    note_dates: &[NoteDateRow],
-    old_note_id: &str,
+    note_dates: &[&NoteDateRow],
     new_note_id: &str,
 ) -> AppResult<()> {
-    for d in note_dates.iter().filter(|d| d.note_id == old_note_id) {
+    for d in note_dates {
         let nd = NoteDateRow {
             id: new_id(),
             note_id: new_note_id.to_string(),
@@ -881,11 +877,10 @@ fn merge_note_dates(
 fn merge_note_tags(
     tx: &rusqlite::Transaction,
     tag_id_map: &HashMap<String, String>,
-    note_tags: &[NoteTagRow],
-    old_note_id: &str,
+    note_tags: &[&NoteTagRow],
     target_note_id: &str,
 ) -> AppResult<()> {
-    for nt in note_tags.iter().filter(|nt| nt.note_id == old_note_id) {
+    for nt in note_tags {
         let tag_id = tag_id_map.get(&nt.tag_id).unwrap_or(&nt.tag_id);
         tx.execute(
             "INSERT OR IGNORE INTO note_tags(note_id, tag_id, set_by) VALUES (?1,?2,'import')",
@@ -898,14 +893,10 @@ fn merge_note_tags(
 
 fn merge_routine_completions(
     tx: &rusqlite::Transaction,
-    routine_completions: &[RoutineCompletionRow],
-    old_note_id: &str,
+    routine_completions: &[&RoutineCompletionRow],
     new_note_id: &str,
 ) -> AppResult<()> {
-    for rc in routine_completions
-        .iter()
-        .filter(|rc| rc.note_id == old_note_id)
-    {
+    for rc in routine_completions {
         let remapped_rc = RoutineCompletionRow {
             note_id: new_note_id.to_string(),
             occur_on: rc.occur_on.clone(),
@@ -924,6 +915,7 @@ fn merge_spaces(
     spaces: &[SpaceRow],
     space_items: &[SpaceItemRow],
 ) -> AppResult<()> {
+    let items_by_space = super::group_by(space_items, |i| i.space_id.as_str());
     for s in spaces {
         let new_space_id = new_id();
         ctx.space_remap.insert(s.id.clone(), new_space_id.clone());
@@ -953,7 +945,8 @@ fn merge_spaces(
         )
         .map_err(dberr)?;
 
-        merge_space_items(tx, ctx, space_items, &s.id, &new_space_id)?;
+        let items = items_by_space.get(s.id.as_str()).map_or(&[][..], Vec::as_slice);
+        merge_space_items(tx, ctx, items, &new_space_id)?;
     }
     Ok(())
 }
@@ -961,11 +954,10 @@ fn merge_spaces(
 fn merge_space_items(
     tx: &rusqlite::Transaction,
     ctx: &MergeCtx,
-    space_items: &[SpaceItemRow],
-    old_space_id: &str,
+    space_items: &[&SpaceItemRow],
     new_space_id: &str,
 ) -> AppResult<()> {
-    for item in space_items.iter().filter(|i| i.space_id == old_space_id) {
+    for item in space_items {
         let source_id = super::remap_space_item_source_id(
             &item.kind,
             item.source_id.clone(),

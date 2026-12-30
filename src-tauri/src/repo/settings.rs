@@ -92,8 +92,8 @@ pub fn copy_notebook_settings(conn: &Connection, from: &str, to: &str) -> AppRes
         params![from, to],
     )
     .map_err(dberr)?;
-    // 위키 포인터는 복사하지 않는다 — 다른 노트북의 폴더·노트를 가리키게 된다(세컨드 브레인은 노트북마다 새로 켠다).
-    for key in crate::repo::automation::WIKI_POINTER_KEYS {
+    // 위키 포인터는 복사하지 않는다 — 다른 노트북의 폴더·노트를 가리키게 된다(세컨드 브레인은 노트북마다 새로 켠다). 스위치(`brain_on`)도 같다.
+    for key in crate::repo::automation::WIKI_POINTER_KEYS.into_iter().chain(["brain_on"]) {
         conn.execute("DELETE FROM workspace_settings WHERE workspace_id=?1 AND key=?2", params![to, key]).map_err(dberr)?;
     }
     Ok(())
@@ -132,10 +132,21 @@ pub fn ensure_device_id(conn: &Connection) -> AppResult<()> {
 /// 활성 노트북을 **그 뒤에** 읽는다 — 한 호출에 `active_workspace_id` 와 노트북 키가 같이 오면
 /// 노트북 키는 새로 활성이 된 노트북에 쓰인다.
 pub fn set(conn: &mut Connection, entries: &BTreeMap<String, Value>) -> AppResult<bool> {
+    set_checked(conn, entries, None)
+}
+
+pub(crate) fn set_checked(conn: &mut Connection, entries: &BTreeMap<String, Value>, expected_ws: Option<&str>) -> AppResult<bool> {
     for (k, v) in entries {
         settings_schema::validate_setting(k, v)?;
     }
-    let tx = conn.transaction().map_err(dberr)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(dberr)?;
+    if let Some(expected) = expected_ws {
+        if entries.contains_key("active_workspace_id") || folders::active_workspace_id(&tx)? != expected {
+            return Err(crate::error::AppError::Conflict("active workspace changed".into()));
+        }
+    }
     for (k, v) in entries.iter().filter(|(k, _)| !settings_schema::is_notebook_setting_key(k)) {
         let json = serde_json::to_string(v).unwrap_or_else(|_| "null".to_string());
         tx.execute(

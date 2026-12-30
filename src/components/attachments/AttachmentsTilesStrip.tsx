@@ -6,7 +6,7 @@ import { GhostAddButton } from "./GhostAddButton";
 import { attachmentAddItems } from "./attachmentAddItems";
 import { AttachmentsEmptyState } from "./AttachmentsEmptyState";
 import { RegionTileItem } from "./RegionTileItem";
-import { FootnotesTileItem } from "./FootnotesTileItem";
+import { PointsTileItem } from "./PointsTileItem";
 import { SourceTileItem } from "./SourceTileItem";
 import { AttachmentTileItem } from "./AttachmentTileItem";
 import type { PrimaryRegion, WaypointRegion } from "./regionDisplay";
@@ -16,7 +16,7 @@ import { startAttachmentImageDrag } from "./attachmentImageDrag";
 interface AttachmentsTilesStripProps {
   activeNote: NoteDetail;
   tiles: Tile[];
-  footnoteCount: number;
+  pointCount: number;
   regionPrimary: PrimaryRegion;
   regionWaypointsVisible: WaypointRegion[];
   selectedTileIdSet: Set<string>;
@@ -51,7 +51,7 @@ interface AttachmentsTilesStripProps {
 export function AttachmentsTilesStrip({
   activeNote,
   tiles,
-  footnoteCount,
+  pointCount,
   regionPrimary,
   regionWaypointsVisible,
   selectedTileIdSet,
@@ -128,10 +128,10 @@ export function AttachmentsTilesStrip({
           if (tile.kind === "footnotes") {
             const footnotesItem: PreviewItem = { kind: "footnotes" };
             return (
-              <FootnotesTileItem
-                key="footnotes-virtual"
+              <PointsTileItem
+                key="points-virtual"
                 item={footnotesItem}
-                footnoteCount={footnoteCount}
+                pointCount={pointCount}
                 active={isPreviewActive(footnotesItem)}
                 onSchedulePreview={schedulePreviewToggle}
                 onKeyDown={previewToggleKeyDown(footnotesItem)}

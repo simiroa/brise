@@ -17,6 +17,7 @@ import {
   type AiGenerateOutcome,
 } from "./aiResultGate";
 import { useSettingsStore } from "./settings";
+import { armOneShotProfile, takeOneShotProfile } from "../lib/oneShotProfile";
 
 // PLAN-2026-09-05 §2 (트랙 B) — runWithAiResultGate 자체의 오케스트레이션(대기 → 결과/실패 →
 // 사람 결정 → 재시도 루프)을 runAiAction.ts 통합 테스트와 분리해 직접 본다.
@@ -542,5 +543,41 @@ describe("aiResultGate — E2/E3/E4", () => {
     expect(callMock).not.toHaveBeenCalledWith("ai_cancel_call", expect.anything());
     gate1.close();
     gate2.close();
+  });
+
+  // PLAN-2026-11-20 W2 — 한 건짜리 프로필은 재시도가 못 집어 가도 다음 무관한 호출로 새지 않는다.
+  it("재시도의 generate 가 던져도 걸어 둔 한 건짜리 프로필이 남지 않는다", async () => {
+    useSettingsStore.setState({ aiConfirmBeforeApply: true } as never);
+    takeOneShotProfile();
+    let calls = 0;
+    const run = runWithAiResultGate(
+      { title: "t", target: "x", kind: "text" },
+      async (): Promise<AiGenerateOutcome<string>> => {
+        if (++calls === 1) return { ok: false, error: "profile_cap_reached: limit" };
+        throw new Error("boom before aiProfileArgs");
+      },
+      async () => {},
+    );
+    const settled = run.catch(() => undefined); // 재시도 generate 가 던지면 run 도 거절된다 — 처리해 둔다
+    await vi.waitFor(() => expect(useAiResultGateStore.getState().session?.status).toBe("error"));
+    armOneShotProfile("work");
+    useAiResultGateStore.getState().decide("retry");
+    await vi.waitFor(() => expect(calls).toBe(2));
+    await settled;
+    expect(takeOneShotProfile()).toBeNull();
+  });
+
+  it("게이트가 끝나면(버리기) 걸려 있던 한 건짜리 프로필도 비운다", async () => {
+    useSettingsStore.setState({ aiConfirmBeforeApply: true } as never);
+    const run = runWithAiResultGate(
+      { title: "t", target: "x", kind: "text" },
+      async (): Promise<AiGenerateOutcome<string>> => ({ ok: false, error: "profile_cap_reached: limit" }),
+      async () => {},
+    );
+    await vi.waitFor(() => expect(useAiResultGateStore.getState().session?.status).toBe("error"));
+    armOneShotProfile("work");
+    useAiResultGateStore.getState().decide("discard");
+    expect(await run).toBe(false);
+    expect(takeOneShotProfile()).toBeNull();
   });
 });

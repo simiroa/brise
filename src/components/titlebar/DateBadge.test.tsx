@@ -435,6 +435,21 @@ describe("DateBadge — merged related-dates chip (2026-09-07)", () => {
     await waitFor(() => expect(screen.getByTestId("date-related-remind-icon")).toBeTruthy());
   });
 
+  it("shows the bell when only the primary date (position 0) has remind on", async () => {
+    callMock.mockImplementation(async (cmd: string) =>
+      cmd === "note_dates_list"
+        ? {
+            dates: [
+              { id: "p", note_id: "n1", date: "2026-07-01", position: 0, remind: true, created_at: "" },
+              { id: "d1", note_id: "n1", date: "2026-09-10", position: 1, remind: false, created_at: "" },
+            ],
+          }
+        : {},
+    );
+    render(<DateBadge year={2026} month={7} day={1} noteId="n1" setYear={noop} setEventPrecision={noop} setEventEnd={noop} />);
+    await waitFor(() => expect(screen.getByTestId("date-related-remind-icon")).toBeTruthy());
+  });
+
   it("shows no bell on the closed chip when no related date has remind on", async () => {
     render(
       <DateBadge

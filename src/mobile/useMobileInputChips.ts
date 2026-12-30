@@ -17,6 +17,7 @@ import type { InputChip } from "./MobileInputChips";
 import { getLocMode } from "./mobilePrefs";
 import { isLocationDenied } from "./useCurrentLocationApply";
 import { addDateRow, applyCurrentLocation, applyDateCandidate, applyRegionToNote, removeDateRow } from "./mobileNoteInputActions";
+import { pad2 } from "../lib/dateUtils";
 
 type MetaSuggestedPayload = {
   note_id: string;
@@ -38,7 +39,7 @@ export type ChipData =
     };
 
 const fmtSuggestedDate = (d: NonNullable<MetaSuggestedPayload["date"]>) =>
-  `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}${d.time ? ` ${d.time}` : ""}`;
+  `${d.year}-${pad2(d.month)}-${pad2(d.day)}${d.time ? ` ${d.time}` : ""}`;
 
 export function useMobileInputChips({ capture, activeNote }: { capture: boolean; activeNote: NoteDetail | null }) {
   const [chips, setChips] = useState<ChipData[]>([]);

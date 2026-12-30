@@ -79,8 +79,7 @@ beforeEach(() => {
     activeWorkspaceId: "w1",
     loaded: true,
     weekStart: "monday",
-    briefingShowUpcoming: false,
-    briefingShowCollectReview: true,
+    briefingHiddenBlocks: ["upcoming"],
   });
 });
 
@@ -92,11 +91,6 @@ describe("Brief — 호스트 주입점 분기 (W1 단계 1)", () => {
 
   it("tab 호스트는 listenDataReplaced 를 등록하지 않는다(App.tsx 중복 방지)", () => {
     render(<Brief host="tab" />);
-    expect(mockListenDataReplaced).not.toHaveBeenCalled();
-  });
-
-  it("mobile 호스트는 listenDataReplaced 를 등록하지 않는다", () => {
-    render(<Brief host="mobile" />);
     expect(mockListenDataReplaced).not.toHaveBeenCalled();
   });
 
@@ -132,50 +126,73 @@ describe("Brief — 호스트 주입점 분기 (W1 단계 1)", () => {
     await waitFor(() => expect(mockRequestOpenNoteInMain).toHaveBeenCalledWith("c-note-1"));
   });
 
-  it("mobile 호스트에서 onStampLastSeen 콜백이 호출된다(세션 도장 시점을 호스트가 정한다)", async () => {
-    const onStamp = vi.fn();
-    render(<Brief host="mobile" onStampLastSeen={onStamp} />);
-    await screen.findByTestId("brf-collect-line");
-    await waitFor(() => expect(onStamp).toHaveBeenCalled());
-  });
 });
 
-describe("Brief — 제안 덱 · 레일 배치 (W5)", () => {
+describe("Brief — 변경 검토 줄 · 레일 배치 (W5 → QA2 F2)", () => {
   const withProposals = (p: unknown) => {
     const base = silentMock.getMockImplementation()!;
     silentMock.mockImplementation((cmd: string, args?: unknown) => (cmd === "brain_proposals" ? Promise.resolve(p) : base(cmd, args)));
   };
 
-  it("세컨드 브레인이 켜져 있고 처리할 제안이 있으면 오른쪽 레일에 변경 검토 덱이 뜬다 — 알림·일정 다음, 최근 노트 앞", async () => {
+  it("세컨드 브레인이 켜져 있고 처리할 제안이 있으면 알림·일정 카드 안의 한 줄로 뜬다 — 따로 덱 카드는 없다", async () => {
     withProposals({
       enabled: true,
       items: [{ kind: "review", id: "n1", title: "확인할 노트", note_id: "n1", keep_id: null, keep_title: null, drop_id: null, drop_title: null, folder_id: null, reason: null, line: null, key: null }],
     });
     render(<Brief host="tab" />);
-    const deck = await screen.findByTestId("brf-deck");
+    const row = await screen.findByTestId("home-review-review:n1");
+    const agenda = screen.getByTestId("brf-agenda");
+    expect(agenda.contains(row)).toBe(true);
+    expect(screen.queryByTestId("brf-deck")).toBeNull();
     const recent = screen.getByTestId("brf-recent-notes");
-    expect(deck.closest(".brf-rail")).not.toBeNull();
-    expect(recent.closest(".brf-rail")).toBe(deck.closest(".brf-rail"));
-    expect(deck.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(agenda.closest(".brf-rail")).not.toBeNull();
+    expect(recent.closest(".brf-rail")).toBe(agenda.closest(".brf-rail"));
+    expect(agenda.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId("brf-habits").closest(".brf-left")).not.toBeNull(); // 목표·습관은 왼쪽
-    expect(deck.textContent).toContain("확인할 노트");
+    expect(row.textContent).toContain("확인할 노트");
+    // 머리 숫자에도 센다(벨 배지와 같은 기준).
+    expect(screen.getByTestId("brf-agenda-count").textContent).toBe("1");
   });
 
-  it("세컨드 브레인이 꺼져 있으면(enabled:false) 덱이 없다", async () => {
+  it("세컨드 브레인이 꺼져 있거나 블록 표에서 숨기면 덱이 없고 오른쪽 레일 다른 카드가 그대로 올라온다", async () => {
     withProposals({ enabled: false, items: [] });
+    const { unmount } = render(<Brief host="tab" />);
+    const recent = await screen.findByTestId("brf-recent-notes");
+    expect(recent.closest(".brf-rail")).not.toBeNull();
+    await waitFor(() => expect(silentMock).toHaveBeenCalledWith("brain_proposals", expect.anything()));
+    expect(screen.queryByTestId("brf-deck")).toBeNull();
+    expect(document.querySelector('[data-testid^="home-review-"]')).toBeNull();
+    unmount();
+    useSettingsStore.setState({ briefingHiddenBlocks: ["proposals"] } as never);
+    withProposals({
+      enabled: true,
+      items: [{ kind: "review", id: "n1", title: "확인할 노트", note_id: "n1", keep_id: null, keep_title: null, drop_id: null, drop_title: null, folder_id: null, reason: null, line: null, key: null }],
+    });
     render(<Brief host="tab" />);
     await screen.findByTestId("brf-recent-notes");
     expect(screen.queryByTestId("brf-deck")).toBeNull();
+    expect(document.querySelector('[data-testid^="home-review-"]')).toBeNull(); // 이 줄만 빠진다
+    useSettingsStore.setState({ briefingHiddenBlocks: [] } as never);
   });
 
-  it("덱의 제목을 누르면 Brief 의 노트 열기 통로(onOpenNote)로 연다", async () => {
+  it("시간축·습관을 모두 숨기면 왼쪽 열이 빠지고 레일이 넓어진다(Q3)", async () => {
+    useSettingsStore.setState({ briefingHiddenBlocks: ["axis", "habits"] } as never);
+    render(<Brief host="tab" />);
+    await screen.findByTestId("brf-recent-notes");
+    expect(screen.getByTestId("briefing-root").getAttribute("data-noleft")).toBe("1");
+    expect(document.querySelector(".brf-cols")).toBeNull();
+    useSettingsStore.setState({ briefingHiddenBlocks: [] } as never);
+  });
+
+  it("검토 줄의 \"이 노트 열기\" 는 Brief 의 노트 열기 통로(onOpenNote)로 연다", async () => {
     withProposals({
       enabled: true,
       items: [{ kind: "review", id: "n1", title: "확인할 노트", note_id: "n1", keep_id: null, keep_title: null, drop_id: null, drop_title: null, folder_id: null, reason: null, line: null, key: null }],
     });
     const onOpen = vi.fn();
     render(<Brief host="tab" onOpenNote={onOpen} />);
-    fireEvent.click(await screen.findByTestId("brf-deck-open"));
+    fireEvent.click((await screen.findByTestId("home-review-review:n1")).querySelector("[data-notice-toggle]")!);
+    fireEvent.click(await screen.findByTestId("home-review-open-review:n1"));
     expect(onOpen).toHaveBeenCalledWith("n1");
     expect(mockRequestOpenNoteInMain).not.toHaveBeenCalled();
   });
@@ -270,7 +287,7 @@ describe("Brief — 대시보드 탭 호스트 (W2)", () => {
   });
 });
 
-describe("Brief — 폰(mobile) 호스트는 보기·습관 체크만 (W8, D22)", () => {
+describe("Brief — 탭 호스트의 축·습관·노트 열기", () => {
   const withHabit = () => {
     const base = silentMock.getMockImplementation()!;
     silentMock.mockImplementation((cmd: string, args?: { day?: string }) =>
@@ -283,39 +300,22 @@ describe("Brief — 폰(mobile) 호스트는 보기·습관 체크만 (W8, D22)"
     );
   };
 
-  it("시간축·날짜 이동이 없다 — 시간 블록을 만들거나 옮길 길이 없다", async () => {
-    withHabit();
-    render(<Brief host="mobile" isActiveKeyGate={false} />);
-    await screen.findByTestId("brf-habits");
-    expect(screen.queryByTestId("brf-today")).toBeNull();
-    expect(screen.queryByTestId("axis-stub")).toBeNull();
-    expect(screen.queryByTestId("brf-add")).toBeNull();
-  });
-
-  it("습관은 보이고 추가 버튼·설정 톱니는 없다", async () => {
-    withHabit();
-    render(<Brief host="mobile" isActiveKeyGate={false} />);
-    await screen.findByTestId("brf-habits");
-    expect(screen.queryByTestId("brf-habit-add")).toBeNull();
-    expect(screen.queryByTestId("brf-gear-habits_list")).toBeNull();
-  });
-
-  it("tab 호스트는 그대로다 — 축·추가 버튼이 있다", async () => {
+  it("축·습관 추가 버튼이 있다", async () => {
     withHabit();
     render(<Brief host="tab" />);
     expect(await screen.findByTestId("brf-habit-add")).toBeTruthy();
     expect(screen.getByTestId("axis-stub")).toBeTruthy();
   });
 
-  it("노트 열기는 주입된 onOpenNote(라우팅)로 간다", async () => {
+  it("최근 노트 열기는 주입된 onOpenNote 로 간다", async () => {
     const base = silentMock.getMockImplementation()!;
     silentMock.mockImplementation((cmd: string, args?: unknown) =>
       cmd === "briefing_recent_notes"
-        ? Promise.resolve({ items: [{ note_id: "m-note", title: "폰에서", folder_name: null, last_at: new Date().toISOString(), kind: "edit" }] })
+        ? Promise.resolve({ items: [{ note_id: "m-note", title: "최근 것", folder_name: null, last_at: new Date().toISOString(), kind: "edit" }] })
         : base(cmd, args),
     );
     const onOpenNote = vi.fn();
-    render(<Brief host="mobile" isActiveKeyGate={false} onOpenNote={onOpenNote} />);
+    render(<Brief host="tab" isActiveKeyGate={false} onOpenNote={onOpenNote} />);
     const row = await screen.findByTestId("brf-recent-note-row");
     fireEvent.click(row.querySelector("button")!);
     await waitFor(() => expect(onOpenNote).toHaveBeenCalledWith("m-note"));
@@ -345,21 +345,6 @@ describe("Brief — 숨은 브리프 동결 (W11 N1)", () => {
     fireEvent.focus(window);
     await new Promise((r) => setTimeout(r, 150));
     expect(calls("habit_week")).toBe(before);
-  });
-});
-
-describe("Brief — 폰 호스트: 습관 행 제스처 없음 (W11)", () => {
-  it("readOnly 에서는 습관 행이 길게 누르기·키보드 편집 표적(role=group, tabindex)이 아니다", async () => {
-    const base = silentMock.getMockImplementation()!;
-    const d = today();
-    const habit = { id: "h1", workspace_id: "w1", title: "물 마시기", icon: null, hue: 120, weekday_mask: 127, position: 0, archived_at: null, created_at: "2026-01-01T00:00:00Z", time_of_day: "any", target_per_week: null, target_per_month: null, ends_on: null, remind_at: null, kind: "check", count_target: null, count_dir: null, count_unit: null, count_period: null, remind_days_before: null, starts_on: null };
-    const row = { habit, days: [{ day: d, scheduled: true, done: false, count: 0 }], done_count: 0, scheduled_count: 1, rate: 0, streak: 0, lifetime_done: 0, lifetime_due: 1, lifetime_rate: 0, goal_done: 0, due_today: true, goal_days: [] };
-    silentMock.mockImplementation((cmd: string, args?: unknown) => (cmd === "habit_week" ? Promise.resolve({ from: d, to: d, today: d, rows: [row], done_count: 0, scheduled_count: 1, rate: 0 }) : base(cmd, args)));
-    render(<Brief host="mobile" isActiveKeyGate={false} />);
-    const card = (await screen.findAllByTestId("brf-habit-card"))[0];
-    expect(card.getAttribute("role")).toBeNull();
-    expect(card.getAttribute("tabindex")).toBeNull();
-    expect(card.querySelector(".brf-habit-expand")?.getAttribute("title") ?? "").toBe("");
   });
 });
 

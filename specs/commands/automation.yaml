@@ -35,8 +35,120 @@ commands:
       자료·기록·위키는 일반 폴더 "세컨드 브레인"(노트북 설정 포인터 brain_folder_id) 아래 하위 폴더로 모인다 — 최상위·자식 없음·수집 폴더 아님인 그 역할 폴더만
       옮기고(원천·수집 폴더는 제자리), 이미 켜 둔 노트북도 다시 켜면 맞춰진다. 묶음 폴더는 created_folder_ids 에 싣지 않는다(역할 폴더 목록).
       기기 설정 `brain_enabled` 는 쓰지 않는다 — 호출한 화면이 성공 뒤 낙관적 갱신으로 쓴다.
-      처음 켜기 카드 둘(GRILL Q6, W3): [기본 세트] = 이 커맨드(정돈·보고서 + 필요한 폴더) · [빈 채로 시작] = 이 커맨드를 부르지 않고 기기 브레인
-      스위치만 켠다(폴더·역할 0 — brain_status.roles=0 이면 화면이 빈 상태 + [기본 세트 넣기]를 보인다). 폴더는 역할을 넣을 때 그 역할이 만든다.
+      노트북 스위치 = 노트북 설정 brain_on(GRILL-2026-11-11 Q11 — 정돈 줄과 별개). 이 커맨드는 brain_on 을 켜고, **처음 켤 때만**(플래그가 한 번도
+      안 쓰임) 기본 세트 줄(정돈·보고서)을 켠다 — 끄고 다시 켜면 줄마다의 켜짐이 그대로 이어진다.
+      설정 화면의 처음 켜기는 이 커맨드가 아니라 시작 제안 모달(brain_propose_roles → brain_apply_roles start=true, PLAN-2026-11-11 W4)이다.
+
+  brain_method_info:
+    http: false
+    input:
+      workspace_id: uuid
+    output: BrainMethodInfo
+    errors: []
+    notes: 지금 방식(PLAN-2026-11-18-brain-methods M3) — 노트북 설정 brain_method, 없으면 "basic"(자료·기록·위키). undo = 되돌릴 바꾸기의 옛 방식(없으면 null). presets = 이 노트북의 내 방식(PLAN-2026-11-18-method-presets W3, id = "user:<uuid>"). update = 지금 내장 방식의 새 판(적용한 판보다 클 때, W4 — 같은 방식 brain_method_apply 가 다시 적용).
+
+  brain_method_preview:
+    http: false
+    input:
+      workspace_id: uuid
+      method: string
+    output: "BrainMethodPreview"
+    errors: [VALIDATION]                  # 모르는 방식
+    notes: |
+      바꾸기 대화의 줄 — 지금 골격 폴더마다 새 자리 제안(같은 키 · SAME 표 · 위키는 위키 자리 · 그 밖 "archive" = 이전 구조). fixed = 고를 거리 없음(위키·기록·지침).
+      카드(PLAN-2026-11-18-method-presets P8) — apply 와 같은 규칙: cards_new = 새 방식 카드(+ 기본으로 오면 다시 켤 내장 분류), cards_stop = 켜져 있다 멈출 옛 방식 카드, cards_keep = 그대로 이어지는 켜진 카드.
+
+  brain_method_apply:
+    http: false
+    input:
+      workspace_id: uuid
+      method: string
+      map: "map<string, string>"          # 옛 폴더 id → 새 골격 키 | "archive". 빠진 폴더는 제안대로
+      keep_acts: "boolean|omit=true"      # 앞 방식 지침 노트에서 내가 고친 동작 지침을 새 지침 노트로 가져가기(M4)
+    output: { ok: boolean }
+    errors: [VALIDATION, NOT_FOUND]       # 모르는 방식·잘못된 자리·묶음 없음(brain_method_no_bundle)
+    notes: |
+      한 트랜잭션(automation::methods::apply) — 짝 있는 옛 폴더는 그 행을 다시 쓴다(노트 0 이동), 짝 없는 폴더는 「이전 구조 · 옛 방식」 아래로(지우지 않음),
+      내가 고친 들어오는 것은 그대로, 옛 방식 카드는 끄고 새 카드를 틀 저장 관문으로 만들어 검사한다. 되돌리기 기록을 하나 남긴다(brain_method_undo).
+
+  brain_preset_save:
+    http: false
+    input:
+      workspace_id: uuid
+      name: "string|omit"                 # 새 내 방식 이름(없으면 "<지금 방식> 사본", 내 방식이면 그 이름)
+      use_line: "string|omit"             # 사용법 「하기」 줄 — 내장 줄은 프런트 i18n 이라 화면이 넘긴다
+    output: { method: string }
+    errors: [VALIDATION]                  # 기본 방식(brain_preset_basic)
+    notes: |
+      [복제해서 고치기]·[지금 구성을 방식으로 저장](PLAN-2026-11-18-method-presets P4) — 지금 골격 폴더·하위 폴더·지침 노트 동작 섹션·이 방식 카드(통과 사본 모양, 묶음 폴더 id 는 토큰)를
+      brain_presets 에 담고 방식 상태의 id 만 그 내 방식으로 바꾼다(구조 변경 없음 · 되돌리기 기록 없음). 지금이 내장이면 새로, 내 방식이면 덮어쓴다.
+
+  brain_preset_delete:
+    http: false
+    input:
+      workspace_id: uuid
+      method: string                      # "user:<uuid>"
+    output: { ok: boolean }
+    errors: [VALIDATION]                  # 내장·모름·지금 방식이거나 되돌리기 대상(brain_preset_in_use)
+    notes: 이 노트북의 내 방식 한 줄을 지운다(P2 — 다른 노트북 것은 모름).
+
+  brain_preset_export:
+    http: false
+    input:
+      workspace_id: uuid
+      method: string                      # "user:<uuid>"
+      path: string                        # 저장 대화상자가 고른 파일
+    output: { ok: boolean }
+    errors: [VALIDATION, IO]              # 내장(brain_preset_builtin)·모름
+    notes: |
+      방식 파일(PLAN-2026-11-18-method-presets W5) — `{ kind: "brise.method", v: 1, body, folders }`. body = 내 방식 정의 그대로(묶음 폴더는 토큰),
+      묶음 밖 폴더는 `⟪f:번호⟫` + folders 표(이름·성격)로 — id 를 싣지 않는다.
+
+  brain_preset_import:
+    http: false
+    input:
+      workspace_id: uuid
+      path: string                        # 열기 대화상자가 고른 파일
+    output: { method: string, name: string, unmatched_folders: "string[]" }
+    errors: [VALIDATION, IO]              # 깨진 파일(brain_method_file_bad)·새 판 파일(brain_method_file_newer)
+    notes: |
+      이 노트북에 새 내 방식 한 줄(적용 안 함 — 세그먼트에서 골라 미리 보기·확인 창). 묶음 밖 폴더는 이름, 없으면 성격으로 짝짓고
+      못 맞춘 것은 group_io 와 같은 빈칸 표(missing_folders·missing_folder)로 남아 적용 뒤 [검사]가 막는다. 같은 이름이 있으면 뒤에 번호.
+
+  brain_resort_start:
+    http: false
+    input:
+      workspace_id: uuid
+      resume: "boolean|omit=false"        # true = 마지막 작업에 이어서(이미 본 노트는 건너뜀)
+    output: { run_id: string }
+    errors: [VALIDATION]                  # 이미 도는 중(brain_resort_running) · 분류 카드 없음(brain_resort_no_classify)
+    notes: |
+      기존 노트 다시 나누기(method-presets W6 · P10) — 분류 단계를 묶음 폴더 전체로 한 번 큐에(옮기기만, 하루 상한 공유). 확인 창의 선택지(기본 끔)·[이어서]가 부른다.
+      도는 동안 방식 바꾸기·되돌리기는 VALIDATION brain_resort_running.
+
+  brain_resort_stop:
+    http: false
+    input:
+      workspace_id: uuid
+    output: { ok: boolean }
+    errors: []
+    notes: 지금 노트까지 하고 멈춘다(옮긴 것은 그대로 — 되돌리기는 실행 기록). 도는 작업이 없으면 ok=false.
+
+  brain_resort_status:
+    http: false
+    input:
+      workspace_id: uuid
+    output: { running: "BrainResortLive|null", last: "BrainResortDone|null" }
+    errors: []
+    notes: 도는 중이면 진행(본 수/전체), 아니면 마지막 작업 결과(옮긴 수·남은 수·멈춤·하루 상한).
+
+  brain_method_undo:
+    http: false
+    input:
+      workspace_id: uuid
+    output: { ok: boolean }
+    errors: [VALIDATION]                  # 되돌릴 바꾸기 없음(brain_method_no_undo)
+    notes: 마지막 방식 바꾸기를 되돌린다 — 폴더 이름·성격·설명·부모, 카드 켜짐, 옮긴 노트, 옛 상태. 새로 만든 폴더는 비었으면 지운다.
 
   brain_disable:
     http: false
@@ -44,7 +156,7 @@ commands:
       workspace_id: uuid
     output: { ok: boolean }
     errors: []
-    notes: 정의의 켜짐 칸만 내린다. 폴더·노트·원장·실행 기록은 그대로.
+    notes: 노트북 스위치 brain_on 만 내린다(Q11) — 줄마다의 켜짐·폴더·노트·원장·실행 기록은 그대로(다시 켜면 이어진다).
 
   automation_save:
     http: false
@@ -57,30 +169,54 @@ commands:
       condition: "string|omit=''"         # 조건 글
       trigger_kind: string                # 'arrive'|'repeat'|'after'|'manual' 중 그 유형이 허용하는 것
       trigger: "json|omit={}"             # after → { after_id }
-      scope: "json|omit={}"               # { roles?, folders?, tags?, status?, period?, source? } 중 유형의 scope_fields
-      result: "json|omit={}"              # { where?, notify?('chat'|'report'|'silent'), move_to?:{roles?,folders?}, into? }
+      scope: "json|omit={}"               # { roles?, folders?, tags?, conds?, … } 중 유형의 scope_fields — conds = 조건 일반형 [{field, op, value?, n?, unit?, from?}](6차 Y, 옛 cond 는 거부)
+      result: "json|omit={}"              # { where?, notify?('chat'|'report'|'silent'|'fail'|'approve' — 질문 답변은 fail·approve 거부), move_to?:{roles?,folders?}, into? }
       config: "json|omit={}"              # 유형별 — meta { fields:[tags|status|date|region] } · answer { preset_id, allow_web? }
       grade_overrides: "json|omit={}"     # { <유형의 graded 키>: 'auto'|'approve'|'review'|'forbid' } — 더 엄격하게만
       rank: "integer|omit=새 역할 0(맨 아래로 놓임) · 고칠 때 지금 순위 그대로"
       model: "string|omit"
+      group_id: "string|omit"             # V1a — 이 그룹(액션)의 단계로 놓는다. 주면 단계 행의 trigger 는 무시하고 덮어쓴다(정돈 원천 범위면 'arrive', 아니면 'manual', 둘 다 {}) — 예약은 그룹 트리거가 정한다
+      step_no: "integer|omit"             # group_id 와 함께 — 그 그룹 안 자리(0 = 머리). 생략 = 이미 그 그룹이면 제자리, 아니면 끝. 내장 그룹(정돈)은 1 이상으로 붙는다
+      input_source: "string|omit"         # 'prev'(앞 단계 결과 묶음만) | 'folder'(자기 폴더). 생략 = 새 행 'folder' · 고칠 때 그대로. 엔진이 읽는다(X1) — 아래 notes
     output: "{ id: string }"
-    errors: [VALIDATION, NOT_FOUND]       # 레지스트리 밖 값·느슨해지는 등급·순환·기본 역할의 코드 소유 칸 편집·원격 호출 / 없는 노트북·역할
+    errors: [VALIDATION, NOT_FOUND]       # 7차 "편집은 자유": 데이터 모델만 — 모르는 kind·칸·객체 아님·kind 바꾸기·느슨해지는 등급·notify 값·프로필 관문·원격 · input_source 값 · group_id 가 다른 노트북 / 없는 노트북·역할·그룹. 덜 채운 정의(폴더·목적지·트리거 모양·순환)는 저장되고 automation_group_check 가 issue gate 로 막는다(PLAN-2026-11-11 Z 계약)
     notes: |
       역할 저장 관문(PLAN-2026-11-10-brain-roles W1, 0-B6·0-B7). 순서: 레지스트리 검증(트리거·결과·범위 키·동작) → 등급 조이기만(policy::grade 천장) →
-      기본 역할(builtin_key 있음)이면 코드 소유 칸(kind·name·trigger·scope·result·config) 불변 확인 → 노트북 전체 역할 그래프 순환 검사
+      노트북 전체 역할 그래프 순환 검사(7차 Z1 — 기본 세트에서 온 줄도 모든 칸을 고친다, 코드 소유 칸 없음)
       (옮기는 유형의 범위 폴더 → 허용 목적지 전부, 역할 이름은 지금 폴더로 풀어서 · after 화살표) → 쓰기. 원격 호출은 거부. 화면은 W4.
       질문 답변(`answer`, W5): config.preset_id 가 실재하는 텍스트형 AI 프리셋이어야 하고(지침 글은 프리셋에 — 역할의 instruction·condition 은 비어야 한다),
       trigger 는 repeat {rrule,time,start} 또는 manual. 사람 없이 AI 를 돌리는 스위치라 원격은 만들 수 없다(0-B7, http:false).
+      그룹(V1a — 저장 그룹이 원천): 그룹에 드는 행(내장 정돈·보고서 + 사용자 옮기기·메타·질문 답변)은 언제나 그룹이 있다. group_id 를 주면 그 그룹 단계로(automation_step_move 와 같은 규칙).
+      안 주면 **새 행**만 옛 칸에서 자리를 받는다(다리, V1b 전까지): 정돈 원천 범위 → 정돈 그룹 끝 · after {after_id} 이고 앞 역할이 그룹에 있음 → 그 그룹 끝 · 나머지 → 새 그룹
+      (이름·트리거·켜짐 = 그 행, 순위 = 맨 뒤, 단 보고서 그룹이 맨 뒤면 그 앞). **고치는 행은 group_id 없이는 다시 놓지 않는다** — trigger·after_id 를 고쳐도 그룹(예약)은 그대로다.
+      입력 input_source(X1): 'prev' = 같은 실행 주기에서 바로 앞 단계가 낸 결과 묶음만 본다 — 옮기기 = 옮긴 노트 · 메타(정돈 포함) = 메타를 바꾼 노트 · 생성(보고서·질문 답변) = 만든 노트.
+      승인 대기(시험 운행 제안·확인 필요·사람 값 덮어쓰기 제안)인 노트는 빠진다. **범위 폴더는 보지 않는다**(앞 단계가 고른 노트가 곧 대상 — 범위 태그·AI 허용·휴지통·보관 거름은 그대로),
+      원장·정착 시간도 보지 않는다. 묶음이 비면 모델을 부르지 않고 실행 기록 ok + report.skipped='empty_prev' 로 닫고 사슬은 다음 단계로 잇는다(그 다음 'prev' 단계도 빈 묶음).
+      첫 단계(머리)의 'prev' 는 'folder' 로 돈다(검사가 prev_on_first_step 로 막는다). 정돈에 실려 가는 단계는 정돈 분류 호출 안에서 정돈 후보를 받으므로 입력이 무시된다(검사 경고 prev_ignored_riding).
+      정돈·실려 가는 단계 뒤의 'prev' 단계는 정돈 실행의 결과(옮기고 꼬리표 단 노트 — 위키 주제 쓰기는 빠진다)를 받는다.
+      6차 Y: 옮기기(move)는 세컨드 브레인 폴더(원천·자료·기록·규칙) 어디서든 꺼낸다 — 원천 범위면 정돈에 실리고, 그 밖은 메타처럼 따로 도는 묶음 호출(맞으면 move_note).
+      위키에서 꺼내는 범위는 VALIDATION(메시지에 `move_out_folder:`), 원천과 다른 폴더를 섞은 범위는 "not a mix". 왕복·고리는 저장 린트(cycle)·검사 folder_ping_pong 이 막는다.
+      조건 conds(배열 = 그리고): 날짜 field created|edited|opened|event · op before(기준에서 n 이상 앞)|within(기준 ± n)|after(기준에서 n 이상 뒤) · n 1..=3650 ·
+      unit day|week|month(=30일) · from today|event|created(대상과 같으면 거부) / tag has|not value · type is|not clip|voice|image · link_in none | atleast n ·
+      status is|not value · favorite is|not · title has|not value · length lt|gt n(비지 않은 줄). 최대 10줄. 앱이 AI 호출 전에 SQL/코드로 거른다.
 
   automation_list:
     http: false
     input:
       workspace_id: uuid
-    output: "{ roles: RoleRow[], paused: boolean }"   # paused = 기본 정돈이 꺼짐·없음 → 옮기기·메타 역할은 켜짐과 무관하게 멈춤(질문 답변은 정돈과 무관해 안 멈춘다)
+    output: "{ roles: RoleRow[], paused: boolean, builtins: BuiltinRow[], tidy_profile_id: string, groups: AutomationGroup[] }"   # paused = 노트북 스위치(brain_on)가 꺼짐 → 모든 역할이 켜짐과 무관하게 멈춤(Q11) · builtins·tidy_profile_id = deprecated(7차 — 출신이 정돈·보고서인 행, Z2 가 지운다)
     errors: []
     notes: |
-      브레인 화면 역할 목록(PLAN-2026-11-10-brain-roles W4) — 이 노트북의 사용자 역할(옮기기·메타), 순위순. 기본 역할(정돈·보고서)은 빠진다.
+      브레인 화면 역할 목록(PLAN-2026-11-10-brain-roles W4) — 이 노트북의 사용자 역할(옮기기·메타·질문 답변), 순위순. 7차(PLAN-2026-11-11 "Z 계약"): 기본 세트 단계(분류 tidy·위키 가꾸기 wiki·위키 점검 lint·보고서 report)는
+      groups[].step_rows 에 보통 단계로 실린다(builtin_key = 출신 표시만). builtins[]·tidy_profile_id 는 호환용(출신 tidy·report 행만, 지운 기본 카드는 없다) — 화면은 groups 만 쓸 것.
+      tidy_profile_id = 정돈 줄의 AI 프로필 id(config.profile_id, 없으면 "").
+      행 그룹·폴더 칸·알림에 필요한 값은 줄마다 다 실린다(PLAN-2026-11-11 W5): 사용자 역할 = RoleRow(trigger_kind·trigger.after_id·rides_tidy·rank·enabled·result.notify·config.profile_id +
+      scope_folders = 읽는 폴더, dest_folders = 옮길 곳 / 질문 답변·새 노트가 놓이는 기록 폴더), 내장 줄 = BuiltinRow(정돈: scope_folders=원천·dest_folders=자료·기록·규칙·wiki_folders=위키 폴더, 보고서: dest_folders=기록 폴더).
       rides_tidy = 범위가 전부 정돈 원천 → 정돈 분류 호출에 실려 돈다(따로 부르지 않음).
+      groups = 저장 그룹(**원천**, V1a) — rank 순서, steps = 단계 자동화 id(step_no 순서, 0 = 머리), step_rows = 단계 줄(AutomationStep). 예약 엔진이 읽는 것이 이것이다.
+      읽을 때 다시 맞추지 않는다(V2 의 sync 는 V122 이관 전용으로 동결). 그룹은 automation_group_save·automation_step_move·automation_group_delete·automation_group_reorder 와
+      automation_save(group_id) 로 쓴다. 옛 커맨드의 다리: automation_set_enabled(머리 줄) = 그룹 켜짐 · automation_reorder = 이 역할들이 머리인 그룹끼리 순위 자리 교환 + 정돈 그룹 안 실린 단계 순서 ·
+      automation_delete = 단계 하나 지우고 그룹 다시 번호(비면 그룹도). 위 평평한 칸은 V1b 화면 전까지 하위 호환으로 그대로 싣는다.
 
   brain_ensure_source:
     http: false
@@ -98,15 +234,76 @@ commands:
       id: uuid
       enabled: boolean
     output: { ok: boolean }
-    errors: [VALIDATION, NOT_FOUND]       # 기본 역할(브레인 스위치로만) · 원격 호출 / 없는 역할
-    notes: 사용자 역할 하나의 켜짐(automation_state.enabled — 0-B4 의 유일한 저장 스위치).
+    errors: [VALIDATION, NOT_FOUND]       # 수집 소속 내장 줄(수집 화면이 따로) · 원격 호출 / 없는 역할
+    notes: |
+      역할 줄 하나의 켜짐(automation_state.enabled — 행별 저장 스위치). 사용자 역할과 brain 소속 내장 줄(정돈·보고서…) 공통(Q11).
+      노트북 스위치(노트북 설정 brain_on — brain_enable/brain_disable)와는 별개다.
+      V1a: 그룹 머리(step 0) 줄이면 **그룹 켜짐**을 쓴다(= automation_group_save 의 enabled, 그 단계 전부의 스위치). 머리 아닌 단계 줄이면 그 행만 = 내부 보류
+      (그 단계와 뒤 단계가 안 돈다, AutomationStep.held — 새 화면은 노출하지 않는다).
+
+  automation_set_profile:
+    http: false
+    input:
+      id: uuid
+      profile_id: "string|omit"           # "" = 기본 프로필
+      notify: "string|omit"               # 'chat'|'report'|'silent'|'fail'|'approve' — 알림(result.notify). 질문 답변은 fail·approve 거부
+    output: { ok: boolean }
+    errors: [VALIDATION, NOT_FOUND]       # 둘 다 생략 · 프로필을 안 받는 유형 · 모르는 notify · 외부 전송을 막은 노트북의 클라우드 프로필 · 원격 호출 / 없는 역할
+    notes: |
+      역할 줄(내장 줄 포함)의 사용자 소유 칸만 바꾼다 — AI 프로필(config.profile_id, PLAN-2026-11-11 W2)과 알림 유무(result.notify, W5). 준 칸만 한 트랜잭션으로 쓴다.
+      내장 줄은 automation_save 가 config·result 편집을 거부해 이 좁은 길이 따로 있고, 정의가 바뀌어 다시 심겨도 둘 다 남는다.
+      알림의 뜻(X1, GRILL M5 — 값 하나 = 가는 곳 하나, `report::notify_channel`): chat = 실행이 끝날 때마다 챗 카드(meta.brain_run {run_id, automation_id, status, applied, approvals, error_code}) ·
+      report = 다음 보고서 노트에 한 줄(정돈 = 예전처럼 정돈 내용 전체, 사용자 단계 = "액션" 칸에 단계 이름 — 적용 수) · silent = 둘 다 없음 ·
+      fail = 실행이 failed·partial 일 때만 챗 카드 · approve = 그 실행이 승인할 것(시험 운행 제안·확인 필요·병합 제안)을 만들었을 때만 챗 카드. chat·fail·approve 인 정돈은 보고서에 싣지 않는다.
+      값이 없으면: 정돈 = report · 보고서 = chat · 사용자 단계 = silent. 보고서 줄: chat·report = 보고서 챗 배달(예전 그대로) · silent·approve = 노트만 · fail = 보고서가 실패했을 때만 챗 카드.
+      미리 보기(dry_run)는 알리지 않는다. 질문 답변 역할의 notify 는 읽지 않는다(배달이 챗 한 턴 자체). 그룹의 알림 줄은 화면이 단계마다 같은 값을 쓰고, 다르면 단계마다 제 값대로.
+
+  brain_propose_roles:
+    http: false
+    input:
+      workspace_id: uuid
+      current_defs: "ProposedRole[]"      # 모달의 지금 목록(시작: 기본 세트, 추가: 지금 역할) — 상태(new/changed/same)의 기준
+      request: string                     # "원하는 방법이 있으신가요?" 입력(1..=2000자)
+      start: "boolean|omit=false"         # 처음 켜기 — 드라이런이 켜기 준비(역할 폴더)를 깐 세계에서 본다
+    output: "ProposalRow[]"
+    errors: [VALIDATION, NOT_FOUND, IO]   # AI 꺼짐·정책·외부 전송 금지·하루 상한·원격 호출 / 없는 노트북 / 모델 답을 못 읽음
+    notes: |
+      시작·추가 제안 모달(PLAN-2026-11-11 W4, GRILL Q3′·Q4·Q5). AI 가 정의 JSON 목록을 내고(문장은 화면이 roleSentence 로 만든다),
+      줄마다 automation_save 와 같은 관문으로 드라이런한다(저장 0 — 적용과 같은 트랜잭션을 되돌린다). 실패 줄은 ok=false + reason.
+      호출 1회 = 자동화 사용량 1회(ai_usage 'automation', brain_daily_call_cap 과 같은 장부). 정돈 줄의 AI 프로필로 부른다.
+
+  brain_apply_roles:
+    http: false
+    input:
+      workspace_id: uuid
+      defs: "ProposedRole[]"              # 최종 목록 — 내장 줄은 있음 = 켬·빠짐 = 끔, 사용자 역할은 id 있음 = 고침·없음 = 새로(켜짐)·지금 있는데 빠짐 = 지움
+      start: "boolean|omit=false"         # 처음 켜기([이대로 시작]) — 켜기 준비 + 노트북 스위치 brain_on 켬. 목록이 비면 플래그만([빈 채로 시작])
+    output: { ok: boolean }
+    errors: [VALIDATION, NOT_FOUND]       # 한 줄이라도 관문에 걸림(아무것도 안 씀) · 원격 호출 / 없는 노트북·역할
+    notes: |
+      [이대로 시작]·[적용] — 한 트랜잭션(PLAN-2026-11-11 W4). automation_save 관문·brain_enable 준비·automation_delete 규칙을 그대로 지난다.
+      기기 설정 `brain_enabled` 는 쓰지 않는다 — brain_enable 과 같이 호출한 화면이 성공 뒤 쓴다.
+      start=true 면 노트를 바꾸는 그룹(보고서·질문 답변 밖)의 들어오면·반복 트리거를 '직접'(manual)으로 둔다(PLAN-2026-12-14 W5) —
+      변경 미리보기·자동 정돈 동의 전에 예약·도착 실행이 돌지 않게. 동의 = automation_card_save_frame(when) + automation_group_check.
+
+  automation_profile_usage:
+    http: false
+    input:
+      profile_id: string
+    output: "{ count: number, services: string[], presets: number, roles: number }"
+    errors: []
+    notes: |
+      count = AI 프로필을 **명시로** 가리키는 곳의 수(프로필 삭제 확인에 보인다, PLAN-2026-11-11 W2) — 서비스 설정 키
+      (chat/pet/collect/link_ai_profile) + AI 프리셋의 profile_id + 모든 노트북의 역할(config.profile_id, 답변 역할 포함).
+      services(값 = 'chat'|'pet'|'collect'|'link')·presets·roles = 이 프로필로 **풀리는** 곳(PLAN-2026-11-20 W1 쓰는 곳 칩) — 명시 일치, 또는 키·profile_id 가
+      비었거나 모르는 id 이고 이 프로필이 기본일 때.
 
   automation_delete:
     http: false
     input:
       id: uuid
     output: { ok: boolean }
-    errors: [VALIDATION, NOT_FOUND]       # 기본 역할 · 다른 역할이 이 역할 뒤에 달림 · 원격 호출 / 없는 역할
+    errors: [VALIDATION, NOT_FOUND]       # 원격 호출 / 없는 역할(7차: 기본 줄·뒤에 달린 행이 있어도 지운다)
     notes: 사용자 역할 지우기. 실행 기록·원장은 FK 로 함께, 대기 중인 시험 운행 제안은 dismissed. 저널(되돌리기)은 run_id 로 남는다.
 
   automation_reorder:
@@ -117,6 +314,137 @@ commands:
     output: { ok: boolean }
     errors: [VALIDATION]                  # 원격 호출
     notes: 끌어서 순위 바꾸기 — 받은 순서대로 rank 0, 1, 2…(이 노트북의 사용자 역할만). 같은 범위의 역할은 이 순서로 정돈 분류 후보에 실린다(GRILL Q7).
+
+  automation_group_save:
+    http: false
+    input:
+      workspace_id: uuid
+      group_id: "string|omit"             # 생략 = 새 그룹(빈 그룹 — 단계는 automation_save(group_id) 로 넣는다)
+      name: string                        # 1..=200자(앞뒤 공백 제거)
+      trigger_kind: string                # 'arrive'|'repeat'|'after'|'manual'
+      trigger: "json|omit={}"             # repeat {rrule,time "HH:MM",start "YYYY-MM-DD"} · arrive {settle_min?: 1..=1440} · after {after_group_id} · manual {}
+      enabled: boolean                    # 그룹 켜짐 = 그 단계 전부의 유일한 스위치(머리 줄의 automation_state.enabled 도 함께 쓴다)
+      rules: "AgentRules|omit"            # 에이전트 규칙(6차 Y) — 준 칸만 바뀐다(생략 = 그대로, 새 그룹은 기본값). 모르는 칸·범위 밖 = VALIDATION
+    output: AutomationGroup
+    errors: [VALIDATION, NOT_FOUND]       # 이름 · trigger 가 객체 아님·모르는 종류 · rules 모양 · 질문 답변 머리인데 repeat·manual 아님 · 원격 / 없는 노트북·그룹(트리거 모양·after 순환은 검사 gate·trigger_cycle — 7차)
+    notes: |
+      그룹(액션) 만들기·고치기(PLAN-2026-11-11 4차 V1a). 새 그룹 순위 = 맨 뒤. rules.reprocess_on_change(bool, 기본 false, 7차 Z4) = 단계를 고친 뒤 이미 본 노트도 다시 본다.
+      after = "다른 **그룹**이 끝나면" — after_group_id 는 이 노트북의 그룹 id(정돈 그룹 포함, "주간 정리 끝나면"). 그룹 after 사슬의 순환은 저장 때 거부한다.
+      "끝나면" = 그 그룹의 마지막 단계까지 이번 주기에 돌았을 때(중간 단계가 실패하면 뒤 그룹도 안 돈다).
+      7차 Z3: 기본 정돈·보고서의 실행 시각도 이 그룹 트리거다(설정 brain_tidy_*·brain_report_* 은 V127 이 옮기고 은퇴) — 다른 그룹과 같이 고친다.
+
+  automation_card_save_lines:
+    http: false
+    input:
+      group_id: uuid
+      when: "string|omit"                 # "언제" 줄 글 — 생략 = 그대로
+      steps: "json|omit=[]"               # [{ id?: string, line?: string }] — 단계 줄 전부(순서대로). id 없음 = 새 단계. line 없음 = 그 단계는 그대로(목록에 있어 지워지지 않는다). 줄의 동사가 단계 유형을 바꾸면 같은 자리의 새 단계로 갈아 끼운다(기본 세트 출신은 VALIDATION step_kind_locked). 목록에 없는 사용자 단계는 지워진다(기본 세트 출신·질문 답변 제외). 생략·빈 배열 = 단계는 그대로
+      notify: "string|omit"               # 알림 줄 글 — 알림을 읽는 마지막 단계의 result.notify_text. 생략 = 그대로
+      prune: "boolean|omit=true"          # false = 목록에 없는 단계를 지우지 않는다(카드 편집이 한 줄만 고칠 때)
+      status_keys: "json|omit={}"         # { 상태 이름: 키 } — 조건 낱말의 상태 이름 해석. 못 풀면 그 줄의 조건은 저장된 그대로
+    output: AutomationGroup
+    errors: [VALIDATION, NOT_FOUND]       # 원격 호출 / 없는 그룹 / 저장 관문 거절(한 줄이라도 걸리면 한 트랜잭션이라 아무것도 안 남는다)
+    notes: |
+      **줄 → 실행 칸 변환의 유일한 길**(PLAN-2026-11-17 W2, 오너 결정 4). 줄 글을 Rust 파서(`nl_parser`)가 읽고 `automation::compile` 이 kind·scope·result·config·instruction 으로 바꿔 저장 관문(`def::save_in`)으로 쓴다 —
+      동사 → kind(wiki_mode) · 폴더 이름 → id · 둘 곳 → 동사별 칸(move_to/into) · 범위 말 → scope_mode · 조건(읽은 것으로 덮되 파서가 못 읽은 계약 밖 조건은 지킨다) · 줄에 없는 칸은 지금 행 값 유지.
+      "언제" 줄은 숫자만 바뀌면 기존 숫자 패치, 모양이 바뀌면 파서가 읽은 값으로 트리거(반복·도착)를 다시 만든다. 쓰기는 통과 버전을 바꾸지 않는다(검사 필요로 남는다).
+      카드 편집·모달 다듬기가 모두 이 하나를 부른다. 프런트는 줄 글만 보낸다.
+
+  automation_group_reset:
+    http: false
+    input:
+      group_id: uuid
+    output: AutomationGroup
+    errors: [VALIDATION, NOT_FOUND]       # 원격 / 기본 모양 없음(no_default: — 한 번도 통과한 적 없는 카드) / 없는 그룹 / 저장 관문 거절 — 한 트랜잭션
+    notes: |
+      [설정 초기화](2026-11-18) — 카드를 기본 모양(automation_groups.default_def, V129 — 처음 통과 사본을 쓸 때 굳는다; 없으면 지금 통과 사본)으로 되돌린다:
+      트리거·규칙(지침 문서 포함)·단계 칸·순서. 기본 모양 뒤에 더한 단계는 지운다. 알림 채널·AI 프로필은 지금 값. 되돌린 뒤엔 검사 필요.
+  automation_card_save_frame:
+    http: false
+    input:
+      group_id: uuid
+      when: "json|omit"                   # { trigger_kind, trigger } — 화면 triggerModel.trigToSave 모양. 생략 = 그대로. 반복의 start 가 없으면 오늘(줄 저장과 같은 compile::fill_repeat_start), trigger_text 는 걷는다
+      steps: "json|omit=[]"               # [{ id?, verb?, folders?, conds?, scope_mode?, dests?, fields?, input?, memo? }] — 목록 순서 = 자리(id 없음 = 그 자리 새 단계). 칸 생략 = 지금 행 그대로(패치). 목록에 없는 단계는 그대로(지우기는 automation_delete)
+      notify: "string|omit"               # 'chat'|'report'|'silent'|'fail'|'approve' — 알림을 읽는 단계 전부의 result.notify(notify_text 는 걷는다)
+    output: AutomationGroup
+    errors: [VALIDATION, NOT_FOUND]       # 원격 / 없는 그룹·단계 / 모르는 동사·scope_mode·알림 / 저장 관문 거절(원천 섞기 · 유형이 받지 않는 칸 · 기본 세트 단계의 동사 바꾸기 step_kind_locked) — 한 트랜잭션
+    notes: |
+      카드 틀 저장(PLAN-2026-11-17-card-frame F1·K2) — 칸이 원본이다. 동사 → kind(+wiki_mode) · 폴더 참조(f:<id> · r:<역할>, 가리키는 폴더가 같으면 역할 범위 그대로) → scope ·
+      둘 곳 → 동사별 결과 칸(move_to · into) · memo → 지침(옮기기가 조건 칸을 쓰던 행이면 조건). 유형이 바뀌면 새 유형이 받는 칸만 남겨 같은 자리 새 단계로 갈아 끼운다.
+      틀이 다루지 않는 칸(등급 · AI 프로필 · 지침 노트)은 건드리지 않는다. conds 를 넘기면 그 단계가 conds 를 받을 때 scope.conds 를 패치한다(빈 배열 = 지움, 생략 = 그대로). 고친 단계의 문장 칸(config.line · verb_word)은 걷는다 — 문장은 화면이 칸에서 매번 만든다.
+      쓰기는 통과 버전을 바꾸지 않는다(검사 필요로 남는다).
+
+  automation_group_export:
+    http: false
+    input:
+      group_id: uuid
+    output: { json: string }
+    errors: [VALIDATION, NOT_FOUND]       # 원격 / 없는 그룹(7차: 기본 액션도 내보낸다 — `builtin_group:` 없음)
+    notes: |
+      액션 내보내기(6차 Y 계약 · GRILL H5 ⑥). json = { v: 1, name, trigger_kind, trigger, rules: AgentRules, notify, steps: [{ kind, name, instruction, condition, scope, result, config, input_source, grade_overrides, model }] }.
+      id·통과 기록·켜짐·AI 프로필(config.profile_id)은 싣지 않는다. 폴더는 이름으로: scope/result.move_to/result.into 의 folders:[id] → folder_names:[이름],
+      trigger.folder → trigger.folder_name, trigger.after_group_id → trigger.after_group_name. 역할 이름(roles:["material"])은 그대로. notify = 머리 단계의 알림.
+
+  automation_group_import:
+    http: false
+    input:
+      workspace_id: uuid
+      json: string                        # automation_group_export 의 json
+      replace_group_id: "uuid|omit"       # 있으면 새 그룹 대신 이 카드를 덮어쓴다(양식 탭 — 카드 id·이름·켜짐 유지, 같은 자리·같은 유형 단계는 제자리, 통과본 그대로 → 검사 필요)
+    output: "{ group: AutomationGroup, unmatched_folders: string[] }"
+    errors: [VALIDATION, NOT_FOUND]       # 메시지 `not_json:` · `unknown_version:`(v ≠ 1) · 단계 저장 관문(뒤에 `(steps[i])`) · 원격 / 없는 노트북
+    notes: |
+      새 그룹(꺼짐·검사 전 — passed=false, passed_at=null) + 단계마다 automation_save 와 같은 관문(새 역할의 기준선 포함). 한 트랜잭션 — 걸리면 아무것도 안 남는다.
+      폴더는 이 노트북의 같은 이름(앞뒤 공백 무시, 위치 순 첫 것)으로 맞춘다. 못 맞춘 폴더는 빈칸 + unmatched_folders(나온 순서, 중복 없음) —
+      빈칸은 scope.missing_folders / result.missing_folders / trigger.missing_folder(이름) 표로 남고 [검사]가 issue missing_folder{name} 으로 막는다
+      (화면이 폴더를 다시 골라 저장하면 표가 빠진다 — 그 칸에 한해 저장 관문의 "폴더가 하나는 있어야"를 늦춘다).
+      after_group_name 은 같은 이름의 액션으로, 없으면 trigger_kind 'manual'(직접 실행)로 바뀐다. 답변 단계의 preset_id 가 이 기기에 없으면 관문이 거부한다.
+
+  automation_group_draft:
+    http: false
+    input:
+      group_id: uuid
+      prompt: string                      # 1..=2000자 — 자연어로 아무렇게나
+    output: GroupDraft
+    errors: [VALIDATION, NOT_FOUND, IO]   # AI 꺼짐·외부 전송 금지·하루 상한·원격 / 없는 그룹 / 모델 답에 단계 목록이 없음(7차: 기본 액션도 받는다)
+    notes: |
+      프롬프트 변환(6차 Y 계약 · GRILL H5 ①) — **저장 안 함**. AI 1회(brain_propose_roles 와 같은 길: 정돈 줄의 AI 프로필, 자동화 사용량 1회 · brain_daily_call_cap).
+      응답을 계약 모양으로 고르고(기존 id 는 이 그룹의 같은 유형 단계일 때만 — 아니면 null = 새 줄, 남긴 줄의 빠진 칸은 지금 값) 관문 드라이런
+      (groups::validate_trigger + 단계마다 def::check, 그룹 안 단계와 같은 트리거 덮기). 걸린 이유는 notes 맨 앞에 `trigger: …` · `gate: steps[i] …`, 그 뒤가 모델 메모.
+      화면이 미리 보이고 [적용] = 기존 저장 커맨드들(automation_group_save · automation_save(group_id) · automation_delete). 지울 단계 = 응답에 없는 기존 id.
+
+  automation_group_reorder:
+    http: false
+    input:
+      workspace_id: uuid
+      group_ids: "string[]"               # 위에서부터 그룹 순서
+    output: { ok: boolean }
+    errors: [VALIDATION]                  # 원격 호출
+    notes: 그룹 끌어서 놓기 — 받은 순서대로 rank 0, 1, 2…(이 노트북의 그룹만, 목록에 없는 그룹의 순위는 그대로). 엔진은 같은 주기에서 이 순서로 판정한다.
+
+  automation_step_move:
+    http: false
+    input:
+      automation_id: uuid                 # 옮길 단계(자동화 행)
+      group_id: uuid                      # 놓을 그룹 — 지금 그룹이면 그 안 순서 바꾸기
+      step_no: integer                    # 놓을 자리(0 = 머리). 범위 밖은 끝으로, 내장 그룹(정돈)은 1 이상으로 붙는다
+    output: "{ groups: AutomationGroup[], removed_group_id: string|null }"   # groups = 이 노트북 그룹 전부(옮긴 뒤) · removed_group_id = 단계가 빠져 비어서 지운 원래 그룹
+    errors: [VALIDATION, NOT_FOUND]       # 아래 규칙 · 다른 노트북 그룹 · 원격 / 없는 단계·그룹
+    notes: |
+      단계 옮기기(V1a). 양쪽 그룹 step_no 를 0 부터 빈틈없이 다시 매긴다. 규칙: 내장 단계(정돈·보고서)는 자기 그룹 머리에 고정 · 보고서 그룹엔 다른 단계를 넣지 않는다 ·
+      질문 답변 역할은 자기 그룹 머리에 고정(엔진이 머리 답변만 예약한다) · **정돈에 실려 가는 역할**(범위가 전부 정돈 원천, AutomationStep.rides_tidy)은 정돈 그룹에만 —
+      "실려 감"은 범위가 정하고(실행 불변) 그룹 자리가 그것과 어긋나지 않게 막는다. 실려 가지 않는 역할은 정돈 그룹에도 들 수 있다(정돈 뒤 차례로 돈다).
+      머리가 되는 행은 그룹 켜짐을 받고, 머리가 아니게 된 행은 보류가 풀린다(그룹 켜짐이 스위치).
+
+  automation_group_delete:
+    http: false
+    input:
+      group_id: uuid
+    output: "{ group_id: string, deleted_step_ids: string[] }"   # 함께 지운 단계(step_no 순서) — 그 상태·실행 기록·원장도 FK 로 함께
+    errors: [VALIDATION, NOT_FOUND]       # 원격 / 없는 그룹(7차: 기본 그룹·뒤에 달린 그룹이 있어도 지운다 — 남은 그룹은 검사가 잡는다)
+    notes: |
+      그룹(액션) 지우기 — 단계 행까지(사용자 역할만 든 그룹). 다른 그룹의 단계·상태·실행 기록은 건드리지 않는다. 대기 중인 시험 운행 제안은 dismissed.
+      저널(되돌리기)은 run_id 로 남는다(automation_delete 와 같다).
 
   automation_scope_preview:
     http: false
@@ -129,19 +457,93 @@ commands:
       역할 저장 전 미리보기(W4) — 범위 안 지금 노트 수(휴지통·보관·AI 제외 빼고, 범위 태그 반영)와 [지금 한 번 돌리기]의 예상 모델 호출 수.
       정돈에 실리는 역할(rides_tidy)은 calls=0(정돈 분류 호출에 실린다 — 프롬프트만 길어진다), 따로 도는 역할은 30개당 1회.
 
-  brain_run_now:
+  automation_group_estimate:
+    http: false
+    input:
+      group_id: uuid
+    output: GroupEstimate
+    errors: [NOT_FOUND]
+    notes: |
+      카드 견적(시안 J 바닥 비용 한 줄 · [미리 돌려보기]) — 지금 정의로 다음 한 번 돌리면 단계마다 대상 노트·모델 호출·토큰 추정. 저장 0 · 모델 0.
+      노트 = 앞 결과 단계는 앞 단계 수, 분류는 원천 폴더 전부, 그 밖은 범위 안 아직 안 본 노트(scope_mode all 이면 전부). 조건은 세지 않는다(위로 어림).
+
+  automation_group_check:
+    http: false
+    input:
+      group_id: uuid
+      dry: "boolean?"                    # true = 미리 보기(화면 자동 검사) — 판정만, 통과 버전 안 바꿈. 생략=false(✓ = 통과 시 저장)
+    output: GroupCheckReport
+    errors: [VALIDATION, NOT_FOUND]       # 원격 호출 / 없는 그룹
+    notes: |
+      [정리·검사](PLAN-2026-11-11 5차 X1, GRILL S5·S6). 쓰기는 통과 버전 한 행뿐(노트·정의 안 바꿈). issues 가 비면 ok=true 이고 **지금 정의를 통과 버전으로 저장**한다 —
+      예약 실행(엔진 주기·brain_run_all)과 brain_run_group 은 통과 버전으로만 돈다. 실패는 이전 통과 버전을 덮지 않는다(예약은 그것으로 계속, passed_at = 이전 시각).
+      issues(실패) 코드: empty_group(단계 없음) · prev_on_first_step(첫 단계 입력이 '앞 단계 결과') · destructive_words(지침·조건 글에 지우기 낱말, params.word — "@휴지통" 행동 안내) ·
+      trigger_cycle("다른 액션 끝나면" 사슬이 이 그룹을 지나는 고리, params.path = 그룹 id 들) · folder_ping_pong(이 그룹의 옮기기 A→B 와 켜진 그룹(자기 포함)의 B→A, params {from, to, other_group_id, other_step_id}) ·
+      gate(단계 저장 관문 드라이런 실패, params {error: 오류 코드, message}). warnings(통과는 막지 않음): prev_ignored_riding(정돈에 실려 가는 단계의 'prev') ·
+      self_arrive(도착 트리거인데 이 그룹 결과가 지켜보는 폴더로 감, params.folder_id — 엔진이 자동화가 만든 노트로는 도착 트리거를 켜지 않는다). 2026-11-18: issue dup_step{count}(한 그룹 안 같은 일 하는 단계 — 알림·문장 칸 빼고 같음, count = 앞 단계 번호) · warning move_in_place{folder_id}(갈 곳이 모두 읽는 폴더) · dup_group{other_group_id}(트리거·단계가 통째로 같은 다른 그룹).
+      6차 Y: issue missing_folder{name}(가져오기가 못 맞춘 폴더 — 고를 때까지 통과 못 함) · infos(덧붙임, 통과와 무관) opened_fallback{since}('opened' 조건 —
+      열람 기록이 없는 노트는 고친 날로 대신 본다, since = 기록이 쌓이기 시작한 날 YYYY-MM-DD 또는 null). 통과 버전에 에이전트 규칙(rules)이 든다(기본값이면 싣지 않음).
+      step_id = 걸린 단계(그룹 전체 문제면 null). 7차 Z1·Z5: 기본 세트 단계도 같은 검사(드라이런·그룹 트리거 모양) + 폴더 issue(params {}) —
+      source_folder_missing(분류인데 원천 폴더 없음) · tidy_not_source(분류 범위가 원천 아닌 폴더만 — params.name) · wiki_folder_missing(위키 가꾸기·위키 점검인데 위키 폴더 없음) · record_folder_missing(보고서인데 놓일 폴더 없음).
+      통과 버전에 드는 것 = 그룹 트리거 + 단계 순서 + 모든 단계의 이름·지침·조건·트리거·범위·결과(알림 제외)·설정(AI 프로필 제외)·모델·입력·출신(builtin_key). 켜짐·순위·이름(그룹)·알림·AI 프로필·등급 조이기는 상태라 다시 검사할 필요 없다.
+
+  brain_run_group:
+    http: false
+    input:
+      group_id: uuid
+      limit: "integer(1..30)|omit=평소 묶음"   # 노트 수 상한 — 머리 단계가 분류·요약·다시쓰기일 때만 뜻 있음(온보딩의 "지금 10개", 장기 유지 L5)
+    output: "{ run_id: string, group_id: string }"   # run_id = 머리 단계의 실행(뒤 단계 실행은 워커가 같은 주기에 만든다 — brain-run-finished 이벤트)
+    errors: [VALIDATION, NOT_FOUND]       # VALIDATION 메시지의 첫 토큰(`토큰: …`): group_not_checked(지금 정의 ≠ 통과 버전, 통과 버전 없음 포함) · group_off(그룹 꺼짐) · group_empty · brain_off(노트북 스위치 꺼짐) · 질문 답변 머리가 활성 노트북 것이 아님 · 원격 / 없는 그룹
+    notes: |
+      그룹 [지금 실행](X1) — 머리부터 마지막 단계까지 한 번. **지금 정의 == 통과 버전일 때만**(GRILL S5 "고치면 지금 실행 막힘") — 그래서 실행 정의는 언제나 통과 버전이다.
+      머리 = 유형으로 간다(정돈 · 보고서 · 질문 답변 · 사용자 역할), 뒤 단계는 같은 워커 주기에 step_no 순서로(앞 단계가 성공해야 다음, 입력 'prev' 는 앞 단계 결과 묶음).
+      "이 그룹 끝나면"(after) 그룹도 같은 주기에 따라 돈다(예약과 같은 규칙). 큐에 넣고 바로 돌아온다(R13).
+      **단계 하나만 도는 진입점은 없다**(오너 2026-11-17 — `brain_run_now` 폐지): 실행은 액션 단위 하나. 엔진은 단계 정의를 통과 버전으로만 읽고(`passed::step_source`), 그룹 안인데 통과본에 없는 단계는 실행 기록 failed·error_code `not_checked` 로 닫는다.
+
+  brain_tidy_preview:
+    http: false
+    input:
+      group_id: uuid
+      limit: "integer(1..10)"
+    output: "{ run_id: string, group_id: string }"   # run_id = 미리보기(dry_run) 실행 — brain_tidy_preview_get 으로 읽는다
+    errors: [VALIDATION, NOT_FOUND]       # brain_run_group 과 같은 거절 + preview_tidy_only(머리가 정돈으로 풀리지 않음) · 원격
+    notes: |
+      첫 정돈 변경 미리보기(PLAN-2026-12-14-brain-reuse W2) — 그룹 머리의 정돈 단계를 dry_run 으로 큐에 넣는다(brain_run_group 과 같은 queue_head 경로).
+      모델은 부르므로 AI 호출을 쓰고 하루 상한에 들어가며, 취소해도 돌려받지 못한다. 노트·섹션·원장·노트 흔적·뒤 단계는 그대로다.
+      계획은 적용 범위(노트 수정 시각·폴더)·그룹 통과 버전·유효 시간(30분)에 묶여 실행의 plan_json 에 남는다.
+
+  brain_tidy_preview_get:
+    http: false
+    input:
+      run_id: string
+    output: TidyPreview
+    errors: [VALIDATION, NOT_FOUND]       # VALIDATION preview_not_found = 미리보기 실행이 아님
+    notes: |
+      미리보기 계획을 사람이 읽는 모양으로 — 노트마다 제목·전/후 폴더·태그·날짜·지역·맡은 역할·주제 힌트, 미리본 뒤 바뀐 노트는 stale.
+      제외된 노트는 이유 코드(note_trace Reason — unsettled · empty_body · empty_hold · duplicate_twin · invalid_output · not_reached)와 함께.
+      아직 돌고 있으면 status='running' 에 빈 목록 — brain-run-finished 이벤트나 다시 읽기로 기다린다.
+
+  brain_tidy_apply:
+    http: false
+    input:
+      run_id: string
+      item_ids: "string[]"                # 계획 속 노트 id 만 — 변경 내용은 받지 않는다
+    output: TidyApplyResult
+    errors: [VALIDATION, NOT_FOUND]       # VALIDATION 코드: preview_not_found · preview_expired · preview_already_applied · preview_outdated(그룹 통과 버전이 바뀜) · already_running · brain_disabled · brain_off · disabled · ai_disabled · 원격
+    notes: |
+      고른 항목만 실제 실행과 같은 이동·메타 단계로 적용한다(다시 추론하지 않음). 적용 때 다시 본다 — 스위치·AI/검색 제외(상속 포함)·통과 버전·노트 수정 시각.
+      노트가 미리본 뒤 바뀌었거나 이미 정돈됐으면 skipped reason 'changed', 제외 폴더면 'excluded', 등급·시험 운행으로 확인 필요가 되면 'held'.
+      새 실행(trigger 'manual', report.preview_of = 미리보기 실행) 아래 저널·원장·노트 흔적을 실제 실행과 똑같이 남긴다 — 되돌리기는 brain_run_undo(run_id). 한 계획은 한 번만 적용된다.
+
+  brain_run_all:
     http: false
     input:
       workspace_id: uuid
-      dry_run: "boolean|omit=false"     # true 면 모델은 부르되 노트·원장은 건드리지 않고 계획(plan)만 실행 기록에 남긴다
-      limit: "integer(1..30)|omit=평소 묶음"   # 노트 수 상한 — 주면 한 묶음만(세컨드 브레인 온보딩의 "지금 10개", 장기 유지 L5)
-      automation_id: "string|omit"      # 사용자 역할의 [지금 실행](W4) — 정돈에 실리는 역할이면 정돈 한 번, 따로 도는 역할이면 그 역할 한 번(run_id 는 그 역할의 실행)
-      include_existing: "boolean|omit=false"   # automation_id 와 함께 — 범위 안 기존 노트도(저장 때 쓴 기준선을 지운다, [지금 한 번 돌리기])
-    output: { run_id: string }
-    errors: [VALIDATION, NOT_FOUND]       # automation_id: 역할 꺼짐 · 노트북 정돈 꺼짐(역할 멈춤) · 질문 답변 역할이 활성 노트북 것이 아님 / 없는 역할
+    output: "{ queued: number, skipped_answer: number, skipped_unchecked: number }"
+    errors: [VALIDATION]                  # 노트북 스위치가 꺼짐 · 원격 호출
     notes: |
-      "지금 정돈". 요청을 큐에 넣고 워커를 깨운 뒤 **바로 돌아온다**(R13 — 실행은 언제나 워커 스레드 하나). 결과는
-      `brain-run-finished` 이벤트와 brain_run_get 으로. VALIDATION: 이 노트북의 세컨드 브레인이 꺼져 있음.
+      머리줄 [전체 실행](PLAN-2026-11-11 W5, GRILL Q13′·Q14). X1: 통과 버전이 있는 그룹만, 머리·단계는 통과 버전의 것. 켜진 최상위 줄을 이 순서로 큐에: 정돈 1회 · 따로 도는 켜진 사용자 역할(정돈에 실려 가는 것·"완료 후" 제외 — 사슬로 따라 돈다) ·
+      질문 답변(열린 노트북 것만, 아니면 skipped_answer 로 센다) · 보고서. 켜졌는데 통과 버전이 없는(한 번도 검사 전) 액션은 건너뛰고 skipped_unchecked 로 센다. queued = 큐에 넣은 요청 수(실행 기록은 미리 만든다). 큐에 넣고 바로 돌아온다(R13).
 
   brain_runs_list:
     http: true   # 읽기 전용 — 폰 보고서 카드(L10 ⑤)
@@ -221,6 +623,12 @@ commands:
       since: string                        # RFC 3339 — 이 시각 이후의 일만
     output: BrainSummary
     errors: [VALIDATION]
+    agent:
+      kind: read
+      description: "세컨드 브레인이 지정 시각 이후 정리한 자료·기록·주제·연결 수와 현재 대기/확인 필요 건수를 집계한다."
+      args:
+        workspace_id: "대상 노트북 id"
+        since: "집계 시작 시각(RFC 3339, 예 2026-12-26T00:00:00Z)"
     notes: |
       세컨드 브레인이 한 일의 숫자 한 구조(BrainSummary) — 자료·기록·주제·연결은 since 이후 저널에서, 대기·확인 필요·미확인은 지금 값. 보고서 report.counts 도 같은 구조. 본문·제목 없음.
 
@@ -230,6 +638,11 @@ commands:
       workspace_id: uuid
     output: BrainProposals
     errors: []
+    agent:
+      kind: read
+      description: "세컨드 브레인이 사용자의 확인·승인을 기다리는 제안 목록(확인 필요·주제 합치기·지침 제안·역할 시험)을 조회한다."
+      args:
+        workspace_id: "대상 노트북 id"
     notes: |
       브리프 제안 덱(PLAN-2026-11-08-brief-tab D10) — 세컨드 브레인이 사람의 승인·확인을 기다리는 것 세 종류를 **현재 상태로** 읽는다
       (보고서 JSON 은 쓴 날의 스냅샷이라 그대로 믿으면 처리한 것이 되살아난다): ① review = 확인 필요(`pending_review` — [확인]·사람 이동·180일로 빠진다),
@@ -336,17 +749,104 @@ commands:
     errors: []
     notes: 오너 지표 — 최근 days 일의 AI 응답 수(분모), 👎·재생성·상한 도달·결정 되돌림, 근거가 붙은 응답 수(인용).
 
+  brain_line_parse:
+    http: false
+    input:
+      role: string                         # 'when'|'step'|'notify' ('t'|'n' 도 수용)
+      text: string
+      folders: "string[]|omit"             # 주면 DB 조회 없이 그대로 쓰고, 생략 시 workspace_id 에서 읽는다
+      notes: "string[]|omit"               # 지침·대상 후보 노트 제목 목록
+      workspace_id: "string|omit"          # folders·notes 생략 시 이 노트북의 폴더·노트 제목을 읽는다
+      locale: "string|omit='ko'"           # 'ko'|'en'|'fr'
+    output: BrainLineParse
+    errors: [VALIDATION, NOT_FOUND]
+    notes: |
+      세컨드 브레인 자연어 액션 줄 파서 단일 원천(PLAN-2026-11-13 §1.6, W1).
+      슬롯(대상·대상 범위·지침·지시 내용·동사·결과 위치)·조사 이형태·활용형·연결 어미·유사어·모호어를 해석해
+      구조(`step`/`when`/`notify`)와 화면 장식 조각(`segments`)을 함께 돌려준다.
+
+  brain_card_refine:
+    http: false
+    input:
+      workspace_id: string
+      group_id: "string|omit"              # 기존 액션 수정 시 통과본 sig 비교(§1.6 AI 생략 게이트)
+      name: "string|omit"
+      when: string
+      steps: "string[]"
+      notify: string
+      locale: "string|omit='ko'"           # 'ko'|'en'|'fr'
+    output: BrainCardRefine
+    errors: [VALIDATION, NOT_FOUND, IO]
+    notes: |
+      세컨드 브레인 자연어 액션 카드 AI 다듬기 + 질문 프리셋 (PLAN-2026-11-13 §4·§5·§9, W4).
+      기존 통과본과 shape_signature 가 같고 시스템 검사 ● 가 0개이면 AI 를 호출하지 않고 skipped_ai: true 를 반환한다.
+      AI 출력 줄과 질문 프리셋이 만든 보기 text 는 모두 nl_parser 로 재검증한다.
+      AI 는 칸만 고르고(§5.1) 보존 검사를 어기면 원문을 돌려주며 ai_rejected: true 로 알린다.
+      W4 R1: AI 가 필요한 카드인데 AI 를 못 불렀으면(꺼짐·한도·시간 초과·오류) 오류가 아니라 **코드 다듬기 결과 + 코드 질문** 을 돌려주고 ai_unavailable(오류 코드)로 알린다.
+      W4 R2: questions[].blocking = 저장을 막는 문제(●)에서 나온 질문 — 남아 있으면 화면이 통과본을 만들지 않는다.
+
+  brain_decision_record:
+    http: false
+    input:
+      workspace_id: string
+      kind: string                         # 답한 질문 종류 — 'Q-verb'|'Q-folder' 만 기록(그 밖은 recorded:false)
+      before: string                       # 답하기 전 단계 줄
+      after: string                        # 고른 보기를 적용한 단계 줄
+    output: "{ recorded: boolean }"
+    errors: [VALIDATION]
+    notes: |
+      해석 기록(PLAN-2026-11-13 §5.2b) — 질문 답에서 해석(모호 동사 낱말 → 동사, 없는 폴더 이름 → 폴더)을 뽑아
+      세컨드 브레인 묶음 폴더의 「해석 기록」 노트에 한 줄 붙인다. 다음 다듬기부터 코드 층이 이대로 읽는다.
+      뽑을 게 없거나 세컨드 브레인이 꺼져 있으면 recorded:false(오류 아님).
+
 shared_types:
-  BrainStatus: "{ enabled: boolean, wiki_folder_id: string|null, wiki_index_note_id: string|null, last_tidy_at: string|null, pending: number, topics: number, calls_today: number, call_cap: number, wiki_per_note: number|null, roles: number }"
+  BrainRefineChange: "{ kind: 'split'|'merge'|'drop'|'move'|'rewrite'|'assume', why: string }"
+  BrainResortLive: "{ run_id: string, done: number, total: number }"
+  BrainResortDone: "{ run_id: string, status: string, moved: number, left: number, stopped: boolean, cap_reached: boolean }"
+  BrainRefineOption: "{ label: string, line: string, text: string|null, loop_warning?: boolean }"
+  BrainRefineQuestion: "{ kind: string, line: string, ask: string, candidates: string[], default?: number, options: BrainRefineOption[], blocking?: boolean }"
+  BrainNlSystemProblem: "{ level: string, code: string, line: string, message: string, params?: any }"
+  BrainCardRefine: "{ when: string, steps: string[], notify: string, changes: BrainRefineChange[], questions: BrainRefineQuestion[], note: string, skipped_ai: boolean, ai_rejected?: boolean, ai_unavailable?: string, system_problems: BrainNlSystemProblem[] }"
+  BrainLineSegment: "{ kind: 'txt'|'folder'|'note'|'verb'|'prev'|'hole'|'instr'|'when'|'free'|'assumed'|'cond', text: string, from: number, to: number, hint?: string }"
+  BrainCond: "{ field: string, op: string, value?: string, n?: number, unit?: string, from?: string }"
+  BrainStepSubject: "{ kind: 'folder'|'note'|'prev'|'hole', name: string|null }"
+  BrainStepDest: "{ kind: 'folder'|'same_place'|'hole', name: string|null }"
+  BrainVerbMatch: "{ id: string, kind: string, wiki_mode: 'add'|'update'|'rewrite'|null, canonical: string, word: string, ending: 'terminal'|'connective', is_synonym: boolean, ambiguous_synonym: boolean, notice: string|null }"
+  BrainStepParse: "{ subject: BrainStepSubject|null, scope_mode: 'new'|'changed'|'all'|null, conds: BrainCond[], guide: string|null, guide_is_folder: boolean, instruction: string|null, verb: BrainVerbMatch|null, extra_verbs: BrainVerbMatch[], has_connective: boolean, ambiguous_verb: string|null, dest: BrainStepDest|null, holes: string[], unknown: string[], vague_words: string[], mixed_when: string|null, mixed_notify: string|null }"
+  BrainAssumedValue: "{ word: string, value: string }"
+  BrainWhenParse: "{ trigger_kind: 'repeat'|'arrive'|'after'|'manual'|null, freq: 'daily'|'weekday'|'weekend'|'weekly'|'monthly'|null, days: string[], month_day: number|null, month_end: boolean, time: string|null, delay_min: number|null, after_action: string|null, assumed: BrainAssumedValue[], unknown: string[], times?: string[], interval_hours?: number|null, quiet?: boolean|null, event?: 'new'|'edit'|'tag'|'status'|'moved'|null, count?: number|null, folder?: string|null, after_on?: 'done'|'ok'|'fail'|null }"
+  BrainNotifyParse: "{ channel: 'chat'|'report'|'toast'|'silent'|null, hint: string|null, unknown: string[] }"
+  BrainLineParse: "{ role: 'when'|'step'|'notify', raw: string, segments: BrainLineSegment[], step: BrainStepParse|null, when: BrainWhenParse|null, notify: BrainNotifyParse|null }"
+  BrainStatus: "{ enabled: boolean, wiki_folder_id: string|null, wiki_index_note_id: string|null, last_tidy_at: string|null, pending: number, topics: number, calls_today: number, call_cap: number, calls_per_note: number|null, roles: number }"
   BrainEnableResult: "{ wiki_folder_id: string, wiki_index_note_id: string, created_folder_ids: string[] }"
-  BrainRun: "{ id: string, automation_kind: string, trigger: 'schedule'|'manual'|'arrive'|'after', dry_run: boolean, started_at: string, finished_at: string|null, status: 'running'|'ok'|'partial'|'failed'|'undone', notes_scanned: number, applied_count: number, skipped_count: number, ai_calls: number, model_used: string|null, redactions: number, error_code: string|null, report: any, plan: any, pending_undo: number }"
+  BrainMethodInfo: "{ method: string, undo: string|null, update: number|null, presets: BrainPresetInfo[] }"
+  BrainMethodMapRow: "{ folder_id: string, name: string, key: string, suggested: string, fixed: boolean }"
+  BrainPresetInfo: "{ id: string, name: string, base: string, use: string }"
+  BrainMethodPreview: "{ rows: BrainMethodMapRow[], cards_new: string[], cards_stop: string[], cards_keep: string[] }"
+  BrainRun: "{ id: string, automation_id: string, automation_kind: string, trigger: 'schedule'|'manual'|'arrive'|'after', dry_run: boolean, started_at: string, finished_at: string|null, status: 'running'|'ok'|'partial'|'failed'|'undone', notes_scanned: number, applied_count: number, skipped_count: number, ai_calls: number, model_used: string|null, redactions: number, error_code: string|null, report: any, plan: any, pending_undo: number }"
+  TidyPreviewItem: "{ note_id: string, title: string, folder_before: string, folder_after: string|null, tags_before: string[], tags_after: string[], date_before: string|null, date_after: string|null, region_before: string|null, region_after: string|null, role: string|null, topic_hint: string|null, stale: boolean, hold: string|null }"   # hold = 고를 수 없는 이유(decision_note · role_trial · grade_review)
+  TidyPreview: "{ run_id: string, status: string, error_code: string|null, ai_calls: number, expires_at: string|null, expired: boolean, applied_run_id: string|null, items: TidyPreviewItem[], excluded: { note_id: string, title: string, reason: string }[] }"
+  TidyApplyResult: "{ run_id: string, applied: number, skipped: { note_id: string, reason: string }[], failed: number }"
   UndoReport: "{ undone: number, conflicts: number, unrestorable: number, skipped: { note_id: string|null, kind: string, reason: string }[] }"
   NoteChange: "{ run_id: string, at: string, note_id: string, title: string, moved_to_folder_name: string|null, tags_added: string[], date: string|null, region: string|null, status: string|null, sections_written: number, links_added: number, created: boolean, trashed: boolean }"
   ChatMetrics: "{ answers: number, down: number, regen: number, loop_cap: number, cited: number, decision_undo: number, days: number }"
   BrainSummary: "{ material: number, record: number, topics: number, links: number, pending: number, needs_review: number, unverified: number }"
   BrainProposal: "{ kind: 'review'|'merge'|'rule'|'trial', id: string, title: string, note_id: string|null, keep_id: string|null, keep_title: string|null, drop_id: string|null, drop_title: string|null, folder_id: string|null, reason: string|null, line: string|null, key: string|null, flag?: 'unsure'|'suspicious'|null, meta_overwrite?: MetaOverwriteItem[], trial?: TrialItem }"
   TrialItem: "{ suggestion_id: string, role_name: string, move_to: string|null, fields: string[] }"
-  RoleRow: "{ id: string, kind: 'move'|'meta'|'answer', name: string, instruction: string, condition: string, trigger_kind: 'arrive'|'repeat'|'after'|'manual', trigger: any, scope: any, result: any, config: any, grade_overrides: any, trial_left: number, rank: number, enabled: boolean, rides_tidy: boolean }"
+  ProposedRole: "{ builtin?: string, id?: string, kind: string, name: string, instruction: string, condition: string, trigger_kind: string, trigger: any, scope: any, result: any, config: any, grade_overrides: any }"
+  ProposalRow: "{ def: ProposedRole, ok: boolean, reason?: string, status: 'new'|'changed'|'same' }"
+  FolderRef: "{ id: string, name: string }"
+  RoleRow: "{ id: string, kind: 'move'|'meta'|'answer', name: string, instruction: string, condition: string, trigger_kind: 'arrive'|'repeat'|'after'|'manual', trigger: any, scope: any, result: any, config: any, grade_overrides: any, trial_left: number, rank: number, enabled: boolean, rides_tidy: boolean, scope_folders: FolderRef[], dest_folders: FolderRef[] }"
+  AutomationGroup: "{ id: string, name: string, trigger_kind: 'arrive'|'repeat'|'after'|'manual', trigger: any, rank: number, enabled: boolean, preset_id: string|null, preset_version: number|null, steps: string[], step_rows: AutomationStep[], passed?: boolean, passed_at?: string|null, rules?: AgentRules }"   # (선택 칸 = 화면이 손수 만드는 그룹 값과의 하위 호환 — 백엔드는 언제나 싣는다) passed = 지금 정의 == 마지막 통과 버전(false = 검사 필요 — 예약은 이전 통과 버전, 없으면 예약 안 함) · passed_at = 마지막 통과 시각
+  CheckIssue: "{ step_id: string|null, code: string, params: any }"
+  GroupCheckReport: "{ ok: boolean, issues: CheckIssue[], warnings: CheckIssue[], infos?: CheckIssue[], passed_at: string|null }"   # infos = 6차 덧붙임(opened_fallback) — 백엔드는 언제나 싣는다
+  AgentRules: "{ skip_recent_human_days: number, max_per_run: number, skip_after_failures: number, agent_note: string, reprocess_on_change?: boolean, guide_notes?: string[] }"   # 0..365(0=끔, 기본 7 — 범위 폴더 훑기에만: 도착으로 온 노트·prev 입력·정돈엔 걸지 않음) · 1..500(기본 50) · 0..10(0=끔, 기본 3) · ≤1000자 · reprocess_on_change(7차 Z4, 기본 false — 켜졌을 때만 실린다, 없음 = false). guide_notes(2026-11-18, 카드의 지침 노트 ≤5 — 있을 때만 실린다). 응답은 언제나 앞 네 칸 다
+  GroupDraft: "{ trigger_kind: 'arrive'|'repeat'|'after'|'manual', trigger: any, steps: DraftStep[], notify: 'chat'|'report'|'silent'|'fail'|'approve'|null, notes: string[] }"
+  DraftStep: "{ id: string|null, kind: string, name: string, instruction: string, condition: string, scope: any, result: any, config: any, input_source: 'prev'|'folder' }"
+  AutomationStep: "{ id: string, step_no: number, kind: string, builtin_key: string|null, name: string, instruction: string, condition: string, scope: any, result: any, config: any, notify: 'chat'|'report'|'silent'|'fail'|'approve'|null, input_source: 'prev'|'folder', held: boolean, rides_tidy: boolean, trial_left: number, grade_overrides: any, trigger_kind: string, trigger: any, rank: number, scope_folders: FolderRef[], dest_folders: FolderRef[] }"
+  BuiltinRow: "{ id: string, key: string, enabled: boolean, kind: string, trigger_kind: string, trigger: any, rank: number, notify: 'chat'|'report'|'silent'|'fail'|'approve', profile_id: string, scope_folders: FolderRef[], dest_folders: FolderRef[], wiki_folders: FolderRef[] }"
   ScopePreview: "{ notes: number, calls: number, rides_tidy: boolean }"
+  StepEstimate: "{ step_id: string, kind: string, notes: number, calls: number, tokens: number }"
+  GroupEstimate: "{ steps: StepEstimate[], notes: number, calls: number, tokens: number }"
   MetaOverwriteItem: "{ suggestion_id: string, field: 'date'|'region', current: string, proposed: string }"
   BrainProposals: "{ enabled: boolean, items: BrainProposal[] }"

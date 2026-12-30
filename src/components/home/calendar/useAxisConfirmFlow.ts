@@ -5,17 +5,10 @@ import {
   fetchDateRow,
   commitDateRow,
   removeDateRow,
-  syncAfterDateWrite,
 } from "./dateWrite";
-import { call } from "../../../lib/invoke";
 import { showUndoToast } from "../../../lib/undo";
 import { t } from "../../../i18n/t";
 import {
-  planAllDayDrop,
-  clampStoredEndMin,
-  MIN_SLOT_MIN,
-  parseIsoDay,
-  formatHhmm,
   axisEndMinFor,
   mergeTailTimed,
   DAY_MIN,
@@ -23,24 +16,12 @@ import {
 } from "../calendarLayout";
 
 /**
- * 그릴 2026-09-11 D2·D4·D5 — 확인 다이얼로그 셋의 공용 상태. 세 종류를 각각 state 로 두지
+ * 그릴 2026-09-11 D4·D5 — 확인 다이얼로그 셋의 공용 상태. 세 종류를 각각 state 로 두지
  * 않는다(오케스트레이터 지시) — 한 번에 하나만 뜬다. 어느 것이든 뜨는 **시점에** 축 칩의
  * 설정 메뉴(openChip, TimeAxis 안)는 이미 닫혀 있어야 한다("포포버 위 모달" 금지, GRILL §3) —
  * 그 책임은 이 상태를 세팅하는 TimeAxis 쪽 호출부가 진다(D4/D5 핸들러의 setOpenChip(null)).
  */
 export type ConfirmState =
-  | {
-      kind: "spanDrop";
-      key: string;
-      noteId: string;
-      dateId: string;
-      /** 놓은 날(선택된 날, ISO) — ⓑ "이 날에 따로 두기"가 쓴다. */
-      day: string;
-      /** 행의 진짜 첫날(ISO, DB 기준) — ⓐ 라벨에 쓴다. */
-      firstDay: string;
-      startMin: number;
-      title: string;
-    }
   // `day` = 축이 보여주는 날(selectedDay) — 사후 판정(아래 pendingRepeatCheck)이 "그 날을 아직 보고 있나"를 이 값으로 가른다. 칩이 익일 구간에
   // 있어도 같은 값이다(그 칩의 실제 날이 아니다 — 쓰기는 noteId/dateId 로 행을 직접 가리킨다).
   | {
@@ -92,26 +73,13 @@ export type UseAxisConfirmFlowOptions = {
   /** 익일 구간(`calendar_axis_tail_hours`)과 다음 날 plan — 반복 적용 사후 판정이 축이 보여주는 **합친 목록**(`mergeTailTimed`)에서 칩을 찾게 한다. */
   tailHours?: number;
   tailPlan?: TimedDayPlan | null;
-  setDropPreview?: (
-    preview:
-      | DropPreviewState
-      | null
-      | ((cur: DropPreviewState | null) => DropPreviewState | null),
-  ) => void;
 };
 
-/** "YYYY-MM-DD" → "MM.DD" — D2 확인 다이얼로그의 두 선택지에 놓인 날을 짧게 보여준다.
- *  로케일 표기가 아니라 이 저장소의 다른 짧은 날짜 라벨(예: cal_create_range)과 같은 자릿수
- *  고정 표기다. */
-export function mdLabel(iso: string): string {
-  return iso.slice(5).replace("-", ".");
-}
-
 export function useAxisConfirmFlow(options: UseAxisConfirmFlowOptions = {}) {
-  const { selectedDay = null, plan = null, tailHours = 0, tailPlan = null, setDropPreview } = options;
+  const { selectedDay = null, plan = null, tailHours = 0, tailPlan = null } = options;
   const tailMinutes = axisEndMinFor(tailHours) - DAY_MIN;
 
-  // ── D2·D4·D5 확인 다이얼로그 — DayDetailPanel 수준 하나. 축(TimeAxis) 안의 반복 적용·Delete
+  // ── D4·D5 확인 다이얼로그 — DayTimelineView 수준 하나. 축(TimeAxis) 안의 반복 적용·Delete
   // 도 이 state 를 통해 여기로 요청한다(같은 파일이라 prop 으로 콜백을 내려 보낸다).
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
 
@@ -158,13 +126,6 @@ export function useAxisConfirmFlow(options: UseAxisConfirmFlowOptions = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tailMinutes 는 tailHours 의 파생값(아래 설정이 바뀌어도 재판정할 이유가 없다)
   }, [plan, tailPlan, selectedDay]);
 
-  const requestSpanDrop = useCallback(
-    (payload: Omit<Extract<ConfirmState, { kind: "spanDrop" }>, "kind">) => {
-      setConfirm({ kind: "spanDrop", ...payload });
-    },
-    [],
-  );
-
   const requestRepeatApply = useCallback(
     (payload: Omit<Extract<ConfirmState, { kind: "repeatApply" }>, "kind">) => {
       setConfirm({ kind: "repeatApply", ...payload });
@@ -179,71 +140,7 @@ export function useAxisConfirmFlow(options: UseAxisConfirmFlowOptions = {}) {
     [],
   );
 
-  const cancelConfirm = useCallback(() => {
-    setConfirm((cur) => {
-      if (cur?.kind === "spanDrop") {
-        setDropPreview?.(null);
-      }
-      return null;
-    });
-  }, [setDropPreview]);
-
-  /** D2 확인 다이얼로그가 닫힌 뒤 실제로 쓰는 자리 — 모달의 onSubmit/onCancel 이 부른다. */
-  const resolveSpanDrop = useCallback(
-    async (c: Extract<ConfirmState, { kind: "spanDrop" }>, choice: string) => {
-      setConfirm(null);
-      if (choice === "first") {
-        // ⓐ 첫날 시작 시각으로 저장 — planAllDayDrop 의 span 갈래는 애초에 행의 날짜를 그대로
-        // 두고 시작 시각만 얹으므로, 놓은 날(selectedDay)을 그대로 넘겨도 결과는 같다(그 갈래가
-        // dayIso 를 날짜에 쓰지 않는다 — calendarLayout.ts 참고).
-        setDropPreview?.({ key: c.key, title: c.title, startMin: c.startMin, saving: true });
-        const ok = await commitDateRow(
-          c.noteId,
-          c.dateId,
-          (row) => planAllDayDrop(row, c.day, c.startMin),
-          // W15 ③ — 여기엔 "이전 시각"이 없다(다이얼로그를 거치며 행을 놓쳤고, 그것만을 위해
-          // note_dates_list 를 한 번 더 태우지 않는다) → 고정 문구로 폴백.
-          t("home.cal_time_changed"),
-        );
-        if (!ok) setDropPreview?.(null);
-        return;
-      }
-      // ⓑ 이 날에 따로 두기 — note_date_add 로 선택된 날짜의 새 관련 행을 만든다. note_date_add 는
-      // 시각 필드를 직접 받으므로(specs/commands/notes.yaml) 한 번으로 끝난다 — commitDateRow 를
-      // 다시 탈 필요가 없다.
-      // ponytail: 이 경로엔 되돌리기 토스트를 달지 않았다 — 시각을 "바꾸는" 다섯 경로(W9 ①)와
-      // 달리 여기는 행을 "새로 만드는" 것이라, 되돌리기가 있다면 "방금 만든 관련 날짜를 지우기"가
-      // 된다(성격이 다르다 — 빈 곳 드래그로 노트를 만드는 createDrag 와 같은 판단, 그 주석 참고).
-      setDropPreview?.({ key: c.key, title: c.title, startMin: c.startMin, saving: true });
-      const dropped = parseIsoDay(c.day);
-      if (!dropped) {
-        setDropPreview?.(null);
-        return;
-      }
-      try {
-        await call("note_date_add", {
-          note_id: c.noteId,
-          year: dropped.year,
-          month: dropped.month,
-          day: dropped.day,
-          end_year: null,
-          end_month: null,
-          end_day: null,
-          start_time: formatHhmm(c.startMin),
-          end_time: formatHhmm(clampStoredEndMin(c.startMin + MIN_SLOT_MIN)),
-          remind: false,
-          remind_offset_min: null,
-          rrule: null,
-        });
-        await syncAfterDateWrite(c.noteId);
-      } catch {
-        // call() 이 이미 토스트했다.
-      } finally {
-        setDropPreview?.(null);
-      }
-    },
-    [setDropPreview],
-  );
+  const cancelConfirm = useCallback(() => setConfirm(null), []);
 
   /** D4 확인 뒤 실제 적용. */
   const resolveRepeatApply = useCallback(
@@ -289,10 +186,8 @@ export function useAxisConfirmFlow(options: UseAxisConfirmFlowOptions = {}) {
 
   return {
     confirm,
-    requestSpanDrop,
     requestRepeatApply,
     requestDeleteRepeat,
-    resolveSpanDrop,
     resolveRepeatApply,
     resolveDeleteRepeat,
     resolveDeleteEvent,

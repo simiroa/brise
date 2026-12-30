@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::bundle::{
-    AttachmentRow, Bundle, CalendarMarkHideRow, FolderRow, KvRow, NoteDateRow, NoteRegionRow, NoteRelatedExclusionRow, NoteRow,
+    AttachmentRow, Bundle, CalendarMarkHideRow, FolderRow, KvRow, NoteDateRow, NoteRegionRow, NoteRelatedExclusionRow, NoteRow, NoteTagRow,
     KnowledgeRows, NotebookContextRow, RoutineCompletionRow, SectionRoleRow, SectionRow, SourceRow, SpaceItemRow, SpaceRow, TagRow, TimelineRoutineRow,
     WorkspaceSettingRow,
 };
@@ -22,6 +22,86 @@ mod add_notebook;
 mod extras;
 mod hash_merge;
 mod replace_merge;
+
+/// 번들의 노트별 자식 행을 note_id 기준으로 한 번만 묶어 둔다(원래 슬라이스·position 순서 유지).
+/// 노트마다 전체 목록을 훑던 O(N²) 병합·추가 경로를 O(N) 으로 내린다.
+pub(super) struct IndexedNoteChildren<'a> {
+    sections: HashMap<&'a str, Vec<&'a SectionRow>>,
+    sources: HashMap<&'a str, Vec<&'a SourceRow>>,
+    attachments: HashMap<&'a str, Vec<&'a AttachmentRow>>,
+    note_regions: HashMap<&'a str, Vec<&'a NoteRegionRow>>,
+    note_dates: HashMap<&'a str, Vec<&'a NoteDateRow>>,
+    note_tags: HashMap<&'a str, Vec<&'a NoteTagRow>>,
+    routine_completions: HashMap<&'a str, Vec<&'a RoutineCompletionRow>>,
+}
+
+pub(super) fn group_by<'a, T>(rows: &'a [T], key: impl Fn(&T) -> &str) -> HashMap<&'a str, Vec<&'a T>> {
+    let mut map: HashMap<&'a str, Vec<&'a T>> = HashMap::new();
+    for r in rows {
+        map.entry(key(r)).or_default().push(r);
+    }
+    map
+}
+
+fn slice_of<'m, 'a, T>(map: &'m HashMap<&'a str, Vec<&'a T>>, id: &str) -> &'m [&'a T] {
+    map.get(id).map_or(&[], Vec::as_slice)
+}
+
+impl<'a> IndexedNoteChildren<'a> {
+    pub(super) fn from_bundle(b: &'a Bundle) -> Self {
+        Self::from_slices(
+            &b.sections,
+            &b.sources,
+            &b.attachments,
+            &b.note_regions,
+            &b.note_dates,
+            &b.note_tags,
+            &b.routine_completions,
+        )
+    }
+
+    pub(super) fn from_slices(
+        sections: &'a [SectionRow],
+        sources: &'a [SourceRow],
+        attachments: &'a [AttachmentRow],
+        note_regions: &'a [NoteRegionRow],
+        note_dates: &'a [NoteDateRow],
+        note_tags: &'a [NoteTagRow],
+        routine_completions: &'a [RoutineCompletionRow],
+    ) -> Self {
+        Self {
+            sections: group_by(sections, |r| r.note_id.as_str()),
+            sources: group_by(sources, |r| r.note_id.as_str()),
+            attachments: group_by(attachments, |r| r.note_id.as_str()),
+            note_regions: group_by(note_regions, |r| r.note_id.as_str()),
+            note_dates: group_by(note_dates, |r| r.note_id.as_str()),
+            note_tags: group_by(note_tags, |r| r.note_id.as_str()),
+            routine_completions: group_by(routine_completions, |r| r.note_id.as_str()),
+        }
+    }
+
+    pub(super) fn sections(&self, note_id: &str) -> &[&'a SectionRow] {
+        slice_of(&self.sections, note_id)
+    }
+    pub(super) fn sources(&self, note_id: &str) -> &[&'a SourceRow] {
+        slice_of(&self.sources, note_id)
+    }
+    pub(super) fn attachments(&self, note_id: &str) -> &[&'a AttachmentRow] {
+        slice_of(&self.attachments, note_id)
+    }
+    pub(super) fn note_regions(&self, note_id: &str) -> &[&'a NoteRegionRow] {
+        slice_of(&self.note_regions, note_id)
+    }
+    pub(super) fn note_dates(&self, note_id: &str) -> &[&'a NoteDateRow] {
+        slice_of(&self.note_dates, note_id)
+    }
+    pub(super) fn note_tags(&self, note_id: &str) -> &[&'a NoteTagRow] {
+        slice_of(&self.note_tags, note_id)
+    }
+    pub(super) fn routine_completions(&self, note_id: &str) -> &[&'a RoutineCompletionRow] {
+        slice_of(&self.routine_completions, note_id)
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct ImportResult {
@@ -378,14 +458,79 @@ pub(crate) fn remap_chart_url(url: &str, section_map: &HashMap<String, String>) 
 /// 통째로 바꾸지 않고 rel_path 전체 문자열만 짚는 이유: stored_name 은 `{8자 id}-{정규화된 이름}`
 /// 이라(attachments::normalize_stored_name — 공백·괄호 없음) 마크다운에서 인코딩 없이 그대로 나오고,
 /// 실제로 옮겨진 파일만 정확히 고치므로 본문의 다른 글자를 건드릴 일이 없다.
+fn is_ref_id_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
 pub(crate) fn rewrite_attachment_rel_paths(text: &str, rel_map: &HashMap<String, String>) -> String {
-    let mut out = text.to_string();
+    if rel_map.is_empty() || (!text.contains("att:") && !text.contains('/')) {
+        return text.to_string();
+    }
+    // `<옛 노트 id>/<파일>` 은 앞뒤에 무엇이 붙어 있든(`=`·`|`·`&quot;`·`\\"`·`./`) 찾는다 — 구분 글자로 자르면 그런 자리의 그림이 조용히 끊긴다.
+    // 폴더별로 묶어 두고 '/' 자리에서 그 폴더의 파일 이름만 대 본다(긴 이름 먼저) — 전체 첨부 수와 무관하다.
+    let mut by_dir: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
     for (old, new) in rel_map {
-        if out.contains(old.as_str()) {
-            out = out.replace(old.as_str(), new);
+        if let Some((dir, file)) = old.split_once('/') {
+            by_dir.entry(dir).or_default().push((file, new));
         }
     }
+    by_dir.values_mut().for_each(|v| v.sort_by_key(|(f, _)| std::cmp::Reverse(f.len())));
+    let mut dir_lens: Vec<usize> = by_dir.keys().map(|d| d.len()).collect();
+    dir_lens.sort_unstable();
+    dir_lens.dedup();
+
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0; // 여기까지 out 에 옮겼다
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"att:") {
+            let end = i + 4 + bytes[i + 4..].iter().take_while(|b| is_ref_id_byte(**b)).count();
+            if let Some(new) = rel_map.get(&text[i..end]) {
+                out.push_str(&text[done..i]);
+                out.push_str(new);
+                done = end;
+            }
+            i = end;
+        } else if bytes[i] == b'/' {
+            let hit = dir_lens.iter().rev().find_map(|&n| {
+                let start = i.checked_sub(n).filter(|s| *s >= done)?;
+                let rest = &text[i + 1..];
+                let (file, new) = by_dir.get(text.get(start..i)?)?.iter().find(|(f, _)| rest.starts_with(f))?;
+                Some((start, i + 1 + file.len(), *new))
+            });
+            if let Some((start, end, new)) = hit {
+                out.push_str(&text[done..start]);
+                out.push_str(new);
+                done = end;
+                i = end;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[done..]);
     out
+}
+
+#[cfg(test)]
+mod rel_path_rewrite_tests {
+    use super::*;
+
+    #[test]
+    fn finds_paths_whatever_surrounds_them_and_leaves_lookalikes() {
+        let m: HashMap<String, String> = [("old-1/ab-사진.png", "new-1/ab-사진.png"), ("old-1/ab-사진.png.jpg", "new-1/ab-사진.png.jpg"), ("att:x1", "att:y1")]
+            .into_iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        for (a, z) in [("![가](", ")"), ("<img src=\"", "\">"), ("{\\\"rel\\\":\\\"", "\\\"}"), ("url(&quot;", "&quot;)"), ("src=", " alt"), ("한글", "|300"), ("./", "."), ("attachments/", "\n")] {
+            assert_eq!(rewrite_attachment_rel_paths(&format!("{a}old-1/ab-사진.png{z}"), &m), format!("{a}new-1/ab-사진.png{z}"), "{a}…{z}");
+        }
+        assert_eq!(rewrite_attachment_rel_paths("(old-1/ab-사진.png.jpg)(old-1/ab-사진.png)", &m), "(new-1/ab-사진.png.jpg)(new-1/ab-사진.png)");
+        assert_eq!(rewrite_attachment_rel_paths("att:x1 att:x12 old-1/다른.png a/b", &m), "att:y1 att:x12 old-1/다른.png a/b");
+    }
 }
 
 /// `note://<old>` 위키링크를 새 id 로 다시 쓴다(자유 텍스트 안의 링크 문법 — 구조화 JSON 필드
@@ -395,14 +540,25 @@ pub(crate) fn rewrite_attachment_rel_paths(text: &str, rel_map: &HashMap<String,
 /// 입력이라 앱이 note:// 링크를 직접 넣지는 않지만, 노트 본문에서 복사해 붙여넣으면 그대로
 /// 들어올 수 있어 같은 규칙을 방어적으로 적용한다.
 pub(crate) fn rewrite_note_links(text: &str, note_map: &HashMap<String, String>) -> String {
-    let mut out = text.to_string();
-    for (old, new) in note_map {
-        let from = format!("note://{old}");
-        let to = format!("note://{new}");
-        if out.contains(&from) {
-            out = out.replace(&from, &to);
-        }
+    if note_map.is_empty() || !text.contains("note://") {
+        return text.to_string();
     }
+    const PREFIX: &str = "note://";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(PREFIX) {
+        out.push_str(&rest[..pos + PREFIX.len()]);
+        let after = &rest[pos + PREFIX.len()..];
+        let id_len = after.bytes().take_while(|&b| is_ref_id_byte(b)).count();
+        let old = &after[..id_len];
+        if let Some(new) = note_map.get(old) {
+            out.push_str(new);
+        } else {
+            out.push_str(old);
+        }
+        rest = &after[id_len..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -602,6 +758,18 @@ pub fn duplicate_notebook(
         params![workspace_id, new_id],
     )
     .map_err(dberr)?;
+    // 사본은 원본 바로 아래(2026-11-30 오너) — 그냥 두면 position NULL 이라 맨 뒤로 간다. 순서를 한 번 매겨
+    // 고정하므로, 아직 한 번도 안 옮긴 노트북들도 지금 보이는 순서 그대로 position 을 얻는다.
+    let mut order: Vec<String> = conn
+        .prepare(&format!("SELECT id FROM workspaces WHERE id != ?1 ORDER BY {}", crate::repo::workspaces::ORDER))
+        .map_err(dberr)?
+        .query_map([&new_id], |r| r.get(0))
+        .map_err(dberr)?
+        .collect::<Result<_, _>>()
+        .map_err(dberr)?;
+    let at = order.iter().position(|id| id == workspace_id).map_or(order.len(), |i| i + 1);
+    order.insert(at, new_id.clone());
+    crate::repo::workspaces::reorder(conn, &order)?;
     Ok(new_id)
 }
 
@@ -718,6 +886,11 @@ pub(crate) fn insert_all(tx: &rusqlite::Transaction, b: &Bundle) -> AppResult<()
         {
             continue;
         }
+        // 모르는 키는 쓰지 않고 건너뛴다(다른 버전·옛 번들 호환). 아는 키의 규칙 위반은 아래에서 계속 전체 거부한다.
+        if !crate::repo::settings_schema::is_known_setting_key(&kv.key) {
+            crate::diag::warn("import", "unknown_setting_skipped", &kv.key);
+            continue;
+        }
         // 번들은 신뢰할 수 없다 — 설정 복원 시 settings_set 과 동일한 검증을 강제한다.
         // (미검증 복원은 dictation_model 경로이탈 등 임의 설정 주입 경로였다.) fail-closed:
         // 파싱 불가/규칙 위반이면 import 전체를 거부한다.
@@ -815,6 +988,9 @@ pub(crate) fn insert_notebook_settings(
     workspace_ids: &[String],
 ) -> AppResult<()> {
     let put = |ws: &str, key: &str, value: &str| -> AppResult<()> {
+        if crate::repo::settings_schema::is_retired_setting_key(key) {
+            return Ok(());
+        }
         if !crate::repo::settings_schema::is_notebook_setting_key(key) {
             return Ok(());
         }
@@ -825,6 +1001,11 @@ pub(crate) fn insert_notebook_settings(
         // 세컨드 브레인 포인터 세 키는 여기서 넣지 않는다 — 가리키는 폴더·노트가 아직 안 들어왔고(add_notebook 은 설정을 폴더보다 먼저
         // 넣는다) 경로마다 id 가 바뀌므로, 폴더·노트를 다 넣은 뒤 [`carry_brain_pointers`] 가 id 를 옮기고 검사해서 넣는다.
         if crate::repo::automation::is_wiki_pointer_key(key) {
+            return Ok(());
+        }
+        // 모르는 키는 쓰지 않고 건너뛴다 — 아는 키의 규칙 위반만 fail-closed.
+        if !crate::repo::settings_schema::is_known_setting_key(key) {
+            crate::diag::warn("import", "unknown_setting_skipped", key);
             return Ok(());
         }
         let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| {
@@ -843,6 +1024,15 @@ pub(crate) fn insert_notebook_settings(
         // workspace_id 를 **그대로** 통과시키므로(map_or), 손으로 만든 번들이 이미 있는 내 노트북의 id 를
         // 적어 오면 INSERT OR REPLACE 가 그 노트북 설정을 조용히 덮어쓴다 — 여기서 막는다.
         for r in rows.iter().filter(|r| workspace_ids.contains(&r.workspace_id)) {
+            if !crate::repo::settings_schema::is_notebook_setting_key(&r.key)
+                && !crate::repo::settings_schema::is_retired_setting_key(&r.key)
+                && !super::export::is_secret_setting_key(&r.key)
+                && !super::export::is_device_local_setting_key(&r.key)
+                && !crate::repo::settings_schema::is_known_setting_key(&r.key)
+            {
+                crate::diag::warn("import", "unknown_setting_skipped", &r.key);
+                continue;
+            }
             put(&r.workspace_id, &r.key, &r.value)?;
         }
     } else {
@@ -926,7 +1116,7 @@ pub(crate) fn admit_role(
         Some(p) => crate::repo::ai::gate::is_ai_excluded(tx, p)?,
         None => false,
     };
-    let why = if !matches!(role, "source" | "material" | "record" | "wiki") {
+    let why = if !crate::repo::folders::AUTO_ROLES.contains(&role) {
         Some("invalid role")
     } else if ai_excluded {
         Some("AI-excluded folder")
@@ -1144,8 +1334,8 @@ pub(crate) fn insert_section(tx: &rusqlite::Transaction, s: &SectionRow) -> AppR
 }
 
 /// 세컨드 브레인 섹션 역할을 넣는다(모든 가져오기 경로 공용). `map` = 번들 섹션 id → 이번에 들어간 로컬 섹션 id(없으면 건너뜀).
-/// 자동화 id 는 그 섹션이 들어간 노트북의 정돈 정의다 — 없으면 만든다(`ensure_definitions`, 멱등·꺼진 채). 손으로 만든 번들의
-/// 잘못된 역할 값은 OR IGNORE 가 CHECK 위반으로 버린다.
+/// 자동화 id 는 그 섹션이 들어간 노트북의 첫 위키 가꾸기 단계다 — 없으면 기본 세트를 처음 한 번만 깐다(`seed_defaults`, 꺼진 채). 손으로 만든 번들의
+/// 모르는 역할 키는 건너뛴다.
 pub(crate) fn insert_section_roles(
     tx: &rusqlite::Transaction,
     roles: &[SectionRoleRow],
@@ -1155,6 +1345,18 @@ pub(crate) fn insert_section_roles(
     let now = now_iso();
     for r in roles {
         let Some(sid) = map(&r.section_id) else { continue };
+        // 주인 NULL 키(지침 노트 이름표 — intro·act:*)는 자동화와 무관해 그대로 NULL 로 넣는다(기본 세트도 깔지 않는다). 모르는 키는 건너뛴다(rewrite·index 는 기기 로컬이라 번들에 없다).
+        if r.role == "intro" || r.role.starts_with("act:") {
+            tx.execute(
+                "INSERT OR IGNORE INTO automation_section_roles(section_id, automation_id, role, user_released) VALUES (?1, NULL, ?2, ?3)",
+                params![sid, r.role, r.user_released],
+            )
+            .map_err(dberr)?;
+            continue;
+        }
+        if !matches!(r.role.as_str(), "summary" | "log") {
+            continue;
+        }
         let ws: Option<String> = tx
             .query_row(
                 "SELECT f.workspace_id FROM sections s JOIN notes n ON n.id=s.note_id JOIN folders f ON f.id=n.folder_id WHERE s.id=?1",
@@ -1167,17 +1369,24 @@ pub(crate) fn insert_section_roles(
         let aid = match tidy_of.get(&ws) {
             Some(a) => a.clone(),
             None => {
-                let defs = crate::repo::automation::def::ensure_definitions(tx, &ws, &now)?;
-                let Some((_, a)) = defs.into_iter().find(|(k, _)| *k == "tidy") else { continue };
+                // 7차: 주제를 가꾸는 것은 위키 가꾸기 단계 — 없으면 기본 세트를 (처음 한 번만) 깐다. 지워서 없으면 역할을 달지 않는다
+                // (위키 단계를 다시 만들면 부팅 수리 `wiki::adopt_orphan_topics` 가 단다).
+                crate::repo::automation::def::seed_defaults(tx, &ws, &now)?;
+                let Some(a) = crate::repo::automation::runs::state_of(tx, &ws, "wiki")?.map(|s| s.id) else { continue };
                 tidy_of.insert(ws, a.clone());
                 a
             }
         };
-        tx.execute(
-            "INSERT OR IGNORE INTO automation_section_roles(section_id, automation_id, role, user_released) VALUES (?1,?2,?3,?4)",
-            params![sid, aid, r.role, r.user_released],
-        )
-        .map_err(dberr)?;
+        let put = tx
+            .execute(
+                "INSERT OR IGNORE INTO automation_section_roles(section_id, automation_id, role, user_released) VALUES (?1,?2,?3,?4)",
+                params![sid, aid, r.role, r.user_released],
+            )
+            .map_err(dberr)?;
+        // 번들 섹션의 AI 출처는 보낸 쪽 단계 id 라 그대로 두면 받는 쪽 주인과 어긋나 요약이 영영 안 갱신된다 — 주인 표식으로 맞춘다(사람 글 = 출처 NULL 은 그대로).
+        if put == 1 {
+            tx.execute("UPDATE sections SET ai_origin=?1 WHERE id=?2 AND ai_origin LIKE 'automation:%'", params![format!("automation:{aid}"), sid]).map_err(dberr)?;
+        }
     }
     Ok(())
 }
@@ -1239,6 +1448,14 @@ pub(crate) fn insert_habits(tx: &rusqlite::Transaction, rows: &super::bundle::Ha
         tx.execute(
             "INSERT OR IGNORE INTO habit_checks(habit_id, day, done_at, count, updated_at) VALUES (?1,?2,?3,?4,?3)",
             params![id, c.day, c.done_at, c.count],
+        )
+        .map_err(dberr)?;
+    }
+    for s in &rows.skips {
+        let Some(id) = id_map.get(s.habit_id.as_str()) else { continue };
+        tx.execute(
+            "INSERT OR IGNORE INTO habit_skips(habit_id, day, created_at, updated_at) VALUES (?1,?2,?3,?3)",
+            params![id, s.day, s.created_at],
         )
         .map_err(dberr)?;
     }
@@ -1329,9 +1546,24 @@ pub(crate) fn insert_attachment(tx: &rusqlite::Transaction, a: &AttachmentRow) -
         }
     }
     tx.execute(
-        "INSERT INTO attachments(id, note_id, name, kind, rel_path, url, size_bytes, position, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![a.id, a.note_id, a.name, a.kind, a.rel_path, a.url, a.size_bytes, a.position, a.created_at],
+        &format!(
+            "INSERT INTO attachments({}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            super::bundle::ATTACHMENT_COLS
+        ),
+        params![
+            a.id,
+            a.note_id,
+            a.name,
+            a.kind,
+            a.rel_path,
+            a.url,
+            a.size_bytes,
+            a.position,
+            a.created_at,
+            a.transcript,
+            a.transcript_inserted,
+            a.content_hash
+        ],
     )
     .map_err(dberr)?;
     Ok(())

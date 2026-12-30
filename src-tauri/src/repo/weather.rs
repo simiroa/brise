@@ -28,6 +28,9 @@ pub struct WeatherEntry {
     pub pressure_hpa: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uv_index: Option<f64>,
+    /// 구름량(0~100 %) — instant cloud_area_fraction. 히어로 날씨 장면의 구름 0~4 단계.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_pct: Option<f64>,
     /// 강수량(mm) — next_1_hours 우선, 없으면 next_6_hours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precip_mm: Option<f64>,
@@ -78,6 +81,7 @@ struct MetNoInstantDetails {
     wind_speed: Option<f64>,
     air_pressure_at_sea_level: Option<f64>,
     ultraviolet_index_clear_sky: Option<f64>,
+    cloud_area_fraction: Option<f64>,
 }
 #[derive(Debug, Deserialize)]
 struct MetNoNext1Hours {
@@ -154,6 +158,7 @@ fn parse_timeseries(body: &str) -> AppResult<Vec<WeatherEntry>> {
             wind_ms: d.wind_speed,
             pressure_hpa: d.air_pressure_at_sea_level,
             uv_index: d.ultraviolet_index_clear_sky,
+            cloud_pct: d.cloud_area_fraction,
             precip_mm: p1_mm.or(p6_mm),
             precip_prob_pct: p1_prob.or(p6_prob).or(p12_prob),
         });
@@ -213,7 +218,7 @@ mod tests {
           {
             "time": "2026-08-29T12:00:00Z",
             "data": {
-              "instant": { "details": { "air_temperature": 24.3, "relative_humidity": 48.5, "wind_speed": 2.1, "air_pressure_at_sea_level": 1014.2, "ultraviolet_index_clear_sky": 3.4 } },
+              "instant": { "details": { "air_temperature": 24.3, "relative_humidity": 48.5, "wind_speed": 2.1, "air_pressure_at_sea_level": 1014.2, "ultraviolet_index_clear_sky": 3.4, "cloud_area_fraction": 62.5 } },
               "next_1_hours": { "summary": { "symbol_code": "partlycloudy_day" }, "details": { "precipitation_amount": 0.2 } },
               "next_12_hours": { "summary": { "symbol_code": "rain" }, "details": { "probability_of_precipitation": 40.0 } },
               "next_6_hours": {
@@ -246,6 +251,7 @@ mod tests {
         assert_eq!(e.wind_ms, Some(2.1));
         assert_eq!(e.pressure_hpa, Some(1014.2));
         assert_eq!(e.uv_index, Some(3.4));
+        assert_eq!(e.cloud_pct, Some(62.5));
         assert_eq!(e.precip_mm, Some(0.2));
         assert_eq!(e.precip_prob_pct, Some(40.0));
     }

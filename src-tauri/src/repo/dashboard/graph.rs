@@ -214,6 +214,10 @@ FROM alive n LEFT JOIN deg ON deg.id = n.id
 ORDER BY link_degree DESC, n.updated_at DESC, n.id
 LIMIT ?2";
 
+// ponytail: 편집기 스트립의 `notes::related()` 는 2026-12-14(W1a)부터 날짜·연도 근접이 후보를 만들지 못하고
+// (역링크·공유 첨부·공유 태그 중 하나 필요) 검색 제외 폴더를 거른다. 이 그래프는 개관 화면이라 옛 점수식(score>=25)을
+// 의도적으로 유지한다 — 노드 목록 자체가 검색 제외 폴더를 가리지 않으므로 관련 변만 거르면 어긋난다.
+// 그래프도 따라가야 하면 점수·제외 SQL 조각을 한 곳(notes/mod.rs)으로 빼 두 쿼리가 공유한다.
 fn related_sql(placeholders: &str) -> String {
     format!(
         "WITH selected AS MATERIALIZED (

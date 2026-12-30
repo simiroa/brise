@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { call, callSilent } from '../lib/invoke';
-import { isoLocal } from "../lib/dateUtils";
 
 export type PreviewItem =
   | { kind: "source" | "attachment" | "note" | "region"; id: string }
@@ -32,6 +31,11 @@ export function previewItemsEqual(a: PreviewItem | null, b: PreviewItem | null):
   return a.id === b.id;
 }
 
+export interface SetPreviewItemOptions {
+  /** 접혀 있거나 집중 모드일 때 패널을 연다(기본 true). 탭 전환을 뒤따르는 배경 이동만 false. */
+  expand?: boolean;
+}
+
 interface UiState {
   focusMode: boolean;
   /** `ids` — 2장 이상이면 여러 장 메뉴(트리 선택·칸반 선택). 없으면 noteId 한 장(또는 폴더) 메뉴. */
@@ -39,8 +43,8 @@ interface UiState {
   savingCount: number;
   toggleFocus: () => void;
   // Section autosave signal for real-time section preview auto-reload
-  sectionSaveEvent: { sectionId: string; tick: number } | null;
-  notifySectionSaved: (sectionId: string) => void;
+  sectionSaveEvent: { sectionId: string; tick: number; body?: string } | null;
+  notifySectionSaved: (sectionId: string, body?: string) => void;
   // Bug fix: Aperçu 카드의 "Enlarge" 버튼은 focusMode(에디터 전체 화면)와는 별개의 기능이다 —
   // 프리뷰(이미지/PDF/텍스트/링크)만 큰 표면으로 확장한다. focusMode 는 손대지 않는다.
   previewExpanded: boolean;
@@ -107,7 +111,7 @@ interface UiState {
   // that note read-only (title + first section body) without opening a tab — see
   // PreviewAttachment.tsx and AttachmentsBar.tsx's related-tile click handling.
   previewItem: PreviewItem | null;
-  setPreviewItem: (item: PreviewItem | null) => void;
+  setPreviewItem: (item: PreviewItem | null, opts?: SetPreviewItemOptions) => void;
   // Wave 3 L1 Part B: in-memory preview back/forward (session only, not a settings key).
   // Every setPreviewItem that actually changes the selection pushes the prior value onto past
   // and clears future — single point every AttachmentsBar / EditorPanel / related-tile caller
@@ -121,28 +125,40 @@ interface UiState {
   // (same backend used by settings.ts's leftWidth etc.) — loadSidebarCollapsed() is called once
   // from App.tsx's boot sequence.
   sidebarCollapsed: boolean;
+  /** 좁은 창에서 접힌 사이드바를 펴 달라는 신호(App 이 받는다) — 펴짐 자체는 App 의 지역 상태라 저장되지 않는다. */
+  sidebarRevealSeq: number;
+  revealSidebar: () => void;
   toggleSidebarCollapsed: () => void;
   loadSidebarCollapsed: () => Promise<void>;
-  todayIso: string;
-  setTodayIso: (iso: string) => void;
   // Wave E: dashboard search hit navigation reveal signal (noteId + monotonic sequence)
-  dashboardReveal: { noteId: string; seq: number; source?: "search-cursor" } | null;
+  dashboardReveal: { noteId: string; seq: number; source?: "search-cursor"; tab?: HomeInnerTab } | null;
   /** `source` = 신호의 출처 — 사이드바 검색 커서가 쏜 것("search-cursor")은 트리가 따로 강조하지 않는다(커서 하이라이트와 이중이 되고 스크롤이 싸운다). 생략하면 옛 모양 그대로. */
-  triggerDashboardReveal: (noteId: string, source?: "search-cursor") => void;
+  /** `tab` = 이 탭에서 짚으려고 쏜 신호(챗 [대시보드에서 보기]) — 그 탭이 아직 떠 있지 않았어도 뜬 뒤 한 번 받는다(useDashboardReveal). */
+  triggerDashboardReveal: (noteId: string, source?: "search-cursor", tab?: HomeInnerTab) => void;
+  /**
+   * 에디터 헤더(메타 줄·제목)가 접혔는가 — PLAN-2026-11-26-editor-dock D7. 세션 한정, 저장 안 함.
+   * 켜는 쪽: 글 섹션 스크롤(24px 초과) · 시트/관계도 캔버스 첫 조작. 끄는 쪽: 접힌 제목 클릭 · 노트 전환.
+   * TitleBar 는 이 값으로 클래스만 토글한다(스크롤마다 리렌더하지 않게 같은 값이면 set 하지 않는다).
+   */
+  editorChromeCollapsed: boolean;
+  setEditorChromeCollapsed: (v: boolean) => void;
   // 폴더 필터는 여기 없다 — W9(PLAN-2026-11-08-brief-tab D3)에서 사이드바 검색과 한 몸인 `useSearchStore.folderFilter` 로 옮겼다.
 }
 
 export const useUiStore = create<UiState>((set) => ({
   focusMode: false,
+  editorChromeCollapsed: false,
+  setEditorChromeCollapsed: (v) => set((s) => (s.editorChromeCollapsed === v ? s : { editorChromeCollapsed: v })),
   ctxOpen: null,
   savingCount: 0,
   folderFilesOpen: null,
   toggleFocus: () => set((state) => ({ focusMode: !state.focusMode })),
   sectionSaveEvent: null,
-  notifySectionSaved: (sectionId: string) =>
+  notifySectionSaved: (sectionId: string, body?: string) =>
     set((state) => ({
       sectionSaveEvent: {
         sectionId,
+        body,
         tick: (state.sectionSaveEvent?.tick ?? 0) + 1,
       },
     })),
@@ -183,25 +199,29 @@ export const useUiStore = create<UiState>((set) => ({
   previewItem: null,
   previewPast: [],
   previewFuture: [],
-  setPreviewItem: (item) =>
+  setPreviewItem: (item, opts) =>
     set((state) => {
-      // 집중 모드에서 프리뷰 요청은 집중 해제로 응답한다 — 호출자 셋을 각각 고치지 않고
-      // 관문에서 한 번. SourcePanel 이 언마운트된 채로 상태만 바뀌면 요청이 조용히 사라진다.
-      // 같은 항목을 다시 요청해도(집중 전에 이미 열려 있던 프리뷰) 집중 해제는 응답해야 한다.
-      const exitFocus = item !== null && state.focusMode ? { focusMode: false } : null;
-      if (previewItemsEqual(state.previewItem, item)) return exitFocus ?? state;
+      // 집중 모드/접힘 해제 관문 — 호출자 셋을 각각 고치지 않고 여기서 한 번에 처리한다.
+      // 같은 항목을 다시 요청해도(접기/집중 전에 이미 열려 있던 프리뷰) 패널을 다시 열어 준다.
+      const reveal = item !== null && opts?.expand !== false;
+      const revealPatch: Partial<UiState> = {};
+      if (reveal && state.focusMode) revealPatch.focusMode = false;
+      if (reveal && state.previewCollapsed) revealPatch.previewCollapsed = false;
+      if (previewItemsEqual(state.previewItem, item)) {
+        return Object.keys(revealPatch).length > 0 ? revealPatch : state;
+      }
       // footnotes→footnotes 는 화면 전환이 아니라 **같은 목록 안에서 강조 위치만 이동**한다.
       // 각주가 촘촘한 문단을 읽으며 마커를 연달아 누르면 20칸짜리 히스토리가 전부 같은 화면으로
       // 채워져 back 버튼이 무용지물이 된다 — push 대신 replace 한다(future 는 새 탐색이므로 비운다).
       if (state.previewItem?.kind === "footnotes" && item?.kind === "footnotes") {
-        return { previewItem: item, previewFuture: [], ...exitFocus };
+        return { previewItem: item, previewFuture: [], ...revealPatch };
       }
       const past = [...state.previewPast, state.previewItem].slice(-PREVIEW_HISTORY_CAP);
       return {
         previewItem: item,
         previewPast: past,
         previewFuture: [],
-        ...exitFocus,
+        ...revealPatch,
       };
     }),
   previewHistoryBack: () =>
@@ -229,6 +249,8 @@ export const useUiStore = create<UiState>((set) => ({
       };
     }),
   sidebarCollapsed: false,
+  sidebarRevealSeq: 0,
+  revealSidebar: () => set((s) => ({ sidebarRevealSeq: s.sidebarRevealSeq + 1 })),
   toggleSidebarCollapsed: () =>
     set((state) => {
       const next = !state.sidebarCollapsed;
@@ -243,15 +265,14 @@ export const useUiStore = create<UiState>((set) => ({
       // ignore — default (expanded) stands
     }
   },
-  todayIso: isoLocal(),
-  setTodayIso: (iso) => set({ todayIso: iso }),
   dashboardReveal: null,
-  triggerDashboardReveal: (noteId, source) =>
+  triggerDashboardReveal: (noteId, source, tab) =>
     set((state) => ({
       dashboardReveal: {
         noteId,
         seq: (state.dashboardReveal?.seq ?? 0) + 1,
         ...(source ? { source } : null),
+        ...(tab ? { tab } : null),
       },
     })),
 }));

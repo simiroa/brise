@@ -11,6 +11,8 @@ import {
   IconSort,
   IconCopy,
   IconPaste,
+  IconChat,
+  IconPin,
 } from "../icons";
 
 export interface SheetContextMenuProps {
@@ -36,6 +38,10 @@ export interface SheetContextMenuProps {
   onCopy?: () => void;
   onCut?: () => void;
   onPaste?: () => void;
+  /** 고른 범위를 챗의 맥락으로 — 챗이 없는 창·폰이면 없다. */
+  onAddToChat?: () => void;
+  /** 이 셀에 북마크 — 읽기 전용이면 없다. */
+  onBookmark?: () => void;
 }
 
 /**
@@ -71,6 +77,8 @@ export const SheetContextMenu: FC<SheetContextMenuProps> = ({
   onCopy,
   onCut,
   onPaste,
+  onAddToChat,
+  onBookmark,
 }) => {
   if (!target) return null;
 
@@ -83,6 +91,8 @@ export const SheetContextMenu: FC<SheetContextMenuProps> = ({
     onCopy && <Item key="copy" icon={<IconCopy size={14} />} label={t("editor.copy")} onClick={run(onCopy)} />,
     onCut && <Item key="cut" icon={<IconCopy size={14} />} label={t("editor.cut")} onClick={run(onCut)} />,
     onPaste && <Item key="paste" icon={<IconPaste size={14} />} label={t("editor.paste")} onClick={run(onPaste)} />,
+    onBookmark && <Item key="bm" icon={<IconPin size={14} />} label={t("points.add")} onClick={run(onBookmark)} />,
+    onAddToChat && <Item key="chat" icon={<IconChat size={14} />} label={t("search.chat_add_to")} onClick={run(onAddToChat)} />,
   ].filter(Boolean);
 
   const rows = [

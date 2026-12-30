@@ -38,7 +38,7 @@ interface MobileModalProps {
 /**
  * The one overlay primitive for the mobile surface — centered card, not a bottom sheet.
  *
- * Layout contract (the sizing lives in CSS, `.mobile-modal*` in styles/mobile.css): the BACKDROP is
+ * Layout contract (the sizing lives in CSS, `.mobile-modal*` in styles/mobileShell.css): the BACKDROP is
  * the visible-viewport box (px `top`/`height` from `visualViewport`, re-synced on its resize+scroll
  * events) and centers the card inside itself; the card is `max-height: 100%` of that box, splitting
  * into a fixed title, a scrolling body, and a fixed footer. So when the keyboard opens and the
@@ -46,16 +46,15 @@ interface MobileModalProps {
  * the keyboard, and the focused field stays inside a scrollable area. No `dvh` math, no
  * `scrollIntoView` timers.
  *
- * API is deliberately four props (`title`/`onClose`/`footer`/`children`) so every sheet on this
- * surface — including the ones agent B owns (MobileAiSheet, node/edge action sheets) — can migrate
- * without a per-call-site decision.
- *
- * ponytail: `.mobile-sheet` (bottom-anchored) stays in mobile.css for the not-yet-migrated sheets;
- * delete it once MobileAiSheet/MobileHome/MobileNoteBadges are on this primitive too.
+ * `placement="bottom"` 는 v2 시트 어휘(손잡이 + 두 멈춤: 기본 내용 맞춤 최대 88%, 위로 끌면 92% `full`,
+ * 아래로 끌면 `full` → 52% `half` → 닫기)를 따른다.
  */
 export function MobileModal({ title, onClose, footer, placement = "center", children }: MobileModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState(viewportBox);
+  const [snap, setSnap] = useState<"default" | "full" | "half">("default");
+  const [dragY, setDragY] = useState(0);
+  const dragRef = useRef<{ y: number; dy: number } | null>(null);
 
   useEffect(() => {
     const vv = window.visualViewport;
@@ -116,9 +115,34 @@ export function MobileModal({ title, onClose, footer, placement = "center", chil
   // Logic lives in useBackClosable (shared with the bottom sheets and tree overlays).
   useBackClosable(true, onClose);
 
+  const isBottom = placement === "bottom";
+  const onGrabDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isBottom || !e.isPrimary || e.button > 0) return;
+    dragRef.current = { y: e.clientY, dy: 0 };
+    if (typeof e.currentTarget.setPointerCapture === "function") e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onGrabMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = dragRef.current;
+    if (!g) return;
+    g.dy = e.clientY - g.y;
+    setDragY(g.dy > 0 ? g.dy : 0);
+  };
+  const onGrabEnd = (cancelled: boolean) => {
+    const g = dragRef.current;
+    if (!g) return;
+    dragRef.current = null;
+    setDragY(0);
+    if (cancelled) return;
+    if (g.dy < -48) setSnap("full");
+    else if (g.dy > 96) {
+      if (snap === "full") setSnap("half");
+      else onClose();
+    }
+  };
+
   return createPortal(
     <div
-      className={`mobile-modal-backdrop${placement === "bottom" ? " mobile-modal-backdrop--bottom" : ""}`}
+      className={`mobile-modal-backdrop${isBottom ? " mobile-modal-backdrop--bottom" : ""}`}
       data-testid="mobile-modal-backdrop"
       onClick={onClose}
       // Only geometry is inline — the scrim colour stays class-owned (SURFACE PRESET CONTRACT).
@@ -127,15 +151,27 @@ export function MobileModal({ title, onClose, footer, placement = "center", chil
     >
       <div
         ref={cardRef}
-        className={`mobile-modal overlay${placement === "bottom" ? " mobile-modal--bottom" : ""}`}
+        className={`mobile-modal overlay${isBottom ? " mobile-modal--bottom" : ""}`}
         data-testid="mobile-modal"
+        data-snap={isBottom && snap !== "default" ? snap : undefined}
+        data-dragging={dragY > 0 ? "true" : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
+        style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
       >
-        <div className="mobile-modal-title label-caps">{title}</div>
+        <div
+          className="mobile-modal-title label-caps"
+          data-grab={isBottom ? "" : undefined}
+          onPointerDown={isBottom ? onGrabDown : undefined}
+          onPointerMove={isBottom ? onGrabMove : undefined}
+          onPointerUp={isBottom ? () => onGrabEnd(false) : undefined}
+          onPointerCancel={isBottom ? () => onGrabEnd(true) : undefined}
+        >
+          {title}
+        </div>
         <div className="mobile-modal-body scroll">{children}</div>
         {footer && (
           <div className="mobile-modal-footer" data-testid="mobile-modal-footer">

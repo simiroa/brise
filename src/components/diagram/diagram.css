@@ -232,17 +232,7 @@
 /* 우클릭 메뉴 안의 색·모양 줄 */
 .map-menu-line{display:flex;align-items:center;padding:var(--space-1) var(--space-2)}
 
-/* W9 — 선택 버블: 선택한 노드·선의 위(모양/선 종류)와 아래(색/화살표) 따로 뜨는 작은 플로팅 줄 */
-.map-bubble{
-  position:absolute;z-index:3;
-  display:flex;align-items:center;gap:var(--space-2);
-  padding:var(--space-1) var(--space-2);
-  border:1px solid var(--line);border-radius:var(--radius-md);
-  background:var(--surface);box-shadow:var(--shadow-md);
-}
-/* 위 줄은 left/top 이 아래변 기준, 아래 줄은 윗변 기준 */
-.map-bubble[data-side="top"]{transform:translate(-50%,-100%)}
-.map-bubble[data-side="bottom"]{transform:translate(-50%,0)}
+/* W9 — 선택 도구는 하단 도크(EditorDock)로 옮겼다. 라디오 묶음 간격만 남는다. */
 .map-bubble__group{display:inline-flex;align-items:center;gap:var(--space-1)}
 
 /* W11 — 노드 검색(도구줄) */
@@ -252,10 +242,24 @@
   border:1px solid var(--accent);border-radius:var(--radius-sm);
   background:var(--surface);color:var(--text);font-size:var(--text-sm);outline:none;
 }
-.search-stepper{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--muted);font-size:var(--text-xs)}
-.search-stepper__btn{
-  min-width:22px;height:22px;padding:0;border:1px solid transparent;border-radius:var(--radius-sm);
-  background:transparent;color:var(--text);cursor:pointer;font-size:var(--text-2xs);line-height:1;
-}
-.search-stepper__btn:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 14%,transparent)}
-.search-stepper__btn:disabled{opacity:.4;cursor:default}
+
+/* W4 — 하단 도크. 도크가 서는 칸은 캔버스 위에 얹힌 투명 판(클릭은 도크만 받는다). 오른쪽은 우하단 도구(코너)·텍스트 패널 자리를 비운다. */
+.map-stage{--map-corner-reserve:calc(var(--ctrl-h-sm) * 2 + var(--content-inset) + var(--space-6) + var(--space-3))}
+.map-stage .map-dock-area{position:absolute;inset:0 var(--map-corner-reserve) 0 0;pointer-events:none;z-index:3}
+.map-stage .map-dock-area .editor-dock{pointer-events:auto}
+.map-stage[data-text] .map-dock-area{right:calc(min(320px, 42%) + var(--map-corner-reserve))}
+/* 폰: 텍스트 패널이 스테이지를 덮고 코너 도구도 없다 — 도크는 전폭, 패널은 도크 높이만큼 비운다. */
+.map-stage:has(.map-text[data-touch]) .map-dock-area{right:0}
+.map-stage .map-text[data-touch]{padding-bottom:var(--dock-h);box-sizing:border-box}
+/* React Flow 컨트롤(우하단)이 도크 줄 위로 — 도크 높이만큼 올린다. */
+.map-stage .react-flow__controls{margin-bottom:calc(var(--dock-h) - var(--space-4))}
+
+/* 스케치 시험판(지시서 E) — 잉크 층. 꺼져 있으면 이벤트를 받지 않아 기존 동작이 그대로다. */
+.ink-layer{position:absolute;inset:0;z-index:2;pointer-events:none}
+.ink-layer[data-active]{pointer-events:auto;touch-action:none;cursor:crosshair}
+.ink-layer__svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.ink-stroke{fill:none;stroke:var(--text);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke;opacity:.85}
+.ink-stroke[data-fading]{opacity:0;transition:opacity var(--dur-slow) ease}
+.ink-bar{position:absolute;top:var(--space-3);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:var(--space-2);pointer-events:auto;z-index:3}
+.ink-bar__note{color:var(--muted);font-size:var(--text-sm)}
+@media (prefers-reduced-motion: reduce){.ink-stroke[data-fading]{transition:none}}

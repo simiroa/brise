@@ -42,6 +42,7 @@ const renderDeck = (open?: (id: string) => void, ui: ReactNode = <ProposalDeck /
   render(open ? <OpenNoteContext.Provider value={open}>{ui}</OpenNoteContext.Provider> : ui);
 
 beforeEach(() => {
+  sessionStorage.clear();
   callMock.mockReset().mockResolvedValue({});
   callSilentMock.mockReset().mockResolvedValue({});
   undoToast.mockReset();
@@ -60,6 +61,22 @@ describe("ProposalDeck — 덮어쓰기 제안(날짜·지역)", () => {
       { suggestion_id: "s1", field: "date", current: "2026-05", proposed: "2024-03-05" },
       { suggestion_id: "s2", field: "region", current: "서울", proposed: "부산" },
     ],
+  });
+
+  it("날짜 성공 뒤 지역만 다시 보내고 확인 실패 뒤에는 확인만 보낸다", async () => {
+    set([withMeta()]);
+    renderDeck();
+    callMock.mockResolvedValueOnce({}).mockRejectedValueOnce(Error("region"));
+    fireEvent.click(screen.getByTestId("brf-deck-apply"));
+    await waitFor(() => expect(screen.getAllByTestId("brf-deck-meta")).toHaveLength(1));
+    expect(screen.getByTestId("brf-deck-meta").textContent).toContain("부산");
+    expect(reload).toHaveBeenCalled();
+    callMock.mockResolvedValueOnce({}).mockRejectedValueOnce(Error("confirm"));
+    fireEvent.click(screen.getByTestId("brf-deck-apply"));
+    await waitFor(() => expect(screen.getByTestId("brf-deck-primary")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("brf-deck-primary"));
+    await waitFor(() => expect(callMock.mock.calls.map(([cmd, args]) => args.id ?? cmd))
+      .toEqual(["s1", "s2", "s2", "brain_review_done", "brain_review_done"]));
   });
 
   it("현재 → 제안 줄을 보여 주고 [바꾸기]는 제안을 accepted 로 처리한 뒤 확인 필요를 푼다", async () => {
@@ -115,11 +132,13 @@ describe("ProposalDeck — 역할 시험 운행(brain-roles W4)", () => {
 });
 
 describe("ProposalDeck — 변경 검토(세컨드 브레인 제안 덱)", () => {
-  it("세컨드 브레인이 꺼져 있거나 데이터가 없으면 칸째 없고, 켜졌는데 처리할 게 없으면 빈 문구 칸이 자리를 지킨다(G4)", () => {
+  it("데이터가 없거나 세컨드 브레인이 꺼져 있으면 칸째 없고, 켜졌는데 처리할 게 없으면 빈 문구 칸(G4)", () => {
     set([review("a", "A")], false);
-    const { container, unmount } = renderDeck();
-    expect(container.firstChild).toBeNull();
-    unmount();
+    const off = renderDeck();
+    expect(off.container.firstChild).toBeNull();
+    expect(screen.queryByTestId("brf-deck")).toBeNull();
+    expect(screen.queryByTestId("brf-deck-off")).toBeNull();
+    off.unmount();
     proposals = null;
     expect(renderDeck().container.firstChild).toBeNull();
     cleanup();
@@ -140,24 +159,38 @@ describe("ProposalDeck — 변경 검토(세컨드 브레인 제안 덱)", () =>
     expect(Array.from(document.querySelectorAll(".brf-deck-back")).every((e) => e.getAttribute("aria-hidden") === "true")).toBe(true);
   });
 
-  it("[나중에]는 맨 위를 뒤로 보낸다 — 개수는 그대로, 다음 카드가 올라온다. 한 장뿐이면 막혀 있다", async () => {
+  it("[나중에]는 맨 위를 덱에서 접어 둔다 — 남은 수가 줄고 \"보류 N\"이 생긴다. 서버엔 쓰지 않는다", async () => {
     set([review("a", "첫째"), review("b", "둘째"), review("c", "셋째")]);
     renderDeck();
     fireEvent.click(screen.getByTestId("brf-deck-later"));
     await waitFor(() => expect(screen.getByTestId("brf-deck-card").textContent).toContain("둘째"));
-    expect(screen.getByTestId("brf-deck-count").textContent).toBe("3 left");
-    fireEvent.click(screen.getByTestId("brf-deck-later"));
-    await waitFor(() => expect(screen.getByTestId("brf-deck-card").textContent).toContain("셋째"));
-    fireEvent.click(screen.getByTestId("brf-deck-later"));
-    await waitFor(() => expect(screen.getByTestId("brf-deck-card").textContent).toContain("첫째")); // 미룬 순서대로 한 바퀴
-    expect(callMock).not.toHaveBeenCalled(); // 나중에는 저장하지 않는다(화면 상태뿐)
+    expect(screen.getByTestId("brf-deck-count").textContent).toContain("2 left");
+    expect(screen.getByTestId("brf-deck-held").textContent).toBe("1 held");
+    expect(callMock).not.toHaveBeenCalled();
   });
 
-  it("카드가 하나뿐이면 [나중에]가 비활성이다", () => {
+  it("보류는 노트북별로 기억돼 다시 열어도 그대로고, \"보류 N\"으로 되돌린다", async () => {
+    set([review("a", "첫째"), review("b", "둘째")]);
+    const first = renderDeck();
+    fireEvent.click(screen.getByTestId("brf-deck-later"));
+    await waitFor(() => expect(screen.getByTestId("brf-deck-card").textContent).toContain("둘째"));
+    first.unmount();
+    renderDeck();
+    expect(screen.getByTestId("brf-deck-card").textContent).toContain("둘째");
+    expect(screen.getByTestId("brf-deck-held")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("brf-deck-held"));
+    expect(screen.getByTestId("brf-deck-count").textContent).toBe("2 left");
+    expect(screen.queryByTestId("brf-deck-held")).toBeNull();
+  });
+
+  it("카드가 하나뿐이어도 보류할 수 있고, 남은 게 없으면 보류분을 다시 검토하는 단추가 나온다", async () => {
     set([review("a", "혼자")]);
     renderDeck();
-    expect((screen.getByTestId("brf-deck-later") as HTMLButtonElement).disabled).toBe(true);
     expect(document.querySelector(".brf-deck-dots")).toBeNull();
+    fireEvent.click(screen.getByTestId("brf-deck-later"));
+    await waitFor(() => expect(screen.getByTestId("brf-deck-empty")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("brf-deck-restore"));
+    expect(screen.getByTestId("brf-deck-card").textContent).toContain("혼자");
   });
 
   it("확인 필요: [확인] → brain_review_done(note_id) 뒤에 카드를 치우고 다시 읽는다", async () => {

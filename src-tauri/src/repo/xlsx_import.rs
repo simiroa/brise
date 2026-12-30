@@ -2,9 +2,13 @@
 // 워크시트 한 장 = 시트 섹션 하나. 상한/절단 조립은 csv_import::rows_to_sheet_json 재사용 —
 // CSV 와 두 벌로 갈리면 상한 규칙이 어긋난다.
 use crate::error::{AppError, AppResult};
-use crate::repo::csv_import::rows_to_sheet_json;
+use crate::repo::csv_import::{rows_to_sheet_json, MAX_COLS, MAX_ROWS};
 use calamine::{open_workbook_auto, Data, Reader};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+
+/// 원본 스프레드시트 크기 상한 — 손상/초대형 파일로 인한 OOM 방지.
+const MAX_XLSX_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct XlsxSheet {
@@ -15,6 +19,17 @@ pub struct XlsxSheet {
 
 /// `stem_fallback`은 워크시트 이름이 빈 문자열일 때만 쓰인다(파일 stem).
 pub fn import_xlsx(path: &Path, stem_fallback: &str) -> AppResult<Vec<XlsxSheet>> {
+    let meta = std::fs::metadata(path).map_err(|e| AppError::Io(format!("xlsx open failed: {e}")))?;
+    if meta.len() > MAX_XLSX_BYTES {
+        return Err(AppError::Validation("xlsx file is too large to import".to_string()));
+    }
+    catch_unwind(AssertUnwindSafe(|| import_xlsx_inner(path, stem_fallback))).unwrap_or_else(|_| {
+        crate::diag::warn("xlsx_import", "calamine_panic", "spreadsheet parser panicked on malformed input");
+        Err(AppError::Validation("xlsx parse failed: malformed spreadsheet".to_string()))
+    })
+}
+
+fn import_xlsx_inner(path: &Path, stem_fallback: &str) -> AppResult<Vec<XlsxSheet>> {
     let mut workbook =
         open_workbook_auto(path).map_err(|e| AppError::Io(format!("xlsx open failed: {e}")))?;
 
@@ -26,7 +41,12 @@ pub fn import_xlsx(path: &Path, stem_fallback: &str) -> AppResult<Vec<XlsxSheet>
         if range.is_empty() {
             continue; // 빈 시트는 건너뛴다
         }
-        let rows: Vec<Vec<String>> = range.rows().map(|row| row.iter().map(cell_to_string).collect()).collect();
+        // 시트 상한(MAX_ROWS/MAX_COLS) + 1 까지만 문자열로 실체화 — 초대형/희소 시트의 OOM 을 막으면서도 truncated 판정은 유지.
+        let rows: Vec<Vec<String>> = range
+            .rows()
+            .take(MAX_ROWS + 1)
+            .map(|row| row.iter().take(MAX_COLS + 1).map(cell_to_string).collect())
+            .collect();
         let (json, truncated) = rows_to_sheet_json(rows);
         let sheet_name = if name.trim().is_empty() { stem_fallback.to_string() } else { name };
         sheets.push(XlsxSheet { name: sheet_name, json, truncated });

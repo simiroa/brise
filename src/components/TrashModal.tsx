@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useUiStore } from "../stores/ui";
 import { useTrashStore } from "../stores/trash";
 import { displayTitle } from "../stores/notes";
@@ -39,6 +39,12 @@ export function TrashModal() {
   const loadTrash = useTrashStore((s) => s.loadTrash);
   const restoreNote = useTrashStore((s) => s.restoreNote);
   const purgeNote = useTrashStore((s) => s.purgeNote);
+  const workspaceId = useSettingsStore(s => s.activeWorkspaceId);
+  const previousWorkspace = useRef(workspaceId);
+  const purging = useTrashStore(s => s.purging);
+  const retryPurge = useTrashStore(s => s.retryPurge);
+  const result = useTrashStore(s => s.purgeResult);
+  const batch = result?.workspaceId === workspaceId ? result : null;
   const purgeAll = useTrashStore((s) => s.purgeAll);
   const sectionTrash = useTrashStore((s) => s.sectionTrash);
   const loadSectionTrash = useTrashStore((s) => s.loadSectionTrash);
@@ -50,16 +56,17 @@ export function TrashModal() {
   const [emptyConfirm, setEmptyConfirm] = useState("");
 
   useEffect(() => {
+    setDialog(null);
+    setEmptyConfirm("");
+    if (previousWorkspace.current !== workspaceId) {
+      previousWorkspace.current = workspaceId;
+      useTrashStore.setState({ trashList: [], sectionTrash: [] });
+    }
     if (open) {
       void loadTrash();
       void loadSectionTrash();
-    } else {
-      // 이 컴포넌트는 닫혀도 마운트된 채라(`return null`) 확인 대화상자가 열린 채 휴지통을 닫으면 다음에 열 때
-      // 그 확인이 그대로 떠 있었다(2026-10-30 시각 재점검).
-      setDialog(null);
-      setEmptyConfirm("");
     }
-  }, [open, loadTrash, loadSectionTrash]);
+  }, [open, workspaceId, loadTrash, loadSectionTrash]);
 
   if (!open) return null;
 
@@ -71,6 +78,16 @@ export function TrashModal() {
   return (
     <>
       <ModalShell title={t("trash.title")} onClose={close} width={480}>
+        {batch && (
+          <div role="status" style={{ marginBottom: 12 }}>
+            {batch.unknown ? t("trash.unconfirmed") : t("trash.result", { removed: batch.removed, remaining: batch.remaining.length })}
+            {(batch.unknown || batch.remaining.length > 0) && (
+              <button type="button" className="btn" onClick={() => void retryPurge()}>
+                {t(batch.unknown ? "trash.recheck" : "trash.retry")}
+              </button>
+            )}
+          </div>
+        )}
         {trashList.length === 0 && sectionTrash.length === 0 ? (
           <div style={{ padding: "20px 4px", textAlign: "center", color: "var(--faint)" }}>
             {t("trash.empty_state")}
@@ -104,6 +121,7 @@ export function TrashModal() {
                   </div>
                   <button
                     type="button"
+                    disabled={purging || batch?.unknown}
                     onClick={() =>
                       setDialog({ kind: "purgeOne", id: n.id, title: displayTitle(n.title) })
                     }
@@ -114,6 +132,7 @@ export function TrashModal() {
                   </button>
                   <button
                     type="button"
+                    disabled={purging || batch?.unknown}
                     onClick={() => void restoreNote(n.id)}
                     className="btn"
                     style={{ fontSize: "var(--text-sm)", padding: "6px 10px" }}
@@ -199,6 +218,7 @@ export function TrashModal() {
           >
             <button
               type="button"
+              disabled={purging || batch?.unknown}
               onClick={() => setDialog({ kind: "emptyAll" })}
               className="btn"
               style={{ color: "var(--danger)", borderColor: "var(--danger)" }}

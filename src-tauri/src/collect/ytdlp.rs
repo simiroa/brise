@@ -6,7 +6,7 @@
 //! 3. 자체 업데이트는 하루 1회 상한(.last-update-check)으로 GitHub API 속도 제한 방지.
 //! 4. 오프라인 또는 업데이트 실패 시에도 기존 바이너리로 계속 진행 (실패는 로그만).
 //! 5. URL은 검증된 http(s) 공인 호스트만 통과하며 인자 배열로 전달(셸 경유 금지).
-//! 6. 파일 생성 없이 stdout 스트림으로 자막(VTT) 수신 후 평문 정제.
+//! 6. 요청마다 별도 임시 디렉터리에서 VTT를 읽고 종료 시 정리한다.
 
 use crate::collect::config::{self, SourceConfig};
 use crate::collect::{CollectCtx, CollectedItem};
@@ -36,8 +36,8 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Run `cmd` with a wall-clock timeout, killing it if it outlives the deadline. `std::process`
 /// has no built-in timeout, so this is the stdlib-only way to add one — spawn, drain stdout/
-/// stderr on background threads (required: without a concurrent reader, a large stdout write —
-/// yt-dlp streams subtitles to stdout via `-o -` — can fill the OS pipe buffer and deadlock the
+/// stderr on background threads (required: without a concurrent reader, a large stdout write
+/// can fill the OS pipe buffer and deadlock the
 /// child before `try_wait` ever sees it exit), poll `try_wait` for completion or timeout.
 pub(crate) fn run_with_timeout(mut cmd: std::process::Command, timeout: Duration) -> std::io::Result<std::process::Output> {
     // 프로그램 이름은 spawn 전에 떠 둔다 — 타임아웃 메시지가 "어느 외부 프로세스가" 를 말해야 한다
@@ -438,6 +438,11 @@ pub async fn ytdlp_download(data_dir: &Path) -> AppResult<()> {
 
 /// 유튜브 영상 URL에서 자막을 추출해 정제된 텍스트로 반환한다.
 pub fn fetch_subtitles(data_dir: &Path, url: &str) -> AppResult<String> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| AppError::Validation("invalid subtitle URL".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::Validation("subtitle URL must use http or https".into()));
+    }
     let ytdlp = ensure_ytdlp(data_dir)?;
     if !ytdlp.exists() {
         return Err(AppError::Io(
@@ -446,8 +451,17 @@ pub fn fetch_subtitles(data_dir: &Path, url: &str) -> AppResult<String> {
         ));
     }
 
-    let mut cmd = std::process::Command::new(&ytdlp);
+    let cmd = std::process::Command::new(&ytdlp);
+    run_subtitle_command(cmd, Some(url))
+}
+
+fn run_subtitle_command(mut cmd: std::process::Command, url: Option<&str>) -> AppResult<String> {
+    // yt-dlp applies -o - to the video. Subtitle sidecars still go to -.en.vtt etc.
+    let dir = tempfile::Builder::new().prefix("brise-subs-").tempdir().map_err(io_err)?;
+    cmd.current_dir(dir.path());
     cmd.args([
+        "--ignore-config",
+        "--no-playlist",
         "--skip-download",
         "--write-auto-subs",
         "--write-subs",
@@ -456,26 +470,45 @@ pub fn fetch_subtitles(data_dir: &Path, url: &str) -> AppResult<String> {
         "--sub-format",
         "vtt",
         "-o",
-        "-",
-        url,
+        "captions.%(ext)s",
     ]);
+    if let Some(u) = url {
+        cmd.arg("--").arg(u);
+    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let output = run_with_timeout(cmd, FETCH_TIMEOUT)
         .map_err(|e| AppError::Io(format!("failed to execute yt-dlp: {e}")))?;
 
     if !output.status.success() {
-        let err_msg = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Io(format!("yt-dlp subtitle extraction failed: {err_msg}")));
+        let stderr_tail: String = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(160)
+            .collect();
+        crate::diag::warn("collect", "ytdlp_subtitles_failed", format!("{}: {stderr_tail}", output.status));
+        return Err(AppError::Io(format!("yt-dlp subtitle extraction failed: {}", output.status)));
     }
+    read_subtitles(dir.path())
+}
 
-    let raw_vtt = String::from_utf8_lossy(&output.stdout);
-    let cleaned = clean_vtt(&raw_vtt);
-    if cleaned.trim().is_empty() {
-        return Err(AppError::Validation("no subtitles found for video".to_string()));
+fn read_subtitles(dir: &Path) -> AppResult<String> {
+    for language in ["ko", "en", "ja"] {
+        let file = dir.join(format!("captions.{language}.vtt"));
+        let vtt = match std::fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_err(e)),
+        };
+        let cleaned = clean_vtt(&vtt);
+        if !cleaned.trim().is_empty() {
+            return Ok(cleaned);
+        }
     }
-
-    Ok(cleaned)
+    Err(AppError::Validation("no subtitles found for video".into()))
 }
 
 fn youtube_title(url: &str) -> String {
@@ -504,6 +537,7 @@ pub fn collect(config_json: &str, ctx: &CollectCtx) -> AppResult<Vec<CollectedIt
     let url = cfg.url.trim().to_string();
     let body_md = fetch_subtitles(&ctx.data_dir, &url)?;
     Ok(vec![CollectedItem {
+        subtitle_failure: None,
         guid: url.clone(),
         title: youtube_title(&url),
         body_md,
@@ -516,6 +550,48 @@ pub fn collect(config_json: &str, ctx: &CollectCtx) -> AppResult<Vec<CollectedIt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase3_vtt_files_take_language_priority_and_empty_files_do_not_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let vtt = |line| format!("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n{line}\n");
+        std::fs::write(dir.path().join("captions.ko.vtt"), "WEBVTT\n").unwrap();
+        assert!(matches!(read_subtitles(dir.path()), Err(AppError::Validation(_))));
+        std::fs::write(dir.path().join("captions.en.vtt"), vtt("english")).unwrap();
+        assert!(read_subtitles(dir.path()).unwrap().contains("english"));
+        std::fs::write(dir.path().join("captions.ko.vtt"), vtt("한국어")).unwrap();
+        assert!(read_subtitles(dir.path()).unwrap().contains("한국어"));
+    }
+
+    #[test]
+    #[ignore = "requires yt-dlp on PATH, uses only a local synthetic VTT"]
+    fn phase3_real_ytdlp_local_fixture() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sample.vtt");
+        std::fs::write(&sub, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBrise local captions\n").unwrap();
+        let url = reqwest::Url::from_file_path(&sub).unwrap().to_string();
+        let info = dir.path().join("local.json");
+        let data = serde_json::json!({"id":"abcdefghij1","title":"test","url":url,"ext":"mp4",
+            "extractor":"generic","extractor_key":"Generic","webpage_url":"https://www.youtube.com/watch?v=abcdefghij1",
+            "subtitles":{"en":[{"url":url,"ext":"vtt"}]}});
+        std::fs::write(&info, data.to_string()).unwrap();
+        let mut cmd = std::process::Command::new("yt-dlp");
+        cmd.args(["--enable-file-urls", "--load-info-json"]).arg(info);
+        assert_eq!(run_subtitle_command(cmd, None).unwrap(), "### ⏱️ 00:00:01\nBrise local captions");
+    }
+
+    #[test]
+    fn fetch_subtitles_rejects_non_http_and_option_like_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            fetch_subtitles(dir.path(), "--exec=calc"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            fetch_subtitles(dir.path(), "file://youtube.com/watch?v=abcdefghijk"),
+            Err(AppError::Validation(_))
+        ));
+    }
 
     #[test]
     fn clean_vtt_removes_headers_timestamps_and_duplicate_lines() {

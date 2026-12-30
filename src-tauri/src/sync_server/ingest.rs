@@ -17,7 +17,7 @@
 // 이미 있어야 하는 것과 별개의 두 번째 벽). 폰 자동화 앱은 브라우저가 아니라 CORS 를 안 탄다.
 use crate::db;
 use crate::error::{db as dberr, io as ioerr, AppResult};
-use crate::repo::ai::{self, LedgerExtraction, RealTextTransport};
+use crate::repo::ai::{self, LedgerExtraction};
 use crate::sync_server::handlers::token_authorized;
 use crate::sync_server::Running;
 use axum::extract::State;
@@ -97,7 +97,7 @@ pub struct LedgerBody {
 fn content_tag(text: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text.trim().as_bytes());
-    format!("#{:x}", hasher.finalize())[..9].to_string() // "#" + 8 hex chars
+    format!("#{}", &hex::encode(hasher.finalize())[..8]) // "#" + 8 hex chars
 }
 
 const LEDGER_NOTE_TITLE_PREFIX: &str = "가계부 — ";
@@ -197,13 +197,20 @@ async fn ledger(State(state): State<IngestServerState>, headers: HeaderMap, Json
         let data_dir = data_dir.clone();
         tokio::task::spawn_blocking(move || {
             let conn = db::open(&db::db_path(&data_dir)).ok()?;
-            Some((ledger_enabled(&conn), ai::read_ai_creds(&conn)))
+            // G1: 판정은 받은 줄이 들어갈 노트북(활성 — `append_ledger_line`)의 값으로, 관문이 직접 읽는다.
+            let creds = ai::read_ai_creds(&conn);
+            let pass = ai::resolve_provider_and_endpoint(&creds.provider, creds.endpoint.clone()).ok().and_then(|(p, ep)| {
+                let ws = crate::repo::folders::active_workspace_id(&conn).ok()?;
+                // 한도에 걸리면 `None` — 배경 파싱이라 원문 줄로 폴백(진단은 관문이 하루 1회).
+                ai::gateway::Gateway::check_privacy_in("sync:ledger_parse", &conn, &ws, &p, &ep).ok()?.for_profile("sync:ledger_parse", &conn, &creds).ok()
+            });
+            Some((ledger_enabled(&conn), creds, pass))
         })
         .await
         .ok()
         .flatten()
     };
-    let Some((gate, creds)) = gate_and_creds else {
+    let Some((gate, creds, pass)) = gate_and_creds else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "failed to read capture settings").into_response();
     };
     if !gate {
@@ -217,10 +224,11 @@ async fn ledger(State(state): State<IngestServerState>, headers: HeaderMap, Json
         let Ok((provider, ep)) = ai::resolve_provider_and_endpoint(&creds.provider, creds.endpoint.clone()) else {
             break 'parse None;
         };
-        if !ai::privacy_gate_ok(&provider, &ep, creds.ai_enabled) {
+        let Some(pass) = pass else {
             break 'parse None;
-        }
-        let transport = RealTextTransport::new(None);
+        };
+        // 대체 모델 = 기본 프로필의 것(증표가 `with_profile` 로 실었다, W2).
+        let transport = pass.text_with(creds.model_fallback.clone(), ai::gateway::Deadline::Interactive);
         ai::call_log::with_call_ctx(
             ai::call_log::CallCtx { op: Some("sync:ledger_parse".into()), caller: None, note_id: None, request_id: None },
             ai::parse_ledger_text_with_transport(provider, ep, creds.api_key.clone(), creds.model.clone(), text.clone(), &transport),

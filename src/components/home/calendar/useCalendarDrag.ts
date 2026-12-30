@@ -5,6 +5,7 @@
  * via the shared CreatePopover component.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { clearChatHover, hoverChat } from "../../../lib/noteDrag";
 import { orderIsoRange } from "../calendarLayout";
 
 export type DragSession = {
@@ -24,7 +25,7 @@ export type CreatePopoverState = {
 /** `onRangeDropped` — PLAN-2026-09-10 D3: 드래그를 놓는 **그 순간** 노트를 만든다(팝오버는 그
  *  노트를 고치는 자리다). 이벤트 핸들러로 넘기는 이유는 effect 가 StrictMode 이중 발화로 노트를
  *  둘 만들기 때문이다. */
-export function useCalendarDrag(onPick: (day: string) => void, onRangeDropped?: (lo: string, hi: string) => void) {
+export function useCalendarDrag(onPick: (day: string) => void, onRangeDropped?: (lo: string, hi: string) => void, onChatDrop?: (day: string) => void) {
   const [drag, setDrag] = useState<DragSession | null>(null);
   const [popover, setPopover] = useState<CreatePopoverState | null>(null);
   const dragRef = useRef<DragSession | null>(null);
@@ -73,12 +74,23 @@ export function useCalendarDrag(onPick: (day: string) => void, onRangeDropped?: 
       dragRef.current = session;
       setDrag(session);
 
+      // 챗 위에 놓으면 범위 만들기 대신 누른 그 날이 챗의 맥락이 된다(W8) — 그 밖의 자리는 예전 뜻 그대로.
+      const onMove = (ev: PointerEvent) => {
+        if (dragRef.current) hoverChat(ev.clientX, ev.clientY);
+      };
       const onUp = (ev: PointerEvent) => {
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointermove", onMove);
+        const overChat = onChatDrop ? hoverChat(ev.clientX, ev.clientY) : false;
+        clearChatHover();
         const cur = dragRef.current;
         dragRef.current = null;
         setDrag(null);
         if (!cur) return;
+        if (overChat) {
+          onChatDrop?.(cur.startDay);
+          return;
+        }
         if (cur.moved) {
           const [lo, hi] = orderIsoRange(cur.startDay, cur.endDay);
           setPopover({ startDay: lo, endDay: hi, x: ev.clientX, y: ev.clientY });
@@ -89,9 +101,10 @@ export function useCalendarDrag(onPick: (day: string) => void, onRangeDropped?: 
         }
       };
 
+      if (onChatDrop) window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
     },
-    [closePopover, onPick, onRangeDropped, popover],
+    [closePopover, onChatDrop, onPick, onRangeDropped, popover],
   );
 
   const onCellPointerEnter = useCallback(

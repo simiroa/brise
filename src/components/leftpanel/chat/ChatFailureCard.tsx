@@ -25,6 +25,7 @@ export function ChatFailureCard({
   onDismiss,
   kind,
   live,
+  extra,
 }: {
   /** 짧은 이름표(예: "API 키 확인"). 문장은 `sentence` 로 — 자세히 안에서만 보인다. */
   title: string;
@@ -36,6 +37,8 @@ export function ChatFailureCard({
   kind?: string;
   /** 방금 난 실패(하단 배너)만 live 알림 — 대화 줄에 남은 옛 실패 기록은 열 때마다 읽히지 않게 일반 요소로. */
   live?: boolean;
+  /** 행동 줄 앞에 끼우는 추가 칸(예: 한도 실패의 프로필 고르기). */
+  extra?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const copy = async () => {
@@ -86,10 +89,11 @@ export function ChatFailureCard({
           ) : null}
         </div>
       ) : null}
+      {extra}
       {actions?.length ? (
         <div className="chat-fail__actions">
           {actions.map((a) => (
-            <button key={a.id} type="button" className="chat-fail__act" data-testid={`chat-failure-${a.id}`} disabled={a.disabled} aria-label={a.label} title={a.label} onClick={a.onClick}>
+            <button key={a.id} type="button" className="chip-btn" data-testid={`chat-failure-${a.id}`} disabled={a.disabled} aria-label={a.label} title={a.label} onClick={a.onClick}>
               {a.icon}
               <span>{a.label}</span>
             </button>

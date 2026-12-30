@@ -351,11 +351,11 @@ pub fn set_status(conn: &Connection, id: &str, status: &str) -> AppResult<()> {
 
 /// Accepts an overlap suggestion as one atomic write: at most one internal link for the pair,
 /// then status=accepted. Replaying an already accepted id is a successful no-op.
-pub fn graph_suggestion_accept(conn: &mut Connection, id: &str) -> AppResult<String> {
-    let tx = conn.transaction().map_err(dberr)?;
+pub fn graph_suggestion_accept(conn: &mut Connection, id: &str, from: Option<&str>) -> AppResult<String> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(dberr)?;
     let row: Option<(String, String, String, String, String)> = tx
         .query_row(
-            "SELECT s.kind, s.note_id, s.related_note_id, n2.title, s.status
+            "SELECT s.kind, s.note_id, s.related_note_id, CASE WHEN s.related_note_id=?2 THEN n1.title ELSE n2.title END, s.status
              FROM suggestions s
              JOIN notes n1 ON n1.id=s.note_id
              JOIN notes n2 ON n2.id=s.related_note_id
@@ -364,7 +364,7 @@ pub fn graph_suggestion_accept(conn: &mut Connection, id: &str) -> AppResult<Str
              WHERE s.id=?1
                AND n1.deleted_at IS NULL AND n1.archived_at IS NULL
                AND n2.deleted_at IS NULL AND n2.archived_at IS NULL",
-            [id],
+            params![id, from],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
@@ -374,6 +374,11 @@ pub fn graph_suggestion_accept(conn: &mut Connection, id: &str) -> AppResult<Str
     if kind != "overlap" {
         return Err(AppError::Validation("only overlap suggestions can create graph links".to_string()));
     }
+    let (source, target) = match from {
+        Some(note) if note == target => (target, source),
+        Some(note) if note != source => return Err(AppError::Validation("source outside suggestion pair".into())),
+        _ => (source, target),
+    };
     if status == "accepted" {
         return Ok(source);
     }
@@ -391,7 +396,7 @@ pub fn graph_suggestion_accept(conn: &mut Connection, id: &str) -> AppResult<Str
         .map_err(dberr)?
         .is_some();
     if !linked {
-        crate::repo::attachments::add_internal(&tx, &source, &target, &target_title)?;
+        crate::repo::attachments::add_internal(&tx, &source, &target, if target_title.trim().is_empty() { crate::util::UNTITLED_NOTE } else { &target_title })?;
     }
     set_status(&tx, id, "accepted")?;
     tx.commit().map_err(dberr)?;
@@ -751,14 +756,33 @@ mod tests {
         upsert_overlap(&conn, &ws, &a, &b, 0.9, "{}").unwrap();
         let suggestion_id = list(&conn, &ws, "pending").unwrap()[0].id.clone();
 
-        graph_suggestion_accept(&mut conn, &suggestion_id).unwrap();
-        graph_suggestion_accept(&mut conn, &suggestion_id).unwrap();
+        graph_suggestion_accept(&mut conn, &suggestion_id, None).unwrap();
+        graph_suggestion_accept(&mut conn, &suggestion_id, None).unwrap();
 
         assert_eq!(list(&conn, &ws, "accepted").unwrap().len(), 1);
         let graph = crate::repo::dashboard::graph(&conn, &ws, None).unwrap();
         let links: Vec<_> = graph.edges.iter().filter(|edge| edge.kind == "backlink").collect();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].weight, 100);
+    }
+
+    #[test]
+    fn acceptance_preserves_manual_links_and_respects_dismissal() {
+        let mut conn = test_conn();
+        let ws = new_id();
+        let a = seed_note(&conn, &ws, "A");
+        let b = seed_note(&conn, &ws, "B");
+        let c = seed_note(&conn, &ws, "C");
+        upsert_overlap(&conn, &ws, &a, &b, 0.9, "{}").unwrap();
+        let id = list(&conn, &ws, "pending").unwrap().remove(0).id;
+        crate::repo::attachments::add_internal(&conn, &a, &b, "manual").unwrap();
+        graph_suggestion_accept(&mut conn, &id, Some(&b)).unwrap();
+        upsert_overlap(&conn, &ws, &a, &c, 0.9, "{}").unwrap();
+        let other = list(&conn, &ws, "pending").unwrap().remove(0).id;
+        graph_suggestion_dismiss(&mut conn, &other).unwrap();
+        assert!(graph_suggestion_accept(&mut conn, &other, Some(&a)).is_err());
+        let row: (String, i64) = conn.query_row("SELECT name, count(*) FROM attachments", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(row, ("manual".into(), 1));
     }
 
     #[test]
@@ -797,7 +821,7 @@ mod tests {
         crate::repo::notes::archive(&mut conn, &b).unwrap();
 
         assert!(matches!(
-            graph_suggestion_accept(&mut conn, &suggestion_id),
+            graph_suggestion_accept(&mut conn, &suggestion_id, None),
             Err(AppError::NotFound(_))
         ));
         assert_eq!(list(&conn, &ws, "pending").unwrap().len(), 1);

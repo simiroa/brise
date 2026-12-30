@@ -12,7 +12,11 @@ Brise의 최상위 스코프. 코드 내부 식별자는 여전히 `workspace`(=
 뿐이라 여러 개를 둬도 비용이 크지 않다.
 
 - 좌측 패널 상단의 **노트북 스위처**(`WorkspaceSwitcher.tsx`)로 전환/생성/이름변경/아이콘·
-  배경 이미지 설정/삭제.
+  배경 이미지 설정/복제/삭제/순서 바꾸기. 2026-11-30 부터 칩이 아래로 펼쳐지는 붙은 패널이고
+  (목업 `docs/mockups/2026-11-30-notebook-switcher/bc.html`), 행 동작은 ⋯ 메뉴 하나, 하단 바는
+  새 노트북 + 설정 아이콘, **길게 누르기(250ms)는 순서 옮기기 전용**(메뉴 아님 — 들리기 전에 움직이면
+  취소되고 그 클릭도 선택이 아니다). 키보드로는 행에서 **Alt+↑↓** 로 한 칸씩 옮긴다. 복제본은 원본 바로
+  아래에 선다(`duplicate_notebook` 이 순서를 한 번 매긴다).
 - **가져오기/내보내기의 단위**다 — `export_workspace_bundle` / `import_bundle`(add_notebook·
   hash_merge 모드)로 노트북 하나를 통째로 다른 기기·다른 설치본에 옮길 수 있다(§4).
 - **대시보드는 노트북 스코프**다(컨셉 B, `docs/DASHBOARD.md` §0) — 상태/달력/타임라인/지도/
@@ -22,7 +26,7 @@ Brise의 최상위 스코프. 코드 내부 식별자는 여전히 `workspace`(=
 ## 2. 동작 방식
 
 - **활성 노트북**: `settings.active_workspace_id`. 없거나 가리키는 행이 없으면
-  `created_at` 기준 첫 노트북으로 폴백(`repo/folders.rs::active_workspace_id`) — 항상 유효한
+  표시 순서(아래 `position`) 기준 첫 노트북으로 폴백(`repo/folders.rs::active_workspace_id`) — 항상 유효한
   노트북 하나를 반환하므로 앱이 "활성 노트북 없음" 상태에 빠지지 않는다.
 - **전환**(`switchTo`, `stores/workspaces.ts`): 저장 중인 편집을 `flushAll()`로 먼저 흘려보내고,
   대기 중인 undo-삭제도 커밋한 뒤 `settings_set { active_workspace_id }`로 영속화. 탭바/활성
@@ -32,7 +36,7 @@ Brise의 최상위 스코프. 코드 내부 식별자는 여전히 `workspace`(=
   (`repo/workspaces.rs::create`). 연대 프리셋(`korea`/`france`, 타임라인 지역명 프리셋)을
   선택적으로 지정 가능 — 생략하면 전역 설정값으로 폴백.
   각 노트북은 아이콘(`icon`)과 배경 이미지(`bg_image_path`, 최대 20MB, `workspace_bg/{id}/`
-  아래 저장)를 개별로 가질 수 있다 — 스위처 트리거 칩과 드롭다운 행이 그 이미지를 배경으로
+  아래 저장)를 개별로 가질 수 있다 — 스위처 트리거 칩(펼치면 패널 머리)과 목록 행 썸네일이 그 이미지를 배경으로
   깔아 노트북끼리 시각적으로 구분되게 한다.
 - **삭제**: 마지막 하나는 삭제 불가(`ws_count <= 1`이면 `AppError::Validation`). 삭제는
   Tier 1 undo-on-delete 패턴(확인 모달이 아니라 목록에서 즉시 사라지고 ~5초 뒤 실제
@@ -54,6 +58,7 @@ Brise의 최상위 스코프. 코드 내부 식별자는 여전히 `workspace`(=
 | `timeline_preset` | 연대 프리셋 오버라이드(`korea`/`france`/NULL=전역 폴백) |
 | `bg_image_path` | 스위처 배경 이미지 상대경로(NULL=미설정) |
 | `icon` | 아이콘 키(NULL=기본 그리드 아이콘) |
+| `position` | 표시 순서(V134, `workspace_reorder`). NULL=한 번도 안 옮김 → 만든 순으로 뒤에(`repo/workspaces::ORDER`) — 새·복제·가져온 노트북은 맨 뒤. **기기 로컬**: 번들·동기화에 안 실리고, 전체 교체 가져오기는 만든 순으로 되돌린다 |
 
 노트북에 속한 것: `folders`(FK `workspace_id`) → `notes` → `sections`/`sources`/`attachments`,
 그리고 노트북 전역 커스터마이즈 `workspace_regions`/`workspace_eras`/`workspace_statuses`,

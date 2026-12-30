@@ -17,6 +17,7 @@
   /* 높이를 고정한다 — 우측에 아이콘 버튼(IconAction)이 붙은 제목은 줄이 더 커서, 박스 밖으로 올라간 제목의 글자 자리가
      페이지마다 달랐다(테마 재질 ↔ 달력, 2026-10-28). 제목 줄은 늘 --settings-title-h 이고 큰 버튼은 가운데 기준으로 넘친다. */
   height: var(--settings-title-h);
+  padding-right: var(--space-6); /* 제목 줄 컨트롤의 오른쪽 끝 = 카드 안 컨트롤 열(--card-pad 의 좌우값) */
   position: absolute;
   left: 0;
   right: 0;

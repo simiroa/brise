@@ -144,8 +144,19 @@ pub async fn audio_transcribe_inner<T: AudioTransport>(
         ai::read_ai_creds_from(&settings::get_all(&conn)?)
     };
     let (provider, endpoint) = ai::resolve_provider_and_endpoint(&creds.provider, creds.endpoint.clone())?;
-    if !creds.ai_enabled || !ai::privacy_gate_ok(&provider, &endpoint, creds.ai_enabled) {
+    // G1: 판정은 **그 노트의 노트북** 값으로(활성 노트북이 아니라) — 관문이 직접 읽는다.
+    let ai_enabled = {
+        let conn = state.db.lock();
+        transcribe_admitted(&conn, note_id, &provider, &endpoint)
+    };
+    if !ai_enabled {
         return Err(AppError::Validation(ai::AUDIO_AI_REQUIRED.to_string()));
+    }
+    // 프로필 하루 한도(PLAN-2026-11-20 W2) — 전사는 기본 프로필. 거절 문구는 `profile_cap_reached:` 접두사.
+    {
+        let conn = state.db.lock();
+        let c = ai::resolve_ai_creds(&settings::get_all(&conn)?, None);
+        ai::gateway::Gateway::check_profile_cap("ai:transcribe", &conn, &c).map_err(|r| r.into_app_error(ai::gateway::Surface::Interactive))?;
     }
     // 텍스트를 만들어 노트에 들이는 AI 라 번역·정리·생성과 같은 사다리(Refine)를 요구한다.
     // 저장된 전사를 돌려주는 위의 멱등 반환은 모델 호출이 아니라 이 검사 앞에 있다.
@@ -159,7 +170,7 @@ pub async fn audio_transcribe_inner<T: AudioTransport>(
         endpoint,
         creds.api_key,
         creds.model,
-        creds.ai_enabled,
+        ai_enabled,
         transport,
     )
     .await;
@@ -210,11 +221,32 @@ pub async fn audio_transcribe(
         note_id: Some(note_id.clone()),
         request_id: None,
     };
-    ai::call_log::with_call_ctx(
-        ctx,
-        audio_transcribe_inner(&state, &ai::RealAudioTransport, &note_id, &attachment_id),
-    )
-    .await
+    // 판정·거절은 안쪽(`audio_transcribe_inner` → `transcribe_audio_inner`)에 있다 — 같은 자격·같은 판정(`ai_enabled` 필수)으로 증표를 얻어야 실전송기가 나온다.
+    let pass = {
+        let conn = state.db.lock();
+        settings::get_all(&conn).ok().map(|s| ai::read_ai_creds_from(&s)).and_then(|c| {
+            let (p, ep) = ai::resolve_provider_and_endpoint(&c.provider, c.endpoint.clone()).ok()?;
+            let ws = note_workspace(&conn, &note_id)?;
+            // 전사는 로컬이어도 그 노트북의 ai_enabled 가 필요하다(AUDIO_AI_REQUIRED) — 안쪽과 같은 판정.
+            if !ai::gate::ai_enabled_for(&conn, &ws).unwrap_or(false) {
+                return None;
+            }
+            // 한도에 걸리면 `None` — 안쪽(`audio_transcribe_inner`)이 같은 한도로 먼저 거절 문구를 낸다.
+            ai::gateway::Gateway::check_privacy_in("ai:transcribe", &conn, &ws, &p, &ep).ok()?.for_profile("ai:transcribe", &conn, &c).ok()
+        })
+    };
+    let transport = pass.map(|p| p.audio());
+    ai::call_log::with_call_ctx(ctx, audio_transcribe_inner(&state, &transport, &note_id, &attachment_id)).await
+}
+
+fn note_workspace(conn: &rusqlite::Connection, note_id: &str) -> Option<String> {
+    conn.query_row("SELECT f.workspace_id FROM notes n JOIN folders f ON f.id=n.folder_id WHERE n.id=?1", [note_id], |r| r.get(0)).ok()
+}
+
+/// 전사 판정(G1) — 그 노트의 노트북이 `ai_enabled` 이고(로컬이어도 필수) 관문의 프라이버시 판정을 통과하는가.
+fn transcribe_admitted(conn: &rusqlite::Connection, note_id: &str, provider: &ai::Provider, endpoint: &str) -> bool {
+    let Some(ws) = note_workspace(conn, note_id) else { return false };
+    ai::gate::ai_enabled_for(conn, &ws).unwrap_or(false) && ai::gateway::Gateway::check_privacy_in("ai:transcribe", conn, &ws, provider, endpoint).is_ok()
 }
 
 /// 전사 블록을 본문에 삽입한 뒤 클라이언트가 부른다 — 같은 전사의 중복 삽입을 막는 플래그만 올린다.

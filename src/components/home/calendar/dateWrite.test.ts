@@ -8,6 +8,7 @@ import {
   resizeRowBoundary,
   moveRowToDay,
   removeDateRow,
+  addDateRow,
   planGestureWrites,
   timeChangeLabel,
 } from "./dateWrite";
@@ -377,6 +378,26 @@ describe("calendar/dateWrite pure unit tests", () => {
     });
   });
 
+  describe("addDateRow — planAllDayDrop 의 kind: \"add\" 실행", () => {
+    const fields = { year: 2026, month: 11, day: 21, end_year: null, end_month: null, end_day: null, start_time: "14:00", end_time: "14:30" };
+    it("받은 필드로 관련 행을 만들고 되돌리기는 그 행을 지운다", async () => {
+      callMock.mockResolvedValueOnce({ id: "new-1" });
+      expect(await addDateRow("note-abc", fields)).toBe(true);
+      expect(callMock).toHaveBeenCalledWith("note_date_add", expect.objectContaining({ note_id: "note-abc", ...fields, rrule: null }));
+      expect(undoToastMock).toHaveBeenCalledTimes(1);
+      callMock.mockClear();
+      callMock.mockResolvedValue({ ok: true });
+      (undoToastMock.mock.calls[0][1] as () => void)();
+      await vi.waitFor(() => expect(callMock).toHaveBeenCalledWith("note_date_remove", { id: "new-1" }));
+    });
+
+    it("쓰기가 실패하면 false, 되돌리기 토스트 없음", async () => {
+      callMock.mockRejectedValueOnce(new Error("boom"));
+      expect(await addDateRow("note-abc", fields)).toBe(false);
+      expect(undoToastMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("removeDateRow", () => {
     it("returns false if row is not found", async () => {
       callMock.mockResolvedValueOnce({ dates: [] });
@@ -409,6 +430,27 @@ describe("calendar/dateWrite pure unit tests", () => {
         }),
       );
       expect(undoToastMock).toHaveBeenCalledWith("i18n:home.cal_date_removed", expect.any(Function));
+    });
+
+    it("primary with related rows: promotes the next row, then removes the old primary (same as NoteDatesList)", async () => {
+      const primaryRow = makeDateRow({ id: "date-0", position: 0, start_time: "09:00" });
+      const rel = makeDateRow({ id: "date-rel", position: 1 });
+      callMock.mockResolvedValueOnce({ dates: [primaryRow, rel] });
+      callMock.mockResolvedValueOnce("note-abc"); // make_primary
+      callMock.mockResolvedValueOnce("note-abc"); // remove
+
+      expect(await removeDateRow("note-abc", "date-0")).toBe(true);
+      const cmds = callMock.mock.calls.map((c) => c[0]);
+      expect(cmds).toEqual(["note_dates_list", "note_date_make_primary", "note_date_remove"]);
+      expect(callMock).toHaveBeenCalledWith("note_date_make_primary", { id: "date-rel" });
+      expect(callMock).not.toHaveBeenCalledWith("note_date_update", expect.anything());
+
+      // 되돌리기 = 다시 만들고 대표로 올린다.
+      callMock.mockResolvedValueOnce({ id: "date-new" });
+      callMock.mockResolvedValueOnce("note-abc");
+      (undoToastMock.mock.calls[0][1] as () => void)();
+      await vi.waitFor(() => expect(callMock).toHaveBeenCalledWith("note_date_make_primary", { id: "date-new" }));
+      expect(callMock).toHaveBeenCalledWith("note_date_add", expect.objectContaining({ start_time: "09:00" }));
     });
 
     it("removes row via note_date_remove and registers undoable note_date_add when position !== 0", async () => {

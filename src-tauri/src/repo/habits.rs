@@ -414,6 +414,32 @@ pub fn update(
 }
 
 /// 체크 이력은 FK CASCADE. id 가 없어도 true(멱등).
+/// 보관함 — 보관된 습관, 최근 보관 먼저(PLAN-2026-12-02-body-first-for-mobile B2).
+pub fn list_archived(conn: &Connection, workspace_id: &str) -> AppResult<Vec<Habit>> {
+    let sql = format!(
+        "SELECT {SELECT_COLUMNS} FROM habits WHERE workspace_id=?1 AND archived_at IS NOT NULL
+         ORDER BY archived_at DESC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(dberr)?;
+    let rows = stmt.query_map([workspace_id], row_to_habit).map_err(dberr)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(dberr)
+}
+
+/// 보관/되살리기만 — 다른 칸은 건드리지 않는다. `update` 는 아이콘·목표를 통째 교체하므로 보관 하나에 폼 전체를 실어야 했다(B2).
+/// 이미 보관이면 처음 보관 시각을 유지한다(update 와 같은 규칙). 없는 습관은 NOT_FOUND.
+pub fn set_archived(conn: &Connection, id: &str, archived: bool) -> AppResult<Habit> {
+    let n = conn
+        .execute(
+            "UPDATE habits SET archived_at = CASE WHEN ?2 THEN COALESCE(archived_at, ?3) ELSE NULL END, updated_at=?3 WHERE id=?1",
+            params![id, archived, now_iso()],
+        )
+        .map_err(dberr)?;
+    if n == 0 {
+        return Err(AppError::NotFound(format!("habit not found: {id}")));
+    }
+    get(conn, id)?.ok_or_else(|| AppError::NotFound(format!("habit not found: {id}")))
+}
+
 pub fn delete(conn: &Connection, id: &str) -> AppResult<bool> {
     // 체크 이력은 CASCADE 로 같이 사라지므로 습관 묘비 하나가 전부를 뜻한다(tombstone.rs 캐스케이드 규칙).
     if conn.execute("DELETE FROM habits WHERE id=?1", [id]).map_err(dberr)? > 0 {
@@ -436,6 +462,17 @@ pub fn clear_checks(conn: &Connection, habit_id: &str) -> AppResult<usize> {
         .map_err(dberr)?;
     for day in &days {
         delete_check(conn, habit_id, day)?;
+    }
+    // 기록 초기화는 건너뜀도 지운다(B3) — 수는 체크만 센다(기존 계약).
+    let skipped: Vec<String> = conn
+        .prepare("SELECT day FROM habit_skips WHERE habit_id=?1")
+        .map_err(dberr)?
+        .query_map([habit_id], |r| r.get(0))
+        .map_err(dberr)?
+        .collect::<Result<_, _>>()
+        .map_err(dberr)?;
+    for day in &skipped {
+        delete_skip(conn, habit_id, day)?;
     }
     Ok(days.len())
 }
@@ -566,6 +603,7 @@ fn set_count_in<Tz: TimeZone>(conn: &Connection, habit_id: &str, day: &str, coun
 /// 가드 없이 쓴다(되돌리기·롤백 전용 — 원래 상태 복원은 막지 않는다).
 fn write_count(conn: &Connection, habit_id: &str, day: &str, count: i64) -> AppResult<()> {
     if count > 0 {
+        delete_skip(conn, habit_id, day)?; // 했으면 건너뛴 게 아니다(B3)
         conn.execute(
             "INSERT INTO habit_checks(habit_id, day, done_at, count, updated_at) VALUES (?1, ?2, ?3, ?4, ?3)
              ON CONFLICT(habit_id, day) DO UPDATE SET count=excluded.count, updated_at=excluded.updated_at",
@@ -605,6 +643,7 @@ fn check_in<Tz: TimeZone>(conn: &Connection, habit_id: &str, day: &str, done: bo
     }
     check_guard(&habit, d, day, done, tz)?;
     if done {
+        delete_skip(conn, habit_id, day)?; // 했으면 건너뛴 게 아니다(B3)
         conn.execute(
             "INSERT OR IGNORE INTO habit_checks(habit_id, day, done_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![habit_id, day, now_iso()],
@@ -614,6 +653,50 @@ fn check_in<Tz: TimeZone>(conn: &Connection, habit_id: &str, day: &str, done: bo
         delete_check(conn, habit_id, day)?;
     }
     Ok(done)
+}
+
+/// 오늘 건너뛰기 / 풀기(B3, habit_skip) — 날마다 하는 습관만(주·월 N회·기간 상한·D-day 는 아무 날이나 하면 되니 건너뛸 "오늘"이 없다),
+/// **오늘만**(부르는 기기의 오늘 — 시간대 차이로 PC 시계와 ±1일까지 받는다), 그날 할 일이어야 하고 아직 체크가 없어야 한다. 풀기는 언제든(멱등).
+pub fn skip(conn: &Connection, habit_id: &str, day: &str, skipped: bool) -> AppResult<bool> {
+    skip_in(conn, habit_id, day, skipped, &Local)
+}
+
+fn skip_in<Tz: TimeZone>(conn: &Connection, habit_id: &str, day: &str, skipped: bool, tz: &Tz) -> AppResult<bool> {
+    let d = parse_day(day)?;
+    let Some(habit) = get(conn, habit_id)? else {
+        return Err(AppError::NotFound(format!("habit not found: {habit_id}")));
+    };
+    if !skipped {
+        delete_skip(conn, habit_id, day)?;
+        return Ok(false);
+    }
+    if is_dday(&habit) || goal_of(&habit, false).is_some() || is_period_max(&habit) {
+        return Err(AppError::Validation("only daily habits can skip a day".to_string()));
+    }
+    // "오늘"은 부르는 기기의 날 — 여행 중인 폰은 PC 와 하루 어긋날 수 있어 ±1일을 받는다(날짜는 클라이언트가 주는 규약).
+    if (d - chrono::Utc::now().with_timezone(tz).date_naive()).num_days().abs() > 1 {
+        return Err(AppError::Validation(format!("only today can be skipped: {day}")));
+    }
+    if !is_due(&habit, d) {
+        return Err(AppError::Validation(format!("{day} is already a rest day")));
+    }
+    if count_of(conn, habit_id, day)? > 0 {
+        return Err(AppError::Validation(format!("already checked on {day}")));
+    }
+    conn.execute(
+        "INSERT INTO habit_skips(habit_id, day, created_at, updated_at) VALUES (?1, ?2, ?3, ?3) ON CONFLICT(habit_id, day) DO NOTHING",
+        params![habit_id, day, now_iso()],
+    )
+    .map_err(dberr)?;
+    Ok(true)
+}
+
+/// 건너뜀 한 행을 지우고 묘비를 남긴다(delete_check 와 같은 규칙, id = "{habit_id}:{day}").
+fn delete_skip(conn: &Connection, habit_id: &str, day: &str) -> AppResult<()> {
+    if conn.execute("DELETE FROM habit_skips WHERE habit_id=?1 AND day=?2", params![habit_id, day]).map_err(dberr)? > 0 {
+        crate::repo::tombstone::record_tombstone(conn, "habit_skips", &format!("{habit_id}:{day}"))?;
+    }
+    Ok(())
 }
 
 fn rate(done: i64, scheduled: i64) -> Option<f64> {
@@ -626,11 +709,12 @@ fn rate(done: i64, scheduled: i64) -> Option<f64> {
 const STREAK_CAP_DAYS: i64 = 365;
 
 /// `checked` 는 적어도 base-364..=base 를 담아야 한다(week_in 이 평생 조회와 한 번에 읽는다).
-fn streak(checked: &HashSet<NaiveDate>, habit: &Habit, base: NaiveDate) -> i64 {
+/// `skips` = 건너뛴 날(B3) — 쉬는 요일과 같이 끊지도 더하지도 않는다.
+fn streak(checked: &HashSet<NaiveDate>, skips: &HashSet<NaiveDate>, habit: &Habit, base: NaiveDate) -> i64 {
     let mut n = 0;
     for i in 0..STREAK_CAP_DAYS {
         let d = base - Duration::days(i);
-        if !is_due(habit, d) {
+        if !is_due(habit, d) || skips.contains(&d) {
             continue;
         }
         if checked.contains(&d) {
@@ -720,6 +804,16 @@ fn parse_week_start(v: Option<&str>) -> AppResult<bool> {
 }
 
 /// 한 습관의 first..=last 체크 날.
+fn skipped_days(conn: &Connection, habit_id: &str, first: NaiveDate, last: NaiveDate) -> AppResult<HashSet<NaiveDate>> {
+    let mut stmt = conn.prepare("SELECT day FROM habit_skips WHERE habit_id=?1 AND day BETWEEN ?2 AND ?3").map_err(dberr)?;
+    let days = stmt
+        .query_map(params![habit_id, first.format("%Y-%m-%d").to_string(), last.format("%Y-%m-%d").to_string()], |r| r.get::<_, String>(0))
+        .map_err(dberr)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(dberr)?;
+    Ok(days.iter().filter_map(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).collect())
+}
+
 fn checked_days(conn: &Connection, habit_id: &str, first: NaiveDate, last: NaiveDate) -> AppResult<HashSet<NaiveDate>> {
     let mut stmt = conn
         .prepare("SELECT day FROM habit_checks WHERE habit_id=?1 AND day BETWEEN ?2 AND ?3")
@@ -778,11 +872,11 @@ fn achieved_days(
 /// (스트릭과 같은 자세).
 /// ponytail: 생성일부터 하루씩 훑는다 — 10년 × 습관 수십 개라도 수십만 번 비교라 그대로 둔다. 느려지면 온전한 주는
 /// popcount(mask) 로 한 번에 센다.
-fn lifetime(checked: &HashSet<NaiveDate>, habit: &Habit, first: NaiveDate, last: NaiveDate, base: NaiveDate) -> (i64, i64) {
+fn lifetime(checked: &HashSet<NaiveDate>, skips: &HashSet<NaiveDate>, habit: &Habit, first: NaiveDate, last: NaiveDate, base: NaiveDate) -> (i64, i64) {
     let (mut done, mut due) = (0i64, 0i64);
     let mut d = first;
     while d <= last {
-        if is_due(habit, d) {
+        if is_due(habit, d) && !skips.contains(&d) {
             if checked.contains(&d) {
                 done += 1;
                 due += 1;
@@ -1046,16 +1140,23 @@ fn week_in<Tz: TimeZone>(
                     lifetime_rate: None,
                     goal_done: 0,
                     due_today: false,
+                    skipped_today: false,
                     goal_days: Vec::new(),
                 });
             }
             let since = start_local(&habit, tz);
             let end = ends_local(&habit);
-            // 체크할 수 있는 날 — 지난 날·오늘, 만든 날 이후, 기한 이전, 해당 요일.
-            let checkable = |d: NaiveDate| {
-                d <= base && !since.is_some_and(|f| d < f) && !end.is_some_and(|e| d > e) && is_due(&habit, d)
-            };
             let pm = period_max_of(&habit, goal_sunday);
+            // 건너뛴 날(B3) — 날마다 하는 습관만 가진다(skip 이 막는다). 연속 창(365일)과 평생 첫날 중 이른 쪽부터.
+            let skips = if pm.is_none() && goal_of(&habit, goal_sunday).is_none() {
+                skipped_days(conn, &habit.id, since.unwrap_or(base).min(base - Duration::days(STREAK_CAP_DAYS - 1)), base)?
+            } else {
+                HashSet::new()
+            };
+            // 체크할 수 있는 날 — 지난 날·오늘, 만든 날 이후, 기한 이전, 해당 요일, 건너뛰지 않은 날.
+            let checkable = |d: NaiveDate| {
+                d <= base && !since.is_some_and(|f| d < f) && !end.is_some_and(|e| d > e) && is_due(&habit, d) && !skips.contains(&d)
+            };
             let key = |d: NaiveDate| (habit.id.clone(), d.format("%Y-%m-%d").to_string());
             let count_on = |d: NaiveDate| counts.get(&key(d)).copied().unwrap_or(0);
             // 횟수형은 day_achieved 한 판정 — 이하는 기록 없는 지난 날·오늘도 달성(만든 날 이후·기한 이전의 해당 요일만).
@@ -1127,13 +1228,13 @@ fn week_in<Tz: TimeZone>(
                     (Some((n, period)), _) => period_max_stats(&counts_between(conn, &habit.id, life_first, life_last)?, n, period, life_first, life_last, base),
                     (None, Some((n, period))) => goal_stats(&life_checked, &habit, n, period, life_first, life_last, base),
                     (None, None) => {
-                        let (d, due) = lifetime(&life_checked, &habit, life_first, life_last, base);
+                        let (d, due) = lifetime(&life_checked, &skips, &habit, life_first, life_last, base);
                         (d, due, 0)
                     }
                 }
             };
             // 요일 지정 = 날 단위 연속(체크를 거슬러 센다 — 생성일과 무관한 기존 계약), 주·월 N회 = 목표를 채운 연속 기간.
-            let streak = if goal.is_some() || pm.is_some() { week_streak } else { streak(&life_checked, &habit, base) };
+            let streak = if goal.is_some() || pm.is_some() { week_streak } else { streak(&life_checked, &skips, &habit, base) };
             Ok(HabitWeekRow {
                 rate: rate(done_count, scheduled_count),
                 habit,
@@ -1146,6 +1247,7 @@ fn week_in<Tz: TimeZone>(
                 lifetime_rate: rate(lifetime_done, lifetime_due),
                 goal_done,
                 due_today,
+                skipped_today: skips.contains(&base),
                 goal_days,
             })
         })
@@ -1338,6 +1440,15 @@ fn history_in<Tz: TimeZone>(
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
 
+    // 건너뛴 날(B3)은 그 습관의 할 일이 아니다 — week 와 같은 판정.
+    let skips: HashSet<(String, String)> = conn
+        .prepare("SELECT s.habit_id, s.day FROM habit_skips s JOIN habits h ON h.id = s.habit_id WHERE h.workspace_id=?1 AND s.day BETWEEN ?2 AND ?3")
+        .map_err(dberr)?
+        .query_map(params![workspace_id, from, to], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(dberr)?
+        .collect::<Result<_, _>>()
+        .map_err(dberr)?;
+
     let days = (0..span)
         .map(|i| {
             let d = first + Duration::days(i);
@@ -1345,7 +1456,7 @@ fn history_in<Tz: TimeZone>(
             let bit = 1 << d.weekday().num_days_from_monday();
             let (mut scheduled, mut done, mut count) = (0i64, 0i64, 0i64);
             for h in &habits {
-                if h.mask & bit == 0 || h.since.is_some_and(|s| d < s) || h.end.is_some_and(|e| d > e) {
+                if h.mask & bit == 0 || h.since.is_some_and(|s| d < s) || h.end.is_some_and(|e| d > e) || skips.contains(&(h.id.clone(), day.clone())) {
                     continue;
                 }
                 let row = counts.get(&(h.id.clone(), day.clone())).copied();
@@ -1418,6 +1529,65 @@ mod tests {
         tod: Option<&str>,
     ) -> AppResult<Habit> {
         super::update(c, id, t, icon, hue, mask, archived, tod, Goal::default())
+    }
+
+    /// B3: 오늘 건너뛰기 — 쉬는 요일처럼 분모·연속에서 빠지고 due_today=false, 체크하면 풀린다, 날마다 하는 습관·오늘만.
+    #[test]
+    fn skip_today_is_a_rest_day_for_streak_rate_and_due() {
+        let (conn, ws) = setup();
+        let today = Local::now().date_naive();
+        let iso = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+        let (t, y1, y2) = (iso(today), iso(today - Duration::days(1)), iso(today - Duration::days(2)));
+        let h = create(&conn, &ws, "운동", None, None, 127, None).unwrap();
+        check(&conn, &h.id, &y2, true).unwrap();
+        // 어제를 건너뛴 것처럼(건너뛰기는 오늘만 받으니 행을 직접) — 그제 체크 + 어제 건너뜀 + 오늘 체크 = 연속 2, 끊기지 않는다.
+        conn.execute("INSERT INTO habit_skips(habit_id, day, created_at) VALUES (?1, ?2, '2026-01-01T00:00:00Z')", params![h.id, y1]).unwrap();
+        check(&conn, &h.id, &t, true).unwrap();
+        let row = |c: &Connection| week(c, &ws, &t, None).unwrap().rows.into_iter().find(|r| r.habit.id == h.id).unwrap();
+        assert_eq!(row(&conn).streak, 2);
+        assert_eq!(row(&conn).days[5].scheduled, false, "skipped day is not scheduled");
+        // 오늘: 체크가 있으면 건너뛸 수 없다 → 해제 뒤 건너뛰기 → due_today 거짓·skipped_today 참.
+        assert!(matches!(skip(&conn, &h.id, &t, true), Err(AppError::Validation(_))));
+        check(&conn, &h.id, &t, false).unwrap();
+        assert!(skip(&conn, &h.id, &t, true).unwrap());
+        let r = row(&conn);
+        assert!(r.skipped_today && !r.due_today);
+        assert_eq!(r.streak, 1, "today skipped, yesterday skipped, day before checked");
+        let hist = history(&conn, &ws, &y2, &t, Some(&h.id), None).unwrap();
+        assert_eq!(hist.days.iter().map(|d| d.scheduled).collect::<Vec<_>>(), vec![1, 0, 0]);
+        // 체크하면 건너뜀은 지워진다.
+        check(&conn, &h.id, &t, true).unwrap();
+        assert!(!row(&conn).skipped_today);
+        // 오늘이 아니면·주 N회면 거절, 풀기는 멱등.
+        assert!(matches!(skip(&conn, &h.id, &iso(today - Duration::days(3)), true), Err(AppError::Validation(_))));
+        assert!(!skip(&conn, &h.id, &y1, false).unwrap());
+        let weekly = super::create(&conn, &ws, "주3", None, None, 127, None, Goal { target_per_week: Some(3), ..Goal::default() }).unwrap();
+        assert!(matches!(skip(&conn, &weekly.id, &t, true), Err(AppError::Validation(_))));
+        // 기록 초기화는 건너뜀도 지운다.
+        check(&conn, &h.id, &t, false).unwrap();
+        skip(&conn, &h.id, &t, true).unwrap();
+        clear_checks(&conn, &h.id).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM habit_skips WHERE habit_id=?1", [&h.id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// B2: 보관·되살리기는 archived_at 만 바꾼다 — 아이콘·목표·기록은 그대로, 보관함 목록에만 나타나고, 되살리면 원래 자리.
+    #[test]
+    fn set_archived_keeps_every_other_field_and_moves_between_lists() {
+        let (conn, ws) = setup();
+        let a = super::create(&conn, &ws, "물", Some("💧"), Some(190), 127, None, Goal::default()).unwrap();
+        let b = create(&conn, &ws, "책", None, None, 127, None).unwrap();
+        check(&conn, &b.id, "2026-09-30", true).unwrap();
+        let archived = set_archived(&conn, &b.id, true).unwrap();
+        let first = archived.archived_at.clone().expect("archived");
+        assert_eq!(set_archived(&conn, &b.id, true).unwrap().archived_at, Some(first), "already archived keeps the first time");
+        assert_eq!(list(&conn, &ws).unwrap().iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), vec![a.id.as_str()]);
+        assert_eq!(list_archived(&conn, &ws).unwrap().iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), vec![b.id.as_str()]);
+        let back = set_archived(&conn, &b.id, false).unwrap();
+        assert!(back.archived_at.is_none());
+        assert_eq!((back.position, back.icon.clone(), back.hue), (b.position, b.icon.clone(), b.hue));
+        assert_eq!(day_count(&conn, &b.id, "2026-09-30").unwrap(), 1, "checks survive archiving");
+        assert!(list_archived(&conn, &ws).unwrap().is_empty());
+        assert!(matches!(set_archived(&conn, "nope", true), Err(AppError::NotFound(_))));
     }
 
     fn week(c: &Connection, ws: &str, day: &str, week_start: Option<&str>) -> AppResult<HabitWeek> {

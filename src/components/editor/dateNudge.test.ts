@@ -139,7 +139,7 @@ describe("dateNudge — debounce", () => {
     vi.advanceTimersByTime(699);
     expect(chipEl(ed)).toBeNull();
     vi.advanceTimersByTime(1);
-    expect(chipEl(ed)?.textContent).toBe("editor.date_nudge_bubble_label");
+    expect(chipEl(ed)?.firstChild?.textContent).toBe("editor.date_nudge_bubble_label");
 
     ed.destroy();
   });
@@ -163,7 +163,7 @@ describe("dateNudge — debounce", () => {
 
     const chip = chipEl(ed);
     expect(chip).not.toBeNull();
-    expect(chip?.textContent).toBe("editor.date_nudge_bubble_label");
+    expect(chip?.firstChild?.textContent).toBe("editor.date_nudge_bubble_label");
     // The bubble sits at the very end of the line ("...ef "), not wedged right after "abcd" — i.e.
     // it follows the frame in document order (ProseMirror may also render a trailing
     // ProseMirror-trailingBreak <br> after it, so this checks relative order, not "last child").

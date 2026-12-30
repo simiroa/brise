@@ -23,6 +23,7 @@ import { Select } from "../../Select";
 import { FORM_MODAL_WIDTH, FormGrid, FormRow, FormSpan } from "../../settings/FormField";
 import { NoteDatesList } from "../../attachments/NoteDatesList";
 import { useNotesStore } from "../../../stores/notes";
+import { folderOptions } from "../../../lib/folderOptions";
 import { parseIsoDay } from "../calendarLayout";
 
 function formatShort(iso: string): string {
@@ -64,11 +65,8 @@ export function CreateRangePopover({
 
   // 타임라인 "폴더로 이동" 메뉴와 **같은 목록 소스**(notes 스토어의 folders), FolderBadge 와 같은
   // 정렬(position → name). 받은편지함도 남긴다 — 여기선 그것이 기본값이다.
-  const folderOptions = useMemo(
-    () =>
-      [...folders]
-        .sort((a, b) => (a.position !== b.position ? a.position - b.position : a.name.localeCompare(b.name)))
-        .map((f) => ({ value: f.id, label: f.name })),
+  const options = useMemo(
+    () => folderOptions([...folders].sort((a, b) => (a.position !== b.position ? a.position - b.position : a.name.localeCompare(b.name)))),
     [folders],
   );
 
@@ -130,7 +128,7 @@ export function CreateRangePopover({
             <Select
               value={createFolderId}
               onChange={setCreateFolderId}
-              options={folderOptions}
+              options={options}
               ariaLabel={t("home.cal_create_folder")}
               testid="cal-create-folder"
               style={{ flex: 1, minWidth: 0 }}

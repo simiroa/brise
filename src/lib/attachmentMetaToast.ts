@@ -56,6 +56,6 @@ export function onAttachmentMetaApplied(p: AttachmentMetaApplied): void {
     () => {
       void undoAttachmentMeta(p);
     },
-    { actionLabel: t("attachmentMeta.undo") },
+    { actionLabel: t("attachmentMeta.undo"), isUndo: true },
   );
 }

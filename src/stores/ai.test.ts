@@ -656,6 +656,23 @@ describe("ai store — cleanupText / generateFromPrompt (AI dropdown: tidy + pro
     );
   });
 
+  it("generateFromPrompt(page): max_tokens 정지 오류는 '페이지가 커서' 안내로 바뀌고 null", async () => {
+    const { emitNotice } = await import("../lib/invoke");
+    vi.mocked(emitNotice).mockClear();
+    callMock.mockImplementation((cmd: string) => {
+      if (cmd === "settings_get_all") {
+        return Promise.resolve({
+          settings: { ai_enabled: true, ai_provider: "claude", ai_endpoint: "", ai_api_key: "sk-x", ai_model: "" },
+        });
+      }
+      if (cmd === "ai_generate_from_prompt") return Promise.reject(new Error("AI response was truncated (exceeded maximum output tokens)"));
+      return Promise.resolve({});
+    });
+    const result = await useAiStore.getState().generateFromPrompt("고쳐줘", "<p>x</p>", { purpose: "page" });
+    expect(result).toBeNull();
+    expect(emitNotice).toHaveBeenCalledWith("ai.page_output_too_big");
+  });
+
   // WB(2026-09-05) B1: opts.requestId — 결과 프리뷰 게이트가 이 값으로 ai_cancel_call을 정확히
   // 겨냥한다. 안 주면 커맨드 입력에서 그냥 빠진다(undefined는 toEqual류 비교에서 키 부재와 같다).
   it("generateFromPrompt: opts.requestId가 있으면 커맨드 입력의 request_id로 실린다", async () => {
@@ -783,34 +800,12 @@ describe("ai store — organizeCurrentNote propose / applyProposal / clearPropos
     expect(callMock).not.toHaveBeenCalledWith("ai_apply_organize", expect.anything());
   });
 
-  it("opts.model overrides the settings-derived model", async () => {
+  it("W4: sends no credential fields — the server resolves them from its own settings", async () => {
     const organizeArgs: Record<string, unknown>[] = [];
     callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "settings_get_all") {
         return Promise.resolve({
-          settings: { ai_provider: "ollama", ai_endpoint: "", ai_api_key: "", ai_model: "default-model" },
-        });
-      }
-      if (cmd === "ai_organize_note") {
-        organizeArgs.push(args ?? {});
-        return Promise.resolve({ title: "T", confidence: 0.9 });
-      }
-      return Promise.resolve({});
-    });
-
-    await useAiStore.getState().organizeCurrentNote("note-1", ["title"], undefined, false, {
-      model: "override-model",
-    });
-
-    expect(organizeArgs[0]).toMatchObject({ model: "override-model" });
-  });
-
-  it("without opts, keeps prior behavior: model comes from settings, no origin key is sent", async () => {
-    const organizeArgs: Record<string, unknown>[] = [];
-    callMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "settings_get_all") {
-        return Promise.resolve({
-          settings: { ai_provider: "ollama", ai_endpoint: "", ai_api_key: "", ai_model: "default-model" },
+          settings: { ai_provider: "openai", ai_endpoint: "https://x", ai_api_key: "sk-secret", ai_model: "default-model" },
         });
       }
       if (cmd === "ai_organize_note") {
@@ -822,7 +817,7 @@ describe("ai store — organizeCurrentNote propose / applyProposal / clearPropos
 
     await useAiStore.getState().organizeCurrentNote("note-1");
 
-    expect(organizeArgs[0]).toMatchObject({ model: "default-model" });
+    for (const k of ["provider", "endpoint", "api_key", "model"]) expect(organizeArgs[0]).not.toHaveProperty(k);
     expect(organizeArgs[0]).not.toHaveProperty("origin");
   });
 
@@ -1204,8 +1199,8 @@ describe("Wave AISTATE: availability selector, hints, and remembered probe succe
     expect(getAiDisabledHint("checking", "editor")).toBe("editor.ai_checking");
     expect(getAiDisabledHint("unreachable", "editor")).toBe("editor.ai_unreachable");
 
-    expect(getAiDisabledHint("checking", "mobile")).toBe("mobile.ai_checking");
-    expect(getAiDisabledHint("unreachable", "mobile")).toBe("mobile.ai_unreachable");
+    expect(getAiDisabledHint("checking", "mobile")).toBe("editor.ai_checking");
+    expect(getAiDisabledHint("unreachable", "mobile")).toBe("editor.ai_unreachable");
 
     expect(getAiDisabledHint("checking", "presets")).toBe("presets.ai_checking");
     expect(getAiDisabledHint("unreachable", "presets")).toBe("presets.ai_unreachable");

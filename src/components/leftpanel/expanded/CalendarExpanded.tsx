@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useNotesStore, displayTitle } from "../../../stores/notes";
 import { useSearchStore } from "../../../stores/search";
 import { useSettingsStore } from "../../../stores/settings";
 import { useUiStore } from "../../../stores/ui";
 import { noteRecordHistogram, useNoteQueryVersion } from "../../../lib/noteQuery";
-import { call } from "../../../lib/invoke";
-import type { CalendarItem, CalendarResult, NoteSummary } from "../../../lib/commands.gen";
+import type { NoteSummary } from "../../../lib/commands.gen";
 import { t } from "../../../i18n/t";
 import { IconCaret } from "../../icons";
 import { NoteIcon, NoteIconControl } from "../NoteIconControl";
@@ -15,15 +14,15 @@ import { RemindBadge } from "../../home/calendar/RemindBadge";
 import { startNoteDrag } from "../../../lib/noteDrag";
 import { usePendingDelay } from "../../../lib/usePendingDelay";
 import { PendingIndicator } from "../../common/PendingIndicator";
-import { buildCalendarGridCustom, dayFetchMonth, monthRange, shiftMonth, type CalendarCell } from "./calendarGrid";
+import { buildCalendarGridCustom, monthRange, shiftMonth, type CalendarCell } from "./calendarGrid";
 import { buildMonthReminders } from "./monthReminders";
 import { weekdayShortLabels, monthLongLabel, todayLocal } from "../../home/dateFmt";
 import { useWeatherLocation } from "../../home/useWeatherLocation";
 import { useMonthForecast } from "../../home/calendar/useMonthForecast";
+import { useCalendarMonths } from "../../home/calendar/useCalendarMonths";
 import { weatherCodeToVisual, weatherLabelKey } from "../../../lib/weather";
 import { useTodayIso, useDayMarkMaps, dayTone, headerTone, toneColor, recordTint } from "../../../lib/calendarDay";
-import { DayDetailBody } from "../../home/calendar/DayDetailPanel";
-import { collapseOccurrencesForDay } from "../../home/calendarLayout";
+import { DayDetailBody } from "../../../lazySurfaces";
 import { createNoteForRange } from "../../../lib/primaryDate";
 import { usePendingRangeNote } from "../../home/calendar/usePendingRangeNote";
 import { CreateRangePopover } from "../../home/calendar/CreateRangePopover";
@@ -43,14 +42,13 @@ import { CreateRangePopover } from "../../home/calendar/CreateRangePopover";
    (docs/PLAN-2026-09-11-sidebar-day-panel.md §0.1: 두 표면의 데이터 모델이 달라 탭으로 가른다).
    · D1 탭은 로컬 상태, 영속화 없음, 열 때마다 "오늘 할 일". 옛 "날짜 헤더 줄"(선택 날짜 + 개수
      뱃지 + ×)은 없앴다 — 날짜는 브리핑이 말하고, 선택 해제는 미니 달력에서 같은 날을 다시 누른다.
-   · D2 오늘 할 일 = 대시보드 우측 패널의 본체 `DayDetailBody` 그대로(두 벌 만들지 않는다).
-     날 = `selectedDay ?? todayIso`, 항상 문자열. 포커스 강조·검색 dim 은 넘기지 않는다 —
-     미니 달력엔 강조할 칩이 없고 dim 은 대시보드 필터의 것이다.
+   · D2 오늘 할 일 = 대시보드 우측 패널의 본체 `DayDetailBody` 그대로(두 벌 만들지 않는다) — 날짜 칩 + 하루 타임라인.
+     날 = `selectedDay ?? todayIso`, 항상 문자열. 포커스는 타임라인이 스스로 갖고 검색 dim 은 넘기지 않는다(대시보드 필터의 것이다).
+     좌측 패널은 부팅 번들이라 본체(축·브리프 훅·briefing.css)는 지연 조각(lazySurfaces.DayDetailBody)이다.
    · D3 월간 일정 = 옛 "날짜 미선택" 목록(그 달 알림). `selectedDay` 를 **무시**한다 — 그 날의 것은
      옆 탭이 맡는다.
-   · D6 보는 달의 `dashboard_calendar` 는 **항상**(두 탭이 같은 `items` 를 본다 — 탭 전환은 fetch 를
-     부르지 않는다). 다른 달로 넘긴 뒤 날짜를 안 골라 오늘이 보는 달 밖이면 그 달을 **하나 더**
-     부른다(`dayFetchMonth`, calendarGrid.ts).
+   · D6 보는 달의 `dashboard_calendar` 는 **항상**(월간 일정 탭의 것). 하루의 일정은 타임라인이 자기 캐시(scheduleCache)로 읽는다 —
+     보는 달과 고른 날이 다른 달이어도 여기서 따로 맞출 것이 없다.
    · 오너 요청(2026-09-16) — 옛 "이날 작성/수정" 활동 목록("이 날의 기록")은 사이드바에서 통째로
      없앴다. 좁은 칼럼에서 축(시간표)과 세로 공간을 다투기만 했다 — 대시보드 쪽(CalendarTab
      → DayDetailPanel)에는 없는 사이드바 전용 기능이었으니 여기서만 지운다. */
@@ -68,6 +66,8 @@ export function CalendarExpanded() {
   const selectedTags = useSearchStore((s) => s.selectedTags);
   const tagMode = useSearchStore((s) => s.tagMode);
   const statusFilter = useSearchStore((s) => s.statusFilter);
+  const excludedTags = useSearchStore((s) => s.excludedTags);
+  const excludedStatuses = useSearchStore((s) => s.excludedStatuses);
   const noteQueryVersion = useNoteQueryVersion();
 
   const today = useMemo(todayLocal, []);
@@ -82,12 +82,9 @@ export function CalendarExpanded() {
   const { off: holidays, labels: dayLabels } = useDayMarkMaps([viewYear]);
 
   const [counts, setCounts] = useState<Record<string, number>>({});
-  // D6 — 보는 달의 dashboard_calendar 원본. 월간 일정 탭(remind 필터)과 오늘 할 일 탭(itemsForDay)
-  // 이 같은 배열을 본다. dayItems 는 `day` 가 보는 달 밖일 때만 그 달의 것이고, 같은 달이면 null.
-  const [items, setItems] = useState<CalendarItem[]>([]);
-  const [dayItems, setDayItems] = useState<CalendarItem[] | null>(null);
+  // D6 — 보는 달의 dashboard_calendar 원본. 월간 일정 탭(remind 필터)이 본다.
+  const { items, loading: calLoading, error: calError } = useCalendarMonths(workspaceId, [{ year: viewYear, month: viewMonth + 1 }]);
   const [gridLoading, setGridLoading] = useState(false);
-  const [calLoading, setCalLoading] = useState(false);
   const showGridPending = usePendingDelay(gridLoading, 150);
   const showListPending = usePendingDelay(calLoading, 150);
 
@@ -114,56 +111,12 @@ export function CalendarExpanded() {
     };
   }, [monthFrom, monthTo, noteQueryVersion]);
 
-  // D6 — 경계 판정은 순수 함수. deps 는 원시값 둘로 두어, 같은 달 안에서 날짜만 바꿀 때는
-  // (extra 가 계속 null) 보는 달을 다시 부르지 않는다.
-  const extra = dayFetchMonth(day, viewYear, viewMonth);
-  const extraYear = extra?.year ?? null;
-  const extraMonth = extra?.month ?? null;
-
-  useEffect(() => {
-    if (!workspaceId) {
-      setItems([]);
-      setDayItems(null);
-      return;
-    }
-    let cancelled = false;
-    setCalLoading(true);
-    const fetchMonth = (year: number, month: number) =>
-      call<CalendarResult>("dashboard_calendar", { workspace_id: workspaceId, year, month: month + 1 });
-    void (async () => {
-      try {
-        // 두 fetch 가 같은 cancelled 를 본다 — 경쟁으로 엉뚱한 달이 남지 않게.
-        const [viewed, other] = await Promise.all([
-          fetchMonth(viewYear, viewMonth),
-          extraYear !== null && extraMonth !== null ? fetchMonth(extraYear, extraMonth) : null,
-        ]);
-        if (cancelled) return;
-        setItems(viewed.items ?? []);
-        setDayItems(other ? (other.items ?? []) : null);
-      } catch {
-        // call() 이 이미 토스트를 띄웠다.
-        if (!cancelled) {
-          setItems([]);
-          setDayItems(null);
-        }
-      } finally {
-        if (!cancelled) setCalLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [viewYear, viewMonth, extraYear, extraMonth, workspaceId, noteQueryVersion]);
-
   // 월간 일정 탭: 보는 달의 알림 있는 노트(dashboard-aligned). items 위에서 파생 — fetch 와 분리.
   // 조립 규칙 자체는 monthReminders.ts 의 순수 함수다(마운트 없이 검증된다).
   const monthReminders = useMemo(
-    () => buildMonthReminders(items, noteIndex, { selectedTags, tagMode, statusFilter }),
-    [items, noteIndex, selectedTags, tagMode, statusFilter]
+    () => buildMonthReminders(items, noteIndex, { selectedTags, tagMode, statusFilter, excludedTags, excludedStatuses }),
+    [items, noteIndex, selectedTags, tagMode, statusFilter, excludedTags, excludedStatuses]
   );
-
-  // 오늘 할 일 탭의 그 날 항목 — `day` 가 보는 달 밖이면 경계 fetch 결과에서.
-  const detailNotes = useMemo(() => collapseOccurrencesForDay(dayItems ?? items, day), [dayItems, items, day]);
 
   const cells = useMemo(
     () => buildCalendarGridCustom(viewYear, viewMonth, weekStart),
@@ -172,7 +125,7 @@ export function CalendarExpanded() {
   const weekdayLabels = useMemo(() => weekdayShortLabels(uiLang, weekStart), [uiLang, weekStart]);
 
   const weatherLoc = useWeatherLocation();
-  // 날씨 표시 토글은 없다(D11, 2026-09-12) — 위치만 있으면 항상 그린다. 16일 창 게이트와
+  // 날씨 표시 토글은 없다(D11, 2026-09-12) — 위치만 있으면 항상 그린다. 예보 창 게이트와
   // time[] → Map 변환은 대시보드 달력 탭과 **같은 훅**이 쥔다(useMonthForecast).
   const { forecast, forecastByDay } = useMonthForecast(weatherLoc, viewYear, viewMonth);
 
@@ -363,36 +316,36 @@ export function CalendarExpanded() {
         </button>
       </div>
       {tab === "today" ? (
-        // D2 — 오늘 할 일. 본체(DayDetailBody)는 폭을 안 정하니 이 칼럼이 준다. 오너 요청
-        // (2026-09-16)으로 옛 "이 날의 기록" 형제 섹션은 없앴다 — 이 칼럼이 구르는 것은 본체 안의
-        // 시간축 스크롤러 하나뿐이다.
+        // D2 — 오늘 할 일. 본체(DayDetailBody)는 폭을 안 정하니 이 칼럼이 준다. 평소 구르는 것은 본체 안의
+        // 시간축뿐이고, 칸이 축의 바닥보다 낮을 때만 이 칼럼이 구른다.
         <div
           data-testid="calendar-today-pane"
           style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", position: "relative" }}
         >
-          <PendingIndicator active={showListPending} />
           <div
+            className="scroll scroll--slim"
             style={{
               flex: 1,
               minHeight: 0,
               minWidth: 0,
               display: "flex",
               flexDirection: "column",
+              overflowY: "auto",
               paddingRight: "var(--sidebar-pad)",
             }}
           >
+            <Suspense fallback={null}>
             <DayDetailBody
               selectedDay={day}
-              monthLabel={monthLabel}
               holidayName={holidays.get(day) ?? null}
               markLabel={dayLabels.get(day) ?? null}
               forecast={forecast}
-              detailNotes={detailNotes}
+              weatherLoc={weatherLoc}
               onOpen={onOpenNote}
-              // PLAN-2026-10-10 W-E (D5) — 날짜·날씨·현재 시각 한 줄 압축 변형(시간축은 W7 에서 빠졌다 — 시간축은 브리프에만 있다).
-              // 대시보드 우측 패널(DayDetailPanel)은 안 넘긴다.
+              // 축 도구 줄의 "다음 HH:MM"과 아래 여백(좁은 칼럼용) — 대시보드 우측 패널은 안 넘긴다.
               compact
             />
+            </Suspense>
           </div>
         </div>
       ) : (
@@ -416,7 +369,7 @@ export function CalendarExpanded() {
                 padding: "var(--space-4)",
               }}
             >
-              {t("search.calendar_empty_reminders")}
+              {t(calError ? "home.cal_load_failed" : "search.calendar_empty_reminders")}
             </div>
           ) : (
             <CalendarNoteGroup

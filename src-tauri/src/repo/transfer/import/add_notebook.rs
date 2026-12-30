@@ -5,7 +5,7 @@ use crate::error::{db as dberr, AppError, AppResult};
 use crate::repo::fts;
 use crate::util::new_id;
 use rusqlite::{params, Connection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::super::bundle::{
@@ -65,13 +65,18 @@ impl<'a> IdMaps<'a> {
                 rel.insert(old_rel.to_string(), new_rel);
             }
         }
+        let att = fresh_ids(&bundle.attachments, |a| a.id.as_str());
+        // HTML 계열 본문의 `att:<id>` 는 같은 관문(rewrite_section_refs)의 rel 맵에 실어 보낸다 — 첨부 id 가 새로 발급되기 때문.
+        for (old, new) in &att {
+            rel.insert(format!("att:{old}"), format!("att:{new}"));
+        }
         Self {
             ws: fresh_ids(&bundle.workspaces, |w| w.id.as_str()),
             folder: fresh_ids(&bundle.folders, |f| f.id.as_str()),
             note,
             section: fresh_ids(&bundle.sections, |s| s.id.as_str()),
             source: fresh_ids(&bundle.sources, |s| s.id.as_str()),
-            att: fresh_ids(&bundle.attachments, |a| a.id.as_str()),
+            att,
             region: fresh_ids(&bundle.workspace_regions, |r| r.id.as_str()),
             era: fresh_ids(&bundle.workspace_eras, |e| e.id.as_str()),
             status: fresh_ids(&bundle.workspace_statuses, |s| s.id.as_str()),
@@ -300,7 +305,7 @@ fn remap_attachments(rows: &[AttachmentRow], maps: &IdMaps) -> Vec<AttachmentRow
             let url = match a.kind.as_str() {
                 "internal" => a.url.as_ref().map(|u| map_or(&maps.note, u)),
                 // 차트 참조는 섹션 id 를 안고 있다 — 섹션이 새 id 를 받았으니 같이 옮긴다.
-                "chart" => a.url.as_ref().map(|u| super::remap_chart_url(u, &maps.section)),
+                "chart" | "bookmark" => a.url.as_ref().map(|u| super::remap_chart_url(u, &maps.section)),
                 _ => a.url.clone(),
             };
             let new_note_id = map_or(&maps.note, &a.note_id);
@@ -321,6 +326,9 @@ fn remap_attachments(rows: &[AttachmentRow], maps: &IdMaps) -> Vec<AttachmentRow
                 size_bytes: a.size_bytes,
                 position: a.position,
                 created_at: a.created_at.clone(),
+                transcript: a.transcript.clone(),
+                transcript_inserted: a.transcript_inserted,
+                content_hash: a.content_hash.clone(),
             }
         })
         .collect()
@@ -596,7 +604,7 @@ pub(super) fn import_add_notebook_with_extras(
 
     let remapped;
     let new_ws_id: String;
-    let imported_note_ids: Vec<String>;
+    let imported_note_ids: HashSet<String>;
     let staged = super::StagedAttachments::new(data_dir, data_att)?;
     {
         let tx = conn.transaction().map_err(dberr)?;
@@ -658,31 +666,32 @@ pub(super) fn import_add_notebook_with_extras(
         for f in crate::repo::transfer::bundle::parents_first(&remapped.folders) {
             super::insert_folder(&tx, f, false, &roles)?;
         }
+        let children = super::IndexedNoteChildren::from_bundle(&remapped);
         for n in &remapped.notes {
             super::insert_note(&tx, n)?;
-            for s in remapped.sections.iter().filter(|s| s.note_id == n.id) {
+            for s in children.sections(&n.id) {
                 super::insert_section(&tx, s)?;
             }
-            for s in remapped.sources.iter().filter(|s| s.note_id == n.id) {
+            for s in children.sources(&n.id) {
                 super::insert_source(&tx, s)?;
             }
-            for a in remapped.attachments.iter().filter(|a| a.note_id == n.id) {
+            for a in children.attachments(&n.id) {
                 super::insert_attachment(&tx, a)?;
             }
-            for r in remapped.note_regions.iter().filter(|r| r.note_id == n.id) {
+            for r in children.note_regions(&n.id) {
                 super::insert_note_region(&tx, r)?;
             }
-            for d in remapped.note_dates.iter().filter(|d| d.note_id == n.id) {
+            for d in children.note_dates(&n.id) {
                 super::insert_note_date(&tx, d)?;
             }
-            for nt in remapped.note_tags.iter().filter(|nt| nt.note_id == n.id) {
+            for nt in children.note_tags(&n.id) {
                 tx.execute(
                     "INSERT OR IGNORE INTO note_tags(note_id, tag_id, set_by) VALUES (?1,?2,'import')",
                     params![nt.note_id, nt.tag_id],
                 )
                 .map_err(dberr)?;
             }
-            for rc in remapped.routine_completions.iter().filter(|rc| rc.note_id == n.id) {
+            for rc in children.routine_completions(&n.id) {
                 super::insert_routine_completion(&tx, rc)?;
             }
             fts::fts_upsert(&tx, &n.id)?;
@@ -863,6 +872,9 @@ mod tests {
                     size_bytes: None,
                     position: 0,
                     created_at: now.clone(),
+                    transcript: None,
+                    transcript_inserted: 0,
+                    content_hash: None,
                 },
                 AttachmentRow {
                     id: "att-chart".to_string(),
@@ -874,6 +886,9 @@ mod tests {
                     size_bytes: None,
                     position: 1,
                     created_at: now.clone(),
+                    transcript: None,
+                    transcript_inserted: 0,
+                    content_hash: None,
                 },
                 AttachmentRow {
                     id: "att-int".to_string(),
@@ -885,6 +900,9 @@ mod tests {
                     size_bytes: None,
                     position: 2,
                     created_at: now.clone(),
+                    transcript: None,
+                    transcript_inserted: 0,
+                    content_hash: None,
                 },
             ],
             tags: vec![TagRow {
@@ -1783,6 +1801,21 @@ mod tests {
         assert!(orig_body.contains(&old_rel));
     }
 
+    /// 사본은 원본 바로 아래에 선다(2026-11-30) — position NULL 로 두면 맨 뒤로 갔다.
+    #[test]
+    fn duplicate_notebook_places_the_copy_right_below_the_original() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::run(&mut conn).unwrap();
+        let (ws, _, _) = seed_notebook_bundle_source(&mut conn);
+        let later = crate::repo::workspaces::create(&mut conn, "나중").unwrap().id;
+        let data_dir = tempfile::tempdir().unwrap();
+        let copy = super::super::duplicate_notebook(&mut conn, data_dir.path(), &ws, "사본").unwrap();
+        let ids: Vec<String> = crate::repo::workspaces::list(&conn).unwrap().0.into_iter().map(|w| w.id).collect();
+        let i = ids.iter().position(|id| *id == ws).unwrap();
+        assert_eq!(ids[i + 1], copy, "사본은 원본 바로 다음: {ids:?}");
+        assert_eq!(ids[i + 2], later, "원래 다음 노트북은 한 칸 밀린다: {ids:?}");
+    }
+
     #[test]
     fn duplicate_notebook_copies_everything_under_new_ids() {
         use crate::repo::calendar_marks as cal;
@@ -2289,5 +2322,188 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM automations WHERE name IN ('A','B')", [], |r| r.get(0))
             .unwrap();
         assert_eq!(leaked, 0, "실패한 extras 삽입 자체도 아무것도 남지 않아야 한다");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_import_add_notebook_vs_replace_2000_notes() {
+        let n = 2_000usize;
+        let now = crate::util::now_iso();
+        let mut c0 = Connection::open_in_memory().unwrap();
+        migrations::run(&mut c0).unwrap();
+        let version = migrations::current_version(&c0).unwrap();
+        drop(c0);
+
+        let mut notes = Vec::with_capacity(n);
+        let mut sections = Vec::with_capacity(n * 2);
+        let mut sources = Vec::with_capacity(n);
+        let mut attachments = Vec::with_capacity(n);
+        let mut note_regions = Vec::with_capacity(n);
+        let mut note_dates = Vec::with_capacity(n);
+        let mut note_tags = Vec::with_capacity(n);
+        let mut routine_completions = Vec::with_capacity(n);
+        for i in 0..n {
+            let nid = format!("n-{i}");
+            notes.push(NoteRow {
+                id: nid.clone(),
+                folder_id: "fo-1".to_string(),
+                title: format!("Note {i}"),
+                year: 2025,
+                is_favorite: 0,
+                exported_at: None,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                region: None,
+                status: None,
+                month: None,
+                day: None,
+                remind: 0,
+                end_year: None,
+                end_month: None,
+                end_day: None,
+                icon: None,
+                lat: None,
+                lng: None,
+                start_time: None,
+                end_time: None,
+                remind_offset_min: None,
+                rrule: None,
+                archived_at: None,
+                taint: None,
+                content_locked: 0,
+                status_at: None,
+            });
+            for p in 0..2 {
+                sections.push(SectionRow {
+                    id: format!("s-{i}-{p}"),
+                    note_id: nid.clone(),
+                    name: format!("Sec {p}"),
+                    body_md: format!("body {i} {p}"),
+                    position: p,
+                    kind: "text".to_string(),
+                    ai_origin: None,
+                });
+            }
+            sources.push(SourceRow {
+                id: format!("src-{i}"),
+                note_id: nid.clone(),
+                name: "s.txt".to_string(),
+                ext: "txt".to_string(),
+                body: "src".to_string(),
+                position: 0,
+                created_at: now.clone(),
+            });
+            attachments.push(AttachmentRow {
+                id: format!("a-{i}"),
+                note_id: nid.clone(),
+                name: "link".to_string(),
+                kind: "link".to_string(),
+                rel_path: None,
+                url: Some("https://example.com".to_string()),
+                size_bytes: None,
+                position: 0,
+                created_at: now.clone(),
+                transcript: None,
+                transcript_inserted: 0,
+                content_hash: None,
+            });
+            note_regions.push(NoteRegionRow {
+                id: format!("r-{i}"),
+                note_id: nid.clone(),
+                name: "Seoul".to_string(),
+                lat: 37.5,
+                lng: 127.0,
+                position: 0,
+                created_at: now.clone(),
+            });
+            note_dates.push(NoteDateRow {
+                id: format!("d-{i}"),
+                note_id: nid.clone(),
+                position: Some(1),
+                year: Some(2026),
+                month: Some(1),
+                day: Some(1),
+                end_year: None,
+                end_month: None,
+                end_day: None,
+                remind: 0,
+                created_at: now.clone(),
+                start_time: None,
+                end_time: None,
+                remind_offset_min: None,
+                rrule: None,
+                label: None,
+                date: None,
+                end_date: None,
+            });
+            note_tags.push(NoteTagRow { note_id: nid.clone(), tag_id: "t-1".to_string() });
+            routine_completions.push(RoutineCompletionRow {
+                note_id: nid,
+                occur_on: "2026-01-01".to_string(),
+                done_at: now.clone(),
+            });
+        }
+        let bundle = Bundle {
+            version,
+            workspaces: vec![WorkspaceRow { id: "ws-1".to_string(), name: "Bench".to_string(), created_at: now.clone() }],
+            folders: vec![FolderRow {
+                id: "fo-1".to_string(),
+                workspace_id: "ws-1".to_string(),
+                name: "Notes".to_string(),
+                position: 0,
+                is_open: 1,
+                created_at: now,
+                color_hue: None,
+                icon: None,
+                rules: None,
+                search_excluded: false,
+                ai_excluded: false,
+                parent_id: None,
+                auto_role: None,
+            }],
+            notes,
+            sections,
+            sources,
+            attachments,
+            tags: vec![TagRow { id: "t-1".to_string(), name: "bench".to_string() }],
+            note_tags,
+            settings: vec![],
+            workspace_regions: vec![],
+            workspace_eras: vec![],
+            workspace_statuses: vec![],
+            note_regions,
+            note_related_exclusions: vec![],
+            spaces: vec![],
+            space_items: vec![],
+            routine_completions,
+            note_dates,
+            workspace_settings: vec![],
+            timeline_routines: vec![],
+            calendar_sources: vec![],
+            calendar_marks: vec![],
+            calendar_mark_hides: vec![],
+            section_roles: vec![],
+            knowledge: Default::default(),
+            notebook_context: vec![],
+            habits: Default::default(),
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let empty_att = tmp.path().join("att");
+        std::fs::create_dir_all(&empty_att).unwrap();
+
+        let mut c_rep = Connection::open_in_memory().unwrap();
+        migrations::run(&mut c_rep).unwrap();
+        let t0 = std::time::Instant::now();
+        super::super::replace_merge::import_replace(&mut c_rep, tmp.path(), &bundle, &empty_att, &empty_att).unwrap();
+        let rep_ms = t0.elapsed().as_millis();
+
+        let mut c_add = Connection::open_in_memory().unwrap();
+        migrations::run(&mut c_add).unwrap();
+        let t1 = std::time::Instant::now();
+        import_add_notebook(&mut c_add, tmp.path(), &bundle, &empty_att, &empty_att).unwrap();
+        let add_ms = t1.elapsed().as_millis();
+
+        eprintln!("BENCH_IMPORT notes={n} replace_ms={rep_ms} add_notebook_ms={add_ms}");
     }
 }

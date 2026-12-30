@@ -13,6 +13,8 @@ pub mod diag;
 pub mod emoji;
 pub mod fonts;
 pub mod geocode;
+pub mod live_view;
+pub mod link_cards;
 pub mod migrate;
 pub mod notes;
 pub mod notifications;
@@ -203,4 +205,6 @@ impl From<crate::repo::sections::SectionWrite> for SectionUpdated {
 #[derive(Serialize)]
 pub struct RelatedResult {
     pub notes: Vec<NoteSummary>,
+    /// `notes` 와 같은 순서·길이 — 후보별로 실제 일치한 근거(W1a). 필드 추가만(기존 소비자 호환).
+    pub reasons: Vec<crate::repo::notes::RelatedReason>,
 }

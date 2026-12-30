@@ -27,6 +27,8 @@ export async function checkStorageAlertOnce(): Promise<void> {
   if (isOverStorageLimit(used, limitGb)) {
     pushNotice({
       key: STORAGE_NOTICE_KEY,
+      kind: "storage",
+      title: t("settings.storage_alert_title"),
       text: t("settings.storage_alert_over", { used: formatSize(used), limit: `${limitGb} GB` }),
       dismissLabel: t("common.close"),
     });

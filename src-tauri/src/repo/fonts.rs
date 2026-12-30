@@ -135,7 +135,7 @@ fn verify(bytes: &[u8], face: &CatalogFace) -> AppResult<()> {
     if bytes.len() as u64 != face.bytes {
         return Err(AppError::Io(format!("{}: size {} != {}", face.file, bytes.len(), face.bytes)));
     }
-    let got = format!("{:x}", Sha256::digest(bytes));
+    let got = hex::encode(Sha256::digest(bytes));
     if got != face.sha256 {
         return Err(AppError::Io(format!("{}: sha256 mismatch", face.file)));
     }
@@ -222,7 +222,7 @@ mod tests {
         let face = CatalogFace {
             file: "x.woff2".into(),
             url: String::new(),
-            sha256: format!("{:x}", Sha256::digest(b"abc")),
+            sha256: hex::encode(Sha256::digest(b"abc")),
             bytes: 3,
         };
         assert!(verify(b"abc", &face).is_ok());

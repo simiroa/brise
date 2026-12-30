@@ -2,10 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { IconCalendar } from "../icons";
 import { MonthCalendar } from "../calendar/MonthCalendar";
-import { parseDay } from "../../lib/dateUtils";
+import { parseDay, isoLocal } from "../../lib/dateUtils";
 import { shiftMonth } from "../leftpanel/expanded/calendarGrid";
 import { popoverRoot, useDismiss, useMenuPos } from "../../lib/ui";
-import { toIsoDateLocal } from "../home/dateFmt";
 import { t } from "../../i18n/t";
 import "./formControls.css";
 
@@ -22,7 +21,7 @@ export function DateCalendarButton({ value, onPick, disabled, testId, label }: {
   const btnRef = useRef<HTMLButtonElement>(null);
   const open = anchor !== null;
   useDismiss(open, [popRef, btnRef], () => setAnchor(null));
-  const base = parseDay(value) ?? toIsoDateLocal(new Date());
+  const base = parseDay(value) ?? isoLocal(new Date());
   const [view, setView] = useState({ year: Number(base.slice(0, 4)), month: Number(base.slice(5, 7)) - 1 });
   // 열 때마다 값이 있는 달로 — 값이 밖에서 바뀌었어도 따라간다.
   useEffect(() => {

@@ -1,22 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { call, callSilent } from "../../lib/invoke";
-import type { SyncStatusOutput } from "../../lib/commands.gen";
+import type { ShellInstallInfoOutput, SyncStatusOutput } from "../../lib/commands.gen";
+import { CopyIcon, SwapText, useCopied } from "../common/CopyFeedback";
 import { t } from "../../i18n/t";
 import { openExternalUrl } from "../../lib/urls";
 import { isBrowser } from "../../lib/env";
-import { IconCopy, IconExternalLink, IconGlobe, IconLink, IconSmartphone } from "../icons";
+import { IconExternalLink, IconGlobe, IconLink, IconSmartphone } from "../icons";
 import { Badge } from "../settings/Badge";
+import { isLoopback } from "../../lib/syncAddr";
 import { useOnboardingSession } from "../../stores/onboardingSession";
 
 const TAILSCALE_PRICING_URL = "https://tailscale.com/pricing";
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
-
-// Same check as SyncSection.tsx's isLoopback — sync_server::bind::pick_bind_addr falls back to
-// loopback when no Tailscale interface is up. Duplicated here (not exported there, and it's a
-// one-liner) rather than adding a cross-file import for one function.
-function isLoopback(boundAddr: string | null | undefined): boolean {
-  return !!boundAddr && boundAddr.startsWith("127.0.0.1:");
-}
 
 /** The QR's white quiet-zone box + caption — rendered by the wizard's left (art) column while
  * connected (replacing the illustration there), not inside this step. 네 모서리 틱(.ob-qr-corner)
@@ -42,7 +37,7 @@ export function ConnectQr({ svg }: { svg: string }) {
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)" }}>
         <div className="ob-qr-title">{t("onboarding.connect_qr_title")}</div>
         <div className="ob-hint" style={{ textAlign: "center" }}>
-          {t("settings.sync_qr_caption")}
+          {t("onboarding.connect_qr_caption")}
         </div>
       </div>
     </div>
@@ -66,9 +61,9 @@ export function OnboardingConnectStep() {
     setLocalStatus(s);
   };
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current); }, []);
+  // 번들에 폰 앱(APK)이 있는 빌드인지 — 없으면 안내가 "앱 설치"를 약속하지 않고 브라우저로 여는 길만 말한다.
+  const [apk, setApk] = useState(false);
+  const { copied, copy } = useCopied("onboarding", "url_copy_failed");
 
   // Read-only status check on mount so a re-run (server already enabled from a previous session)
   // shows its status instead of the start gate. Never fired in browser mode — this card, like
@@ -81,6 +76,12 @@ export function OnboardingConnectStep() {
       .catch(() => {
         /* callSilent() already logged (diag warn) — status stays null, gate renders as if fresh */
       });
+  }, [browser]);
+
+  useEffect(() => {
+    if (browser) return;
+    // silent-ok: callSilent() already logged; 조회 실패 = APK 없음으로 안내한다.
+    void callSilent<ShellInstallInfoOutput>("shell_install_info").then((r) => setApk(!!r?.available)).catch(() => {});
   }, [browser]);
 
   // 켜졌지만 아직 바인딩 전(pending)이면 running 이 될 때까지 짧게 다시 읽는다 — 안 그러면
@@ -109,19 +110,6 @@ export function OnboardingConnectStep() {
       /* call() already toasted the error — status stays as it was */
     } finally {
       setBusy(false);
-    }
-  };
-
-  // 사용자가 누른 복사 — 성공하면 잠깐 "복사됨". 주소는 화면에 그대로 보이므로 실패해도 손으로 고를 수 있다.
-  const copyUrl = async () => {
-    if (!status?.url) return;
-    try {
-      await navigator.clipboard.writeText(status.url);
-      setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // silent-ok: clipboard unavailable (webview permission) — the address stays visible and selectable.
     }
   };
 
@@ -202,9 +190,9 @@ export function OnboardingConnectStep() {
                     <span className="ob-inline-text ob-inline-text--mono" data-testid="onboarding-connect-url" title={status.url}>
                       {status.url}
                     </span>
-                    <button type="button" className="btn ob-btn-inline" onClick={() => void copyUrl()} data-testid="onboarding-connect-copy-btn">
-                      <IconCopy size={14} />
-                      {copied ? t("onboarding.connect_copied") : t("onboarding.connect_copy_addr")}
+                    <button type="button" className="btn ob-btn-inline" onClick={() => void copy(status.url!)} data-testid="onboarding-connect-copy-btn">
+                      <CopyIcon copied={copied} />
+                      <SwapText>{copied ? t("onboarding.connect_copied") : t("onboarding.connect_copy_addr")}</SwapText>
                     </button>
                   </div>
                 )}
@@ -235,13 +223,12 @@ export function OnboardingConnectStep() {
         )}
       </div>
 
-      <div className="ob-card" data-dim="true" aria-disabled="true" data-testid="onboarding-connect-app-install" style={{ padding: "var(--space-5) var(--space-7)", gap: "var(--space-2)" }}>
+      <div className="ob-card" data-testid="onboarding-connect-app-install" style={{ padding: "var(--space-5) var(--space-7)", gap: "var(--space-2)" }}>
         <div className="ob-card-head">
           <IconSmartphone size={18} />
           <span className="ob-card-title">{t("onboarding.connect_app_title")}</span>
-          <Badge>{t("onboarding.connect_app_badge")}</Badge>
         </div>
-        <span className="ob-hint">{t("onboarding.connect_app_desc")}</span>
+        <span className="ob-hint">{t(apk ? "onboarding.connect_app_desc" : "onboarding.connect_web_desc")}</span>
       </div>
     </div>
   );

@@ -1,17 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useNotesStore } from "../../../stores/notes";
-import type { DateRangeKey, RegionFilter } from "../../../stores/search";
+import type { FilterAxes } from "../../../stores/search";
 import { createOffsetTracker } from "./windowLoad";
 
 export interface FolderWindowsInput {
   searchActive: boolean;
   openFolderKey: string;
   filterAxesKey: string;
-  selectedTags: string[];
-  tagMode: "or" | "and";
-  regionFilter: RegionFilter | null;
-  statusFilter: string[];
-  dateRange: DateRangeKey | null;
+  axes: FilterAxes;
 }
 
 export function useFolderWindows(input: FolderWindowsInput): { treePending: boolean } {
@@ -19,11 +15,7 @@ export function useFolderWindows(input: FolderWindowsInput): { treePending: bool
     searchActive,
     openFolderKey,
     filterAxesKey,
-    selectedTags,
-    tagMode,
-    regionFilter,
-    statusFilter,
-    dateRange,
+    axes,
   } = input;
 
   const setFolderNotes = useNotesStore((s) => s.setFolderNotes);
@@ -31,8 +23,8 @@ export function useFolderWindows(input: FolderWindowsInput): { treePending: bool
   const folderOffsets = useRef(createOffsetTracker()).current;
   const [treePending, setTreePending] = useState(false);
 
-  const axesRef = useRef({ selectedTags, tagMode, regionFilter, statusFilter, dateRange });
-  axesRef.current = { selectedTags, tagMode, regionFilter, statusFilter, dateRange };
+  const axesRef = useRef(axes);
+  axesRef.current = axes;
 
   useEffect(() => {
     if (searchActive) return;
@@ -42,13 +34,7 @@ export function useFolderWindows(input: FolderWindowsInput): { treePending: bool
     folderOffsets.clear();
     for (const fid of openIds) folderOffsets.claim(fid, 0);
 
-    const {
-      selectedTags: tags,
-      tagMode: mode,
-      regionFilter: region,
-      statusFilter: statuses,
-      dateRange: range,
-    } = axesRef.current;
+    const axesNow = axesRef.current;
     let cancelled = false;
     setTreePending(true);
 
@@ -58,12 +44,8 @@ export function useFolderWindows(input: FolderWindowsInput): { treePending: bool
         const pages = await Promise.all(
           openIds.map((fid) =>
             noteQuery({
+              ...axesNow,
               folderIds: [fid],
-              selectedTags: tags,
-              tagMode: mode,
-              regionFilter: region ?? undefined,
-              statusFilter: statuses,
-              dateRange: range,
               sort: "year_asc",
               offset: 0,
               limit: TREE_NOTE_WINDOW,

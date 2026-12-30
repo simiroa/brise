@@ -15,6 +15,10 @@ import { call } from "../../../lib/invoke";
 import { moveNote } from "../../../lib/noteActions";
 import { useNotesStore } from "../../../stores/notes";
 import { useCalendarDrag } from "./useCalendarDrag";
+import { addRefToChat, dayLabel, useCanAddToChat } from "../../../lib/addToChat";
+
+/** 날짜 칸을 끌어 챗에 놓았다(chat-answer-ui W8). */
+const dropDayOnChat = (day: string) => addRefToChat({ t: "day", day }, dayLabel(day));
 
 export function usePendingRangeNote(opts: {
   /** 순수 클릭(드래그가 아닌)일 때 useCalendarDrag 가 부르는 날짜 선택. */
@@ -50,8 +54,9 @@ export function usePendingRangeNote(opts: {
     [createNote],
   );
 
+  const canChat = useCanAddToChat();
   const { popover, closePopover, isDragHighlighted, onCellPointerDown, onCellPointerEnter } =
-    useCalendarDrag(onPick, onRangeDropped);
+    useCalendarDrag(onPick, onRangeDropped, canChat ? dropDayOnChat : undefined);
 
   // 취소·Escape·바깥 클릭(그리드 pointerdown → closePopover, useCalendarDrag)이 전부 지나는
   // **한 지점**: 팝오버가 닫혔는데 확정되지 않은 노트가 남아 있으면 하드 삭제한다 — 사용자에게

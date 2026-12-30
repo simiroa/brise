@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, act, waitFor, within } from "@testing-library/react";
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class {
@@ -332,7 +332,7 @@ describe("DiagramSection v2", () => {
     });
   });
 
-  describe("W9 선택 버블", () => {
+  describe("W9 선택 도구(도크)", () => {
     const open = async (touch = false) => {
       render(<DiagramSection section={section(body("루트\n  가\n  나"))} touch={touch} />);
       const host = await screen.findByTestId("map-canvas");
@@ -342,35 +342,62 @@ describe("DiagramSection v2", () => {
     };
     const flush = () => act(async () => void (await flushAll()));
 
-    it("노드를 선택하면 버블이 뜨고, 해제하면 사라지며, 도구줄엔 노드 동사가 없다", async () => {
-      const host = await open();
-      expect(screen.queryByTestId("map-bubble")).toBeNull();
+    it("노드를 선택하면 도크가 노드 맥락(모양·색)으로 바뀌고, 이름표를 누르면 선택이 풀린다", async () => {
+      await open();
+      const dock = screen.getByTestId("diagram-view-tools");
+      expect(dock.getAttribute("role")).toBe("toolbar");
+      expect(dock.querySelector("[data-testid=\"map-tone-dots\"]")).toBeNull();
       fireEvent.click(screen.getByTestId("map-node-n2"));
-      const bubble = await screen.findByTestId("map-bubble");
-      expect(bubble.getAttribute("role")).toBe("toolbar");
-      const top = screen.getByTestId("map-bubble-top"); // 노드 위 = 모양, 아래 = 색 — 따로 뜬 두 줄
-      expect(top.getAttribute("role")).toBe("toolbar");
-      expect(top.querySelector("[data-testid=\"map-shape-btns\"]")).not.toBeNull();
-      expect(bubble.querySelector("[data-testid=\"map-tone-dots\"]")).not.toBeNull();
-      expect(screen.getByTestId("diagram-view-tools").querySelector("[data-testid=\"map-tone-dots\"]")).toBeNull();
-      fireEvent.keyDown(host, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByTestId("map-bubble")).toBeNull());
+      await waitFor(() => expect(dock.querySelector("[data-testid=\"map-tone-dots\"]")).not.toBeNull());
+      expect(dock.querySelector("[data-testid=\"map-shape-btns\"]")).not.toBeNull();
+      expect(screen.queryByTestId("map-bubble")).toBeNull();
+      fireEvent.click(within(screen.getByTestId("editor-dock-path")).getByRole("button"));
+      await waitFor(() => expect(dock.querySelector("[data-testid=\"map-tone-dots\"]")).toBeNull());
+      expect(screen.getByTestId("map-node-n2").getAttribute("data-selected")).toBeNull();
     });
 
-    it("다중 선택은 버블 하나에서 개수 표시와 일괄 변경", async () => {
+    it("Esc 는 선택을 풀고 도크는 전체 맥락(방향·정리·검색)으로 돌아온다", async () => {
+      const host = await open();
+      fireEvent.click(screen.getByTestId("map-node-n2"));
+      await screen.findByTestId("diagram-node-delete");
+      fireEvent.keyDown(host, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByTestId("diagram-node-delete")).toBeNull());
+      expect(screen.getByTestId("diagram-arrange")).toBeTruthy();
+    });
+
+    it("다중 선택은 도크 한 곳에서 개수 표시와 일괄 변경", async () => {
       const host = await open();
       fireEvent.keyDown(host, { key: "a", ctrlKey: true });
-      const bubble = await screen.findByTestId("map-bubble");
-      expect(bubble.textContent).toContain("3");
-      fireEvent.click(bubble.querySelector<HTMLElement>(".map-tone-dot[data-tone=\"done\"]")!);
+      const dock = screen.getByTestId("diagram-view-tools");
+      await waitFor(() => expect(dock.textContent).toContain("3"));
+      fireEvent.click(dock.querySelector<HTMLElement>(".map-tone-dot[data-tone=\"done\"]")!);
       await flush();
       expect(lastSaved()?.nodes.every((n) => n.color === "done")).toBe(true);
     });
 
-    it("읽기 전용(터치)에선 버블이 없다", async () => {
+    it("노드 추가 버튼: 노드를 고르면 그 자식, 아무것도 안 고르면 루트", async () => {
+      await open();
+      fireEvent.click(screen.getByTestId("map-node-n2"));
+      await screen.findByTestId("diagram-node-delete");
+      fireEvent.click(screen.getByTestId("diagram-add-node"));
+      await flush();
+      expect(lastSaved()?.nodes.find((n) => n.id === "n4")?.parent).toBe("n2");
+    });
+
+    it("도구는 하단 도크에 있다 — ⋯ 에 PNG 저장·첨부·Mermaid 복사", async () => {
+      await open();
+      fireEvent.click(screen.getByTestId("diagram-dock-more"));
+      expect(screen.getByTestId("diagram-export-png")).toBeTruthy();
+      expect(screen.getByTestId("diagram-export-png-attach")).toBeTruthy();
+      expect(screen.getByTestId("diagram-copy-mermaid")).toBeTruthy();
+    });
+
+    it("읽기 전용(터치)에선 선택 도구가 없고 되돌리기·내보내기도 없다", async () => {
       await open(true);
       fireEvent.click(screen.getByTestId("map-node-n2"));
-      expect(screen.queryByTestId("map-bubble")).toBeNull();
+      expect(screen.queryByTestId("diagram-node-delete")).toBeNull();
+      expect(screen.queryByTestId("diagram-undo")).toBeNull();
+      expect(screen.queryByTestId("diagram-dock-more")).toBeNull();
     });
   });
 

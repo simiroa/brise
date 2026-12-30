@@ -787,6 +787,67 @@ pub fn add_chart_ref(
     })
 }
 
+/// 포인트(= 북마크, V138) — 노트 안 한 지점(섹션 + 앵커)에 이름을 붙인 첨부. kind='bookmark', `url = "<section_id>#<anchor>"`, 파일 없음.
+/// 앵커는 불투명 문자열이다 — 프런트(lib/bookmarks.ts)가 정한다: `pt-<id>`(글·시트·관계도 — 위치는 섹션 본문 안에서 같이 움직인다),
+/// 페이지 `b-<bid>`·`h-N`. V140 이 구형 행(cell-A1·q:·node-)을 전부 지웠다.
+/// 검증: 노트 실재 · 섹션 실재 + **같은 노트 소속** · 이름·앵커 비어 있지 않음. 같은 url 이 이미 있으면 그 행을 돌려준다(멱등).
+/// 섹션이 지워져도 행은 남는다(chart 와 같다 — 패널이 "원본 없음"을 그린다).
+pub fn add_bookmark(conn: &Connection, note_id: &str, section_id: &str, anchor: &str, name: &str) -> AppResult<Attachment> {
+    require_note(conn, note_id)?;
+    let name = name.trim();
+    let anchor = anchor.trim();
+    if name.is_empty() || anchor.is_empty() {
+        return Err(AppError::Validation("bookmark name or anchor is empty".to_string()));
+    }
+    if anchor.chars().count() > 200 || anchor.chars().any(char::is_control) {
+        return Err(AppError::Validation("bookmark anchor is too long or has control characters".to_string()));
+    }
+    let sec_note: Option<String> = conn
+        .query_row("SELECT note_id FROM sections WHERE id=?1", [section_id], |r| r.get(0))
+        .optional()
+        .map_err(dberr)?;
+    match sec_note {
+        None => return Err(AppError::NotFound(format!("section not found: {section_id}"))),
+        Some(n) if n != note_id => return Err(AppError::Validation("bookmark section belongs to another note".to_string())),
+        _ => {}
+    }
+    let url = format!("{section_id}#{anchor}");
+    let existing: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT id, name, position FROM attachments WHERE note_id=?1 AND kind='bookmark' AND url=?2",
+            params![note_id, url],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(dberr)?;
+    let (id, name, position) = match existing {
+        Some(row) => row,
+        None => {
+            let pos = next_pos(conn, note_id)?;
+            let id = new_id();
+            conn.execute(
+                "INSERT INTO attachments(id, note_id, name, kind, rel_path, url, size_bytes, position, created_at)
+                 VALUES (?1, ?2, ?3, 'bookmark', NULL, ?4, NULL, ?5, ?6)",
+                params![id, note_id, name, url, pos, now_iso()],
+            )
+            .map_err(dberr)?;
+            (id, name.to_string(), pos)
+        }
+    };
+    Ok(Attachment {
+        id,
+        name,
+        kind: "bookmark".to_string(),
+        rel_path: None,
+        ext_path: None,
+        url: Some(url),
+        size_bytes: None,
+        position,
+        transcript: None,
+        transcript_inserted: false,
+    })
+}
+
 pub fn remove(conn: &mut Connection, data_dir: &Path, id: &str) -> AppResult<bool> {
     type Row = (Option<String>, Option<String>, String, String, Option<String>);
     let row: Option<Row> = conn
@@ -936,7 +997,7 @@ pub fn open(conn: &Connection, data_dir: &Path, id: &str) -> AppResult<OpenTarge
     // internal 은 url 에 대상 note id 를 담을 뿐 OS/브라우저로 여는 대상이 아니다 —
     // 프론트가 selectNote 로 처리한다. attachment_open 으로 오면 명시적 거부.
     // chart 도 같다 — url 은 "<section_id>#<chart_id>" 참조일 뿐이다(add_chart_ref).
-    if kind == "internal" || kind == "chart" {
+    if kind == "internal" || kind == "chart" || kind == "bookmark" {
         return Err(AppError::Validation(format!(
             "{kind} attachments are opened in-app, not via attachment_open"
         )));
@@ -1353,6 +1414,35 @@ mod tests {
         // 존재하지 않는 대상 노트로 internal 링크 시 NotFound.
         let bad = add_internal(&mut conn, "note1", "nonexistent", "x");
         assert!(matches!(bad, Err(AppError::NotFound(_))));
+    }
+
+    /// V138: 북마크 왕복 — 추가 → 같은 url 은 같은 행 → 다른 노트 섹션·빈 이름·없는 섹션은 거부 → 섹션이 지워져도 행이 남고
+    /// → 갤러리 전체 탭에는 안 나온다. 기존 종류(chart 포함)는 마이그레이션 뒤에도 그대로 들어간다.
+    #[test]
+    fn add_bookmark_roundtrip_and_gallery_exclusion() {
+        let mut conn = setup_db();
+        let sec = crate::repo::sections::create(&mut conn, "note1", None).unwrap().id;
+        crate::repo::sections::create(&mut conn, "note1", None).unwrap();
+        let other = crate::repo::sections::create(&mut conn, "note2", None).unwrap().id;
+
+        let b = add_bookmark(&conn, "note1", &sec, "pt-ab12cd34", "결론 장").unwrap();
+        assert_eq!(b.kind, "bookmark");
+        assert_eq!(b.url.as_deref(), Some(format!("{sec}#pt-ab12cd34").as_str()));
+        assert_eq!(add_bookmark(&conn, "note1", &sec, "pt-ab12cd34", "다른 이름").unwrap().id, b.id, "멱등");
+        assert!(matches!(add_bookmark(&conn, "note1", &other, "x", "n"), Err(AppError::Validation(_))), "다른 노트 섹션");
+        assert!(matches!(add_bookmark(&conn, "note1", "nope", "x", "n"), Err(AppError::NotFound(_))));
+        assert!(matches!(add_bookmark(&conn, "note1", &sec, "  ", "n"), Err(AppError::Validation(_))));
+        assert!(matches!(add_bookmark(&conn, "note1", &sec, "x", " "), Err(AppError::Validation(_))));
+        assert!(matches!(add_bookmark(&conn, "note1", &sec, "a\nb", "n"), Err(AppError::Validation(_))), "제어문자");
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(open(&conn, dir.path(), &b.id), Err(AppError::Validation(_))), "열기는 인앱 전용");
+
+        let all = crate::repo::attachment_query::query(&conn, dir.path(), crate::repo::attachment_query::AttachmentQuery::default()).unwrap();
+        assert!(!all.items.iter().any(|i| i.kind == "bookmark"), "갤러리에 북마크는 안 나온다");
+
+        crate::repo::sections::delete(&mut conn, &sec).unwrap();
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM attachments WHERE kind='bookmark'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1, "섹션이 지워져도 행은 남는다");
     }
 
     const SHEET_WITH_CHART: &str = r#"{"v":1,"rows":3,"cols":[{"w":80},{"w":80}],"cells":{"A1":{"raw":"x"},"B1":{"raw":"1"}},"charts":[{"id":"c1","type":"bar","title":"매출","series":["B1:B3"]}]}"#;

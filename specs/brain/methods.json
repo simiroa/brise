@@ -1,0 +1,163 @@
+{
+  "_comment": "세컨드 브레인 방식(골격) 7개 + 기본 — PLAN-2026-11-18-brain-methods M3. 시안 docs/mockups/2026-11-17-card-frame/settings-brain.html 의 M·SAME 을 엔진 모양으로 옮긴 것. Rust(automation::methods)와 화면(BrainPageCards)이 같이 읽는다. skel = [키, 이름, 성격, 하위 폴더 받음(0/1), 들어오는 것, 분류 대상 아님(0/1)]. 성격 = material·record·wiki·work·guide·archive. 카드 단계의 폴더 참조: @inbox = 받은편지함(원천 역할), @cls = 분류 대상 골격 폴더 전부, 그 밖 = 골격 키. 조건 값 @keep = 받은편지함 '임시' 상태. 기본(basic)의 자료·기록·위키 설명은 역할 지침 파일(specs/ai/prompts/automation/roles/*.md)이고 카드는 내장 기본 세트다.",
+  "layers": {
+    "r": ["r", "기록", "record", 0, "", 1],
+    "w": ["w", "위키", "wiki", 0, "", 1],
+    "g": ["g", "지침", "guide", 0, "방식 지침 노트 — 내가 고치고 AI는 읽기만", 1]
+  },
+  "methods": {
+    "basic": {
+      "name": "기본", "version": 1,
+      "what": "자료 · 기록 · 위키",
+      "skel": [["m", "자료", "material", 1, "", 0]],
+      "subs": [],
+      "acts": {},
+      "cards": []
+    },
+    "para": {
+      "name": "PARA", "version": 1,
+      "what": "실행 가능성으로 4칸",
+      "skel": [
+        ["p1", "1 프로젝트", "work", 1, "마감·발표·제출·출시가 있는 일", 0],
+        ["p2", "2 영역", "work", 1, "건강·운동·돈·가족·집처럼 계속 돌보는 책임", 0],
+        ["p3", "3 자료", "material", 1, "참고·아티클·링크·논문처럼 언젠가 볼 것", 0],
+        ["p4", "4 보관", "archive", 0, "'완료'된 프로젝트가 옮겨 온다", 1]
+      ],
+      "subs": [["p1", "앱 출시"], ["p2", "건강"]],
+      "acts": { "요약할 때": "프로젝트마다 진척 3줄 · 막힌 것 1줄 · 다음 할 일 1줄" },
+      "cards": [
+        { "name": "받은편지함 정리", "when": { "kind": "arrive" }, "steps": [{ "verb": "tidy", "from": ["@inbox"], "to": ["@cls"], "memo": "새 노트가 들어오면 폴더 설명대로 분류한다 — 하위 폴더 이름이 맞으면 그 안으로. 안 맞으면 물어본다." }] },
+        { "name": "끝난 프로젝트 보관", "when": { "kind": "arrive", "event": "status", "folder": "p1" }, "steps": [{ "verb": "move", "from": ["p1"], "to": ["p4"], "conds": [{ "field": "status", "op": "is", "value": "done" }], "memo": "프로젝트 노트가 '완료'가 되면 4 보관으로" }] },
+        { "name": "주간 리뷰", "when": { "kind": "repeat", "rrule": "FREQ=WEEKLY;BYDAY=FR", "times": ["17:00"] }, "steps": [{ "verb": "summarize", "from": ["p1"], "to": ["r"], "memo": "이번 주 프로젝트 노트를 주간 리뷰 한 장으로" }] }
+      ]
+    },
+    "zettel": {
+      "name": "제텔카스텐", "version": 1,
+      "what": "생각 하나 = 노트 하나, 잇는다",
+      "inbox_keep": "임시",
+      "skel": [
+        ["z2", "문헌 노트", "work", 0, "책·글·강연·논문처럼 출처가 있는 것", 0],
+        ["z3", "영구 노트", "work", 0, "내 말로 다듬은 생각 — '다듬기' 카드만 옮겨 온다", 1],
+        ["z4", "색인", "wiki", 0, "주제별 구조 노트(MOC) — AI가 가꾼다", 1]
+      ],
+      "subs": [],
+      "acts": {
+        "다시 쓸 때": "한 노트에 생각 하나 · 내 말로 · 관련 영구 노트를 [[제목]]으로 두 개 이상 잇는다",
+        "색인을 가꿀 때": "주제마다 구조 노트 · 노트마다 '왜 여기 있는지' 한 줄"
+      },
+      "cards": [
+        { "name": "메모 받기", "when": { "kind": "arrive" }, "inbox_keep": true, "steps": [{ "verb": "tidy", "from": ["@inbox"], "to": ["z2"], "memo": "출처(책·글·강연·논문)가 있으면 문헌 노트로. 출처 없는 생각은 받은편지함에 남긴다." }] },
+        { "name": "영구 노트로 다듬기", "when": { "kind": "repeat", "rrule": "FREQ=DAILY", "times": ["21:00"] }, "steps": [{ "verb": "rewrite", "from": ["@inbox"], "conds": [{ "field": "status", "op": "is", "value": "@keep" }], "memo": "'임시' 메모를 내 말로 다듬는다 — 한 노트에 생각 하나" }, { "verb": "move", "input": "prev", "to": ["z3"], "memo": "다듬은 메모를 영구 노트로" }] },
+        { "name": "색인 가꾸기", "when": { "kind": "repeat", "rrule": "FREQ=WEEKLY;BYDAY=SU", "times": ["09:00"] }, "steps": [{ "verb": "wiki_add", "from": ["z3"], "to": ["z4"], "memo": "새 영구 노트를 주제 색인에 엮는다" }] }
+      ]
+    },
+    "llm": {
+      "name": "LLM 위키", "version": 1,
+      "what": "원천은 그대로, AI가 위키를 가꾼다",
+      "skel": [
+        ["l1", "원천", "material", 0, "들어온 것은 모두 여기 — 고치지 않는다", 0],
+        ["l2", "위키", "wiki", 0, "주제 노트 — 요약(갱신) + 로그(덧붙이기만)", 1]
+      ],
+      "subs": [],
+      "acts": {
+        "위키를 가꿀 때": "주제 노트 = 요약(갱신) + 로그(덧붙이기만, 출처 링크) · 겹치는 주제는 합친다",
+        "지침을 고칠 때": "점검 결과를 규칙으로 반영하고 '변경 기록'에 남긴다"
+      },
+      "cards": [
+        { "name": "원천 받기", "when": { "kind": "arrive" }, "steps": [{ "verb": "tidy", "from": ["@inbox"], "to": ["l1"], "memo": "새 노트는 모두 원천으로 — 본문은 고치지 않는다" }] },
+        { "name": "위키 가꾸기", "when": { "kind": "repeat", "rrule": "FREQ=DAILY", "times": ["07:00"] }, "steps": [{ "verb": "wiki_add", "from": ["l1"], "to": ["l2"], "memo": "원천의 새 노트를 위키 주제 노트에 쌓는다" }] },
+        { "name": "위키 점검", "when": { "kind": "repeat", "rrule": "FREQ=WEEKLY;BYDAY=MO", "times": ["09:00"] }, "steps": [{ "verb": "lint", "from": ["l2"], "memo": "끊긴 링크·겹치는 주제를 점검하고 지침 고칠 점을 남긴다" }] }
+      ]
+    },
+    "gtd": {
+      "name": "GTD", "version": 1,
+      "what": "다음 행동이 보이게",
+      "skel": [
+        ["g1", "다음 행동", "work", 1, "바로 할 한 걸음 — 전화·사기·보내기·갈기·예약", 0],
+        ["g2", "기다리는 중", "work", 0, "답장·회신·배송처럼 남이 할 차례", 0],
+        ["g3", "프로젝트", "work", 1, "여러 단계가 필요한 일 — 준비·계획·이사", 0],
+        ["g4", "언젠가·아마도", "material", 0, "언젠가·배우고 싶은·가 보고 싶은", 0],
+        ["g5", "참고", "material", 0, "참고·자료·링크·아티클", 0],
+        ["g6", "끝냄", "archive", 0, "'완료'된 행동이 옮겨 온다", 1]
+      ],
+      "subs": [["g1", "@집"], ["g1", "@회사"]],
+      "acts": { "요약할 때": "주간 리뷰: 막힌 행동 · 기다린 지 일주일 넘은 것 · 다음 주에 할 것" },
+      "cards": [
+        { "name": "받은편지함 비우기", "when": { "kind": "arrive" }, "steps": [{ "verb": "tidy", "from": ["@inbox"], "to": ["@cls"], "memo": "새 노트를 다음 행동·기다리는 중·프로젝트·언젠가·참고로 — '@집'·'@회사'가 붙으면 그 하위 폴더로" }] },
+        { "name": "끝낸 행동 치우기", "when": { "kind": "arrive", "event": "status" }, "steps": [{ "verb": "move", "from": ["g1", "g3"], "to": ["g6"], "conds": [{ "field": "status", "op": "is", "value": "done" }], "memo": "'완료'가 되면 끝냄으로" }] },
+        { "name": "주간 리뷰", "when": { "kind": "repeat", "rrule": "FREQ=WEEKLY;BYDAY=FR", "times": ["17:00"] }, "steps": [{ "verb": "summarize", "from": ["g1", "g2"], "to": ["r"], "memo": "다음 행동·기다리는 중을 돌아보는 주간 리뷰" }] }
+      ]
+    },
+    "jd": {
+      "name": "Johnny.Decimal", "version": 1,
+      "what": "번호로 찾는 영역·카테고리",
+      "skel": [
+        ["j1", "10-19 생활", "work", 1, "집·돈·건강", 0],
+        ["j2", "20-29 일", "work", 1, "회의·보고서·고객", 0],
+        ["j3", "30-39 취미", "work", 1, "사진·여행·요리", 0]
+      ],
+      "subs": [["j1", "11 집"], ["j1", "12 돈"], ["j2", "21 회의"], ["j2", "22 보고서"], ["j3", "31 사진"]],
+      "acts": { "이름 붙일 때": "카테고리 번호 + 순번 (예: 21.04 회의 — 주간)" },
+      "cards": [
+        { "name": "번호 자리로", "when": { "kind": "arrive" }, "steps": [{ "verb": "tidy", "from": ["@inbox"], "to": ["@cls"], "memo": "새 노트를 카테고리 번호 폴더로 — 하위 폴더 이름이 맞으면 그 안으로. 맞는 자리가 없으면 물어본다." }] }
+      ]
+    },
+    "lyt": {
+      "name": "LYT · ACCESS", "version": 1,
+      "what": "지도(MOC)로 엮는다",
+      "skel": [
+        ["a1", "Atlas 지도", "wiki", 0, "주제 지도(MOC) — AI가 엮는다", 1],
+        ["a2", "Calendar 날짜", "record", 0, "날짜가 붙은 기록·일지·회의", 0],
+        ["a3", "Cards 생각", "work", 0, "내 생각·아이디어·주장", 0],
+        ["a4", "Sources 출처", "material", 0, "책·글·영상처럼 출처가 있는 것", 0],
+        ["a5", "Spaces 일", "work", 1, "진행 중인 일·프로젝트·역할", 0]
+      ],
+      "subs": [["a5", "회사"]],
+      "acts": { "지도를 엮을 때": "주제마다 지도 노트 · 생각과 출처를 잇는 이유를 한 줄" },
+      "cards": [
+        { "name": "정리하기", "when": { "kind": "arrive" }, "steps": [{ "verb": "tidy", "from": ["@inbox"], "to": ["@cls", "a2"], "memo": "새 노트를 날짜·생각·출처·일로 — 애매하면 물어본다" }] },
+        { "name": "지도 엮기", "when": { "kind": "repeat", "rrule": "FREQ=WEEKLY;BYDAY=SU", "times": ["09:00"] }, "steps": [{ "verb": "wiki_add", "from": ["a3", "a4"], "to": ["a1"], "memo": "새 생각·출처를 주제 지도에 엮는다" }] }
+      ]
+    },
+    "daily": {
+      "name": "데일리 노트", "version": 1,
+      "what": "하루 한 장, 주에 한 번 뽑아낸다",
+      "skel": [
+        ["d1", "일지", "record", 0, "하루 기록·메모 — 날짜별", 0],
+        ["d2", "할 일", "work", 0, "할 일·해야·마감", 0],
+        ["d3", "아이디어", "work", 0, "아이디어·생각·떠오른", 0],
+        ["d4", "사람", "work", 0, "만난 사람·연락·대화", 0]
+      ],
+      "subs": [],
+      "acts": { "뽑아낼 때": "일지에서 할 일·아이디어·사람 이야기를 찾아 해당 폴더 노트에 링크로 남긴다" },
+      "cards": [
+        { "name": "오늘 일지에 붙이기", "when": { "kind": "arrive" }, "steps": [{ "verb": "tidy", "from": ["@inbox"], "to": ["@cls", "d1"], "memo": "할 일·아이디어·사람이 아니면 오늘 일지로" }] },
+        { "name": "주간 뽑아내기", "when": { "kind": "repeat", "rrule": "FREQ=WEEKLY;BYDAY=FR", "times": ["17:00"] }, "steps": [{ "verb": "summarize", "from": ["d1"], "to": ["r"], "memo": "한 주 일지를 훑어 정리 노트를 만든다" }] }
+      ]
+    }
+  },
+  "same": {
+    "m": { "para": "p3", "zettel": "z2", "llm": "l1", "gtd": "g5", "lyt": "a4" },
+    "w": { "zettel": "z4", "llm": "l2", "lyt": "a1" },
+    "p3": { "basic": "m", "zettel": "z2", "llm": "l1", "gtd": "g5", "lyt": "a4" },
+    "z2": { "basic": "m", "para": "p3", "llm": "l1", "gtd": "g5", "lyt": "a4" },
+    "l1": { "basic": "m", "para": "p3", "zettel": "z2", "gtd": "g5", "lyt": "a4" },
+    "g5": { "basic": "m", "para": "p3", "zettel": "z2", "llm": "l1", "lyt": "a4" },
+    "a4": { "basic": "m", "para": "p3", "zettel": "z2", "llm": "l1", "gtd": "g5" },
+    "p1": { "gtd": "g3", "lyt": "a5" },
+    "g3": { "para": "p1", "lyt": "a5" },
+    "a5": { "para": "p1", "gtd": "g3" },
+    "z3": { "lyt": "a3", "daily": "d3" },
+    "a3": { "zettel": "z3", "daily": "d3" },
+    "d3": { "zettel": "z3", "lyt": "a3" },
+    "z4": { "basic": "w", "para": "w", "llm": "l2", "gtd": "w", "jd": "w", "lyt": "a1", "daily": "w" },
+    "l2": { "basic": "w", "para": "w", "zettel": "z4", "gtd": "w", "jd": "w", "lyt": "a1", "daily": "w" },
+    "a1": { "basic": "w", "para": "w", "zettel": "z4", "llm": "l2", "gtd": "w", "jd": "w", "daily": "w" },
+    "p4": { "gtd": "g6" },
+    "g6": { "para": "p4" },
+    "d2": { "gtd": "g1" },
+    "g1": { "daily": "d2" },
+    "a2": { "daily": "d1" },
+    "d1": { "lyt": "a2" }
+  }
+}

@@ -1,0 +1,60 @@
+/* 노트 탭 폴더 트리 — MobileNotesTree.tsx / MobileTreeRow.tsx */
+.mobile-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 var(--m-gutter);
+}
+.mobile-tree { padding-top: var(--space-2); }
+/* V11: the list pads --m-gutter (16); a row bleeds 8px into it so the hover/active fill has room
+ * while its icon + text start exactly on the 16px line shared with topbar/tab bar/cards. */
+.mobile-tree-row {
+  width: calc(100% + var(--space-3) * 2);
+  margin-inline: calc(var(--space-3) * -1);
+  min-height: var(--m-hit);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mobile-tree-row:active { background: var(--state-press); }
+.mobile-tree-row--section { font-weight: 600; }
+.mobile-tree-row--note { align-items: center; }
+.mobile-tree-row--sub,
+.mobile-tree-row--deep { padding-inline-start: calc(var(--space-3) + var(--space-8)); }
+.mobile-tree-row--skeleton { pointer-events: none; }
+.mobile-tree-divider { height: 1px; margin: var(--space-2) 0; background: var(--divider); }
+.mobile-tree-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--m-body);
+}
+.mobile-tree-row-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--m-meta);
+  color: var(--faint);
+}
+.mobile-tree-row-count {
+  flex: none;
+  font-size: var(--m-meta);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+/* ＋ 가 떠 있는 동안 목록 끝을 ＋ 높이만큼 더 내려 마지막 행의 오른쪽 끝(개수)이 ＋ 위로 스크롤돼 오게 한다. */
+.mobile-notes-tab .mobile-tree {
+  --m-tree-fab-clear: 80px;
+  padding-bottom: var(--m-tree-fab-clear);
+}

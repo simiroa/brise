@@ -15,7 +15,7 @@ import {
   appendFolderNotesInState,
 } from "./noteWindowCache";
 import { bumpNoteQueryVersion } from "../lib/noteQuery";
-import { isBrowser, isMobileViewport } from "../lib/env";
+import { isPhoneApp } from "../lib/env";
 import type { NotesState } from "./notes";
 
 export interface NotesTreeSlice {
@@ -119,7 +119,7 @@ export const createNotesTreeSlice: StateCreator<NotesState, [], [], NotesTreeSli
       // (lib/noteActions.ts 의 renameNote/moveNote/deleteNote, stores/archive.ts, mobile/mobileRows.ts
       // 의 복제 mobile* 헬퍼 7개)에서 각자 판단했던 것 — 그 호출자 전부가 지나가는 여기 한 곳으로
       // 옮겨 복제를 없앤다.
-      if (isBrowser() && isMobileViewport()) {
+      if (isPhoneApp()) {
         bumpNoteQueryVersion();
         return;
       }

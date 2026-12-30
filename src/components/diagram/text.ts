@@ -211,7 +211,7 @@ export function parseText(text: string, prev: DiagramV2 = emptyDiagram(), opts: 
     if (p.style && Object.keys(p.style).length) edge.style = p.style;
     edges.push(edge);
   }
-  let merged: DiagramV2 = { v: 2, nodes, edges, ...(prev.dir ? { dir: prev.dir } : {}) };
+  let merged: DiagramV2 = { v: 2, nodes, edges, ...(prev.dir ? { dir: prev.dir } : {}), ...(prev.points?.length ? { points: prev.points } : {}) };
 
   if (prev.pos) {
     const pos = Object.fromEntries(Object.entries(prev.pos).filter(([k]) => used.has(k)));

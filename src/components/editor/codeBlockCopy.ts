@@ -1,76 +1,34 @@
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { createLowlight, common } from "lowlight";
-import { t } from "../../i18n/t";
+import { LIVE_VIEW_LANG } from "../../lib/liveViewLang";
+import { codeBlockNodeView, selectAdjacentLive, type LiveNoteId } from "./codeBlockView";
 
-const lowlight = createLowlight(common);
+const base = createLowlight(common);
+/** 살아 있는 보기의 조건 글은 칠하지 않는다 — 모르는 언어는 lowlight 가 짐작한 언어로 칠한다. */
+const lowlight = {
+  ...base,
+  registered: (name: string) => name === LIVE_VIEW_LANG || base.registered(name),
+  highlight: (lang: string, text: string) => (lang === LIVE_VIEW_LANG ? base.highlight("plaintext", text) : base.highlight(lang, text)),
+};
 
-/** Native DOM node view: keeps code editable while adding one accessible copy control. */
-export const CodeBlockWithCopy = CodeBlockLowlight.configure({ lowlight }).extend({
+/**
+ * Native DOM node view: keeps code editable while adding one accessible copy control.
+ * `live`(노트 id 를 돌려주는 함수)를 configure 한 편집기에서만 ```brise-view 가 카드로 그려진다 — 노트 본문(EditorPanel)과 섹션 미리보기뿐.
+ */
+export const CodeBlockWithCopy = CodeBlockLowlight.extend<{ live: LiveNoteId | null }>({
+  addOptions() {
+    return { ...this.parent?.(), live: null } as { live: LiveNoteId | null };
+  },
   addNodeView() {
-    return ({ node }) => {
-      let currentNode = node;
-      let resetTimer: ReturnType<typeof setTimeout> | undefined;
-
-      const dom = document.createElement("div");
-      dom.className = "brise-code-block";
-
-      const pre = document.createElement("pre");
-      const code = document.createElement("code");
-      pre.append(code);
-
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "brise-code-block-copy";
-      button.contentEditable = "false";
-
-      const setLabel = (copied: boolean) => {
-        const label = t(copied ? "editor.code_copied" : "editor.code_copy");
-        button.textContent = label;
-        button.title = label;
-        button.setAttribute("aria-label", label);
-        button.dataset.copied = String(copied);
-      };
-      const setLanguageClass = () => {
-        code.className = currentNode.attrs.language ? `language-${currentNode.attrs.language}` : "";
-      };
-
-      setLabel(false);
-      setLanguageClass();
-      dom.append(pre, button);
-
-      const preventEditorBlur = (event: MouseEvent) => event.preventDefault();
-      const copy = async (event: MouseEvent) => {
-        event.stopPropagation();
-        try {
-          await navigator.clipboard.writeText(currentNode.textContent);
-        } catch {
-          return;
-        }
-        setLabel(true);
-        if (resetTimer) clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => setLabel(false), 1600);
-      };
-      button.addEventListener("mousedown", preventEditorBlur);
-      button.addEventListener("click", copy);
-
-      return {
-        dom,
-        contentDOM: code,
-        update(updatedNode: ProseMirrorNode) {
-          if (updatedNode.type !== currentNode.type) return false;
-          currentNode = updatedNode;
-          setLanguageClass();
-          return true;
-        },
-        stopEvent: (event: Event) => event.target === button,
-        ignoreMutation: (mutation) => !code.contains(mutation.target),
-        destroy() {
-          if (resetTimer) clearTimeout(resetTimer);
-          button.removeEventListener("mousedown", preventEditorBlur);
-          button.removeEventListener("click", copy);
-        },
-      };
+    return codeBlockNodeView({ copy: true, live: this.options.live });
+  },
+  addKeyboardShortcuts() {
+    const parent = this.parent?.() ?? {};
+    if (!this.options.live) return parent;
+    return {
+      ...parent,
+      Backspace: (p) => selectAdjacentLive(this.editor, -1) || (parent.Backspace?.(p) ?? false),
+      Delete: () => selectAdjacentLive(this.editor, 1),
     };
   },
-});
+}).configure({ lowlight } as never);

@@ -6,7 +6,7 @@
 use super::def;
 use crate::error::{db as dberr, AppError, AppResult};
 use crate::repo::{folders, settings};
-use crate::util::{now_iso, today_ymd_local};
+use crate::util::now_iso;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 
@@ -44,13 +44,14 @@ pub struct BrainStatus {
     /// 오늘 **이 기기 전체(모든 노트북 합계)** 의 자동화 모델 호출 수와 하루 상한(기기 설정 `brain_daily_call_cap`) — 상한 판정과 같은 값(L1 ⓔ).
     pub calls_today: i64,
     pub call_cap: i64,
-    /// 최근 14일 효율 장부(`ai_usage_daily`)의 위키 쓰기(`brain:knowledge`) 호출 ÷ 분류(`brain:classify`) 호출 — 분류 기록이 없으면 None(예상 호출 수는 하한으로).
-    pub wiki_per_note: Option<f64>,
-    /// 이 노트북의 brain 소속 역할 행 수(켜짐과 무관). 0 이면 처음 켜기 카드(기본 세트 / 빈 채로 시작, Q6)를 보인다.
+    /// 최근 14일 정돈한 노트 하나에 든 원격 호출 — 분류(`brain:classify`) + 위키 쓰기(`brain:knowledge`) 호출 ÷ 정돈이 처리한 노트(기기 전체). 분류는 여러 노트를 한 호출에
+    /// 실으므로 1보다 작을 수 있다. 기록이 없으면 None(예상 호출 수는 하한으로).
+    pub calls_per_note: Option<f64>,
+    /// 이 노트북의 brain 소속 역할 행 수(켜짐과 무관). 0 이면 역할 표가 빈 상태를 보인다(처음 켜기는 시작 제안 모달, PLAN-2026-11-11 W4).
     pub roles: i64,
 }
 
-fn put_notebook_setting(tx: &Transaction<'_>, ws: &str, key: &str, value: &str) -> AppResult<()> {
+pub(crate) fn put_notebook_setting(tx: &Connection, ws: &str, key: &str, value: &str) -> AppResult<()> {
     let json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
     tx.execute(
         "INSERT INTO workspace_settings(workspace_id, key, value) VALUES (?1, ?2, ?3)
@@ -61,7 +62,7 @@ fn put_notebook_setting(tx: &Transaction<'_>, ws: &str, key: &str, value: &str) 
     Ok(())
 }
 
-fn notebook_string(conn: &Connection, ws: &str, key: &str) -> Option<String> {
+pub(crate) fn notebook_string(conn: &Connection, ws: &str, key: &str) -> Option<String> {
     settings::notebook_setting_raw(conn, ws, key)
         .ok()
         .flatten()
@@ -151,7 +152,7 @@ fn collect_targets(tx: &Connection, ws: &str) -> AppResult<Vec<String>> {
 pub fn fit_legacy_bundles(conn: &Connection) -> AppResult<usize> {
     let notebooks: Vec<String> = {
         let mut stmt = conn
-            .prepare("SELECT DISTINCT a.workspace_id FROM automations a JOIN automation_state s ON s.automation_id=a.id JOIN automation_kinds k ON k.id=a.kind WHERE s.enabled=1 AND k.surface='brain' AND a.builtin_key IS NOT NULL")
+            .prepare("SELECT DISTINCT workspace_id FROM workspace_settings WHERE key='brain_on' AND value<>'\"\"'")
             .map_err(dberr)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
         rows
@@ -214,6 +215,18 @@ pub fn ensure_source_folder(tx: &Transaction<'_>, workspace_id: &str) -> AppResu
 /// 세컨드 브레인을 켠다. 위 모듈 주석 참고.
 pub fn enable(conn: &mut Connection, workspace_id: &str) -> AppResult<BrainEnableResult> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(dberr)?;
+    let (result, first) = enable_tx(&tx, workspace_id)?;
+    // 처음 켜기(플래그가 한 번도 안 쓰임)만 기본 세트 줄을 켠다 — 끄고 다시 켤 땐 줄 켜짐을 보존해 이어 간다(Q11).
+    if first {
+        def::set_brain_enabled(&tx, workspace_id, true)?;
+    }
+    tx.commit().map_err(dberr)?;
+    Ok(result)
+}
+
+/// 켜기의 준비 한 걸음(트랜잭션 안, 커밋은 호출자) — 폴더·정의·목차 노트 + 플래그 `brain_on` 켬. **줄 켜짐은 건드리지 않는다** —
+/// `enable` 은 처음이면 기본 세트를 켜고, 시작 모달의 적용(`proposal::apply`)은 고른 목록대로 켠다. 반환: (결과, 처음 켜기였나).
+pub fn enable_tx(tx: &Transaction<'_>, workspace_id: &str) -> AppResult<(BrainEnableResult, bool)> {
     let exists: bool = tx.query_row("SELECT 1 FROM workspaces WHERE id=?1", [workspace_id], |_| Ok(true)).optional().map_err(dberr)?.unwrap_or(false);
     if !exists {
         return Err(AppError::NotFound(format!("workspace not found: {workspace_id}")));
@@ -221,46 +234,146 @@ pub fn enable(conn: &mut Connection, workspace_id: &str) -> AppResult<BrainEnabl
     let now = now_iso();
     let mut created = Vec::new();
 
-    ensure_source_folder(&tx, workspace_id)?;
+    ensure_source_folder(tx, workspace_id)?;
     // 수집 폴더(수집 소스의 목적지)는 자료 역할을 자동으로 받는다 — 거기 쌓이는 글이 정돈 대상이 아니라 자료다.
-    let collect_targets = collect_targets(&tx, workspace_id)?;
+    let collect_targets = collect_targets(tx, workspace_id)?;
     for folder in &collect_targets {
-        if assignable(&tx, &folder) {
-            folders::set_auto_role(&tx, &folder, Some("material"))?;
+        if assignable(tx, &folder) {
+            folders::set_auto_role(tx, &folder, Some("material"))?;
         }
     }
     // 자료·기록·위키: 그 역할의 폴더가 하나도 없을 때만 만든다(역할을 가진 어떤 폴더든 만족한다).
     for (role, name, rules) in [("material", MATERIAL_NAME, MATERIAL_RULES), ("record", RECORD_NAME, RECORD_RULES), ("wiki", WIKI_NAME, WIKI_RULES)] {
-        if folder_with_role(&tx, workspace_id, role)?.is_none() {
-            created.push(create_role_folder(&tx, workspace_id, name, role, rules)?);
+        if folder_with_role(tx, workspace_id, role)?.is_none() {
+            created.push(create_role_folder(tx, workspace_id, name, role, rules)?);
         }
     }
-    let wiki = folder_with_role(&tx, workspace_id, "wiki")?.ok_or_else(|| AppError::Db("wiki folder missing after enable".to_string()))?;
+    let wiki = folder_with_role(tx, workspace_id, "wiki")?.ok_or_else(|| AppError::Db("wiki folder missing after enable".to_string()))?;
     // 자료·기록·위키를 "세컨드 브레인" 묶음 폴더 아래로(수집 폴더는 자료 역할을 받아도 제자리 — 0-4).
-    fit_bundle(&tx, workspace_id, &collect_targets)?;
+    fit_bundle(tx, workspace_id, &collect_targets)?;
 
-    let defs = def::ensure_definitions(&tx, workspace_id, &now)?;
-    def::set_brain_enabled(&tx, workspace_id, true)?;
-    let tidy_id = defs.iter().find(|(k, _)| *k == "tidy").map(|(_, id)| id.clone()).unwrap_or_default();
+    // 기본 세트는 처음 한 번만(7차 Z2) — 이미 깔았으면(지운 기본 카드 포함) 그대로.
+    if let Some(seeded) = def::seed_defaults(tx, workspace_id, &now)? {
+        // 처음 설정(위키 폴더를 이번에 만든 때)에만 지침 노트를 만든다 — 가져온·옮겨 온 노트북의 켜기는 노트를 더하지 않는다.
+        if let (Some((_, wiki_step)), true) = (seeded.iter().find(|(k, _)| *k == "wiki"), created.contains(&wiki)) {
+            attach_guide_note(tx, workspace_id, wiki_step, &now)?;
+        }
+    }
+    let first = settings::notebook_setting_raw(tx, workspace_id, "brain_on").ok().flatten().is_none();
+    set_brain_on(tx, workspace_id, true)?;
+    // 목차는 위키 가꾸기 단계가 쓴다 — 그 단계의 표식(없으면 빈 표식, 단계가 생기면 부팅 수리 `adopt_orphan_topics` 가 맞춘다).
+    let tidy_id = super::runs::state_of(tx, workspace_id, "wiki")?.map(|s| s.id).unwrap_or_default();
 
     // 목차 노트: 포인터가 살아 있는(휴지통 아닌) 노트를 가리키면 재사용, 아니면 위키 폴더에 새로 만든다.
-    let existing_index = notebook_string(&tx, workspace_id, "wiki_index_note_id").filter(|id| {
+    let existing_index = notebook_string(tx, workspace_id, "wiki_index_note_id").filter(|id| {
         tx.query_row("SELECT 1 FROM notes WHERE id=?1 AND deleted_at IS NULL", [id], |_| Ok(true)).optional().ok().flatten().unwrap_or(false)
     });
     let index_id = match existing_index {
         Some(id) => id,
         None => {
-            let id = crate::repo::ai::plan_apply::create_plan_note_tx(&tx, &wiki, Some(INDEX_NOTE_TITLE), "", &now)?;
+            let id = crate::repo::ai::plan_apply::create_plan_note_tx(tx, &wiki, Some(INDEX_NOTE_TITLE), "", &now)?;
             // 목차는 코드가 매 실행 끝에 다시 쓴다(W4) — AI 글 표식을 달아 사람 글로 오인되지 않게 한다.
             tx.execute("UPDATE sections SET ai_origin=?1 WHERE note_id=?2", params![format!("automation:{tidy_id}"), id]).map_err(dberr)?;
             tx.execute("UPDATE notes SET content_locked=1 WHERE id=?1", [&id]).map_err(dberr)?;
             id
         }
     };
-    put_notebook_setting(&tx, workspace_id, "wiki_folder_id", &wiki)?;
-    put_notebook_setting(&tx, workspace_id, "wiki_index_note_id", &index_id)?;
-    tx.commit().map_err(dberr)?;
-    Ok(BrainEnableResult { wiki_folder_id: wiki, wiki_index_note_id: index_id, created_folder_ids: created })
+    put_notebook_setting(tx, workspace_id, "wiki_folder_id", &wiki)?;
+    put_notebook_setting(tx, workspace_id, "wiki_index_note_id", &index_id)?;
+    Ok((BrainEnableResult { wiki_folder_id: wiki, wiki_index_note_id: index_id, created_folder_ids: created }, first))
+}
+
+/// LLM 위키의 스키마 층 — 위키 단계가 읽는 지침 노트를 "세컨드 브레인" 묶음 폴더에 만들고 그 단계의 `config.guide_note_id` 로 잇는다(사람이 고친다: 잠금·AI 표식 없음).
+/// 자리가 묶음 폴더인 이유: 위키 폴더에 두면 위키 노트를 세는 곳(목차·주제 수·입양)에 섞인다. 묶음 폴더가 없으면 아무것도 안 한다(단계 지침만으로 간다).
+/// 지침을 붙인 그룹이 통과 상태였으면 통과본을 다시 심는다(기본은 통과로 시작, E4 — 옛 스키마엔 통과 표가 없다). 반환: 만들었나.
+fn attach_guide_note(tx: &Transaction<'_>, workspace_id: &str, wiki_step: &str, now: &str) -> AppResult<bool> {
+    let Some(bundle) = notebook_string(tx, workspace_id, "brain_folder_id").filter(|id| tx.query_row("SELECT 1 FROM folders WHERE id=?1 AND workspace_id=?2", params![id, workspace_id], |_| Ok(())).is_ok()) else {
+        return Ok(false);
+    };
+    let gid: String = tx.query_row("SELECT group_id FROM automations WHERE id=?1", [wiki_step], |r| r.get(0)).map_err(dberr)?;
+    let has_passed_table = tx.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_group_passed')", [], |r| r.get::<_, bool>(0)).map_err(dberr)?;
+    let was_passed = has_passed_table && super::passed::get(tx, &gid)?.is_some_and(|(_, h, _)| h == super::passed::hash(&super::passed::live_def(tx, &gid).unwrap_or_default()));
+    let guide = crate::repo::ai::plan_apply::create_plan_note_tx(tx, &bundle, Some(def::GUIDE_NOTE_TITLE), def::GUIDE_NOTE_BODY, now)?;
+    tx.execute("UPDATE automations SET config_json=json_set(config_json, '$.guide_note_id', ?1) WHERE id=?2", params![guide, wiki_step]).map_err(dberr)?;
+    if was_passed {
+        super::passed::store(tx, &gid, now)?;
+    }
+    Ok(true)
+}
+
+/// 기본 세트 업그레이드(2026-11-13, 오너: "정돈·보고서를 LLM 위키 기본설정으로 대체") — 이 판 전에 켠 노트북의 **손대지 않은** 기본 카드를 새 기본값으로 올린다.
+/// 노트북마다 한 번(`brain_defaults_v` = "llm_wiki_1"). 손대지 않음 = 기본 출신 단계의 지침·줄이 둘 다 비어 있음 — 사람이 고친 단계는 그대로 둔다.
+/// 올리는 것: 단계 지침·줄·위키 모드(`def::default_step_text`) · 위키 단계의 지침 노트(묶음 폴더) · 옛 이름 그대로인 카드 이름(정돈→위키 가꾸기, 보고서→위키 보고서) · 그 단계 이름(위키 가꾸기→주제 노트 업데이트).
+/// 통과 상태였던 그룹은 새 정의로 통과본을 다시 심는다(기본은 통과로 시작, E4) — 검사 필요였던 그룹은 그대로 검사 필요. 반환: 올린 노트북 수.
+pub fn upgrade_llm_wiki_defaults(conn: &Connection) -> AppResult<usize> {
+    const MARK: &str = "brain_defaults_v";
+    let notebooks: Vec<String> = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT DISTINCT s.workspace_id FROM workspace_settings s WHERE s.key='{}' AND s.value<>'\"\"'
+                   AND NOT EXISTS (SELECT 1 FROM workspace_settings m WHERE m.workspace_id=s.workspace_id AND m.key='{MARK}')",
+                def::SEEDED_KEY
+            ))
+            .map_err(dberr)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+        rows
+    };
+    let has_passed_table = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_group_passed')", [], |r| r.get::<_, bool>(0)).map_err(dberr)?;
+    let now = now_iso();
+    let mut upgraded = 0;
+    for ws in notebooks {
+        // 부팅 경로의 연결은 공유(&) 라 new_unchecked — 이 시점엔 다른 트랜잭션이 열려 있지 않다(`fit_legacy_bundles` 와 같다).
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(dberr)?;
+        let steps: Vec<(String, String, String, String, String)> = {
+            let mut stmt = tx
+                .prepare("SELECT id, kind, group_id, name, config_json FROM automations WHERE workspace_id=?1 AND builtin_key IN ('tidy','wiki','lint','report') AND group_id IS NOT NULL AND TRIM(instruction)='' AND json_extract(config_json, '$.line') IS NULL")
+                .map_err(dberr)?;
+            let rows = stmt.query_map([&ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+            rows
+        };
+        let mut groups: Vec<String> = steps.iter().map(|s| s.2.clone()).collect();
+        groups.sort();
+        groups.dedup();
+        let passed_before: Vec<String> = if has_passed_table {
+            let mut v = vec![];
+            for g in &groups {
+                if super::passed::get(&tx, g)?.is_some_and(|(_, h, _)| h == super::passed::hash(&super::passed::live_def(&tx, g).unwrap_or_default())) {
+                    v.push(g.clone());
+                }
+            }
+            v
+        } else {
+            vec![]
+        };
+        let mut wiki_step = None;
+        for (id, kind, _, name, config_raw) in &steps {
+            let (instruction, add) = def::default_step_text(&tx, &ws, kind);
+            let mut config = serde_json::from_str::<serde_json::Value>(config_raw).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+            for (k, v) in add {
+                config.entry(k).or_insert(v);
+            }
+            let name = if kind == "wiki" && name == "위키 가꾸기" { "주제 노트 업데이트" } else { name.as_str() };
+            tx.execute("UPDATE automations SET instruction=?2, config_json=?3, name=?4 WHERE id=?1", params![id, instruction, serde_json::Value::Object(config).to_string(), name]).map_err(dberr)?;
+            if kind == "wiki" && !config_raw.contains("guide_note_id") {
+                wiki_step = Some(id.clone());
+            }
+        }
+        for g in &groups {
+            tx.execute("UPDATE automation_groups SET name=CASE name WHEN '정돈' THEN '위키 가꾸기' WHEN '보고서' THEN '위키 보고서' ELSE name END WHERE id=?1", [g]).map_err(dberr)?;
+        }
+        if let Some(w) = &wiki_step {
+            attach_guide_note(&tx, &ws, w, &now)?;
+        }
+        for g in &passed_before {
+            super::passed::store(&tx, g, &now)?;
+        }
+        tx.execute(&format!("INSERT INTO workspace_settings(workspace_id, key, value) VALUES (?1, '{MARK}', '\"llm_wiki_1\"') ON CONFLICT(workspace_id, key) DO UPDATE SET value=excluded.value"), [&ws]).map_err(dberr)?;
+        tx.commit().map_err(dberr)?;
+        if !steps.is_empty() {
+            upgraded += 1;
+        }
+    }
+    Ok(upgraded)
 }
 
 /// 이 노트북의 위키 폴더 id — 설정 포인터가 살아 있는 위키 역할 폴더를 가리킬 때만(아니면 역할로 찾는다).
@@ -275,14 +388,23 @@ pub fn index_note_of(conn: &Connection, ws: &str) -> Option<String> {
         .filter(|id| conn.query_row("SELECT 1 FROM notes WHERE id=?1 AND deleted_at IS NULL", [id], |_| Ok(true)).optional().ok().flatten().unwrap_or(false))
 }
 
-/// 끈다 — 이 노트북 brain 소속 행들의 켜짐 칸만 내린다(수집 소속 행은 그대로, 0-B4). 폴더·노트·원장·실행 기록은 그대로(끄기 뒤 다시 켜면 이어진다).
+/// 끈다 — 노트북 플래그 `brain_on` 만 내린다(Q11). 줄(행)별 켜짐은 그대로 보존돼 다시 켜면 이어진다(수집 소속 행·폴더·노트·원장·실행 기록도 그대로).
 pub fn disable(conn: &Connection, workspace_id: &str) -> AppResult<()> {
-    def::set_brain_enabled(conn, workspace_id, false)
+    set_brain_on(conn, workspace_id, false)
+}
+
+/// 노트북 브레인 스위치(Q11) — 노트북 설정 `brain_on`("1" = 켬, 빈 값 = 끔). 스키마 변경 없음.
+pub fn set_brain_on(conn: &Connection, workspace_id: &str, on: bool) -> AppResult<()> {
+    put_notebook_setting(conn, workspace_id, "brain_on", if on { "1" } else { "" })
 }
 
 /// 정돈 후보의 공통 조건 — 파라미터 ?1 = 노트북, ?2 = 정돈 자동화 id. 대기 수와 후보 수집이 같은 기준을 쓴다.
-pub(crate) const TIDY_ELIGIBLE_SQL: &str = "f.workspace_id=?1 AND f.ai_excluded=0 AND (f.parent_id IS NULL OR f.parent_id NOT IN (SELECT id FROM folders WHERE ai_excluded=1))
-        AND n.deleted_at IS NULL AND n.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM automation_ledger l WHERE l.automation_id=?2 AND l.note_id=n.id)";
+pub(crate) const TIDY_ELIGIBLE_SQL: &str = concat!(
+    "f.workspace_id=?1 AND f.ai_excluded=0 AND ",
+    crate::repo::folders::not_excluded_by_parent!("f.", "ai_excluded"),
+    "
+        AND n.deleted_at IS NULL AND n.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM automation_ledger l WHERE l.automation_id=?2 AND l.note_id=n.id)"
+);
 
 /// 정돈이 읽는 노트 본문 — 모든 섹션, 시트는 TSV(FTS 와 같은 행 상한)·관계도는 요소 글자. 모델에 갈 때는 BODY_CAP 으로 또 잘린다.
 pub(crate) fn tidy_body(conn: &Connection, note_id: &str) -> AppResult<String> {
@@ -308,47 +430,73 @@ pub(crate) fn has_tidy_body(body: &str) -> bool {
     !body.replace("<p></p>", "").trim().is_empty()
 }
 
-/// 이 노트북의 세컨드 브레인이 켜져 있나(brain 소속 **기본 역할** 행 중 하나라도 켜짐, 0-B4 — 사용자 역할 켜짐은 노트북 스위치가 아니다) — `status` 와 브리프 제안 덱(`report::proposals`)이 같은 판정을 쓴다.
+/// 이 노트북의 세컨드 브레인이 켜져 있나 = 노트북 플래그 `brain_on`(Q11 — 정돈 행과 분리, 줄 켜짐과 별개) — `status` · 러너 · 브리프 제안 덱(`report::proposals`)이 같은 판정을 쓴다.
 /// 기기의 브레인 일시정지(`brain_enabled`)는 여기서 보지 않는다 — 그건 워커 관문(`automation::should_run`)이다.
 pub fn is_enabled(conn: &Connection, workspace_id: &str) -> AppResult<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT COALESCE(MAX(s.enabled), 0) FROM automation_state s JOIN automations a ON a.id=s.automation_id JOIN automation_kinds k ON k.id=a.kind
-             WHERE a.workspace_id=?1 AND k.surface='brain' AND a.builtin_key IS NOT NULL",
-            [workspace_id],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(dberr)?
-        != 0)
+    Ok(notebook_string(conn, workspace_id, "brain_on").is_some())
 }
 
 pub fn status(conn: &Connection, workspace_id: &str) -> AppResult<BrainStatus> {
     let enabled = is_enabled(conn, workspace_id)?;
     let wiki_folder_id = notebook_string(conn, workspace_id, "wiki_folder_id");
     let wiki_index_note_id = notebook_string(conn, workspace_id, "wiki_index_note_id");
-    let (tidy_id, last_tidy_at): (Option<String>, Option<String>) = conn
+    let (tidy_id, last_tidy_at, live_scope): (Option<String>, Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT a.id, s.last_run_at FROM automations a LEFT JOIN automation_state s ON s.automation_id=a.id WHERE a.workspace_id=?1 AND a.builtin_key='tidy'",
+            "SELECT a.id, s.last_run_at, a.scope_json
+             FROM automations a
+             LEFT JOIN automation_state s ON s.automation_id=a.id
+             LEFT JOIN automation_groups g ON g.id=a.group_id
+             WHERE a.workspace_id=?1 AND a.kind='tidy'
+             ORDER BY COALESCE(g.enabled, s.enabled, 0) DESC, a.builtin_key IS NULL, a.created_at, a.id
+             LIMIT 1",
             [workspace_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(dberr)?
-        .unwrap_or((None, None));
-    // 대기 = 정돈이 실제로 집을 노트(run.rs collect_candidates 와 같은 기준). 글이 있으면 SQL 로 끝나고, 없는 노트만 시트·관계도를 읽어 본다.
+        .unwrap_or((None, None, None));
+    let (tidy_conds, tidy_sources): (Vec<crate::automation::cond::Cond>, Option<Vec<String>>) = match tidy_id.as_deref() {
+        Some(tid) => {
+            let scope = match super::passed::step_source(conn, workspace_id, tid)? {
+                super::passed::StepSource::Passed(def) => def.get("scope").filter(|v| v.is_object()).cloned().unwrap_or_else(|| serde_json::json!({})),
+                super::passed::StepSource::Live | super::passed::StepSource::NotChecked => live_scope
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    .filter(serde_json::Value::is_object)
+                    .unwrap_or_else(|| serde_json::json!({})),
+            };
+            let restricted = scope.get("roles").is_some() || scope.get("folders").is_some();
+            let srcs = if restricted {
+                Some(crate::automation::run::source_folders_for(conn, workspace_id, &scope)?)
+            } else {
+                None
+            };
+            (crate::automation::cond::of_scope(&scope), srcs)
+        }
+        None => (vec![], None),
+    };
+    // 대기 = 정돈이 실제로 집을 노트(run.rs collect_candidates 와 같은 기준: 원천 폴더 + scope.conds). 글이 있으면 SQL 로 끝나고, 없는 노트만 시트·관계도를 읽어 본다.
     // ponytail: 글 없는 대기 노트마다 조회 한 번 — 그런 노트가 수천 개면 원장 쪽 표시로 옮긴다.
-    let waiting: Vec<(String, bool)> = conn
+    let waiting: Vec<(String, String, bool)> = conn
         .prepare(&format!(
-            "SELECT n.id, EXISTS (SELECT 1 FROM sections s WHERE s.note_id=n.id AND s.kind='text' AND TRIM(REPLACE(s.body_md, '<p></p>', ''), ' '||char(9,10,13))<>'')
+            "SELECT n.id, n.folder_id, EXISTS (SELECT 1 FROM sections s WHERE s.note_id=n.id AND s.kind='text' AND TRIM(REPLACE(s.body_md, '<p></p>', ''), ' '||char(9,10,13))<>'')
              FROM notes n JOIN folders f ON f.id=n.folder_id WHERE {TIDY_ELIGIBLE_SQL} AND f.auto_role='source'"
         ))
         .map_err(dberr)?
-        .query_map(params![workspace_id, tidy_id.unwrap_or_default()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map(params![workspace_id, tidy_id.unwrap_or_default()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(dberr)?
         .collect::<Result<_, _>>()
         .map_err(dberr)?;
     let mut pending = 0i64;
-    for (id, has_text) in &waiting {
+    for (id, folder_id, has_text) in &waiting {
+        if let Some(allowed) = &tidy_sources {
+            if !allowed.contains(folder_id) {
+                continue;
+            }
+        }
+        if !crate::automation::cond::matches(conn, &tidy_conds, id, None)? {
+            continue;
+        }
         if *has_text || has_tidy_body(&tidy_body(conn, id)?) {
             pending += 1;
         }
@@ -361,22 +509,27 @@ pub fn status(conn: &Connection, workspace_id: &str) -> AppResult<BrainStatus> {
             |r| r.get(0),
         )
         .map_err(dberr)?;
-    let (y, m, d) = today_ymd_local();
-    let calls_today = super::runs::calls_today(conn, &format!("{y:04}-{m:02}-{d:02}"))?;
-    let call_cap = settings::get_all(conn)?.get("brain_daily_call_cap").and_then(|v| v.as_i64()).unwrap_or(200);
-    let (classify, knowledge): (i64, i64) = conn
+    let calls_today = crate::repo::ai::budget::used_today(conn)?;
+    let call_cap = crate::repo::ai::budget::cap(conn)?;
+    let calls: i64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(CASE WHEN feature='brain:classify' THEN calls END), 0), COALESCE(SUM(CASE WHEN feature='brain:knowledge' THEN calls END), 0)
-             FROM ai_usage_daily WHERE tier='T2' AND day >= date('now', '-14 day')",
+            "SELECT COALESCE(SUM(calls), 0) FROM ai_usage_daily WHERE tier='T2' AND feature IN ('brain:classify','brain:knowledge') AND day >= date('now', '-14 day')",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .map_err(dberr)?;
-    let wiki_per_note = (classify > 0).then(|| knowledge as f64 / classify as f64);
+    let tidied: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM automation_ledger l JOIN automations a ON a.id=l.automation_id WHERE a.kind='tidy' AND l.status='processed' AND date(l.at) >= date('now', '-14 day')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(dberr)?;
+    let calls_per_note = (calls > 0 && tidied > 0).then(|| calls as f64 / tidied as f64);
     let roles: i64 = conn
         .query_row("SELECT COUNT(*) FROM automations a JOIN automation_kinds k ON k.id=a.kind WHERE a.workspace_id=?1 AND k.surface='brain' AND a.kind<>'answer'", [workspace_id], |r| r.get(0))
         .map_err(dberr)?;
-    Ok(BrainStatus { enabled, wiki_folder_id, wiki_index_note_id, last_tidy_at, pending, topics, calls_today, call_cap, wiki_per_note, roles })
+    Ok(BrainStatus { enabled, wiki_folder_id, wiki_index_note_id, last_tidy_at, pending, topics, calls_today, call_cap, calls_per_note, roles })
 }
 
 /// 세컨드 브레인이 한 일의 숫자 — 숫자만, 본문·제목 없음. **이 한 구조가 전부다**: `brain_digest` 응답·보고서 report JSON(`counts`)·
@@ -612,5 +765,122 @@ mod digest_tests {
         let new_ms = time(&|| summary(&conn, "w", &since).unwrap());
         let ref_ms = time(&|| digest_reference(&conn, "w", &since).unwrap());
         println!("DIGEST-TIMING rows=6480 window=24h digest_ms={new_ms:.2} reference_ms={ref_ms:.2}");
+    }
+}
+
+#[cfg(test)]
+mod default_set_tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// LLM 위키 기본 세트 — 처음 켜면 지침 노트가 생기고, 기본 단계마다 줄·지침이 깔리며, 그룹마다 검사에 그대로 통과한다(막는 문제 0 · "지침 없음"·"못 알아본 말" 0).
+    #[test]
+    fn first_enable_seeds_llm_wiki_lines_guide_note_and_every_group_passes_check() {
+        let (conn, ws) = crate::automation::report::tests::setup();
+        let steps: Vec<(String, String, String, String)> = conn
+            .prepare("SELECT kind, instruction, config_json, group_id FROM automations WHERE workspace_id=?1 AND builtin_key IS NOT NULL AND kind IN ('tidy','wiki','lint','report')")
+            .unwrap()
+            .query_map([&ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        assert_eq!(steps.len(), 4, "{steps:?}");
+        for (kind, instruction, config, _) in &steps {
+            assert!(!instruction.trim().is_empty(), "{kind}: 지침이 비었다");
+            let c: Value = serde_json::from_str(config).unwrap();
+            if kind != "report" {
+                assert!(c.get("line").and_then(Value::as_str).is_some_and(|l| !l.is_empty()), "{kind}: 줄이 없다 {c}");
+            }
+        }
+        let wiki_cfg: Value = serde_json::from_str(&steps.iter().find(|s| s.0 == "wiki").unwrap().2).unwrap();
+        assert_eq!(wiki_cfg["wiki_mode"], "update");
+        let guide = wiki_cfg["guide_note_id"].as_str().expect("guide_note_id").to_string();
+        let title: String = conn.query_row("SELECT title FROM notes WHERE id=?1", [&guide], |r| r.get(0)).unwrap();
+        assert_eq!(title, def::GUIDE_NOTE_TITLE);
+        let (wiki_step, wiki_gid): (String, String) = conn
+            .query_row("SELECT id, group_id FROM automations WHERE workspace_id=?1 AND kind='wiki' AND builtin_key IS NOT NULL LIMIT 1", [&ws], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        let body = crate::automation::nl_actions::load_guide_body(&conn, &ws, &wiki_step, true).unwrap().expect("지침 본문을 읽는다");
+        assert!(body.contains("세 층"), "{body}");
+        // 카드(그룹 규칙 guide_notes)의 지침도 같은 한 곳에서 읽힌다 — 단계 칸과 겹치면 한 번만(제목 머리 없이).
+        let old_rules: String = conn.query_row("SELECT rules_json FROM automation_groups WHERE id=?1", [&wiki_gid], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE automation_groups SET rules_json=?2 WHERE id=?1", [&wiki_gid, &serde_json::json!({ "guide_notes": [guide] }).to_string()]).unwrap();
+        // 엔진은 통과본의 규칙을 읽는다(agent_note 와 같다) — 검사를 지나야 닿는다.
+        assert!(super::super::passed::check(&conn, &wiki_gid, "2026-11-13T00:00:00Z").unwrap().ok);
+        let from_card = crate::automation::nl_actions::load_guide_body(&conn, &ws, &wiki_step, true).unwrap().expect("카드 지침을 읽는다");
+        assert!(from_card.contains("세 층") && !from_card.starts_with("## "), "{from_card}");
+        assert_eq!(from_card, body, "단계 칸과 카드에 같은 노트가 달리면 한 번만");
+        conn.execute("UPDATE automation_groups SET rules_json=?2 WHERE id=?1", [&wiki_gid, &old_rules]).unwrap();
+
+        for g in super::super::groups::list(&conn, &ws).unwrap() {
+            let rep = super::super::passed::check(&conn, &g.id, "2026-11-13T00:00:00Z").unwrap();
+            assert!(rep.ok, "{}: {:?}", g.name, rep.issues);
+            let bad: Vec<&str> = rep.warnings.iter().map(|w| w.code.as_str()).filter(|c| matches!(*c, "nl_no_guide" | "nl_unknown")).collect();
+            assert!(bad.is_empty(), "{}: {bad:?}", g.name);
+        }
+        // 켜자마자 통과본에 해석이 고정돼 있다(§1.6 — 실행은 줄을 다시 읽지 않는다). 검사 전 상태(seed 의 store)로 본다.
+        let wiki_gid = &steps.iter().find(|s| s.0 == "wiki").unwrap().3;
+        let (snap, _, _) = super::super::passed::get(&conn, wiki_gid).unwrap().unwrap();
+        let compiled: Vec<&Value> = snap["steps"].as_array().unwrap().iter().filter_map(|s| s.get("compiled")).collect();
+        assert!(compiled.iter().any(|c| c["verb_id"] == "wiki_update" && c["guide_note_id"] == guide.as_str()), "{snap}");
+        // 지침 노트는 위키 폴더 밖(묶음 폴더)이라 주제로 세지 않는다.
+        assert_eq!(status(&conn, &ws).unwrap().topics, 0);
+    }
+
+    /// 이 판 전에 켠 노트북(정돈·보고서, 지침·줄 없음, 통과) → 부팅 업그레이드가 LLM 위키 기본값으로 올리고 통과는 유지. 사람이 고친 단계는 그대로, 두 번 돌려도 같다.
+    #[test]
+    fn boot_upgrade_moves_untouched_old_defaults_to_llm_wiki_and_keeps_passed() {
+        let (conn, ws) = crate::automation::report::tests::setup();
+        // 옛 모양으로 되돌린다: 지침·줄·지침 노트 없음, 옛 이름, 업그레이드 표식 없음, 지금 정의로 통과.
+        conn.execute("UPDATE automations SET instruction='', config_json='{}' WHERE workspace_id=?1 AND builtin_key IS NOT NULL", [&ws]).unwrap();
+        conn.execute("UPDATE automations SET name='위키 가꾸기' WHERE workspace_id=?1 AND builtin_key='wiki'", [&ws]).unwrap();
+        conn.execute("UPDATE automations SET instruction='내가 쓴 지침' WHERE workspace_id=?1 AND builtin_key='lint'", [&ws]).unwrap(); // 사람이 고친 단계
+        conn.execute("UPDATE automation_groups SET name=CASE name WHEN '위키 가꾸기' THEN '정돈' ELSE '보고서' END WHERE workspace_id=?1", [&ws]).unwrap();
+        conn.execute("DELETE FROM notes WHERE title=?1", [def::GUIDE_NOTE_TITLE]).unwrap();
+        let gids: Vec<String> = conn.prepare("SELECT id FROM automation_groups WHERE workspace_id=?1").unwrap().query_map([&ws], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+        for g in &gids {
+            super::super::passed::store(&conn, g, "t0").unwrap();
+        }
+        assert_eq!(upgrade_llm_wiki_defaults(&conn).unwrap(), 1);
+        let names: Vec<String> = conn.prepare("SELECT name FROM automation_groups WHERE workspace_id=?1 ORDER BY rank").unwrap().query_map([&ws], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+        assert_eq!(names, vec!["위키 가꾸기", "위키 보고서"]);
+        let (wname, wcfg): (String, String) = conn.query_row("SELECT name, config_json FROM automations WHERE workspace_id=?1 AND builtin_key='wiki'", [&ws], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(wname, "주제 노트 업데이트");
+        let wcfg: Value = serde_json::from_str(&wcfg).unwrap();
+        assert!(wcfg["line"].as_str().is_some_and(|l| l.contains("주제 노트를 업데이트한다")), "{wcfg}");
+        let guide = wcfg["guide_note_id"].as_str().expect("지침 노트가 생겼다").to_string();
+        let gtitle: String = conn.query_row("SELECT title FROM notes WHERE id=?1", [&guide], |r| r.get(0)).unwrap();
+        assert_eq!(gtitle, def::GUIDE_NOTE_TITLE);
+        let lint_inst: String = conn.query_row("SELECT instruction FROM automations WHERE workspace_id=?1 AND builtin_key='lint'", [&ws], |r| r.get(0)).unwrap();
+        assert_eq!(lint_inst, "내가 쓴 지침", "사람이 고친 단계는 그대로");
+        for g in &gids {
+            let d = super::super::groups::detail(&conn, g).unwrap();
+            assert!(d.passed, "통과였던 그룹은 새 정의로 통과 유지: {}", d.group.name);
+            assert!(super::super::passed::check(&conn, g, "t1").unwrap().ok, "{}", d.group.name);
+        }
+        // 한 번만.
+        assert_eq!(upgrade_llm_wiki_defaults(&conn).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM notes WHERE title=?1 AND deleted_at IS NULL", [def::GUIDE_NOTE_TITLE], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn status_pending_reflects_tidy_scope_conds() {
+        let (mut conn, ws) = crate::automation::report::tests::setup();
+        let src = folder_with_role(&conn, &ws, "source").unwrap().unwrap();
+        let clip = crate::automation::run::tests::note(&mut conn, &src, "웹 글", "클립 본문");
+        let _plain = crate::automation::run::tests::note(&mut conn, &src, "메모", "일반 본문");
+        conn.execute("UPDATE notes SET origin_source_id='src-1' WHERE id=?1", [&clip]).unwrap();
+        assert_eq!(status(&conn, &ws).unwrap().pending, 2);
+
+        let (tidy_id, gid): (String, String) = conn
+            .query_row("SELECT id, group_id FROM automations WHERE workspace_id=?1 AND kind='tidy' LIMIT 1", [&ws], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        conn.execute(
+            "UPDATE automations SET scope_json=?1 WHERE id=?2",
+            params![r#"{"roles":["source"],"conds":[{"field":"type","op":"is","value":"clip"}]}"#, tidy_id],
+        )
+        .unwrap();
+        assert!(super::super::passed::check(&conn, &gid, "t1").unwrap().ok);
+        assert_eq!(status(&conn, &ws).unwrap().pending, 1);
     }
 }

@@ -30,6 +30,7 @@ import {
   sortByCol,
 } from "../../lib/sheet/ops";
 import { SheetEngine } from "../../lib/sheet/engine";
+import { pointDisplay, refreshPointLasts } from "../../lib/sheet/points";
 import { SheetHistory } from "../../lib/sheet/history";
 import { parseRef, refKey } from "../../lib/sheet/a1";
 import { relocateFormula } from "../../lib/sheet/rewrite";
@@ -139,25 +140,31 @@ export function useSheetState(section: Section) {
     return saved;
   }, [section.id]);
 
+  /** 저장 직전 직렬화 — **모든 저장 경로가 지나는 한 지점**. 포인트의 last(마지막으로 본 표시값)를 지금 계산값으로
+   *  다시 채운다(PLAN-2026-12-07-points P3). 엔진은 commit 이 이미 맞춰 둔다. */
+  const serializeFresh = useCallback((): string => {
+    docRef.current = refreshPointLasts(docRef.current, engineRef.current);
+    return serializeSheet(docRef.current);
+  }, []);
+
   const scheduleSave = useCallback(() => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      const serialized = serializeSheet(docRef.current);
-      saveNow(serialized);
+      saveNow(serializeFresh());
     }, 700);
-  }, [saveNow]);
+  }, [saveNow, serializeFresh]);
 
   const flushSave = useCallback(() => {
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    const current = serializeSheet(docRef.current);
+    const current = serializeFresh();
     if (current !== savedRef.current) {
       return saveNow(current);
     }
     return undefined;
-  }, [saveNow]);
+  }, [saveNow, serializeFresh]);
 
   /**
    * **모든 쓰기가 지나가는 단 하나의 관문** — 히스토리 적재 → 문서 교체 → 엔진 동기화 → 리렌더 →
@@ -175,16 +182,16 @@ export function useSheetState(section: Section) {
     if (c.engine === "load") engineRef.current.load(c.doc);
     else if (c.engine) engineRef.current.setCells(c.engine);
     triggerUpdate();
-    if (c.save === "now") saveNow(serializeSheet(c.doc));
+    if (c.save === "now") saveNow(serializeFresh());
     else scheduleSave();
-  }, [saveNow, scheduleSave, triggerUpdate]);
+  }, [saveNow, scheduleSave, serializeFresh, triggerUpdate]);
 
   // 라이프사이클: 마운트 시 초기화 및 flush 채널 등록
   useEffect(() => {
     docRef.current = ensureCapacity(docRef.current);
     // flush 기준선 = 칠한 문서의 직렬화(폰 MobileSheetEditor 의 sentRef 와 같다). DB 원문을 그대로 두면 정규형이 아닌 본문
     // (Rust sheet_set_cells 의 키 정렬 JSON 등)은 손대지 않아도 flushAll 마다 다시 써지고, 읽지 못한 본문은 빈 시트로 덮인다(2026-10-18).
-    if (savedRef.current === section.body_md) savedRef.current = serializeSheet(docRef.current);
+    if (savedRef.current === section.body_md) savedRef.current = serializeFresh();
     engineRef.current.load(docRef.current);
     triggerUpdate();
 
@@ -194,7 +201,8 @@ export function useSheetState(section: Section) {
 
     const unregisterTarget = registerSheetTarget(() => ({
       sectionId: section.id,
-      source: serializeSheet(docRef.current),
+      // AI 에게는 포인트를 안 보인다 — 첨부 행의 위치 기록이지 내용이 아니고, 모델이 되돌려 준 값이 엉뚱한 칸을 가리킨다.
+      source: serializeSheet({ ...docRef.current, points: undefined }),
       replaceSection: async (body_md: string) => {
         // 10번째 쓰기 경로 — setCells를 거치지 않고 docRef를 직접 갈아끼운다(AI "시트 채우기/수정").
         // 다른 9개와 같은 원칙으로 막되, 이건 사용자가 명시적으로 "적용"을 눌러 도달하는 지점이라
@@ -203,7 +211,10 @@ export function useSheetState(section: Section) {
           emitNotice(t("editor.content_locked_tooltip"));
           return;
         }
-        const nextDoc = parseSheet(body_md) ?? emptySheet();
+        const parsed = parseSheet(body_md) ?? emptySheet();
+        // 포인트는 AI 가 모르는 첨부 행의 위치 기록이다 — 모델이 무엇을 들고 오든 지금 것을 유지한다.
+        const { points: _fromAi, ...content } = parsed;
+        const nextDoc = docRef.current.points ? { ...content, points: docRef.current.points } : content;
         const grown = ensureCapacity(nextDoc);
         // AI 편집도 한 번에 undo (specs/features/sheet.md 상호작용 결정) — 교체 전 문서로
         // 되돌리는 패치 1개를 일반 편집과 같은 스택에 넣는다. 손댄 키 = 이전 ∪ 이후.
@@ -356,6 +367,15 @@ export function useSheetState(section: Section) {
     if (prev === (next ?? 0)) return;
     const { frozenRows: _drop, ...rest } = docRef.current;
     commit({ doc: next ? { ...rest, frozenRows: next } : rest, step: { patch: {}, frozenRows: prev } });
+  }, [commit]);
+
+  /** 포인트 위치 기록 추가(lib/bookmarks.ts createPoint 가 부른다) — 이력 밖(되돌리면 첨부 행만 남는다). 잠겨 있으면 false. */
+  const addPoint = useCallback((id: string, a1: string): boolean => {
+    if (isContentLocked()) return false;
+    const before = docRef.current.points ?? [];
+    const last = pointDisplay(docRef.current, engineRef.current, a1);
+    commit({ doc: { ...docRef.current, points: [...before, { id, a1, last }] } });
+    return true;
   }, [commit]);
 
   // 활성 시트의 선택·문서를 stores/sheetFocus 에 게시한다(PLAN-2026-09-20 §2.4) — 어시스트 Explore
@@ -557,6 +577,7 @@ export function useSheetState(section: Section) {
     sortRange,
     applyFillHandle,
     setFrozenRows,
+    addPoint,
     flushSave,
   };
 }

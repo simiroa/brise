@@ -6,7 +6,7 @@ import { useTaxonomyStore } from "../../../stores/taxonomy";
 import { useUiStore } from "../../../stores/ui";
 import { useTabsStore, HOME_TAB_ID } from "../../../stores/tabs";
 import { t } from "../../../i18n/t";
-import { clamp, useFloatingPopover } from "../../../lib/ui";
+import { clamp, useFloatingPopover, popoverRoot } from "../../../lib/ui";
 import { IconPlus, IconMaximize2, IconCaret } from "../../icons";
 import { TimelineBrush } from "../../home/timeline/Brush";
 import { useYearBounds, draftInputStyle } from "./shared";
@@ -273,7 +273,7 @@ export function TimelineFilter() {
                 <EraChips />
               </div>
             </div>,
-            document.body,
+            popoverRoot(rangeReadoutRef.current),
           )}
         {(isZoomed || !atFullRange) && (
           <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--space-2xs)" }}>

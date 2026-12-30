@@ -1,4 +1,4 @@
-import { useSettingsStore, type HolidayRegion, type WeekStart } from "../../stores/settings";
+import { useSettingsStore, type AxisRange, type HolidayRegion, type WeekStart } from "../../stores/settings";
 import { t } from "../../i18n/t";
 import { isBrowser } from "../../lib/env";
 import { SettingsRow } from "./SettingsRow";
@@ -7,6 +7,7 @@ import { TimelineRoutineSection } from "./TimelineRoutineSection";
 import { DayMarksSection } from "./DayMarksSection";
 import { IconCalendar } from "../icons";
 import { SettingsCard } from "./SettingsCard";
+import { pad2 } from "../../lib/dateUtils";
 
 /**
  * 설정 > 달력 및 일정 (id 는 `notifications` 그대로 — 딥링크 호환).
@@ -32,6 +33,13 @@ export function NotificationsSection() {
   const setHolidayRegion = useSettingsStore((s) => s.setHolidayRegion);
   const tailHours = useSettingsStore((s) => s.calendarAxisTailHours);
   const setTailHours = useSettingsStore((s) => s.setCalendarAxisTailHours);
+  const workStart = useSettingsStore((s) => s.calendarWorkStartHour);
+  const setWorkStart = useSettingsStore((s) => s.setCalendarWorkStartHour);
+  const workEnd = useSettingsStore((s) => s.calendarWorkEndHour);
+  const setWorkEnd = useSettingsStore((s) => s.setCalendarWorkEndHour);
+  const defaultRange = useSettingsStore((s) => s.calendarAxisDefaultRange);
+  const setDefaultRange = useSettingsStore((s) => s.setCalendarAxisDefaultRange);
+  const hh = (h: number) => `${pad2(h)}:00`;
 
   return (
     <>
@@ -87,6 +95,50 @@ export function NotificationsSection() {
                   value: String(h),
                   label: t("settings.calendar_axis_tail_until", { h }),
                 })),
+              ]}
+            />
+          }
+        />
+        {/* 근무 시간 = 시간축 [전체|근무] 토글의 "근무" 보기 창(PLAN-2026-11-26 D6~D9). 끝은 시작보다 뒤만 고를 수 있다 —
+            시작을 끝 뒤로 옮기면 끝을 시작+1 로 밀어 둔다(소비처도 같은 규칙으로 방어한다). */}
+        <SettingsRow
+          anchor="calendar_work_hours"
+          label={t("settings.calendar_work_hours")}
+          hint={t("settings.calendar_work_hours_hint")}
+          control={
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)" }}>
+              <Select
+                value={String(workStart)}
+                onChange={(v) => {
+                  const s = Number(v);
+                  void setWorkStart(s);
+                  if (workEnd <= s) void setWorkEnd(s + 1);
+                }}
+                ariaLabel={t("settings.calendar_work_start")}
+                options={Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: hh(h) }))}
+              />
+              <span aria-hidden>–</span>
+              <Select
+                value={String(workEnd)}
+                onChange={(v) => void setWorkEnd(Number(v))}
+                ariaLabel={t("settings.calendar_work_end")}
+                options={Array.from({ length: 24 - workStart }, (_, i) => workStart + 1 + i).map((h) => ({ value: String(h), label: hh(h) }))}
+              />
+            </span>
+          }
+        />
+        <SettingsRow
+          anchor="calendar_axis_default_range"
+          label={t("settings.calendar_axis_default_range")}
+          hint={t("settings.calendar_axis_default_range_hint")}
+          control={
+            <Select
+              value={defaultRange}
+              onChange={(v) => void setDefaultRange(v as AxisRange)}
+              ariaLabel={t("settings.calendar_axis_default_range")}
+              options={[
+                { value: "all", label: t("settings.calendar_axis_range_all") },
+                { value: "work", label: t("settings.calendar_axis_range_work") },
               ]}
             />
           }

@@ -34,7 +34,7 @@
   "diff_remote_images": "{{n}} web images → can't be included",
   "diff_sheets": "{{n}} sheets → tables of values only (no formulas or cell formatting)",
   "diff_sheets_md": "{{n}} sheets → tables as typed (formulas stay as text, not calculated values · not shown in the preview)",
-  "diff_excluded": "{{n}} diagram sections → left out",
+  "diff_excluded": "{{n}} other sections → left out",
   "diff_rich_format": "{{n}} spots of color, alignment or merged tables → kept as HTML fragments; some Markdown viewers won't show them",
   "hint_hwpx": "Roughly how it looks when opened in Hangul",
   "hint_docx": "Roughly how it looks when opened in Word",
@@ -70,6 +70,15 @@
   "open_file": "Open with default app",
   "open_folder": "Show in folder",
   "import_fallback_text": "Formatting could not be carried over, so only the text was imported ({{n}})",
+  "import_legacy_format": "{{ext}} files can't be converted, so it was attached as-is. Save as docx, hwpx or xlsx and drop again to get a document or a sheet",
   "import_encrypted": "Password-protected documents cannot be imported",
-  "import_busy": "An import is already running"
+  "import_busy": "An import is already running",
+  "import_opts_title": "How to import",
+  "import_opts_go": "Import",
+  "import_opts_target": "Where to import?",
+  "import_opts_target_sections": "As new sections",
+  "import_opts_target_sections_d": "Documents and sheets become sections",
+  "import_opts_target_attach": "As attachments only",
+  "import_opts_target_attach_d": "Add the files as-is to the attachment list",
+  "import_hwp_attach_only": ".hwp files can't be converted to text, so they were only attached. Preview only"
 }

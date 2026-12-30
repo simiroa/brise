@@ -6,6 +6,8 @@
 -- 기기 로컬: 이 표들은 내보내기·번들에 싣지 않는다. 노트북 삭제는 FK CASCADE 로 함께 지운다. 본문·제목·경로는 저장하지 않는다
 -- (CLAUDE.md 함정 11) — 되돌리기 저널의 before_json 만 예외다(90일 만료).
 -- 표 밖 V99 칸(folders.auto_role · notes.taint · activity_log.actor)은 그대로다 — 의미는 automation.sql 머리 주석.
+-- V122 가 덧붙인다(이 파일은 V118 이 그대로 돌리므로 DDL 을 여기 넣지 않는다): automation_groups 표 + automations.group_id · step_no · input_source —
+-- 그룹 = 트리거·켜짐·순서의 실체, 이 표의 한 행 = 그룹 안 단계 하나. SSOT 는 automation_groups.sql.
 
 DROP TABLE IF EXISTS automation_seeds;
 DROP TABLE IF EXISTS automation_section_roles;
@@ -53,7 +55,8 @@ CREATE TABLE automations (
 CREATE UNIQUE INDEX idx_automations_builtin ON automations(workspace_id, builtin_key) WHERE builtin_key IS NOT NULL;
 CREATE INDEX idx_automations_ws ON automations(workspace_id, rank);
 
--- 실행 상태(기기 로컬) — 행별 켜짐이 **유일한 저장 스위치**다. 노트북 브레인 켜기/끄기는 그 노트북 brain **기본 역할** 행들의 이 칸을 한꺼번에 쓴다(사용자 역할의 켜짐은 사람 값 그대로 — 정돈이 꺼지면 러너가 건너뛴다, W4 후속).
+-- 실행 상태(기기 로컬) — 행별 켜짐 = 역할 표의 줄 토글(정돈·보고서·사용자 역할 공통). 노트북 세컨드 브레인 스위치는 이 칸이 아니라 노트북 설정 `brain_on`
+-- (GRILL-2026-11-11 Q11) — 끄면 줄 켜짐은 그대로 두고 러너가 그 노트북을 건너뛴다. 처음 켤 때만 기본 세트 줄을 켠다.
 CREATE TABLE automation_state (
   automation_id      TEXT PRIMARY KEY REFERENCES automations(id) ON DELETE CASCADE,         -- 자동화
   enabled            INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),                   -- 이 역할이 도는가

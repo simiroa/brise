@@ -4,9 +4,9 @@ import { useNotesStore } from "../../stores/notes";
 import { call, emitNotice } from "../../lib/invoke";
 import { t } from "../../i18n/t";
 import type { Attachment, Section } from "../../lib/commands.gen";
-import { insertImageAtPos } from "./insertImageAtPos";
-import { ATTACHMENT_IMAGE_EXTS, SECTION_IMPORT_EXTS, fileExt } from "../../lib/fileKinds";
-import { importFilesAsSections, previewNewAttachment } from "../../lib/noteActions";
+import { insertImagesAtPos } from "./insertImageAtPos";
+import { ATTACHMENT_IMAGE_EXTS, LEGACY_OFFICE_EXTS, SECTION_IMPORT_EXTS, fileExt } from "../../lib/fileKinds";
+import { importFilesAsSections, noticeHwpAttachOnly, previewNewAttachment } from "../../lib/noteActions";
 import { isStillOnTarget } from "../../lib/onTargetGuard";
 import { useFileDropZone } from "../../lib/useFileDropZone";
 
@@ -114,21 +114,18 @@ export async function handleFileDrop(
   // pasteImageFile(EditorPanel.tsx)과 같은 캡처 시점: ensureMaterialized가 막 만든 초안으로
   // activeNote 자체를 통째로 바꿀 수 있으므로, 그 뒤에 목표 note/section을 캡처한다.
   const target = { noteId: id, sectionId: sectionRef.current?.id ?? null };
-  // 시트/관계도 섹션이 활성일 때는 Tiptap이 화면에 없다(EditorPanel이 EditorContent를 렌더하지
-  // 않음) — 캐럿 계산도 이미지 노드 삽입도 의미가 없으니, 이미지를 포함한 모든 파일이 첨부로만
-  // 간다(가져오기 확장자는 아래에서 종류 무관하게 새 섹션이 된다).
+  // 텍스트 섹션에 떨어뜨린 여러 이미지는 한 번에 모아 같은 문단(한 트랜잭션)으로 삽입한다(Q2 W3).
   const isTextSection = sectionRef.current?.kind === "text";
-  // 첫 파일은 드롭 좌표, 이후 파일은 직전 삽입 뒤 selection(insertContentAt의 updateSelection
-  // 기본 동작 — 삽입한 노드 뒤로 옮겨간다)을 이어서 쓴다. 가져오기/첨부만 갈래는 캐럿을 쓰지 않는다.
-  let insertPos = isTextSection
+  const insertPos = isTextSection
     ? resolveDropPos(editor.view.posAtCoords({ left, top })?.pos, editor.state.selection.to)
     : 0;
   let anyAdded = false;
-  let raceNotified = false;
+  const droppedImages: Attachment[] = [];
   // 섹션 가져오기 확장자(+ 확장자 없음 = 폴더 추정)는 한 파일씩 IPC를 쏘지 않고 모아뒀다가
   // importFilesAsSections로 한 번에 보낸다(그쪽이 section_import_scan/flushAll/truncated 알림/
   // reloadActive를 이미 갖고 있다 — 로직 중복 금지).
   const importPaths: string[] = [];
+  const legacyExts = new Set<string>(); // 변환할 수 없는 옛 오피스 형식 — 첨부로만 들어갔다고 끝에 한 번 알린다
 
   for (const path of paths) {
     const ext = fileExt(path);
@@ -145,27 +142,25 @@ export async function handleFileDrop(
       continue; // call()이 이미 AppError 토스트를 표출함
     }
     anyAdded = true;
+    if (LEGACY_OFFICE_EXTS.has(ext)) legacyExts.add(ext);
     previewNewAttachment(attachment.id); // 드롭한 파일은 종류 무관하게 어시스트 미리보기로 — 마지막 파일이 남는다
     if (editor.isDestroyed) return;
     if (!ATTACHMENT_IMAGE_EXTS.has(ext)) continue; // 이미지가 아니면 첨부만(첨부바에 나타난다) — 노드 삽입 없음
     if (!isTextSection) continue; // 시트/관계도 — 이미지도 첨부만(꽂을 캐럿 자리가 없다)
+    droppedImages.push(attachment);
+  }
 
+  if (droppedImages.length > 0 && !editor.isDestroyed) {
     const current = {
       noteId: useNotesStore.getState().activeNote?.note.id,
       sectionId: sectionRef.current?.id ?? null,
     };
     if (!isStillOnTarget(target, current)) {
-      // 첨부 자체는 이미 target.noteId로 저장 완료 — 남은 파일도 계속 저장하되(다음 루프),
-      // 지금 라이브 문서는 더 이상 그 노트가 아니므로 노드 삽입만 건너뛴다. 알림은 한 번만.
-      if (!raceNotified) {
-        emitNotice(t("editor.image_paste_note_changed"));
-        raceNotified = true;
-      }
-      continue;
+      // 첨부 자체는 이미 target.noteId로 저장 완료 — 지금 라이브 문서는 더 이상 그 노트가 아니므로 삽입만 건너뛴다.
+      emitNotice(t("editor.image_paste_note_changed"));
+    } else {
+      insertImagesAtPos(editor, droppedImages, insertPos);
     }
-
-    insertImageAtPos(editor, attachment, insertPos);
-    insertPos = editor.state.selection.to;
   }
 
   if (importPaths.length) {
@@ -182,5 +177,7 @@ export async function handleFileDrop(
     }
   }
 
+  noticeHwpAttachOnly(paths);
+  if (legacyExts.size) emitNotice(t("export.import_legacy_format", { ext: [...legacyExts].map((e) => "." + e).join(", ") }));
   if (anyAdded) await useNotesStore.getState().reloadActive();
 }

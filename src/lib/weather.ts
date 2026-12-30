@@ -29,7 +29,7 @@ import {
   IconWeatherShowers,
   IconWeatherThunder,
 } from "../components/icons";
-import { isoLocal } from "./dateUtils";
+import { isoLocal, pad2 } from "./dateUtils";
 
 export interface WeatherLocation {
   city: string;
@@ -57,6 +57,13 @@ export interface WeatherSnapshot {
   /** i18n key under home.weather_* */
   labelKey: string;
   fetchedAt: number;
+  /** 날씨 장면(히어로 하늘)용 — 가장 가까운 시간의 풍속(m/s)·강수량(mm). 응답에 없으면 null/생략. */
+  windMs?: number | null;
+  precipMm?: number | null;
+  humidityPct?: number | null;
+  uvIndex?: number | null;
+  /** met.no cloud_area_fraction(0~100 %). */
+  cloudPct?: number | null;
 }
 
 /** Daily forecast (met.no gives ~9 days, not Open-Meteo's 16 — consumers match by string
@@ -91,8 +98,13 @@ export interface HourlyForecast {
    * 오늘 이미 지나간 시간 — met.no 는 지금 시각부터의 예보만 준다. 오늘 앞서 받아 둔 예보를 기억해(localStorage, 이 기기·이 위치·오늘만)
    * 지나간 시간만 담는다. 처음 연 시각보다 앞은 없다(만들어내지 않는다). 브리프 히어로 곡선만 쓴다 — 다른 소비자는 지금부터의 `time` 만 본다.
    */
-  earlier?: Omit<HourlyForecast, "fetchedAt" | "earlier">;
+  earlier?: HourlySlice;
+  /** 내일 자정부터의 시간(1시간 단위로 온 것만) — 브리프 히어로 곡선이 밤에도 앞으로 12시간을 채운다. 다른 소비자는 오늘(`time`)만 본다. */
+  ahead?: HourlySlice;
 }
+
+/** 시간별 값만(다른 구간에 붙일 조각). */
+export type HourlySlice = Omit<HourlyForecast, "fetchedAt" | "earlier" | "ahead">;
 
 const CACHE_MS = 60 * 60 * 1000; // 1 hour
 
@@ -328,7 +340,7 @@ function snapshotFromEntries(entries: WeatherEntry[], fetchedAt: number): Weathe
   const best = nearestEntry(entries, Date.now());
   if (!best) return null;
   const code = symbolCodeToWmo(best.symbol_1h ?? best.symbol_6h);
-  return { tempC: Math.round(best.temp_c), weatherCode: code, labelKey: weatherLabelKey(code), fetchedAt };
+  return { tempC: Math.round(best.temp_c), weatherCode: code, labelKey: weatherLabelKey(code), fetchedAt, windMs: round1(num(best.wind_ms)), precipMm: round1(num(best.precip_mm)), humidityPct: num(best.humidity_pct), uvIndex: num(best.uv_index), cloudPct: num(best.cloud_pct) };
 }
 
 /** Group entries by device-local date; per day, max/min from the next_6_hours envelope (falling
@@ -368,6 +380,14 @@ function dailyFromEntries(entries: WeatherEntry[], fetchedAt: number): DailyFore
 /** Today's (device-local) entries that carry a symbol_1h, one point per met.no timeseries hour. */
 function hourlyFromEntries(entries: WeatherEntry[], fetchedAt: number): HourlyForecast {
   const todayKey = localDateKeyFromDate(new Date());
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const ahead = hourlySlice(entries, localDateKeyFromDate(tomorrow));
+  return { ...hourlySlice(entries, todayKey), fetchedAt, ...(ahead.time.length > 0 ? { ahead } : {}) };
+}
+
+/** 그 날(기기 시각)의 1시간 단위 예보. */
+function hourlySlice(entries: WeatherEntry[], dayKey: string): HourlySlice {
   const time: string[] = [];
   const tempC: number[] = [];
   const weatherCode: number[] = [];
@@ -376,14 +396,14 @@ function hourlyFromEntries(entries: WeatherEntry[], fetchedAt: number): HourlyFo
   for (const e of entries) {
     if (!e.symbol_1h) continue;
     const d = new Date(e.time);
-    if (Number.isNaN(d.getTime()) || localDateKeyFromDate(d) !== todayKey) continue;
-    time.push(`${todayKey}T${String(d.getHours()).padStart(2, "0")}:00`);
+    if (Number.isNaN(d.getTime()) || localDateKeyFromDate(d) !== dayKey) continue;
+    time.push(`${dayKey}T${pad2(d.getHours())}:00`);
     tempC.push(e.temp_c);
     weatherCode.push(symbolCodeToWmo(e.symbol_1h));
     precipPct.push(num(e.precip_prob_pct));
     precipMm.push(round1(num(e.precip_mm)));
   }
-  return { time, tempC, weatherCode, precipPct, precipMm, fetchedAt };
+  return { time, tempC, weatherCode, precipPct, precipMm };
 }
 
 /** Fetch current weather; uses the shared 1h cache. Returns null on any failure. */
@@ -525,7 +545,7 @@ export function upcomingFromEntries(entries: WeatherEntry[], nowMs: number, n: n
     if (Number.isNaN(t) || t <= nowMs - 60 * 60 * 1000) continue;
     const d = new Date(t);
     out.push({
-      time: `${localDateKeyFromDate(d)}T${String(d.getHours()).padStart(2, "0")}:00`,
+      time: `${localDateKeyFromDate(d)}T${pad2(d.getHours())}:00`,
       tempC: e.temp_c,
       weatherCode: symbolCodeToWmo(e.symbol_1h),
       precipPct: num(e.precip_prob_pct),

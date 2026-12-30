@@ -283,9 +283,11 @@ export async function findLiveServer(candidates, port, token) {
   const results = await Promise.all(pingPromises);
   const liveUrl = results.find((u) => u !== null);
   if (!liveUrl) {
-    throw new Error(
+    const err = new Error(
       `앱이 켜져 있고 설정 > 동기화가 켜져 있어야 한다\n시도한 주소:\n  - ${urls.join('\n  - ')}`
     );
+    err.code = 'offline';
+    throw err;
   }
   return liveUrl;
 }

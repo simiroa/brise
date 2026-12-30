@@ -12,7 +12,7 @@ import { groupCardStyle } from "./shared";
  * 앱이 AI 모델에 함께 보내는 핵심 엔진 지침들을 일반 AI 프리셋 목록과 분리하여
  * 고급 아코디언 UI 안에 안전하게 배치한다.
  */
-export function AiInternalInstructionsEditor({ only, initialId }: { only?: readonly string[]; initialId?: string } = {}) {
+export function AiInternalInstructionsEditor({ only, initialId, hideWarning }: { only?: readonly string[]; initialId?: string; /** 주의 문구를 다른 곳(잠금 버튼 툴팁)이 맡을 때 — 세컨드 브레인 카드. */ hideWarning?: boolean } = {}) {
   const instructions = useAiInstructionsStore((s) => s.instructions);
   const loaded = useAiInstructionsStore((s) => s.loaded);
   const load = useAiInstructionsStore((s) => s.load);
@@ -69,10 +69,12 @@ export function AiInternalInstructionsEditor({ only, initialId }: { only?: reado
   return (
     <div data-testid="ai-internal-instructions-editor" className="ai-instructions">
       {/* 눈에 띄는 주의 경고 배너 — 모양은 tokens.css .ai-instructions__warning */}
-      <div className="ai-instructions__warning" role="note">
-        <div className="ai-instructions__warning-title">{t("ai.internal_instructions_warning")}</div>
-        <div className="ai-instructions__warning-desc">{t("ai.internal_instructions_desc")}</div>
-      </div>
+      {!hideWarning && (
+        <div className="ai-instructions__warning" role="note">
+          <div className="ai-instructions__warning-title">{t("ai.internal_instructions_warning")}</div>
+          <div className="ai-instructions__warning-desc">{t("ai.internal_instructions_desc")}</div>
+        </div>
+      )}
 
       <div className="ai-instructions__picker">
         <Select

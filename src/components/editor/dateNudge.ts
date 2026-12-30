@@ -43,6 +43,7 @@
  * nudge state by the time the tick fires.
  */
 import { Extension } from "@tiptap/core";
+import { openGuide } from "../../stores/featureBrief";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { EditorView } from "@tiptap/pm/view";
@@ -192,6 +193,20 @@ function buildChipDom(candidate: NudgeCandidate, view: EditorView): HTMLElement 
     stop(e);
     acceptCandidate(candidate, view);
   });
+  // "이건 왜 떴나요" 손잡이(DESIGN §안내) — 칩에 메뉴가 없어 칩 끝의 작은 ? 로 둔다. 칩 수락으로 번지지 않게 막는다.
+  const why = document.createElement("span");
+  why.setAttribute("data-testid", "date-nudge-why");
+  why.setAttribute("role", "button");
+  why.title = t("guide.why_shown");
+  why.setAttribute("aria-label", t("guide.why_shown"));
+  why.textContent = "?";
+  why.style.cssText = "margin-left:var(--space-2);opacity:.7;cursor:help;";
+  why.addEventListener("mousedown", stop);
+  why.addEventListener("click", (e) => {
+    stop(e);
+    openGuide("nudge_date");
+  });
+  chip.appendChild(why);
   return chip;
 }
 

@@ -780,6 +780,50 @@
         assert!(ended.is_ok(), "open SSE stream must end when the server is stopped");
     }
 
+    /// QA 재현(2026-12-03): sync_set_enabled(false) → handle.abort() 뒤에도 브라우저가 쥐고 있던
+    /// HTTP/1.1 keep-alive 소켓으로 들어온 후속 요청이 200으로 응답되던 결함. 멈춘 서버는 같은
+    /// TCP keep-alive 연결에서도 즉시 503 + Connection: close 로 거절해야 한다.
+    #[tokio::test]
+    async fn stopping_the_server_rejects_requests_on_existing_keepalive_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let conn = db::bootstrap(data_dir.path()).unwrap();
+        drop(conn);
+
+        let (addr, handle) = start(data_dir.path().to_path_buf(), 0, "tok123".to_string(), None).unwrap();
+        tokio::task::yield_now().await;
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = b"GET /api/v1/ping?token=tok123 HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
+        stream.write_all(req).await.unwrap();
+
+        let mut buf = vec![0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        let first = String::from_utf8_lossy(&buf[..n]);
+        assert!(first.starts_with("HTTP/1.1 200"), "first ping must succeed: {first}");
+
+        handle.abort();
+        // abort 된 serve 태스크가 drop 되도록 한 틱 양보
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // 같은 keep-alive 소켓에 두 번째 요청을 보낸다 — 멈춘 서버는 503 + Connection: close 를 돌려줘야 한다.
+        if stream.write_all(req).await.is_ok() {
+            let n2 = stream.read(&mut buf).await.unwrap_or(0);
+            if n2 > 0 {
+                let second = String::from_utf8_lossy(&buf[..n2]);
+                assert!(
+                    second.starts_with("HTTP/1.1 503"),
+                    "stopped server must reject keep-alive request with 503: {second}"
+                );
+                assert!(
+                    second.to_ascii_lowercase().contains("connection: close"),
+                    "stopped server must close keep-alive socket: {second}"
+                );
+            }
+        }
+    }
+
     /// /app is deliberately unauthenticated (asset requests carry no ?token=), which makes
     /// handlers::read_app_file's repo::paths::safe_rel guard the ONLY thing standing between a
     /// request and the filesystem — not defense-in-depth like on the token-gated routes. Same
@@ -858,6 +902,39 @@
         let cc_index = index.headers().get(reqwest::header::CACHE_CONTROL).unwrap().to_str().unwrap();
         assert_eq!(cc_index, "no-cache");
 
+        handle.abort();
+    }
+
+    /// /connect 안내 페이지: 인증 없이 200, 보안 헤더, 본문에 요청 토큰이 없다(페이지가 location 에서 읽는다).
+    /// 기존 /app·/api/v1/shell/* 라우트는 그대로(무토큰 shell/info 는 여전히 401).
+    #[tokio::test]
+    async fn connect_page_is_public_static_and_never_echoes_the_token() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let conn = db::bootstrap(data_dir.path()).unwrap();
+        drop(conn);
+        let (addr, handle) = start(data_dir.path().to_path_buf(), 0, "secret-tok-xyz".to_string(), None).unwrap();
+        tokio::task::yield_now().await;
+        let client = reqwest::Client::new();
+
+        for q in ["", "?token=secret-tok-xyz"] {
+            let res = client.get(format!("http://{addr}/connect{q}")).send().await.unwrap();
+            assert_eq!(res.status(), 200);
+            let h = res.headers().clone();
+            assert!(h[reqwest::header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html; charset=utf-8"));
+            assert_eq!(h[reqwest::header::CACHE_CONTROL], "no-store");
+            assert_eq!(h["referrer-policy"], "no-referrer");
+            let csp = h["content-security-policy"].to_str().unwrap();
+            assert!(csp.contains("script-src 'unsafe-inline'") && csp.contains("default-src 'none'"));
+            let body = res.text().await.unwrap();
+            assert!(body.contains("buildLinks"));
+            assert!(!body.contains("secret-tok-xyz"), "server must not print the token into the page");
+        }
+
+        let info = client.get(format!("http://{addr}/api/v1/shell/info")).send().await.unwrap();
+        assert_eq!(info.status(), 401, "shell routes stay authenticated");
+        let app = client.get(format!("http://{addr}/app")).send().await.unwrap();
+        // dist/ 가 없는 환경(CI 의 Rust 작업)에선 "빌드 필요" 503 이 정상이다 — 여기서 보는 것은 인증 없이 닿는다는 것뿐.
+        assert!(matches!(app.status().as_u16(), 200 | 503), "/app unaffected: {}", app.status());
         handle.abort();
     }
 

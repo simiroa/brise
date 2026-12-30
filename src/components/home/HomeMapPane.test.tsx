@@ -971,7 +971,7 @@ describe("HomeMapPane — year filter badge displays '전체 기간' when filter
     const { getByTestId } = render(<HomeMapPane />);
     const badge = getByTestId("home-map-year-badge");
     expect(badge.textContent).toBe("전체 기간");
-    expect(badge.getAttribute("title")).toBe("연도 범위는 사이드바 연도 슬라이더와 연동됩니다");
+    expect(badge.getAttribute("title")).toBe("연도 범위는 사이드바 연도 슬라이더와 연동돼요");
   });
 
   it("displays range text when filter is narrowed (yearFrom > min)", () => {
@@ -983,7 +983,7 @@ describe("HomeMapPane — year filter badge displays '전체 기간' when filter
     const { getByTestId } = render(<HomeMapPane />);
     const badge = getByTestId("home-map-year-badge");
     expect(badge.textContent).toBe("2026 – 2028");
-    expect(badge.getAttribute("title")).toBe("연도 범위는 사이드바 연도 슬라이더와 연동됩니다");
+    expect(badge.getAttribute("title")).toBe("연도 범위는 사이드바 연도 슬라이더와 연동돼요");
   });
 
   it("displays range text when filter is narrowed on the upper bound (yearTo < max)", () => {

@@ -15,16 +15,22 @@ import { ToolbarButton } from "../common/toolbar";
 // (`spellcheckEnabled`)로 승격했다 — 이 창 안에서는 같은 zustand 스토어라 즉시 동기화되고,
 // 설정 창과는 여느 simplePref 와 같은 경로(settings_set → "settings-changed" 이벤트 → load()
 // 재조회, lib/settingsChanged.ts)로 맞춰진다.
-export function SpellcheckToggle({ editor }: { editor: NonNullable<ReturnType<typeof useEditor>> }) {
+/** 설정값을 에디터 DOM 속성에 반영한다. 도크는 이 토글을 ⋯ 메뉴(닫혀 있으면 마운트 안 됨) 안에 두므로, 속성 반영은
+ *  항상 마운트된 쪽(MdDock)에서 이 훅으로 한다. */
+export function useSpellcheckAttr(editor: NonNullable<ReturnType<typeof useEditor>>): boolean {
   const enabled = useSettingsStore((s) => s.spellcheckEnabled);
-  const setSpellcheckEnabled = useSettingsStore((s) => s.setSpellcheckEnabled);
-
   // 함정 2: TipTap 인스턴스 수명 — deps 에 editor 가 있으니 에디터가 재생성되면 이 이펙트도
   // 다시 돌지만, 그 사이 destroy 된 옛 인스턴스에 attribute 를 쓰지 않도록 매번 확인한다.
   useEffect(() => {
     if (editor.isDestroyed) return;
     editor.view.dom.setAttribute("spellcheck", String(enabled));
   }, [enabled, editor]);
+  return enabled;
+}
+
+export function SpellcheckToggle({ editor }: { editor: NonNullable<ReturnType<typeof useEditor>> }) {
+  const enabled = useSpellcheckAttr(editor);
+  const setSpellcheckEnabled = useSettingsStore((s) => s.setSpellcheckEnabled);
 
   const toggle = () => {
     void setSpellcheckEnabled(!enabled);

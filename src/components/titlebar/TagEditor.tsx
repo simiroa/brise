@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useNotesStore } from "../../stores/notes";
 import { bundledKeyFor, emojiAvailable, emojiSrc, subscribeEmojiRender } from "../../lib/emoji/emojiCore";
 import type { EmojiEntry } from "../../lib/emoji/emojiManifest";
-import { folderColorCss, useMenuPos } from "../../lib/ui";
+import { folderColorCss, useMenuPos, popoverRoot } from "../../lib/ui";
 import { FluidHoverHighlight, useFluidHover } from "../common/FluidHover";
 import { resolveAllTags } from "../../lib/tagCounts";
 import { call } from "../../lib/invoke";
@@ -182,11 +182,7 @@ export function TagEditor({
         const hue = tagColors?.[tg];
         const colorStyle: React.CSSProperties =
           hue !== undefined && hue !== null
-            ? {
-                color: folderColorCss(hue),
-                borderColor: `color-mix(in srgb, ${folderColorCss(hue)} 40%, var(--divider))`,
-                background: `color-mix(in srgb, ${folderColorCss(hue)} 10%, transparent)`,
-              }
+            ? { color: folderColorCss(hue) } // 칩 틀 없이 글자색만(오너 2026-12-06)
             : {};
         return (
           <span
@@ -385,7 +381,7 @@ export function TagEditor({
                   </>
                 )}
               </div>,
-              document.body,
+              popoverRoot(tagInputRef.current),
             )}
         </div>
       ) : (

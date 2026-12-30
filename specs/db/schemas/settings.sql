@@ -31,7 +31,7 @@
 --   ai_enabled(bool, 기본 false — AI 정리 게이트), ai_api_key(string),
 --   ai_provider_creds(object, 기본 {} — 비활성 프로바이더별 {api_key,endpoint} 보관함, ai_api_key 와 같은 비밀·앱 전역), ai_model(string),
 --   ai_model_prices(object, 기본 미시드 — 효율 장부 단가 수정 {"<모델 접두사>":{in,out}} USD/100만 토큰, 내장 specs/ai/model_prices.json 을 덮음, 앱 전역),
---   brain_light_model(string ≤128, 기본 "" — 분류·판정 호출만 쓰는 가벼운 모델 id, 비면 기본 모델, 기기 로컬),
+--   chat_ai_profile / pet_ai_profile / collect_ai_profile(string, 기본 미시드 — AI 프로필 id, 빈 값 = 기본 프로필, 기기 로컬·내보내기·원격 차단; brain_light_model 은 역할 profile_id 로 대체·은퇴),
 --   ai_judge_modes(object, 기본 미시드 — 판정 종류별 {kind: "shadow"|"on"}, 없으면 그림자, 기기 로컬, 원격 차단),
 --   web_search_provider('auto'|'off'|'tavily'|'brave'|'naver', 기본 'auto' — 챗 웹 검색 경로, PLAN-2026-11-02 W7),
 --   web_search_creds(object, 기본 {} — {tavily?,brave?,naver_id?,naver_secret?} 문자열 ≤512, 비밀·앱 전역·원격 차단),
@@ -52,6 +52,7 @@
 --     src/lib/holidays.ts 정적 표(2024~2030), 백엔드는 값만 보관, 2026-09-08),
 --   close_to_tray(bool, 기본 true — 창을 닫아도 종료 대신 트레이로 숨김, lib.rs 의
 --     on_window_event(CloseRequested) 가 매번 이 키를 다시 읽는다),
+--   brain_form_presets(array, 기본 없음 — 액션 모달 양식 탭의 내 프리셋 [{id,name,json}], json = 액션 내보내기 글(문자열). ≤50개·json ≤512KB, 앱 전역. 2026-11-13),
 --   ai_action_presets(array, 기본 없음(프론트가 없을 때 components/ai/askAiPresets.ts 의 내장 타일로 폴백) — AI
 --     프리셋 단일 목록(PLAN-2026-09-27 §7, stores/aiPresets.ts SSOT): 요청 문장 타일 + 사용자 프리셋 + 타일 없는
 --     바로 실행 액션의 숨김 자리(prompt ""). 배열 순서가 모든 표면의 단일 순서다. 각 항목
@@ -67,6 +68,8 @@
 --   search_recent(string[], 기본 [] — QA8 Wave 3A 검색 자동완성 기록, newest-first, 상한 20은
 --     프런트 stores/search.ts. 기기 로컬(export.rs::is_device_local_setting_key)이라 내보내기
 --     번들·백업에서 제외),
+--   filter_presets([{id, name, axes}], 기본 [] — PLAN-2026-11-23-filter-axes W5 저장된 필터 조건. 20개 이하,
+--     이름 1~40자, axes = 스토어 FilterAxes + folderFilter(검색어·연도 제외). 노트북별(NOTEBOOK_KEYS)),
 --   user_name(string, 기본 "" — W10 사용자 이름(선택, 최대 64자)),
 --   font_family(string, 기본 'pretendard' — W11 앱 화면 글꼴 (번들 'pretendard'|'serif'|'sans' · 'catalog:<id>' 내려받기 글꼴 · 시스템 글꼴명)),
 --   font_editor(string, 기본 '' — PLAN-2026-10-27-fonts Q2 노트 본문 글꼴, 값 형식은 font_family 와 같고 '' = font_family 를 따름),

@@ -1,12 +1,12 @@
 /**
- * 시간축에서 "새 일정" 만들기 — 브리핑 왼쪽 축(TodayAxisPane)과 대시보드·사이드바 하루 패널(DayDetailBody)이
- * **같이 쓰는 한 흐름**(두 번째 구현 금지). 빈 시간을 끌면(또는 `N`) 그 자리에 임시 일정(고스트) + 제목칸이 뜨고,
+ * 시간축에서 "새 일정" 만들기 — 하루 타임라인(DayTimelineView: 브리프·달력 우측 패널·사이드바 달력)의
+ * **한 흐름**(두 번째 구현 금지). 빈 시간을 끌면(또는 `N`) 그 자리에 임시 일정(고스트) + 제목칸이 뜨고,
  * Enter(IME 조합 중 아님) 때만 briefing_block_create 한 번(서버 한 트랜잭션: 받은편지함 노트 + 대표 날짜 행 시각)으로
  * 만든다. 제목 없이는 아무것도 쓰지 않는다 — Esc·빈 채 포커스 이탈 = 취소(쓰기 0).
  * 만든 뒤: 그 칩 선택(onFocus) + 화면 밖이면 스크롤(revealRange) + 되돌리기 토스트(= 휴지통) + aria-live 안내.
  *
- * 창마다 다른 것은 인자 하나다 — `afterWrite`(쓰기 뒤 재조회). 브리핑 창은 bumpScheduleVersion, 본 창은
- * loadTree + bumpNoteQueryVersion.
+ * 창마다 다른 것은 인자 하나다 — `afterWrite`(쓰기 뒤 재조회). 본 창은 트리 + 일정 신호(DayTimeline 기본), 독립 브리핑 창은
+ * 트리가 없어 일정 신호(bumpNoteQueryVersion)만.
  */
 import {
   useEffect,
@@ -15,17 +15,21 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { ModalShell } from "../../ModalShell";
+import { CreatePopover, type AnchorRect } from "../CreatePopover";
 import { FORM_MODAL_WIDTH, FormFooter, FormGrid, FormRow } from "../../settings/FormField";
 import "./blockDraft.css";
 import { t } from "../../../i18n/t";
-import { call, callSilent } from "../../../lib/invoke";
+import { call } from "../../../lib/invoke";
 import { showUndoToast } from "../../../lib/undo";
 import { useEscapeConsumer } from "../../../lib/overlayStack";
+import { popoverRoot, useDismiss } from "../../../lib/ui";
 import { useSettingsStore } from "../../../stores/settings";
 import { offsetMinutesFromKey } from "../../titlebar/scheduleRrule";
 import { Select } from "../../Select";
-import type { BriefingBlockCreateOutput, FolderListMetaOutput } from "../../../lib/commands.gen";
+import type { BriefingBlockCreateOutput } from "../../../lib/commands.gen";
+import { folderOptions, useFolderMeta } from "../../../lib/folderOptions";
 import { defaultDraftRange, isTypingTarget, type DraftRange } from "../../../briefing/dayNav";
 import { TimeField } from "../../TimeField";
 import { DateField } from "../../common/DateField";
@@ -82,6 +86,8 @@ export function useBlockDraft({
 }) {
   const workspaceId = useSettingsStore((s) => s.activeWorkspaceId);
   const [draft, setDraft] = useState<BlockDraft | null>(null);
+  const [surface, setSurface] = useState<"popover" | "modal">("modal");
+  const [anchorRect, setAnchorRect] = useState<AnchorRect | null>(null);
   const [saving, setSaving] = useState(false);
   const submitting = useRef(false); // Enter 연타·Enter 직후 blur 가 두 번 만들지 않게
   const [announce, setAnnounce] = useState("");
@@ -98,22 +104,51 @@ export function useBlockDraft({
   // 다른 날로 넘어가면 초안·대기 중 스크롤은 버린다(쓰기 0).
   useEffect(() => {
     setDraft(null);
+    setAnchorRect(null);
+    setSurface("modal");
     setPendingReveal(null);
   }, [day]);
 
   const cancel = () => {
-    if (!submitting.current) setDraft(null);
+    if (!submitting.current) {
+      setDraft(null);
+      setAnchorRect(null);
+      setSurface("modal");
+    }
   };
   // Esc 는 창 닫기보다 먼저 이 칸이 먹는다 — 소비 체인에 올린다(조합 중 Esc 는 체인이 무시).
   useEscapeConsumer(draft !== null, cancel);
 
-  const openAt = (d: string, startMin: number, endMin: number) => setDraft({ day: d, title: draft?.title ?? "", memo: draft?.memo ?? "", folderId: draft?.folderId ?? "", remind: draft?.remind ?? "none", startMin, endMin });
+  const openAt = (d: string, startMin: number, endMin: number, rect?: AnchorRect) => {
+    setDraft({
+      day: d,
+      title: draft?.title ?? "",
+      memo: draft?.memo ?? "",
+      folderId: draft?.folderId ?? "",
+      remind: draft?.remind ?? "none",
+      startMin,
+      endMin,
+    });
+    setAnchorRect(rect ?? null);
+    setSurface("popover");
+  };
   const openDefault = () => {
     if (!day) return;
     const now = new Date();
     const r = defaultDraftRange(day, todayIso ?? todayLocal().day, nowMin ?? now.getHours() * 60 + now.getMinutes());
-    openAt(day, r.startMin, r.endMin);
+    setDraft({
+      day,
+      title: draft?.title ?? "",
+      memo: draft?.memo ?? "",
+      folderId: draft?.folderId ?? "",
+      remind: draft?.remind ?? "none",
+      startMin: r.startMin,
+      endMin: r.endMin,
+    });
+    setAnchorRect(null);
+    setSurface("modal");
   };
+  const openMore = () => setSurface("modal");
 
   const submit = async () => {
     if (!draft || submitting.current) return;
@@ -138,6 +173,8 @@ export function useBlockDraft({
       onFocus?.(res.note_id); // 만든 칩을 바로 선택 상태로(이어서 키보드로 미세조정)
       setPendingReveal({ noteId: res.note_id, startMin: draft.startMin + shift, endMin: draft.endMin + shift });
       setDraft(null);
+      setAnchorRect(null);
+      setSurface("modal");
       afterWrite();
       setAnnounce(t("briefing.block_created_live", { range, title }));
       // 만든 직후 되돌리기 = 그 노트를 휴지통으로(기존 휴지통 경로라 복원도 된다).
@@ -172,6 +209,18 @@ export function useBlockDraft({
       }
     : null;
 
+  const sharedDraftProps = draft
+    ? {
+        draft,
+        saving,
+        onTitle: (title: string) => setDraft((d) => (d ? { ...d, title } : d)),
+        onPatch: (p: Partial<BlockDraft>) => setDraft((d) => (d ? { ...d, ...p } : d)),
+        onRange: (startMin: number, endMin: number) => setDraft((d) => (d ? { ...d, startMin, endMin } : d)),
+        onSubmit: () => void submit(),
+        onCancel: cancel,
+      }
+    : null;
+
   return {
     ghost,
     announce,
@@ -184,19 +233,148 @@ export function useBlockDraft({
         openDefault();
       }
     },
-    /** `{draft && <BlockDraftRow {...rowProps} />}` */
-    rowProps: draft
-      ? {
-          draft,
-          saving,
-          onTitle: (title: string) => setDraft((d) => (d ? { ...d, title } : d)),
-          onPatch: (p: Partial<BlockDraft>) => setDraft((d) => (d ? { ...d, ...p } : d)),
-          onRange: (startMin: number, endMin: number) => setDraft((d) => (d ? { ...d, startMin, endMin } : d)),
-          onSubmit: () => void submit(),
-          onCancel: cancel,
-        }
-      : null,
+    /** `{blockDraft.popoverProps && <BlockDraftPopover {...blockDraft.popoverProps} />}` */
+    popoverProps:
+      sharedDraftProps && surface === "popover"
+        ? { ...sharedDraftProps, anchorRect, onMore: openMore }
+        : null,
+    /** `{blockDraft.rowProps && <BlockDraftRow {...blockDraft.rowProps} />}` */
+    rowProps: sharedDraftProps && surface === "modal" ? sharedDraftProps : null,
   };
+}
+
+/** 시간축을 끌어 만든 직후 띄우는 컴팩트 팝오버(Q9) — [자세히] 로 같은 초안을 모달로 올린다. */
+export function BlockDraftPopover({
+  draft,
+  saving,
+  anchorRect,
+  onTitle,
+  onRange,
+  onPatch,
+  onSubmit,
+  onCancel,
+  onMore,
+}: {
+  draft: BlockDraft;
+  saving: boolean;
+  anchorRect: AnchorRect | null;
+  onTitle: (title: string) => void;
+  onRange: (startMin: number, endMin: number) => void;
+  onPatch: (p: Partial<BlockDraft>) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+  onMore: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const folders = useFolderMeta();
+
+  useEffect(() => {
+    if (!saving) inputRef.current?.focus();
+  }, [draft.startMin, draft.endMin, saving]);
+
+  useDismiss(true, [panelRef], () => {
+    if (!saving) onCancel();
+  }, { escape: false, ignoreSelector: '[role="listbox"]' });
+
+  const range = `${formatHhmm(draft.startMin)}–${formatHhmm(draft.endMin)}`;
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      onSubmit();
+    }
+  };
+  const time = (which: "start" | "end") => (
+    <TimeField
+      immediate
+      className="field brf-draft-time"
+      data-testid={`brf-draft-${which}`}
+      value={formatHhmm(which === "start" ? draft.startMin : clampStoredEndMin(draft.endMin))}
+      disabled={saving}
+      ariaLabel={t(which === "start" ? "briefing.draft_start" : "briefing.draft_end")}
+      onCommit={(v) => {
+        const m = parseHhmm(v);
+        if (m === null) return;
+        if (which === "start") onRange(m, Math.max(draft.endMin, m + 15));
+        else onRange(draft.startMin, Math.max(m, draft.startMin + 15));
+      }}
+      onKeyDown={onKeyDown}
+    />
+  );
+
+  return createPortal(
+    <CreatePopover
+      testId="brf-draft-popover"
+      anchor={null}
+      avoidRect={anchorRect ?? { left: 16, right: 16, top: 16, bottom: 16 }}
+      width={272}
+      disableEscape
+      panelRef={panelRef}
+      title={t("briefing.draft_title")}
+      subtitle={draft.day}
+      ariaLabel={t("briefing.draft_aria", { range })}
+      confirmLabel={t("briefing.draft_create")}
+      cancelLabel={t("common.cancel")}
+      confirmTestId="brf-draft-create"
+      cancelTestId="brf-draft-cancel"
+      creating={saving}
+      confirmDisabled={!draft.title.trim()}
+      onConfirm={onSubmit}
+      onCancel={onCancel}
+      extraAction={
+        <button
+          type="button"
+          className="btn"
+          data-testid="brf-draft-more"
+          onClick={onMore}
+          disabled={saving}
+        >
+          {t("briefing.draft_more")}
+        </button>
+      }
+    >
+      <div data-testid="brf-draft" className="brf-draft-pop">
+        <input
+          ref={inputRef}
+          className="field"
+          data-testid="brf-draft-input"
+          value={draft.title}
+          disabled={saving}
+          aria-label={t("briefing.draft_name")}
+          placeholder={t("briefing.draft_placeholder")}
+          onChange={(e) => onTitle(e.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        <div className="brf-draft-times">
+          {time("start")}
+          <span aria-hidden>–</span>
+          {time("end")}
+        </div>
+        <ReminderField
+          kind="offset"
+          on={draft.remind !== "none"}
+          onToggle={(on) => onPatch({ remind: on ? "exact" : "none" })}
+          offsetKey={draft.remind === "none" ? "exact" : draft.remind}
+          onOffsetChange={(remind) => onPatch({ remind })}
+          disabled={saving}
+          bellLabel={t("briefing.draft_remind")}
+          valueLabel={t("briefing.draft_remind")}
+          testIds={{ bell: "brf-draft-remind-bell", value: "brf-draft-remind" }}
+        />
+        <Select
+          value={draft.folderId}
+          onChange={(v) => onPatch({ folderId: v })}
+          options={folderOptions(folders, { inbox: t("briefing.draft_folder_default") })}
+          ariaLabel={t("briefing.draft_folder")}
+          testid="brf-draft-folder"
+          style={{ width: "100%", minWidth: 0 }}
+          disabled={saving}
+        />
+      </div>
+    </CreatePopover>,
+    popoverRoot(null),
+  );
 }
 
 /** 새 일정 만들기 모달 — 임시 일정(축의 점선 미리보기)과 짝. 제목 + 시작/끝 시각. Enter = 만들기, Esc·바깥 클릭 = 취소. */
@@ -219,16 +397,7 @@ export function BlockDraftRow({
 }) {
   const ref = useRef<HTMLInputElement>(null);
   // 저장 위치 후보 — 모달이 열릴 때 한 번. 못 읽어도 기본(받은편지함)으로 만들 수 있다.
-  const [folders, setFolders] = useState<{ id: string; name: string }[]>([]);
-  useEffect(() => {
-    let alive = true;
-    callSilent<FolderListMetaOutput>("folder_list_meta", {})
-      .then((r) => alive && setFolders(r.folders.map((f) => ({ id: f.id, name: f.name }))))
-      .catch(() => {}); // silent-ok: 목록을 못 읽어도 기본 폴더로 만들 수 있다 — callSilent 가 이미 진단에 남겼다.
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const folders = useFolderMeta();
   // 범위를 다시 끌어 바꾸거나 저장 실패로 풀리면 제목칸으로 돌아와야 Enter 가 산다.
   useEffect(() => {
     if (!saving) ref.current?.focus();
@@ -323,7 +492,7 @@ export function BlockDraftRow({
             <Select
               value={draft.folderId}
               onChange={(v) => onPatch({ folderId: v })}
-              options={[{ value: "", label: t("briefing.draft_folder_default") }, ...folders.map((f) => ({ value: f.id, label: f.name }))]}
+              options={folderOptions(folders, { inbox: t("briefing.draft_folder_default") })}
               ariaLabel={t("briefing.draft_folder")}
               testid="brf-draft-folder"
               style={{ flex: 1, minWidth: 0 }}

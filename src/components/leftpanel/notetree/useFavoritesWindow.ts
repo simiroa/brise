@@ -1,22 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { NoteSummary } from "../../../lib/commands.gen";
 import { useSettingsStore } from "../../../stores/settings";
-import type { DateRangeKey, RegionFilter } from "../../../stores/search";
+import type { FilterAxes } from "../../../stores/search";
 import { createOffsetTracker, FAVORITES_OFFSET_KEY } from "./windowLoad";
 
 export interface FavoritesWindowInput {
   searchActive: boolean;
   filterAxesKey: string;
-  selectedTags: string[];
-  tagMode: "or" | "and";
-  regionFilter: RegionFilter | null;
-  statusFilter: string[];
-  dateRange: DateRangeKey | null;
+  axes: FilterAxes;
 }
 
 export function useFavoritesWindow(input: FavoritesWindowInput) {
-  const { searchActive, filterAxesKey, selectedTags, tagMode, regionFilter, statusFilter, dateRange } =
-    input;
+  const { searchActive, filterAxesKey, axes } = input;
 
   const [favoriteNotes, setFavoriteNotes] = useState<NoteSummary[]>([]);
   const [favoritesTotal, setFavoritesTotal] = useState(0);
@@ -25,8 +20,8 @@ export function useFavoritesWindow(input: FavoritesWindowInput) {
   const favoritesOpen = useSettingsStore((s) => s.favoritesOpen);
 
   const favoritesOffsets = useRef(createOffsetTracker()).current;
-  const axesRef = useRef({ selectedTags, tagMode, regionFilter, statusFilter, dateRange, favoritesOpen });
-  axesRef.current = { selectedTags, tagMode, regionFilter, statusFilter, dateRange, favoritesOpen };
+  const axesRef = useRef(axes);
+  axesRef.current = axes;
 
   useEffect(() => {
     if (searchActive || !favoritesOpen) {
@@ -40,25 +35,15 @@ export function useFavoritesWindow(input: FavoritesWindowInput) {
     favoritesOffsets.clear();
     favoritesOffsets.claim(FAVORITES_OFFSET_KEY, 0);
 
-    const {
-      selectedTags: tags,
-      tagMode: mode,
-      regionFilter: region,
-      statusFilter: statuses,
-      dateRange: range,
-    } = axesRef.current;
+    const axesNow = axesRef.current;
     let cancelled = false;
 
     void (async () => {
       try {
         const { noteQuery, TREE_FAVORITES_WINDOW } = await import("../../../lib/noteQuery");
         const r = await noteQuery({
+          ...axesNow,
           favoritesOnly: true,
-          selectedTags: tags,
-          tagMode: mode,
-          regionFilter: region ?? undefined,
-          statusFilter: statuses,
-          dateRange: range,
           sort: "year_asc",
           offset: 0,
           limit: TREE_FAVORITES_WINDOW,

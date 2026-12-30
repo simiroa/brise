@@ -159,6 +159,12 @@ windows' own `.app` roots missed them (sheet: 2026-08-15; colour: aux `h1` rende
   see-through and made floating surfaces opaque. `src/styles/tokens.fonts.test.ts` asserts the
   blur/rim tokens stay gone. Glass for a floating surface is attempted as a **separate OS window**
   with native Acrylic instead (§떠 있는 표면을 OS 창으로 뺀다).
+  **One intentional exception (2026-12-19, PLAN-2026-12-19 Q1):** `.float-tool` (the in-editor
+  floating tools — `.editor-dock`, `.editor-corner`, `.zoom-hint`) shares one unified surface that is
+  opaque `--app-sheet-base` under `flat` and `prefers-reduced-transparency: reduce`, and uses
+  `color-mix(in srgb, var(--app-sheet-base) var(--float-tool-alpha), transparent)` (88%) under
+  `acrylic` with **no** `backdrop-filter` (because CSS blur does not paint on transparent windows).
+  Menus, popovers, and modals (`.overlay`) remain strictly opaque.
   Until 2026-08-14 the modal was a `<dialog showModal()>` in the top layer; a JS layer mirrored
   the card's rectangle onto `document.body` to fake its glass. That mirror made the card's
   background depend on JS succeeding, with no fallback — when it failed the modal rendered with no
@@ -239,9 +245,10 @@ per component:
 | Class | Use |
 |---|---|
 | `.card` | In-flow panel/card surface: no background (single-sheet contract — the `.app` sheet shows through), `--divider` border, `--radius-md` |
-| `.overlay` | Floating panel surface (modal/menu/dropdown/toast/popover): **always opaque** under both presets, `background: var(--app-sheet-base)` (no acrylic variant, no CSS blur). `--divider` border, `--radius-md` |
+| `.overlay` | Floating panel surface (modal/menu/dropdown/popover; toasts use the same `--app-sheet-base` surface via `Toast.css` `.u435`): **always opaque** under both presets, `background: var(--app-sheet-base)` (no acrylic variant, no CSS blur). `--divider` border, `--radius-md` |
+| `.float-tool` | Shared surface for in-editor floating tools (`.editor-dock`, `.editor-corner`, `.zoom-hint`): opaque `--app-sheet-base` under `flat` and `prefers-reduced-transparency: reduce`, `--float-tool-alpha` (88%) `color-mix` tint under `acrylic` (no CSS blur — Q1 single exception to floating opacity). `--divider` border, `--radius-md`, `--shadow-lg` |
 | `.card-reading` | Pairs with `.card` or `.overlay` (`className="card card-reading"`) — 2px border instead of the default 1px, for long-form reading surfaces. Used by the editor body wrapper and preview pane (`App.tsx`, `SourcePanel.tsx`) |
-| `.chip` (+ `.card-raised`) | **칩 사다리**(2026-11-08 P2): 높이 `--ctrl-h-sm`(24px) · 가로 안쪽 `--space-4`(10px) · 아이콘↔글자 `--space-1` · 글자 `--text-xs` · 모서리 `--radius-sm`. `.chip-btn`·`.preset-chip`·`.graph-filter-chip`·`.timeline-range-chip`·좌측 패널 `chipStyle` 이 같은 값을 쓴다. 대시보드 계열 칩은 `.card-raised`(--surface-card 바탕), 설정 창 칩은 바탕 없는 선 칩. 촘촘한 표지는 `.badge`(`2px --space-3`). 세로 0 + 6~8px 가로 칩을 새로 만들지 않는다. 캘린더 시간 블록(`TimeChip`)은 칩이 아니라 시간 블록이라 이 사다리 밖이다 |
+| `.chip` (+ `.card-raised`) | **칩 사다리**(2026-11-08 P2): 높이 `--ctrl-h-sm`(24px) · 가로 안쪽 `--space-4`(10px) · 아이콘↔글자 `--space-1` · 글자 `--text-xs` · 모서리 `--chip-radius`(캡슐, 2026-12-25 오너 결정 — `.badge`·`.preset-chip`·`.related-chip` 도 같은 값). `.chip-btn`·`.preset-chip`·`.graph-filter-chip`·`.timeline-range-chip`·좌측 패널 필터 칩(`.chip-btn--filter`·`--add`)이 같은 값을 쓴다. 색 변형은 `.chip--strong`·`--solid`·`--muted`·`--warn`, `.chip-btn--suggest`. 대시보드 계열 칩은 `.card-raised`(--surface-card 바탕), 설정 창 칩은 바탕 없는 선 칩. 촘촘한 표지는 `.badge`(`2px --space-3`). 세로 0 + 6~8px 가로 칩을 새로 만들지 않는다. 사다리 밖: 달력 시간 블록(`TimeChip`)·종일 칩(`.chip-btn--folder`, 각진 채), 에디터 하단 도구줄 칩, 타임라인 +N, 설정 대시보드 탭 타일 |
 | `.icon-btn` (+ `--sm` / `--lg` / `--static` / `--danger`) | Square icon buttons (toolbar/header actions). `--static` removes hover for non-interactive status slots; `--danger` gives a red hover fill (used by the window-strip close button) |
 | `.btn` / `.btn-primary` | Text buttons (secondary hairline / primary fill). Wave 2 migrates `btnSecondary`/`btnAccent` call sites; do not add a second button face |
 | `.menu-row` | Rows in choice dialogs, context menus, tree rows — hover/focus/selected states |
@@ -319,6 +326,21 @@ another `onMouseEnter` handler.
 
 중첩은 한 단 작게(10 → 6). 히어로도 바깥 카드라 10px(16px 쓰지 않음).
 
+## 챗 카드 (2026-11-25, chat-answer-ui W6)
+
+AI 답에 딸린 것은 전부 `ChatCard`(`leftpanel/chat/ChatCard.tsx`, `.chat-card`) 한 벌이다.
+
+- **테두리는 블록마다 하나**(`--divider`, `--radius-md`). 안쪽은 선(`--line`)으로만 나눈다 — 카드 안에 카드를 넣지 않는다. 안쪽 여백 `--card-pad-inner`, 파트 사이 `--space-4` 한 값(`.chat-msg--assistant` 의 gap). 글과 카드의 왼쪽 선이 같다.
+- **동작은 카드 안 바닥 줄**(`.chat-card__foot`, 오른쪽 정렬). 승인을 기다리는 제안의 주 동작 하나만 `.btn.btn-primary.btn--sm`, 양식에 덧붙는 편의 동작과 나머지는 `.chip-btn`, 카드에 딸리지 않은 선택지는 `.chat-acts` 줄의 `.btn.btn--sm`. 완료(`DoneState`: 추가됨 · 열기 · 되돌리기)도 **같은 자리**. 상태는 `.badge`. 알약 칩(`.pet-chip`)은 없앴다 — 테스트가 막는다.
+- **줄 목록**은 `.chat-rows` > `.chat-row`(제목 왼쪽 · 메타 오른쪽 · 메모 아랫줄). 한 줄짜리 제안은 `ChatCard line`.
+- **폭은 메시지 폭에 반응한다** — `container: chat-msg / inline-size`, `@container chat-msg (…)`. 사이드바 폭은 사용자가 바꾸므로 뷰포트 미디어 쿼리를 쓰지 않는다(테스트). 비교 2항목은 256px(기본 사이드바 안쪽 268px)부터 나란히, 3항목 이상·두 칸 목록은 440px 부터.
+- 양식 안쪽 CSS 는 `chatBlocks.css`(지연 청크), 부팅에 실리는 `chat.css` 엔 카드·줄 목록·바닥 줄만. 폰 48px 는 `styles/mobile/chat.css`.
+- 노트 한 줄은 어디서든 `chatNoteRow`(`chat/noteRow.ts`)를 편다 — 끌기·열기·노트 메뉴가 한 벌(W7). 체크 줄은 네이티브 체크박스 `.chat-row--check`.
+- 줄에서 다음 질문으로 가는 길은 아이콘 하나(`AskIcon`, 올리거나 포커스할 때만) + 메시지 메뉴 — 줄마다 버튼을 늘어놓지 않는다(W8). 하는 일은 입력창에 놓기까지, 보내지 않는다.
+- 차이에서 고르기는 덩어리마다 네이티브 체크박스 하나(`.chat-writes__hunk`) — 줄 단위 체크는 두지 않는다. 고른 수는 바닥 줄 주 버튼이 말한다("3개 중 2개 적용", W9).
+- 입력창 문장 제안은 입력 **위에 겹친 거울 층**(`.askai-ghost` 규칙 재사용, `GhostSuggest`)이다 — contenteditable 안에 위젯·데코레이션을 넣지 않는다(한글 조합이 끊긴다). 받은 글은 문서에 먼저, 움직임은 거울만(W11).
+- 근거는 주 결과 카드가 있으면 맨 아래 한 줄로 접는다. 버튼 글은 무엇이 일어나는지("달력에 넣기") — 조사로 끝나는 조각("달력에")을 쓰지 않는다.
+
 ## SURFACE PRESET CONTRACT — backgrounds live on classes, never inline
 
 `data-surface` (`flat` / `acrylic`)는 오직 `.app` 한 곳에서만 반투명을 그린다(SINGLE-SHEET ACRYLIC
@@ -326,7 +348,10 @@ CONTRACT, `tokens.css` 하단). 그 안의 모든 패널은 두 역할 중 하�
 - **in-flow** (`.card` 포함 — 에디터 본문/미리보기/첨부/사이드바/탭바/윈도우 스트립/타이틀): 배경
   없음, `.app` 시트가 그대로 비친다. 구조는 헤어라인(`--divider`/`--line`)만 만든다.
 - **floating** (`.overlay` — 모달/컨텍스트 메뉴/드롭다운/토스트/팝오버): **프리셋과 무관하게 항상
-  불투명** `background: var(--app-sheet-base)`. acrylic 전용 규칙도 CSS 블러도 없다. 2026-08-14
+  불투명** `background: var(--app-sheet-base)`. acrylic 전용 규칙도 CSS 블러도 없다.
+  단 하나의 예외(2026-12-19 Q1): 에디터 떠 있는 도구(`.float-tool` — `.editor-dock` · `.editor-corner` ·
+  `.zoom-hint`)는 `acrylic` 에서 `--float-tool-alpha`(88%) 반투명을 쓰고 `prefers-reduced-transparency: reduce`
+  에서는 불투명 `--app-sheet-base` 로 되돌아간다(투명 창이라 `backdrop-filter` 는 쓰지 않는다). 메뉴·팝오버·모달(`.overlay`)은 그대로 불투명이다. 2026-08-14
   이전엔 acrylic 에서 시트 톤 + 블러 + 0.82 알파 바닥 + `saturate(1.8)` + 그레인 + 림 하이라이트
   (`--overlay-blur`·`--glass-rim`)의 유리 레시피를 그렸는데, 창이 `transparent: true` 인 동안
   WebView2 가 `backdrop-filter: blur()` 를 화면에 반영하지 않는다는 실측으로 통째 걷어냈다 — 오너는
@@ -464,6 +489,7 @@ relied on for Korean. Editor prose stays `--font-editor` (Pretendard by default)
 | `--app-sheet-base` | `= --surface-base`, named once more so `.content-canvas` can read the **pre-tint** sheet without a self-reference cycle. Never re-define it outside `:root` | same | same |
 | `--surface` | Alias of `--surface-base` — single-surface principle. Re-declared verbatim in `.content-canvas` (substitution freezes at the declaration site, so the alias does not follow a re-based `--surface-base` on its own) | same tone | same tone |
 | `--sheet-alpha` | SINGLE-SHEET ACRYLIC CONTRACT knob — `.app`'s own sheet opacity (0–1, default 0.85, acrylic-only). The only sheet knob: the old `--surface-blur` was removed with CSS blur (2026-08-16) — see tokens.css contract comment | same | same |
+| `--float-tool-alpha` | Opacity percentage (`88%`) for `.float-tool` (`.editor-dock` · `.editor-corner` · `.zoom-hint`) under `acrylic`; ignored under `flat` and `prefers-reduced-transparency: reduce` (Q1 exception) | `88%` | `88%` |
 | `--theme` | ① Theme color — the app's identity color, fixed per theme, **not a user knob**. Paints structure: hairlines, background saturation, the OS acrylic tint. Static value = computed from the default accent | `#3a444d` | `#abb7c2` |
 | `--divider` / `--line` | Hairlines that create structure now that surfaces are one tone. **Theme-derived, never accent-derived** (2026-09-12): a red/blue accent must not turn every line pink, and a chroma-0 accent must not grey them out. One rule for both themes — same formula, same two alpha steps; only `--theme` differs | `color-mix(--theme 26%, transparent)` / `13%` | same formula |
 | `--sel` / `--hover` | The only backgrounds: accent-tinted selection / hover | `color-mix(accent 16%/8%, transparent)` | same formula |
@@ -513,17 +539,17 @@ relied on for Korean. Editor prose stays `--font-editor` (Pretendard by default)
 | 단계 | 값 | 쓰는 곳 |
 |---|---|---|
 | 창 크롬 | 48px | 창 상단 컨트롤 스트립, 사이드바 스위처 스트립 |
-| 문서 탭 | 40px | TabBar(문서 탭 행) |
+| 문서 탭 | `--row-doctabs` (36px) | TabBar(문서 탭 행) |
 | 섹션 툴바 | `--row-toolbar` (40px) | 리치텍스트 / 시트 / 관계도 툴바 행 |
-| 구역 헤더 | `--row-tabs` (36px@fs1) | 섹션 탭, 어시스트 헤더, 첨부 헤더 |
+| 구역 헤더 | `--row-tabs` (32px@fs1) | 섹션 탭, 어시스트 헤더, 첨부 헤더 |
 
 **버튼 크기 3단** — `.icon-btn--sm` 26 / `.icon-btn` 30 / `.icon-btn--lg` 36. 예외는
 `.toolbar-btn`(30×28, 40px 툴바 행 전용) 하나만 인정하고 새 크기를 만들지 않는다.
 텍스트를 담는 툴바 버튼은 `.toolbar-btn toolbar-btn--text`(높이 28px 고정, `padding:0 var(--space-3)`, 텍스트+셰브런 인라인 flex) 모디파이어를 사용한다.
 
-**상태줄 좌/우 슬롯 규약 (W26)** — `.section-statusbar` 는 세 섹션(리치텍스트/시트/관계도)이 공용하며 다음 두 슬롯으로 고정한다:
-- **좌 = 문서 상태**: `<BodyCollapseToggle/>` 가 항상 첫 요소 → 그 뒤에 섹션별 통계 (`display:flex; align-items:center; gap:var(--space-7)`).
-- **우 = 도움말**: `<CheatsheetPopover/>` (`?` 원형 버튼 토글) 하나만 위치하며, 상시 켜져 있는 인라인 힌트는 두지 않는다.
+**상태줄 좌/우 슬롯 규약 (W26 → 2026-12-19 Q5 통일)** — 본문 우하단 도구(`.editor-corner`)는 하단 도크(`.editor-dock`)와 바닥선(`--dock-gap`)·높이·표면(`.float-tool`)·버튼 크기(`--ctrl-h-sm`)를 통일한다:
+- **좌 = 문서/레이아웃 토글**: `<BodyCollapseToggle/>` (`icon-btn--sm`)
+- **우 = 도움말**: `<CheatsheetPopover/>` (`icon-btn--sm`, `?` 버튼). 패널은 `popoverRoot` 포털(`--z-popover`)로 띄워 도크·코너 위 8px, `.editor-corner` 오른쪽 정렬, 테두리 1px(`.overlay`), 설명 왼쪽 · 키 오른쪽으로 배치한다. (관계도 탭도 같은 `<CheatsheetPopover/>` 를 공유)
 
 **전환 시간 3단** — 마이크로 인터랙션은 `--dur-fast`(.12s, 색/투명도 호버) /
 `--dur-med`(.16s, 그립·토글·팝오버 등장) / `--dur-slow`(.22s, 확대되며 나타나는 오버레이 —
@@ -753,6 +779,75 @@ export interface StorageGaugeProps {
   testId?: string;
 }
 ```
+
+## 안내 (Guides) — 2026-11-20, GRILL-2026-11-20-guide-structure
+
+기능을 설명하는 화면은 전부 이 문법을 쓴다. 문장보다 **구성**이 먼저다 — 흐름·관계는 그림으로, 문장은 지금 상태를 말하는 한 줄로.
+
+**안내의 단위는 기능이 아니라 개념이다.** 개념은 6개뿐이고, 기능은 개념을 다시 설명하지 않고 **해당 칸을 강조해서 가리킨다.**
+
+| 개념 | 도해 | 상태 |
+|---|---|---|
+| C1 데이터 지도 — 어디에 있고 어디로 나가나 | 이 PC(노트·첨부·백업·로컬 AI) + 바깥 화살표(**내 데이터가 나가는 것만**: AI 제공자 · 웹(검색어·링크) · 위치 서비스(지역명·좌표) · 수집 사이트 · 내 다른 기기·앱(동기화·캡처 채널). 내보낸 파일은 PC 안 점선 칸. 판정 SSOT `src/lib/dataMap.ts`) | 살아있음 |
+| C2 자동으로 바뀌는 것 | 무엇이 바뀌나(새 섹션 / 메타데이터 / 바깥에서 들여오기) × 확인(바로 적용 / 제안→확인) 2축 표. AI와 날짜·지역·링크 넛지가 같은 표 | 정적 |
+| C3 노트북 · 노트 · 섹션 | 포함 관계 구조도 | 정적 |
+| C4 다른 기기·앱 연결 | 이 PC ↔ 기기·자동화 앱·익스텐션·외부 에이전트, 토큰 = 열쇠 | 살아있음 |
+| C5 수집 흐름 | 소스 → 주기 확인 → 테스트 → 후처리 | 살아있음 |
+| C6 자동화 역할 | 받은편지함 → 역할(순서) → 결과·알림 | 정적 |
+
+새 기능이 생기면 개념을 늘리지 말고 **어느 개념의 어느 칸인지**부터 정한다. 어디에도 안 들어가면 그때 개념 추가를 결정한다.
+
+### 개념 도해 (`ConceptFigure`)
+
+- 코드 식별자는 `diagram` 을 쓰지 않는다 — **관계도(diagram) 기능과 충돌**한다. 화면 문구도 "관계도"가 아니라 그림 자체로 말한다.
+- SVG, 색은 토큰만(`--accent`·`--line`·`--muted`·`--faint` …), 선은 Hairline 원칙. 라이트·다크 공용. 글자는 i18n 키, 크기는 타입 스케일 안.
+- `highlight` 하나로 강조할 칸·화살표를 받는다. 같은 도해를 기능마다 강조만 바꿔 쓴다 — 기능별 전용 그림을 만들지 않는다.
+- **살아있는 도해는 설정을 읽기만 한다.** 도해 안에서 값을 바꾸지 않는다. 칸·화살표를 누르면 설정 검색 색인(`settingsSearchIndex.ts` 의 `page`·`anchor`)으로 그 설정 행에 간다 — 같은 값을 바꾸는 길이 둘이 되지 않게.
+- 꺼진 경로는 점선 + 흐림, 강조는 `--accent`. 상태를 색 하나에만 싣지 않는다(점선·라벨 병행).
+
+### 작동 안내 모달 (Feature guide)
+
+화면 문구는 "작동 안내"다. "브리핑"(하루 화면)·"기능 안내"(챗의 못 하는 이유 줄)라 부르지 않는다(GLOSSARY). 틀은 하나, 슬롯이 고정이다:
+
+| 슬롯 | 내용 |
+|---|---|
+| 제목 | 기능 이름 |
+| 요약 | **한 줄**, 이 기능이 무엇을 하는지. 조건문("…로 바꾸면 …")은 도해가 대신한다 |
+| 도해 | 해당 개념의 `ConceptFigure`, 이 기능 칸 강조. 살아있는 도해는 아래에 **지금 상태 한 줄**("지금 밖으로 나가는 길: …")을 스스로 붙인다 |
+| 관련 개념 | 칩 0~3개 — 누르면 같은 모달이 그 개념으로 바뀐다 |
+| 푸터 | 왼쪽 비움, 오른쪽 [설정 열기] [알겠습니다] |
+
+본문 문단·"자세히 보기" 펼침은 두지 않는다. 더 말할 게 있으면 도해의 칸이 부족한 것이다.
+
+### 여는 손잡이 — 모달은 하나, 손잡이만 표면별
+
+| 표면 | 손잡이 |
+|---|---|
+| 설정 페이지·카드 · 사이드바 챗 · AI 기능 카탈로그 카드 | **제목 바로 옆 ?** 하나. 행 단위 ? 는 두지 않는다 |
+| 에디터 넛지 칩(날짜·지역·링크) | 메뉴가 있으면 맨 아래 "이건 왜 떴나요"(링크 넛지), 없으면 머리 옆 ?(지역 감지)·칩 끝 작은 ?(날짜 칩) → C2 |
+| 빈 상태 | 문구 끝 링크 한 줄 |
+| 온보딩 | 손잡이 없음 — 단계 화면에 도해를 인라인으로(같은 컴포넌트) |
+
+### 자동으로 띄우는 때
+
+**데이터 지도(C1)에 PC 밖으로 나가는 화살표가 새로 생길 때만.** 그 밖의 모든 안내는 손잡이로만 연다.
+예: 제미니로 AI 켜기 · AI 켠 채로 제공자를 Ollama→제미니로 바꾸기 · 동기화 서버 켜기 · 캡처 채널 토큰 발급 = 자동. 후처리·링크 제안·챗 메모리(이미 있는 화살표 위) · Ollama 로 AI 켜기 = 손잡이만.
+
+### 문구
+
+- 문장은 **해요체**. 버튼·라벨·행 제목은 명사형("AI 설정 열기", "알겠습니다").
+- 사용자 관점으로만 쓴다. 내부 동작·상한 수치("최근 500건")·개발자 어휘(백엔드·파싱·폴백·캐럿·프롬프트)를 화면에 쓰지 않는다.
+- 행 힌트는 한 줄(설정 레이아웃 ③). 두 줄이 필요하면 그 기능의 ? 로 보낸다. ko 문구 80자 초과는 `npm run check:copy-length` 래칫이 막는다(예외는 `scripts/check-copy-length.allow.json` 에 이유와 함께).
+
+## 스크롤 가장자리 이동 규칙 (`ScrollEdgeNav`)
+
+가로·세로 스크롤 영역에서 숨겨진 항목을 인지하고 빠르게 이동하기 위한 공용 규칙(`src/components/common/ScrollEdgeNav.tsx` · `scrollEdgeNav.css`).
+
+- **평상시**: 숨겨진 항목이 있는 방향에만 투명 `mask-image` 페이드를 표시하고 버튼은 숨긴다(`flat` / `acrylic` · 다크 / 라이트 공통).
+- **호버·포커스 시**: 해당 방향의 `24×24` 이동 버튼(`.scroll-edge-btn`)만 부드럽게 드러난다.
+- **가로 (`axis="x"`)**: `< >` 클릭 시 `220px` 이동하고 세로 마우스 휠을 가로 스크롤로 바꾼다. 홈 탭·`+` 같은 고정 항목은 `ScrollEdgeNav` 바깥에 둔다.
+- **세로 (`axis="y"`)**: `topThreshold(96px)` 초과 스크롤 시 우상단 `↑`(맨 위로) 버튼을 노출해 한 번에 최상단으로 복귀한다.
+- **적용처**: `TabBar`(고정 홈 탭 바깥 + 노트 탭 `< >`), `NoteTree`(사이드바 트리 `↑`), `SectionTabBar`(섹션 탭 `< >`). 새 스크롤 목록·탭 줄도 같은 컴포넌트를 재사용한다.
 
 ## Design Rules & Prohibitions
 - **NO Taglines, Helper Text or Secondary Labels**: Cut taglines, helper text and secondary labels. If a screen needs them to make sense, fix the layout.

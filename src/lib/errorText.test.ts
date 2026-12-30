@@ -122,6 +122,10 @@ describe('errorText (U-4, FIX2-B)', () => {
     });
   });
 
+  it('챗 섹션 고치기 충돌은 카드와 같은 문구', () => {
+    expect(getFriendlyErrorMessage('CONFLICT', 'conflict: chat_section_changed: item 1')).toBe('그 사이 섹션이 바뀌었어요');
+  });
+
   describe('formatFriendlyError', () => {
     it('formats both title and message together', () => {
       const res = formatFriendlyError({ code: 'IO', message: 'os error 32: file is locked' });

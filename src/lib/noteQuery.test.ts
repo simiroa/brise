@@ -133,3 +133,39 @@ describe("buildNoteQueryInput includeChildren", () => {
     expect(buildNoteQueryInput({ folderIds: ["f1"], includeChildren: true })).toMatchObject({ folder_ids: ["f1"], include_children: true });
   });
 });
+
+describe("buildNoteQueryInput — 제외 축(filter-axes W2)", () => {
+  it("제외 태그·상태를 exclude_* 로, 빈 목록은 싣지 않는다", () => {
+    expect(buildNoteQueryInput({ excludedTags: ["a"], excludedStatuses: ["done"] })).toMatchObject({
+      exclude_tags: ["a"],
+      exclude_statuses: ["done"],
+    });
+    const empty = buildNoteQueryInput({ excludedTags: [], excludedStatuses: [] });
+    expect(empty).not.toHaveProperty("exclude_tags");
+    expect(empty).not.toHaveProperty("exclude_statuses");
+  });
+  it("지역 exclude 는 켜졌을 때만 싣는다(예전 JSON 모양 유지)", () => {
+    expect(buildNoteQueryInput({ regionFilter: { kind: "region", name: "R" } }).region).toEqual({ kind: "region", name: "R" });
+    expect(buildNoteQueryInput({ regionFilter: { kind: "region", name: "R", exclude: true } }).region).toEqual({
+      kind: "region",
+      name: "R",
+      exclude: true,
+    });
+    expect(buildNoteQueryInput({ regionFilter: { kind: "none", exclude: true } }).region).toEqual({ kind: "none", exclude: true });
+  });
+});
+
+describe("기간 직접 지정(filter-axes W4)", () => {
+  it("객체면 그대로 updated_from/to 로 — 한쪽만도", () => {
+    expect(buildNoteQueryInput({ dateRange: { from: "2026-11-01", to: "2026-11-23" } })).toMatchObject({
+      updated_from: "2026-11-01",
+      updated_to: "2026-11-23",
+    });
+    const toOnly = buildNoteQueryInput({ dateRange: { to: "2026-11-23" } });
+    expect(toOnly.updated_to).toBe("2026-11-23");
+    expect(toOnly).not.toHaveProperty("updated_from");
+  });
+  it("resolveDateRange 는 빈 문자열을 없는 쪽으로 본다", () => {
+    expect(resolveDateRange({ from: "", to: "2026-01-02" })).toEqual({ from: undefined, to: "2026-01-02" });
+  });
+});

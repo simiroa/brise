@@ -102,6 +102,13 @@ describe("Section Preview Architecture & Logic", () => {
       });
     });
 
+    it("포인트 미리보기 — 각주가 없어도 직접 찍은 포인트나 형광펜이 있으면 열린다", () => {
+      const bm = { id: "b1", name: "x", kind: "bookmark", rel_path: null, url: "s#pt-1", size_bytes: null, position: 0 } as unknown as Attachment;
+      expect(resolvePreviewItem({ kind: "footnotes" }, { ...mockNote, attachments: [bm] })?.kind).toBe("footnotes");
+      const hl = { ...mockNote, sections: [{ id: "s", name: "n", kind: "text", body_md: "a ==b== c", position: 0 }] } as unknown as NoteDetail;
+      expect(resolvePreviewItem({ kind: "footnotes" }, hl)?.kind).toBe("footnotes");
+    });
+
     it("returns null on a note with no footnotes (panel falls back as before)", () => {
       expect(resolvePreviewItem({ kind: "footnotes", focusId: "f2" }, mockNote)).toBeNull();
     });

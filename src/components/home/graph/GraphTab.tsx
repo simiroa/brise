@@ -6,13 +6,13 @@ import { call, callSilent } from "../../../lib/invoke";
 import { insertAiSection } from "../../../lib/aiSectionBridge";
 import { addInternalAttachment, removeInternalBacklink } from "../../../lib/attachmentService";
 import type {
-  NoteDetail,
   Suggestion,
   SuggestionsListOutput,
 } from "../../../lib/commands.gen";
 import { snippetText } from "../../../lib/ui";
 import { t } from "../../../i18n/t";
 import { useNotesStore, displayTitle, folderColorOfHue } from "../../../stores/notes";
+import { createNoteIn, noRefresh } from "../../../lib/createNote";
 import { useAiStore } from "../../../stores/ai";
 import { useSettingsStore } from "../../../stores/settings";
 import { useFolderFilter } from "../../../lib/useFolderFilter";
@@ -64,7 +64,7 @@ function GraphRailLeft({
               <span>{t("home.graph_edges_capped", { total: result.edge_total, shown: visibleEdgesCount })}</span>
             )}
             {suggestionsCount > 0 && (
-              <button type="button" className="graph-suggestion-chip" onClick={onShowSuggestions}>
+              <button type="button" className="chip-btn chip-btn--suggest" onClick={onShowSuggestions}>
                 {t("home.graph_suggestions", { count: suggestionsCount })}
               </button>
             )}
@@ -255,6 +255,15 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
       void loadGraph();
     }, 120);
   }, [loadGraph]);
+
+  const attachmentRevision = useNotesStore(s => s.attachmentRevision);
+  const lastAttachmentRevision = useRef(attachmentRevision);
+  useEffect(() => {
+    if (lastAttachmentRevision.current !== attachmentRevision) {
+      lastAttachmentRevision.current = attachmentRevision;
+      scheduleGraphReload();
+    }
+  }, [attachmentRevision, scheduleGraphReload]);
 
   const handleLaserActiveChange = useCallback((active: boolean) => {
     laserActiveRef.current = active;
@@ -480,15 +489,10 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
     async (sourceIds: string[]) => {
       if (!sourceIds || sourceIds.length === 0) return;
       try {
-        // note_create 의 folder_id 는 필수다(Rust `folder_id: String`) — 인박스를 먼저 해석한다.
-        const notes = useNotesStore.getState();
-        const folderId = notes.inboxId ?? (await notes.ensureInboxId());
-        const created = await call<NoteDetail>("note_create", {
-          folder_id: folderId,
-          title: "",
-        });
-        const newNoteId = created.note.id;
-        const name = linkName(created.note);
+        // 트리는 연결까지 붙인 뒤 한 번에 읽는다.
+        const created = await createNoteIn({ afterWrite: noRefresh });
+        const newNoteId = created.id;
+        const name = linkName(created);
 
         for (const sId of sourceIds) {
           if (sId === newNoteId) continue;
@@ -500,7 +504,7 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
         await loadGraph();
         selectAfterClick(newNoteId, false);
       } catch {
-        // Handled/reported by invoke call
+        // silent-ok: createNoteIn·연결 첨부가 지나는 call() 이 토스트와 진단을 남겼다
       }
     },
     [markJustCreated, loadGraph, loadTree, selectAfterClick],
@@ -601,7 +605,7 @@ export function GraphTab({ active = true }: { active?: boolean } = {}) {
                 {(() => {
                   const folder = folderById.get(selected.folder_id);
                   const color = folderColorOfHue(folder?.color_hue);
-                  return <span className="dashboard-folder-chip"><i style={{ background: color }} />{folder?.name ?? "—"}</span>;
+                  return <span className="dashboard-folder-chip chip chip--muted"><i style={{ background: color }} />{folder?.name ?? "—"}</span>;
                 })()}
                 <div className="dashboard-detail-actions">
                   <button

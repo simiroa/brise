@@ -389,11 +389,11 @@ describe("TreeListRow — folder long-press opens folder settings", () => {
     const row = renderRow({ onToggleFolder });
 
     fireEvent.pointerDown(row, { button: 0 });
-    expect(row.className).toContain("folder-longpress");
+    expect(row.getAttribute("data-pressing")).toBe("1");
     act(() => void vi.advanceTimersByTime(500));
 
     expect(useUiStore.getState().folderFilesOpen).toBe("fol1");
-    expect(row.className).not.toContain("folder-longpress");
+    expect(row.getAttribute("data-pressing")).toBeNull();
 
     fireEvent.pointerUp(row);
     fireEvent.click(row);
@@ -408,7 +408,7 @@ describe("TreeListRow — folder long-press opens folder settings", () => {
 
     fireEvent.pointerDown(row, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { clientX: 10, clientY: 40 });
-    expect(row.className).not.toContain("folder-longpress");
+    expect(row.getAttribute("data-pressing")).toBeNull();
     act(() => void vi.advanceTimersByTime(500));
     expect(useUiStore.getState().folderFilesOpen).toBeNull();
 
@@ -445,7 +445,7 @@ describe("TreeListRow — folder long-press opens folder settings", () => {
     fireEvent.pointerDown(screen.getByLabelText("New note in this folder"), { button: 0 });
     act(() => void vi.advanceTimersByTime(500));
     expect(useUiStore.getState().folderFilesOpen).toBeNull();
-    expect(row.className).not.toContain("folder-longpress");
+    expect(row.getAttribute("data-pressing")).toBeNull();
   });
 });
 
@@ -683,16 +683,74 @@ describe("TreeListRow — 세컨드 브레인 역할 폴더 (WB1)", () => {
 
 describe("TreeListRow — 하위 폴더 (S4)", () => {
   const attrs = { role: "listitem", "aria-posinset": 1, "aria-setsize": 1 } as const;
-  const padOf = (container: HTMLElement) => (container.querySelector(".treerow") as HTMLElement).style.padding;
+  // 들여쓰기 px 는 CSS(treeRow.css .tr-row[data-depth])가 계산한다 — 행은 단수(data-depth)와 공통 변수만 건다.
+  const depthOf = (container: HTMLElement) => (container.querySelector(".tr-row") as HTMLElement).getAttribute("data-depth");
+  const padOf = (container: HTMLElement) => (container.querySelector(".tr-row") as HTMLElement).style.padding;
+  const g = (depth: number) => ({ depth, last: false, up: 0 });
 
   it("하위 폴더 행은 최상위 폴더 행보다 안쪽으로 들여쓴다", () => {
     const f = makeFolder({ id: "c", name: "자식", parent_id: "p" });
     const top = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f }])} />);
     const topPad = padOf(top.container);
+    expect(depthOf(top.container)).toBeNull();
     top.unmount();
-    const sub = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f, sub: true }])} />);
-    expect(padOf(sub.container)).not.toBe(topPad);
-    expect(padOf(sub.container)).toContain("24px");
+    const sub = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f, sub: true, guide: g(1) }])} />);
+    // 같은 padding 식("--tr-start")을 쓰고, 단수가 시작 위치를 가른다.
+    expect(padOf(sub.container)).toBe(topPad);
+    expect(padOf(sub.container)).toContain("var(--tr-start)");
+    expect(depthOf(sub.container)).toBe("1");
+  });
+
+  it("가지 선: 단수 있는 행만 .tr-guide 를 그리고, 마지막 형제는 data-last, 위 단 선은 비트마다 <i> 하나", () => {
+    const n = makeNote({ id: "n1" });
+    const none = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: false }])} />);
+    expect(none.container.querySelector(".tr-guide")).toBeNull();
+    none.unmount();
+    const mid = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: true, guide: { depth: 3, last: true, up: 6 } }])} />);
+    const guide = mid.container.querySelector(".tr-guide") as HTMLElement;
+    expect(guide.hasAttribute("data-last")).toBe(true);
+    expect([...guide.querySelectorAll("i")].map((i) => i.getAttribute("data-lv"))).toEqual(["1", "2"]);
+    mid.unmount();
+    const f = makeFolder({ id: "c", name: "자식", parent_id: "p" });
+    const sub = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f, sub: true, guide: { depth: 1, last: false, up: 0 } }])} />);
+    const sg = sub.container.querySelector(".tr-guide") as HTMLElement;
+    expect(sg.hasAttribute("data-last")).toBe(false);
+    expect(sg.querySelectorAll("i")).toHaveLength(0);
+  });
+
+  it("폴더 구역 이름 행은 '폴더' 문구를 그린다", () => {
+    const { container } = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "section_hdr" }])} />);
+    expect(container.textContent).toBe(t("tree.folders_section"));
+  });
+
+  it("빠른 보기(B3): 빈 정리 전은 개수 숨김, 최근·위키는 클릭 시 각각 토글을 부른다", () => {
+    const onToggleRecent = vi.fn();
+    const onToggleFolder = vi.fn();
+    const emptyInbox = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "inbox_hdr" }], { inboxCount: 0 })} />);
+    expect(emptyInbox.container.querySelector(".tr-count")).toBeNull();
+    emptyInbox.unmount();
+
+    const recent = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "recent_hdr" }], { recentOpen: false, recentCount: 0, onToggleRecent })} />);
+    expect(recent.container.textContent).toContain(t("tree.recent"));
+    fireEvent.click(recent.getByRole("button"));
+    expect(onToggleRecent).toHaveBeenCalledTimes(1);
+    recent.unmount();
+
+    const wiki = makeFolder({ id: "wf", name: "내 위키", auto_role: "wiki", note_count: 4, is_open: false });
+    const wikiRow = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "wiki_hdr", folder: wiki }], { onToggleFolder })} />);
+    expect(wikiRow.container.textContent).toContain("내 위키");
+    expect(wikiRow.container.querySelector(".tr-count")?.textContent).toBe("4");
+    fireEvent.click(wikiRow.getByRole("button"));
+    expect(onToggleFolder).toHaveBeenCalledWith(wiki);
+  });
+
+  it("접기 화살표는 폴더 행의 오른쪽 끝(숫자 뒤) — 아이콘이 맨 왼쪽 칸이다", () => {
+    const f = makeFolder({ id: "p", name: "부모", is_open: true });
+    const { container } = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "folder", folder: f }])} />);
+    const row = container.querySelector(".tr-row") as HTMLElement;
+    expect(row.lastElementChild?.classList.contains("tr-caret")).toBe(true);
+    expect(row.firstElementChild?.classList.contains("lucide-chevron-down")).toBe(false);
+    expect(row.getAttribute("data-open")).toBe("true");
   });
 
   it("접힌 부모는 row.count(자기 + 하위 폴더)를 보이고, 없으면 note_count 를 보인다", () => {
@@ -706,11 +764,14 @@ describe("TreeListRow — 하위 폴더 (S4)", () => {
 
   it("하위 폴더 안의 노트(deep)는 하위 폴더 행보다 한 칸 더 들여쓴다", () => {
     const n = makeNote({ id: "n1" });
-    const shallow = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: true }])} />);
-    const sp = padOf(shallow.container);
+    const shallow = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: true, guide: g(1) }])} />);
+    expect(depthOf(shallow.container)).toBe("1");
     shallow.unmount();
-    const deep = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: true, deep: true }])} />);
-    expect(sp).toContain("24px");
-    expect(padOf(deep.container)).toContain("40px");
+    const deep = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: true, deep: true, guide: g(2) }])} />);
+    expect(depthOf(deep.container)).toBe("2");
+    deep.unmount();
+    // 검색 결과 행(들여쓰지 않음)은 트리 정렬 기준 밖이다.
+    const flat = render(<TreeListRow index={0} style={{}} ariaAttributes={attrs} {...baseProps([{ kind: "note", note: n, indented: false }])} />);
+    expect(flat.container.querySelector(".tr-row")).toBeNull();
   });
 });

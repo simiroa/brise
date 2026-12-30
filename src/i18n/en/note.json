@@ -20,6 +20,10 @@
   "saved_dot_just_now": "Saved · just now",
   "saving": "Saving…",
   "save_failed": "Save failed",
+  "other_unsaved_fields": "Other notes with an unsaved title or year: {{count}}",
+  "unsaved_fields_close": "Notes with an unsaved title or year: {{count}}. Retry or discard these changes before closing.",
+  "discard_fields": "Discard changes",
+  "field_retry_conflict": "“{{title}}” changed or was locked. Review the note and edit it again.",
   "save_failed_hint": "Check disk space and folder permissions, then edit the note to retry saving",
   "ai_organized": "Front-matter organized by AI · just now",
   "ai_plan_actions": "Proposed actions ({{sel}}/{{total}} selected)",
@@ -61,9 +65,5 @@
   "ai_plan_badge_merge": "Merge",
   "default_section_name": "Overview",
   "verify": "Verify",
-  "verify_undo": "Undo verify",
-  "lifecycle_change": "Change lifecycle",
-  "lifecycle_draft": "Draft",
-  "lifecycle_current": "Current",
-  "lifecycle_past": "Past"
+  "verify_undo": "Undo verify"
 }

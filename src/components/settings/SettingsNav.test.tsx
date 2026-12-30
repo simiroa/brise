@@ -27,7 +27,7 @@ const ALL_20_CHILDREN_ITEMS: SettingsNavItem[] = [
   { id: "appearance", label: "모양", group: "general" },
   { id: "view", label: "지역", group: "general" },
   { id: "dashboard", label: "대시보드", group: "general" },
-  { id: "collect", label: "수집", group: "feature", badge: 3 },
+  { id: "collect", label: "수집", group: "feature" },
   { id: "connect", label: "연결", group: "feature" },
   { id: "ai", label: "AI", group: "ai", icon: <svg data-testid="test-icon" /> },
   { id: "ai_permissions", label: "권한", group: "ai" },

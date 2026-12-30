@@ -23,6 +23,19 @@ let fired = false;
 let startX: number | null = null;
 let startY: number | null = null;
 
+/**
+ * 발동 직전에 불리는 구독자 — lib/noteDrag.ts 가 "대기 중(임계값 전) 드래그를 취소"하는 데 쓴다. 두 모듈 사이 한 관문이다:
+ * 드래그가 시작되면 noteDrag 가 cancelLongPress 를, 길게 누르기가 발동하면 여기서 이 구독자를 부른다(모든 호출자에 같이 적용).
+ * noteDrag 가 이 파일을 import 하고 이 파일은 아무것도 import 하지 않으므로 순환이 없다.
+ */
+const fireListeners = new Set<() => void>();
+export function onLongPressFire(h: () => void): () => void {
+  fireListeners.add(h);
+  return () => {
+    fireListeners.delete(h);
+  };
+}
+
 /** 손가락 떨림 허용 반경(CSS px). 이 안의 움직임은 롱프레스를 취소하지 않는다(V12). */
 const SLOP_PX = 10;
 
@@ -46,6 +59,7 @@ export function beginLongPress(
     // 자체 롱프레스 메뉴로 가져간 케이스) 다음 롱프레스가 영구히 무시된다 — 발동 자체를
     // "이 제스처는 끝났다"는 신호로 삼아 스스로 회복시킨다.
     armed = false;
+    for (const h of fireListeners) h();
     suppressNativeLongPress();
     onFire();
   }, ms);
@@ -61,8 +75,15 @@ export function beginLongPress(
 function suppressNativeLongPress(): void {
   if (typeof document === "undefined") return;
   const block = (e: Event) => e.preventDefault();
-  const release = () => {
+  const release = (ev?: Event) => {
     window.clearTimeout(safety);
+    // 발동 뒤 click 이 안 오거나(노트를 열어 화면이 바뀜) 늦게 와도 다음 정상 클릭을 먹지 않게 — 손을 뗀 직후 click 은 곧 오므로 잠깐만 둔다.
+    // 안전 시한(ev 없음)으로 풀릴 땐 손이 아직 눌려 있다 — 그 뒤의 click 도 삼켜야 하므로 두고, 다음 begin 이 비운다.
+    if (ev) {
+      window.setTimeout(() => {
+        fired = false;
+      }, 50);
+    }
     document.removeEventListener("selectstart", block, true);
     document.removeEventListener("contextmenu", block, true);
     document.removeEventListener("pointerup", release, true);
@@ -75,7 +96,7 @@ function suppressNativeLongPress(): void {
       sel.removeAllRanges();
     }
   };
-  const safety = window.setTimeout(release, 3000);
+  const safety = window.setTimeout(() => release(), 3000);
   document.addEventListener("selectstart", block, true);
   document.addEventListener("contextmenu", block, true);
   document.addEventListener("pointerup", release, true);

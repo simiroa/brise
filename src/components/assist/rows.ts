@@ -4,10 +4,11 @@ import type { AskAiTarget } from "../AskAiModal";
 import type { AiActionPreset } from "../../stores/aiPrompts";
 import { isActionSlot } from "../../stores/aiPresets";
 
-export type SectionAiContextKind = "text" | "sheet" | "diagram";
+export type { SectionAiContextKind } from "../ai/askAiTypes";
+import type { SectionAiContextKind } from "../ai/askAiTypes";
 
-/** `AskAiTarget(kind:"section")` 조립 — sectionId/sectionName/sectionBody 폴백 체인과 isDiagram/isSheet 플래그를 통합.
- *  W5: presetId, autoSend 추가. */
+/** `AskAiTarget(kind:"section")` 조립의 단 한 곳 — sectionId/sectionName/sectionBody 폴백 체인과 종류.
+ *  `mounted` 기본값 true(지금 열린 섹션에서 부르는 경우), 탭 우클릭처럼 다른 섹션이면 호출자가 준다. */
 export function buildSectionAskAiTarget(
   ctx: {
     sec?: { id: string; name: string; body_md: string } | null;
@@ -15,7 +16,7 @@ export function buildSectionAskAiTarget(
   },
   kind: SectionAiContextKind,
   initialPrompt?: string,
-  extra?: { presetId?: string; autoSend?: boolean },
+  extra?: { presetId?: string; autoSend?: boolean; mounted?: boolean },
 ): AskAiTarget {
   const fallbackId = kind === "sheet" ? "sheet" : kind === "diagram" ? "diagram" : "text";
   const fallbackName = kind === "sheet" ? "Sheet" : kind === "diagram" ? "Diagram" : "Note";
@@ -24,9 +25,8 @@ export function buildSectionAskAiTarget(
     sectionId: ctx.sec?.id ?? fallbackId,
     sectionName: ctx.sec?.name ?? fallbackName,
     sectionBody: ctx.snap?.body_md ?? ctx.sec?.body_md ?? "",
-    isDiagram: kind === "diagram",
-    diagramMounted: kind === "diagram",
-    ...(kind === "sheet" ? { isSheet: true as const, sheetMounted: true as const } : {}),
+    sectionKind: kind,
+    mounted: extra?.mounted ?? true,
     ...(initialPrompt ? { initialPrompt } : {}),
     ...(extra?.presetId ? { presetId: extra.presetId } : {}),
     ...(extra?.autoSend !== undefined ? { autoSend: extra.autoSend } : {}),

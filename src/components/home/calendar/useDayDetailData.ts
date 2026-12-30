@@ -1,18 +1,17 @@
 /**
- * 날짜 상세 패널(DayDetailBody)의 **데이터 조회 계층** — 화면이 아니라 "이 날에 무엇이 있나"를
- * 답하는 조회가 여기 산다: 그 날 **노트들의 본문**에서 오는 발췌·인라인 할 일(·체크리스트).
- * (W7: 시간축 배경 루틴 `useDayRoutines`·익일 구간 `useNextDayPlan` 은 달력 상세에서 시간축이 빠지며 지웠다 —
- * 시간축은 브리프(src/briefing)에만 있고 거기는 자기 조회(useDayItems)를 쓴다.)
+ * 하루 타임라인(DayTimeline)의 **본문 조회 계층** — 그 날 노트들의 본문에서 오는 발췌·칩 체크리스트·인라인 할 일.
+ * 일정·루틴·익일 구간은 useDayItems(src/briefing/hooks/useBriefingData)가 읽는다.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   NoteDetail,
   NoteGetManyOutput,
-  TodoToggleResult,
   CalendarItem,
 } from "../../../lib/commands.gen";
 import { call } from "../../../lib/invoke";
-import { useNotesStore, displayTitle } from "../../../stores/notes";
+import { bumpScheduleVersion } from "../../../briefing/scheduleVersion";
+import { toggleTodo } from "../../../lib/todoToggle";
+import { displayTitle } from "../../../stores/notes";
 import {
   type InlineTaskItem,
   getTasksForDate,
@@ -54,9 +53,12 @@ export function useDayNoteBodies({
   detailNotes,
   propInlineTasks,
   onToggleInlineTask,
+  reloadKey = 0,
 }: {
   selectedDay: string | null;
   detailNotes: CalendarItem[];
+  /** 바뀌면 같은 노트들의 본문을 다시 읽는다(일정 변경 신호) — 다른 화면에서 켠 체크가 여기도 보이게(PLAN-2026-11-25 E5). */
+  reloadKey?: number;
   /** 부모가 이미 집계해 내려주면 조회 자체를 하지 않는다(그때는 토글도 부모의 것). */
   propInlineTasks?: InlineTaskItem[];
   onToggleInlineTask?: (task: InlineTaskItem) => void;
@@ -73,16 +75,17 @@ export function useDayNoteBodies({
    *  아래 본문 조회를 `detailNotes`(배열) 대신 이것에 건다: 축에서 칩을 한 칸 옮길 때마다
    *  쓰기 → bump → 달력 재조회 → **새 배열**이 오는데, 그때 그날 노트 **전부**의 본문을 다시
    *  읽고 있었다(노트 10개면 드래그 한 번에 note_get 10회 — 지금은 note_get_many 1회). 어느 노트가 이 날에 있는지가
-   *  안 바뀌면 본문도 다시 읽을 이유가 없다.
-   *  ponytail: 다른 화면에서 본문을 고쳐도 이 발췌는 날짜를 다시 고를 때까지 옛 값이다 —
-   *  발췌는 두 줄짜리 곁다리라 그 값에 IPC 를 N 배 쓰지 않는다. */
+   *  안 바뀌면 본문도 다시 읽을 이유가 없다 — 내용이 바뀌었다는 것은 `reloadKey` 가 말한다(배치 1회). */
   const noteIdsKey = useMemo(
     () => Array.from(new Set(detailNotes.map((n) => n.note_id))).sort().join(","),
     [detailNotes],
   );
 
+  const loadedFor = useRef<string | null>(null);
+
   // Fetch inline tasks from note bodies when the day (or which notes are on it) changes.
   useEffect(() => {
+    const target = `${selectedDay}|${noteIdsKey}`;
     const clear = () => {
       setFetchedTasks((prev) => (prev.length > 0 ? [] : prev));
       setExcerpts((prev) => (Object.keys(prev).length > 0 ? {} : prev));
@@ -113,6 +116,7 @@ export function useDayNoteBodies({
           chunks.map((ids) => call<NoteGetManyOutput>("note_get_many", { ids })),
         );
         if (cancelled) return;
+        loadedFor.current = target;
         const loaded: NoteDetail[] = pages.flatMap((p) => p.notes);
 
         const allTasks: InlineTaskItem[] = [];
@@ -152,7 +156,8 @@ export function useDayNoteBodies({
           setFetchedTasks((prev) => (prev.length > 0 ? [] : prev));
         }
       } catch {
-        if (!cancelled) clear();
+        // 같은 대상의 재조회가 실패한 것뿐이면 이미 보이는 본문을 비우지 않는다.
+        if (!cancelled && loadedFor.current !== target) clear();
       }
     })();
 
@@ -161,7 +166,7 @@ export function useDayNoteBodies({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- detailNotes 는 일부러 뺐다.
     // 위 noteIdsKey 주석 참고 — 배열 identity 에 걸면 달력 재조회마다 N 번 다시 읽는다.
-  }, [selectedDay, noteIdsKey, propInlineTasks]);
+  }, [selectedDay, noteIdsKey, propInlineTasks, reloadKey]);
 
   const activeInlineTasks = useMemo(() => {
     const source = propInlineTasks !== undefined ? propInlineTasks : fetchedTasks;
@@ -180,15 +185,8 @@ export function useDayNoteBodies({
     );
 
     try {
-      await call<TodoToggleResult>("todo_toggle", {
-        note_id: task.noteId,
-        section_id: task.sectionId,
-        line_index: task.lineIndex,
-        expected_checked: task.completed,
-      });
-      if (useNotesStore.getState().activeNote?.note.id === task.noteId) {
-        void useNotesStore.getState().selectNote(task.noteId);
-      }
+      await toggleTodo(task.noteId, task.sectionId ?? "", task.lineIndex, task.completed);
+      bumpScheduleVersion(); // 같은 노트를 그린 다른 하루 타임라인이 다시 읽게(확장 보드의 노트 질의는 건드리지 않는다)
     } catch {
       // Revert on error
       setFetchedTasks((prev) =>
@@ -223,15 +221,8 @@ export function useDayNoteBodies({
     applyChecked(!currentChecked);
 
     try {
-      await call<TodoToggleResult>("todo_toggle", {
-        note_id: noteId,
-        section_id: sectionId,
-        line_index: lineIndex,
-        expected_checked: currentChecked,
-      });
-      if (useNotesStore.getState().activeNote?.note.id === noteId) {
-        void useNotesStore.getState().selectNote(noteId);
-      }
+      await toggleTodo(noteId, sectionId, lineIndex, currentChecked);
+      bumpScheduleVersion(); // 같은 노트를 그린 다른 하루 타임라인이 다시 읽게(확장 보드의 노트 질의는 건드리지 않는다)
     } catch {
       applyChecked(currentChecked);
     }

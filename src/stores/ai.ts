@@ -15,6 +15,8 @@ import type {
 } from "../lib/commands.gen";
 import { useNotesStore, isNoteContentLocked, displayTitle } from "./notes";
 import { isLoopbackEndpoint } from "../lib/aiLoopback";
+import { takeOneShotProfile } from "../lib/oneShotProfile";
+import { presetProfileId, profilesFromSettings, resolveAiCreds } from "../lib/aiProfiles";
 import { beginAiRequest } from "../lib/aiRequestState";
 import { showUndoToast } from "../lib/undo";
 import {
@@ -261,7 +263,8 @@ export function computeAiCredsFingerprint(creds: {
   api_key?: string;
   model?: string;
 }): string {
-  const raw = [creds.provider, creds.endpoint ?? "", creds.api_key ?? "", creds.model ?? ""].join("\0");
+  // 키 값 자체는 캐시 키에 넣지 않는다 — 있고 없음만(PLAN-2026-11-14 §3.2-4). 같은 프로바이더·엔드포인트·모델이면 결과를 재사용해도 안전하다.
+  const raw = [creds.provider, creds.endpoint ?? "", creds.api_key ? "key" : "", creds.model ?? ""].join("\0");
   return sha256Sync(raw);
 }
 
@@ -299,14 +302,10 @@ export function getAiDisabledHint(
     if (availability === "unreachable") return t("presets.ai_unreachable");
     return t("presets.ai_disabled_hint");
   }
-  if (namespace === "mobile") {
-    if (availability === "checking") return t("mobile.ai_checking");
-    if (availability === "unreachable") return t("mobile.ai_unreachable");
-    return t("mobile.ai_disabled_hint");
-  }
   if (availability === "checking") return t("editor.ai_checking");
   if (availability === "unreachable") return t("editor.ai_unreachable");
-  return t("editor.ai_disabled_hint");
+  // 폰("mobile")은 AI 를 켜는 곳이 데스크톱이라 안내만 다르다.
+  return t(namespace === "mobile" ? "ai.disabled_hint_desktop" : "editor.ai_disabled_hint");
 }
 
 /** Strip accidental key material from error strings before they enter UI state. */
@@ -355,20 +354,19 @@ interface AiState {
    * (fingerprint cleared while off) and when creds change.
    */
   ensureAiReachable: () => Promise<void>;
-  /** Always re-tests (Settings "Test connection"). Updates reachability flags. */
-  testConnection: () => Promise<{ latencyMs: number, models: string[] }>;
+  /** Always re-tests (Settings "Test connection"). Updates reachability flags.
+   *  `profileId` = 설정에서 고른 프로필(없음 = 기본). 기본이 아닌 프로필의 시험은 도달성 플래그(기본 프로필의 상태)를 건드리지 않는다. */
+  testConnection: (profileId?: string) => Promise<{ latencyMs: number, models: string[] }>;
   /** noteId omitted = active note (legacy call sites: the AI dropdown's metadata preset always
    *  targets the open note). Ask-AI modal chips pass an explicit noteId so a tree/tab right-click
    *  can organize a note that isn't the one currently open in the editor.
    *  `silent` = never toast on failure (callSilent) — for the background post-process
-   *  (lib/aiPostProcess.ts), which the user never asked for and must not nag about.
-   *  `opts.model` overrides the settings-derived model. */
+   *  (lib/aiPostProcess.ts), which the user never asked for and must not nag about. */
   organizeCurrentNote: (
     noteId?: string,
     fields?: string[],
     customPrompt?: string,
     silent?: boolean,
-    opts?: { model?: string },
   ) => Promise<void>;
   clearProposal: () => void;
   /**
@@ -408,31 +406,28 @@ interface AiState {
   generateFromPrompt: (
     prompt: string,
     contextText: string | null,
-    opts?: { requestId?: string; presetId?: string; purpose?: "transform" | "generate" | "json" },
+    opts?: { requestId?: string; presetId?: string; purpose?: "transform" | "generate" | "json" | "page" },
   ) => Promise<string | null>;
 }
 
-// AI 커맨드 공통 인자(provider/endpoint/api_key/model)를 settings 에서 한 번에 뽑는다.
-// D1(AUDIT-2026-09-26): export 는 이 한 줄뿐 — chatMemoryExtractor.ts/diagramAi.ts 가
-// ai_generate_from_prompt 를 부르며 이 크리덴셜을 중복 구현하지 않고 재사용하려고 밖에 연다
-// (당시엔 chatSearchTool.ts 도 썼다 — 2026-10-09 Wave S 에서 유사어 확장과 함께 삭제).
-// 그 파일들이 이미 저지른 버그: provider 누락 + api_key/model 에 "omit" 리터럴 —
-// Rust 쪽 provider: String 은 필수라 인자 역직렬화에서 조용히 거부됐다. 로직은 그대로다.
-export async function aiCreds() {
+// AI 커맨드(ai_organize_note·ai_translate_text·ai_cleanup_text·ai_generate_from_prompt) 공통 인자.
+// W4(PLAN-2026-11-14-ai-gateway §3): 자격(provider/endpoint/api_key/model)은 더 이상 웹뷰가 싣지 않는다 — 프로필 id 만 보내고
+// 서버가 자기 설정에서 풀어 프라이버시·사다리 게이트를 거친다. 기본 프로필이면 {} (id 생략).
+// 프리셋 실행이면 그 프리셋에 박힌 profile_id 가 앞선다(`presetId` 또는 명시 `profileId`).
+export async function aiProfileArgs(opts?: { profileId?: string; presetId?: string; service?: "chat_ai_profile" }): Promise<{ profile_id?: string }> {
+  const shot = takeOneShotProfile(); // 한도 실패 줄의 [다른 프로필로 다시] — 이번 한 건만
+  if (shot) return { profile_id: shot };
   const s = await call<{ settings: Record<string, unknown> }>("settings_get_all");
-  return {
-    provider: ((s.settings.ai_provider as string) || "ollama").toLowerCase() as any,
-    endpoint: (s.settings.ai_endpoint as string) || undefined,
-    api_key: (s.settings.ai_api_key as string) || undefined,
-    model: (s.settings.ai_model as string) || undefined,
-  };
+  // service: 서비스 키가 고른 프로필(빈 값 = 기본) — 챗 기억 추출이 챗과 같은 모델로 가게(PLAN-2026-11-14 Q3, Rust `read_ai_creds_for` 와 같은 규칙).
+  const serviceId = opts?.service && typeof s.settings[opts.service] === "string" ? (s.settings[opts.service] as string).trim() : "";
+  const id = opts?.profileId || serviceId || presetProfileId(s.settings, opts?.presetId);
+  return id ? { profile_id: id } : {};
 }
 
 // Exported (not just used by organizeCurrentNote) so the §2.5 batch-organize flow
-// (DataManagementSection → AiBatchOrganizeModal) can build the same provider/endpoint/
-// api_key/model args for *other* notes' ids without duplicating the settings lookup.
+// (DataManagementSection → AiBatchOrganizeModal) can build the same args for *other* notes' ids.
 export async function buildAiArgs(noteId: string) {
-  return { id: noteId, ...(await aiCreds()) };
+  return { id: noteId, ...(await aiProfileArgs()) };
 }
 
 export const useAiStore = create<AiState>((set, get) => ({
@@ -550,12 +545,7 @@ export const useAiStore = create<AiState>((set, get) => ({
       return;
     }
 
-    const creds = {
-      provider: ((settings.ai_provider as string) || "ollama").toLowerCase(),
-      endpoint: (settings.ai_endpoint as string) || undefined,
-      api_key: (settings.ai_api_key as string) || undefined,
-      model: (settings.ai_model as string) || undefined,
-    };
+    const creds = resolveAiCreds(settings); // 기본 AI 프로필(PLAN-2026-11-11)
     const fp = computeAiCredsFingerprint(creds);
     const sameCreds = reachableFingerprint === fp;
 
@@ -644,9 +634,18 @@ export const useAiStore = create<AiState>((set, get) => ({
     await run;
   },
 
-  testConnection: async () => {
+  testConnection: async (profileId) => {
     // Manual "Test connection" always re-probes and refreshes the cache.
-    const args = await buildAiArgs("");
+    // 연결 시험은 W4 예외(§3.3) — 초안 키를 직접 검사하므로 자격을 싣는다.
+    const settings = (await call<{ settings: Record<string, unknown> }>("settings_get_all")).settings;
+    const args = resolveAiCreds(settings, profileId);
+    const { profiles, defaultId } = profilesFromSettings(settings, "main");
+    if (profileId && profileId !== defaultId && profiles.some((p) => p.id === profileId)) {
+      // 기본이 아닌 프로필 — 결과만 돌려주고 기본 프로필의 도달성 상태·캐시는 그대로 둔다.
+      const res = await call<AiTestConnectionOutput>("ai_test_connection", { provider: args.provider, endpoint: args.endpoint, api_key: args.api_key });
+      if (!res.ok) throw new Error("connection_failed");
+      return { latencyMs: res.latency_ms, models: Array.isArray(res.models) ? res.models : [] };
+    }
     const fp = computeAiCredsFingerprint(args);
     set({ aiReachableChecking: true });
     try {
@@ -693,7 +692,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     }
   },
 
-  organizeCurrentNote: async (noteId, fields, customPrompt, silent, opts) => {
+  organizeCurrentNote: async (noteId, fields, customPrompt, silent) => {
     const targetId = noteId ?? useNotesStore.getState().activeNote?.note.id;
     if (!targetId) return;
 
@@ -729,7 +728,6 @@ export const useAiStore = create<AiState>((set, get) => ({
       const args = await buildAiArgs(targetId);
       const res = await (silent ? callSilent : call)<AiOrganizeNoteOutput>("ai_organize_note", {
         ...args,
-        model: opts?.model ?? args.model,
         fields,
         custom_prompt: customPrompt?.trim() || undefined,
       });
@@ -1011,8 +1009,8 @@ export const useAiStore = create<AiState>((set, get) => ({
       set({ translatedText: "", translatePending: false });
       return;
     }
-    const creds = await aiCreds().catch(() => null);
-    if (!creds) return;
+    const profile = await aiProfileArgs().catch(() => null);
+    if (!profile) return;
 
     const request = beginAiRequest("translate", "document");
     get().addGlow(AI_GLOW_KEYS.translate);
@@ -1022,7 +1020,7 @@ export const useAiStore = create<AiState>((set, get) => ({
         text: trimmed,
         target_lang: lang,
         request_id: opts?.requestId,
-        ...creds,
+        ...profile,
       });
       if (request.isLatest()) set({ translatedText: res.translated });
     } catch {
@@ -1056,7 +1054,7 @@ export const useAiStore = create<AiState>((set, get) => ({
       const res = await call<AiCleanupTextOutput>("ai_cleanup_text", {
         text: trimmed,
         request_id: opts?.requestId,
-        ...(await aiCreds()),
+        ...(await aiProfileArgs()),
       });
       return res.cleaned;
     } catch {
@@ -1070,7 +1068,7 @@ export const useAiStore = create<AiState>((set, get) => ({
   generateFromPrompt: async (
     prompt: string,
     contextText: string | null,
-    opts?: { requestId?: string; presetId?: string; purpose?: "transform" | "generate" | "json" },
+    opts?: { requestId?: string; presetId?: string; purpose?: "transform" | "generate" | "json" | "page" },
   ) => {
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) return null;
@@ -1084,16 +1082,22 @@ export const useAiStore = create<AiState>((set, get) => ({
     if (glowKey) get().addGlow(glowKey);
     set({ promptPending: true });
     try {
-      const res = await call<AiGenerateFromPromptOutput>("ai_generate_from_prompt", {
+      // 페이지 경로는 실패 사유를 자기 문구로 알린다(출력 상한 도달 = "페이지가 커서 …") — 공용 에러 토스트와 겹치지 않게 조용한 호출.
+      const send = opts?.purpose === "page" ? callSilent : call;
+      const res = await send<AiGenerateFromPromptOutput>("ai_generate_from_prompt", {
         prompt: trimmedPrompt,
         context_text: contextText?.trim() || undefined,
         purpose: opts?.purpose,
         request_id: opts?.requestId,
         preset_id: opts?.presetId,
-        ...(await aiCreds()),
+        ...(await aiProfileArgs({ presetId: opts?.presetId })),
       });
       return res.generated;
-    } catch {
+    } catch (e) {
+      if (opts?.purpose === "page") {
+        const msg = String((e as { message?: unknown } | null)?.message ?? e);
+        emitNotice(/truncated|maximum output/i.test(msg) ? t("ai.page_output_too_big") : msg);
+      }
       return null;
     } finally {
       const pending = request.finish();

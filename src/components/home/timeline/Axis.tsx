@@ -4,7 +4,9 @@
 export {
   TimelineTimeRuler,
   TimelineAxis,
+  TodayLine,
   HoverGuide,
   type TimelineTimeRulerProps,
+  type TodayLineProps,
   type HoverGuideProps,
 } from "./TimelineTimeRuler";

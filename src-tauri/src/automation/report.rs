@@ -24,10 +24,15 @@ pub struct ReportOutcome {
     /// 보고서 노트(없으면 이번엔 보고할 게 없었다).
     pub note_id: Option<String>,
     pub report: Value,
+    /// 검사 전이라 돌지 않았다(`not_checked`).
+    pub refused: bool,
 }
 
 struct Window {
     tidy_run_ids: Vec<String>,
+    /// 알림 "보고서"인 사용자 단계(옮기기·메타)의 이 창 실행 — (단계 이름, 적용 수 합), 단계마다 한 줄(X1).
+    steps: Vec<(String, i64)>,
+    step_run_ids: Vec<String>,
     applied: usize,
     new_topics: Vec<(String, String)>,
     links: Vec<((String, String), (String, String))>,
@@ -92,17 +97,16 @@ pub fn pending_review(conn: &Connection, ws: &str, now: &str) -> AppResult<Vec<(
 /// `pending_review` + 왜 걸렸나(W12 D3) — 그 노트에 `suspicious` 이벤트가 하나라도 (뒤에 풀리지 않은 채) 있으면 `true`(수상한 내용), 없으면 `unsure`(분류 불확실·실패)만이다.
 /// 같은 노트에 두 종류가 다 있으면 더 무거운 쪽(suspicious)을 말한다. 집계로 푼다(`MAX(CASE …)`) — GROUP BY 에서 맨 열(bare column)이 어느 행 것인지에 기대지 않는다.
 pub fn pending_review_flagged(conn: &Connection, ws: &str, now: &str) -> AppResult<Vec<(String, String, bool)>> {
-    let Some(tidy) = runs::state_of(conn, ws, "tidy")?.map(|s| s.id) else { return Ok(vec![]) };
     let cut = runs::parse_ts(now).map(|t| (t - chrono::Duration::days(REVIEW_KEEP_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)).unwrap_or_default();
     let mut stmt = conn
         .prepare(
             "SELECT e.note_id, n.title, MAX(e.at) AS last, MAX(CASE WHEN e.kind='suspicious' THEN 1 ELSE 0 END) AS sus FROM automation_events e JOIN notes n ON n.id=e.note_id
-             WHERE e.automation_id=?1 AND e.kind IN ('unsure','suspicious') AND e.at>=?2 AND n.deleted_at IS NULL
+             WHERE e.automation_id IN (SELECT id FROM automations WHERE workspace_id=?1 AND kind IN ('tidy','wiki','lint')) AND e.kind IN ('unsure','suspicious') AND e.at>=?2 AND n.deleted_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM automation_events r WHERE r.note_id=e.note_id AND r.kind IN ('override_move','review_done') AND r.at>=e.at)
              GROUP BY e.note_id ORDER BY last DESC LIMIT 100",
         )
         .map_err(dberr)?;
-    let rows = stmt.query_map(params![tidy, cut], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(3)? != 0))).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
+    let rows = stmt.query_map(params![ws, cut], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(3)? != 0))).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
     Ok(rows)
 }
 
@@ -211,7 +215,7 @@ pub fn proposals(conn: &Connection, ws: &str, now: &str) -> AppResult<Proposals>
     let mut stmt = conn
         .prepare(
             "SELECT json_extract(r.report_json, '$.merge_suggestions') FROM automation_runs r JOIN automations a ON a.id=r.automation_id
-             WHERE a.workspace_id=?1 AND a.builtin_key='tidy' AND r.report_json IS NOT NULL ORDER BY r.started_at DESC LIMIT ?2",
+             WHERE a.workspace_id=?1 AND a.kind IN ('tidy','wiki','lint') AND r.report_json IS NOT NULL ORDER BY r.started_at DESC LIMIT ?2",
         )
         .map_err(dberr)?;
     let reports = stmt.query_map(params![ws, PROPOSAL_TIDY_RUNS], |r| r.get::<_, Option<String>>(0)).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
@@ -239,7 +243,7 @@ pub fn proposals(conn: &Connection, ws: &str, now: &str) -> AppResult<Proposals>
     let latest: Option<(Option<String>, String)> = conn
         .query_row(
             "SELECT json_extract(r.report_json, '$.suggestion'), r.started_at FROM automation_runs r JOIN automations a ON a.id=r.automation_id
-             WHERE a.workspace_id=?1 AND a.builtin_key='report' AND r.report_json IS NOT NULL ORDER BY r.started_at DESC LIMIT 1",
+             WHERE a.workspace_id=?1 AND a.kind='report' AND r.report_json IS NOT NULL ORDER BY r.started_at DESC LIMIT 1",
             [ws],
             |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?)),
         )
@@ -296,6 +300,159 @@ fn title_of(conn: &Connection, id: &str) -> Option<String> {
     conn.query_row("SELECT title FROM notes WHERE id=?1 AND deleted_at IS NULL", [id], |r| r.get(0)).ok()
 }
 
+/// 그 줄의 `result.notify`(사용자 소유 칸 — `def::set_notify`). 없으면 None.
+fn notify_of(conn: &Connection, automation_id: &str) -> Option<String> {
+    conn.query_row("SELECT json_extract(result_json, '$.notify') FROM automations WHERE id=?1", [automation_id], |r| r.get::<_, Option<String>>(0)).ok().flatten()
+}
+
+/// 알림 값이 없을 때의 유형 기본값 — 분류·위키 가꾸기·위키 점검 = 보고서에 싣기(예전 정돈), 보고서 = 챗 카드, 그 밖 = None(알리지 않음).
+pub fn default_notify(kind: &str) -> Option<&'static str> {
+    match kind {
+        "tidy" | "wiki" | "lint" => Some("report"),
+        "report" => Some("chat"),
+        _ => None,
+    }
+}
+
+/// 알림 값이 없을 때의 뜻 — `default_notify`, 없으면 알리지 않음(V1 화면이 null 을 "알리지 않음"으로 그린다).
+pub(crate) fn notify_or_default(conn: &Connection, automation_id: &str) -> String {
+    notify_of(conn, automation_id).unwrap_or_else(|| {
+        let kind: Option<String> = conn.query_row("SELECT kind FROM automations WHERE id=?1", [automation_id], |r| r.get(0)).ok();
+        kind.as_deref().and_then(default_notify).unwrap_or("silent").to_string()
+    })
+}
+
+/// 알림이 가는 곳(M5 — `registry::NOTIFY` 의 뜻 한 곳). `Report` = 다음 보고서에 한 줄(보고서가 창을 모을 때 이 값을 본다).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Channel {
+    Chat,
+    Report,
+    None,
+}
+
+pub fn notify_channel(notify: &str, status: &str, approvals: i64) -> Channel {
+    match notify {
+        "chat" => Channel::Chat,
+        "report" => Channel::Report,
+        "fail" if matches!(status, "failed" | "partial") => Channel::Chat,
+        "approve" if approvals > 0 => Channel::Chat,
+        _ => Channel::None,
+    }
+}
+
+/// 이 행이 든 그룹의 머리 단계 — 그룹 밖이면 자신.
+fn head_of_group(conn: &Connection, automation_id: &str) -> String {
+    conn.query_row(
+        "SELECT h.id FROM automations a JOIN automations h ON h.group_id=a.group_id AND h.step_no=0 WHERE a.id=?1",
+        [automation_id],
+        |r| r.get::<_, String>(0),
+    )
+    .unwrap_or_else(|_| automation_id.to_string())
+}
+
+/// 알림 값은 그룹 단위(X2) — 그룹 머리 단계의 값(화면이 모든 단계에 같은 값을 쓴다). 그룹 밖이면 자기 값.
+pub(crate) fn group_notify(conn: &Connection, automation_id: &str) -> String {
+    notify_or_default(conn, &head_of_group(conn, automation_id))
+}
+
+/// 단계가 둘 이상인 그룹인가 — 그런 그룹은 단계마다가 아니라 워커가 사슬 끝에 한 번 알린다(`notify_groups`).
+fn in_multi_step_group(conn: &Connection, automation_id: &str) -> bool {
+    conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM automations b WHERE b.group_id=a.group_id) >= 2 FROM automations a WHERE a.id=?1 AND a.group_id IS NOT NULL",
+        [automation_id],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
+/// 0개 적용·승인 0·성공 = 알릴 것이 없다(빈 카드 금지).
+fn nothing_to_say(status: &str, applied: i64, approvals: i64) -> bool {
+    status == "ok" && applied == 0 && approvals == 0
+}
+
+fn chat_card(conn: &Connection, ws: &str, text: &str, meta: Value) -> AppResult<()> {
+    let s = crate::repo::pet::ensure_live_session(conn, ws)?;
+    crate::repo::pet::append_message_to(conn, ws, &s, "assistant", text, Some(&meta.to_string()))?;
+    crate::events::publish_event("pet-chat-updated", json!({ "reason": "append" }));
+    Ok(())
+}
+
+fn card_text(name: &str, status: &str, applied: i64, approvals: i64) -> String {
+    match status {
+        "failed" => format!("{name}: 실패"),
+        _ if approvals > 0 => format!("{name}: {applied}개 적용 · 승인 대기 {approvals}"),
+        _ => format!("{name}: {applied}개 적용"),
+    }
+}
+
+/// 이번 주기에 돈 다단계 그룹마다 알림 한 번(X2) — `since` 이후 시작한 그 그룹 단계들의 실행(미리 보기·질문 답변 제외)을 모아 머리 단계 알림 값으로.
+/// 상태: 전부 ok = ok · 전부 failed = failed · 그 밖 = partial(실패한 단계에서 멈춘 경우 포함). 카드의 run_id = 마지막 실행, automation_id = 머리.
+pub fn notify_groups(conn: &Connection, ws: &str, groups: &[crate::repo::automation::groups::Group], since: &str) {
+    for g in groups.iter().filter(|g| g.steps.len() >= 2) {
+        let r = (|| -> AppResult<()> {
+            let list = serde_json::to_string(&g.steps).unwrap_or_else(|_| "[]".into());
+            let mut stmt = conn
+                .prepare(
+                    "SELECT r.id, r.status, r.applied_count, r.error_code FROM automation_runs r JOIN automations a ON a.id=r.automation_id
+                     WHERE r.automation_id IN (SELECT value FROM json_each(?1)) AND r.started_at >= ?2 AND r.finished_at IS NOT NULL AND COALESCE(json_extract(r.report_json,'$.dry_run'),0)=0 AND a.kind<>'answer'
+                     ORDER BY r.started_at, r.id",
+                )
+                .map_err(dberr)?;
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(String, String, i64, Option<String>)> =
+                stmt.query_map(params![list, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+            let Some(last) = rows.last() else { return Ok(()) };
+            let status = if rows.iter().all(|r| r.1 == "ok") {
+                "ok"
+            } else if rows.iter().all(|r| r.1 == "failed") {
+                "failed"
+            } else {
+                "partial"
+            };
+            let applied: i64 = rows.iter().map(|r| r.2).sum();
+            let mut approvals = 0;
+            for r in &rows {
+                approvals += runs::pending_approvals(conn, &r.0)?;
+            }
+            let head = &g.steps[0];
+            if notify_channel(&notify_or_default(conn, head), status, approvals) != Channel::Chat || nothing_to_say(status, applied, approvals) {
+                return Ok(());
+            }
+            let error_code = rows.iter().rev().find_map(|r| r.3.clone());
+            let meta = json!({ "brain_run": { "run_id": last.0, "automation_id": head, "group_id": g.id, "status": status, "applied": applied, "approvals": approvals, "error_code": error_code } });
+            chat_card(conn, ws, &card_text(&g.name, status, applied, approvals), meta)
+        })();
+        if let Err(e) = r {
+            crate::diag::warn("automation", "notify_failed", e.code().to_string());
+        }
+    }
+}
+
+/// 실행 하나가 끝난 뒤 알림(X1) — 사용자 단계(옮기기·메타)·정돈의 챗 카드. 보고서 줄은 자기 배달(`deliver`)이 있어 실패 알림(`fail`)만 여기로 온다.
+/// 미리 보기(dry_run)·질문 답변(챗 한 턴이 곧 배달)은 건너뛴다. 실패는 기록만(함정 11) — 실행 결과는 바뀌지 않는다.
+pub fn notify_run(conn: &Connection, ws: &str, automation_id: &str, run_id: &str) {
+    let r = (|| -> AppResult<()> {
+        let run = runs::get_run(conn, run_id)?;
+        if run.dry_run || run.automation_kind == "answer" || in_multi_step_group(conn, automation_id) {
+            return Ok(()); // 다단계 그룹은 사슬 끝에 한 번(`notify_groups`)
+        }
+        let notify = notify_or_default(conn, automation_id);
+        if run.automation_kind == "report" && notify != "fail" {
+            return Ok(()); // 보고서 성공 카드는 `write` 가 보낸다
+        }
+        let approvals = runs::pending_approvals(conn, run_id)?;
+        if notify_channel(&notify, &run.status, approvals) != Channel::Chat || nothing_to_say(&run.status, run.applied_count, approvals) {
+            return Ok(());
+        }
+        let name: String = conn.query_row("SELECT name FROM automations WHERE id=?1", [automation_id], |r| r.get(0)).map_err(dberr)?;
+        let meta = json!({ "brain_run": { "run_id": run_id, "automation_id": automation_id, "status": run.status, "applied": run.applied_count, "approvals": approvals, "error_code": run.error_code } });
+        chat_card(conn, ws, &card_text(&name, &run.status, run.applied_count, approvals), meta)
+    })();
+    if let Err(e) = r {
+        crate::diag::warn("automation", "notify_failed", e.code().to_string());
+    }
+}
+
 fn since_of(conn: &Connection, report_automation_id: &str, fallback: &str) -> String {
     let mut stmt = match conn.prepare("SELECT started_at FROM automation_runs WHERE automation_id=?1 AND status='ok'") {
         Ok(s) => s,
@@ -311,12 +468,14 @@ fn since_of(conn: &Connection, report_automation_id: &str, fallback: &str) -> St
 
 fn gather(conn: &Connection, ws: &str, since: &str) -> AppResult<Window> {
     let since_t = runs::parse_ts(since).ok_or_else(|| AppError::Validation("report window must be RFC 3339".into()))?;
-    let tidy_id = runs::state_of(conn, ws, "tidy")?.map(|s| s.id).unwrap_or_default();
-    // 이미 보고한 정돈은 다시 싣지 않는다 — 창 경계(밀리초 같음)에 기대지 않고 이전 보고서가 적어 둔 id 로 거른다.
+    // 정돈 계열 단계(분류·위키 가꾸기·위키 점검, 7차 Z5) 실행 — 그 그룹의 알림이 "보고서"(기본)일 때만 싣는다
+    // (조용히·챗 카드·실패/승인 때만은 보고서에 싣지 않는다, M5: 알림 값 하나 = 가는 곳 하나).
+    // 이미 보고한 실행은 다시 싣지 않는다 — 창 경계(밀리초 같음)에 기대지 않고 이 노트북의 보고서 단계들이 적어 둔 id 로 거른다.
     let reported: std::collections::HashSet<String> = {
-        let rid = runs::state_of(conn, ws, "report")?.map(|s| s.id).unwrap_or_default();
-        let mut stmt = conn.prepare("SELECT report_json FROM automation_runs WHERE automation_id=?1 AND status='ok'").map_err(dberr)?;
-        let rows = stmt.query_map([&rid], |r| r.get::<_, Option<String>>(0)).map_err(dberr)?.filter_map(Result::ok).flatten().collect::<Vec<_>>();
+        let mut stmt = conn
+            .prepare("SELECT r.report_json FROM automation_runs r JOIN automations a ON a.id=r.automation_id WHERE a.workspace_id=?1 AND a.kind='report' AND r.status='ok'")
+            .map_err(dberr)?;
+        let rows = stmt.query_map([ws], |r| r.get::<_, Option<String>>(0)).map_err(dberr)?.filter_map(Result::ok).flatten().collect::<Vec<_>>();
         rows.iter()
             .filter_map(|j| serde_json::from_str::<Value>(j).ok())
             .flat_map(|v| v["tidy_run_ids"].as_array().cloned().unwrap_or_default())
@@ -325,20 +484,26 @@ fn gather(conn: &Connection, ws: &str, since: &str) -> AppResult<Window> {
     };
     let tidy_run_ids: Vec<String> = {
         let mut stmt = conn
-            .prepare("SELECT id, finished_at, report_json FROM automation_runs WHERE automation_id=?1 AND status IN ('ok','partial') AND finished_at IS NOT NULL")
+            .prepare(
+                "SELECT r.id, r.finished_at, r.report_json, r.automation_id FROM automation_runs r JOIN automations a ON a.id=r.automation_id
+                 WHERE a.workspace_id=?1 AND a.kind IN ('tidy','wiki','lint') AND r.status IN ('ok','partial') AND r.finished_at IS NOT NULL ORDER BY r.started_at, r.id",
+            )
             .map_err(dberr)?;
         let rows = stmt
-            .query_map([&tidy_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))
+            .query_map([ws], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?)))
             .map_err(dberr)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(dberr)?;
         rows.into_iter()
-            .filter(|(_, fin, _)| runs::parse_ts(fin).is_some_and(|t| t >= since_t))
+            .filter(|(_, fin, _, _)| runs::parse_ts(fin).is_some_and(|t| t >= since_t))
+            .filter(|(_, _, _, aid)| group_notify(conn, aid) == "report")
+            .map(|(id, fin, rep, _)| (id, fin, rep))
             .filter(|(id, _, _)| !reported.contains(id))
             .filter(|(_, _, rep)| !rep.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|v| v["dry_run"].as_bool()).unwrap_or(false))
             .map(|(id, _, _)| id)
             .collect()
     };
+    let (steps, step_run_ids) = step_lines(conn, ws, &since_t)?;
     let wiki = brain::wiki_folder_of(conn, ws);
     let index = brain::index_note_of(conn, ws);
     let (mut applied, mut new_topics, mut links) = (0, vec![], vec![]);
@@ -415,7 +580,47 @@ fn gather(conn: &Connection, ws: &str, since: &str) -> AppResult<Window> {
     }
     let no_hit = chat_signals::count_since(conn, ws, "chat_no_hit", since);
     let agent_drops = crate::repo::okf::drops_by_agent(conn, ws, since)?;
-    Ok(Window { tidy_run_ids, applied, new_topics, links, needs_review: review, stalled, changed_after_verify, split, lint, merge_suggestions, no_hit, disagreements: flags.0, open_questions: flags.1, fresh_review, agent_drops })
+    Ok(Window { tidy_run_ids, steps, step_run_ids, applied, new_topics, links, needs_review: review, stalled, changed_after_verify, split, lint, merge_suggestions, no_hit, disagreements: flags.0, open_questions: flags.1, fresh_review, agent_drops })
+}
+
+/// 알림 "보고서"로 끝난 사용자 단계의 실행(실행 기록 report.notify — 그 실행 때의 값 · 이 창에 끝남 · ok/partial · 미리 보기 아님 · 적용 1 이상 · 이전 보고서가 아직 안 실음) — 단계마다 적용 수를 합친다.
+fn step_lines(conn: &Connection, ws: &str, since: &chrono::DateTime<chrono::Utc>) -> AppResult<(Vec<(String, i64)>, Vec<String>)> {
+    let reported: std::collections::HashSet<String> = {
+        let mut stmt = conn
+            .prepare("SELECT r.report_json FROM automation_runs r JOIN automations a ON a.id=r.automation_id WHERE a.workspace_id=?1 AND a.kind='report' AND r.status='ok'")
+            .map_err(dberr)?;
+        let rows = stmt.query_map([ws], |r| r.get::<_, Option<String>>(0)).map_err(dberr)?.filter_map(Result::ok).flatten().collect::<Vec<_>>();
+        rows.iter()
+            .filter_map(|j| serde_json::from_str::<Value>(j).ok())
+            .flat_map(|v| v["step_run_ids"].as_array().cloned().unwrap_or_default())
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect()
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id, COALESCE(g.id, a.id), COALESCE(g.name, a.name), r.applied_count, r.finished_at, r.report_json FROM automation_runs r JOIN automations a ON a.id=r.automation_id
+             LEFT JOIN automation_groups g ON g.id=a.group_id
+             WHERE a.workspace_id=?1 AND a.builtin_key IS NULL AND a.kind IN ('move','meta','summarize','rewrite') AND r.status IN ('ok','partial') AND r.finished_at IS NOT NULL AND r.applied_count > 0
+               AND json_extract(r.report_json,'$.notify')='report'
+             ORDER BY r.finished_at, r.id",
+        )
+        .map_err(dberr)?;
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, String, i64, String, Option<String>)> =
+        stmt.query_map([ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    let (mut lines, mut ids): (Vec<(String, String, i64)>, Vec<String>) = (vec![], vec![]);
+    for (run, aid, name, applied, fin, rep) in rows {
+        let dry = rep.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|v| v["dry_run"].as_bool()).unwrap_or(false);
+        if dry || reported.contains(&run) || !runs::parse_ts(&fin).is_some_and(|t| t >= *since) {
+            continue;
+        }
+        match lines.iter_mut().find(|(a, ..)| *a == aid) {
+            Some(l) => l.2 += applied,
+            None => lines.push((aid, name, applied)),
+        }
+        ids.push(run);
+    }
+    Ok((lines.into_iter().map(|(_, n, a)| (n, a)).collect(), ids))
 }
 
 /// 사람이 고쳐 요약 갱신이 멈춘 주제(L2 ⓑ) — 요약 역할 섹션인데 `ai_origin` 이 비었고(사람 글) 꺼내 가지 않았다. 이벤트 없이 SQL 로 센다.
@@ -478,6 +683,7 @@ fn render(w: &Window, suggestion: Option<&chat_signals::RuleSuggestion>) -> Stri
     if !today.is_empty() {
         out.push_str(&format!("\n## 오늘 할 일\n\n{}\n", today.iter().map(|(_, l)| format!("- {l}")).collect::<Vec<_>>().join("\n")));
     }
+    list(&mut out, "액션", &w.steps, |(name, n)| format!("{} — {n}개", name.trim()));
     list(&mut out, "새 주제", &w.new_topics, link);
     list(&mut out, "연결", &w.links, |(a, b)| format!("{} → {}", link(a), link(b)));
     // ② 엇갈림·열린 질문(L10) — 이 창에 갱신된 요약에서. 주제 링크 + 그 줄.
@@ -526,15 +732,41 @@ fn render(w: &Window, suggestion: Option<&chat_signals::RuleSuggestion>) -> Stri
 /// 보고서 한 번 — 실행 기록을 만들고 끝까지 닫는다. `since_fallback` = 이전 보고서가 없을 때의 창 시작(이전 워터마크 슬롯, RFC 3339).
 /// `today` = 발행일(로컬). 실패해도 실행 기록은 `failed` 로 닫히고 `Ok` 를 돌려준다 — `Err` 는 실행 기록조차 못 쓴 고장뿐이다.
 pub fn run_report(conn: &mut Connection, ws: &str, since_fallback: &str, today: NaiveDate, clock: &dyn Fn() -> String) -> AppResult<ReportOutcome> {
+    run_report_as(conn, ws, since_fallback, today, clock, "schedule", None)
+}
+
+/// `run_report` + 트리거 이름·미리 만든 실행 기록(수동 [지금 실행] — 명령이 run_id 를 먼저 돌려줬다). `pre_run_id` 가 있으면 새로 만들지 않는다.
+/// 보고서 단계 = 이 노트북의 첫 보고서 단계(`run_report_step` 은 단계를 받는다).
+pub fn run_report_as(conn: &mut Connection, ws: &str, since_fallback: &str, today: NaiveDate, clock: &dyn Fn() -> String, trigger: &str, pre_run_id: Option<&str>) -> AppResult<ReportOutcome> {
     let st = runs::state_of(conn, ws, "report")?.ok_or_else(|| AppError::Validation("brain is not enabled for this notebook".into()))?;
+    run_report_step(conn, ws, &st.id, since_fallback, today, clock, trigger, pre_run_id)
+}
+
+/// 보고서 단계 하나(7차 Z5 — 보고서도 보통 단계). 창 = 이 단계의 마지막 `ok` 실행 뒤(없으면 `since_fallback`), 놓일 곳 = 이 단계의 `result.into`(없으면 기록 역할 폴더).
+#[allow(clippy::too_many_arguments)]
+pub fn run_report_step(conn: &mut Connection, ws: &str, step_id: &str, since_fallback: &str, today: NaiveDate, clock: &dyn Fn() -> String, trigger: &str, pre_run_id: Option<&str>) -> AppResult<ReportOutcome> {
+    let st = runs::state_by_id(conn, step_id)?.ok_or_else(|| AppError::NotFound(format!("automation not found: {step_id}")))?;
     let since = since_of(conn, &st.id, since_fallback);
-    let run_id = runs::create_run(conn, &st.id, "schedule", false, &clock())?;
-    match write(conn, ws, &st.id, &run_id, &since, today, clock) {
+    let run_id = match pre_run_id {
+        Some(id) => id.to_string(),
+        None => runs::create_run(conn, &st.id, trigger, false, &clock())?,
+    };
+    // 놓일 폴더는 통과 사본의 것(레드팀 I2) — 고치고 검사 전이면 원래 폴더로, 검사한 적 없으면 돌지 않는다.
+    let result = match super::run::step_json(conn, ws, &st.id) {
+        Ok((_, result)) => result,
+        Err(AppError::Validation(m)) if m.starts_with("not_checked") => {
+            let report = json!({ "kind": "report" });
+            runs::finish_run(conn, &run_id, "failed", &Default::default(), Some("not_checked"), &report, None, &clock())?;
+            return Ok(ReportOutcome { run_id, status: "failed".into(), note_id: None, report, refused: true });
+        }
+        Err(e) => return Err(e),
+    };
+    match write(conn, ws, &st.id, &run_id, &result, &since, today, clock) {
         Ok((note_id, report, applied)) => {
             let c = runs::RunCounters { applied_count: applied, ..Default::default() };
             runs::finish_run(conn, &run_id, "ok", &c, None, &report, None, &clock())?;
             runs::log_event(conn, &st.id, Some(&run_id), "run", None, Some("ok"), None, Some(&report), &clock());
-            Ok(ReportOutcome { run_id, status: "ok".into(), note_id, report })
+            Ok(ReportOutcome { run_id, status: "ok".into(), note_id, report, refused: false })
         }
         Err(e) => {
             let code = match &e {
@@ -550,22 +782,106 @@ pub fn run_report(conn: &mut Connection, ws: &str, since_fallback: &str, today: 
             }
             let report = json!({ "kind": "report", "error": e.to_string().chars().take(200).collect::<String>() });
             runs::finish_run(conn, &run_id, "failed", &Default::default(), Some(code), &report, None, &clock())?;
-            Ok(ReportOutcome { run_id, status: "failed".into(), note_id: None, report })
+            notify_run(conn, ws, &st.id, &run_id); // 알림 "실패 때만"이면 챗 카드
+            Ok(ReportOutcome { run_id, status: "failed".into(), note_id: None, report, refused: false })
         }
     }
 }
 
-fn write(conn: &mut Connection, ws: &str, automation_id: &str, run_id: &str, since: &str, today: NaiveDate, clock: &dyn Fn() -> String) -> AppResult<(Option<String>, Value, i64)> {
+/// 다시 볼 기록 최대 줄 수(PLAN-2026-12-14 W4).
+const REVISIT_MAX: usize = 3;
+/// 기준 노트(이 보고서 기간에 사람이 편집한 노트)를 몇 개까지 훑는가.
+/// ponytail: 천장 5 — 그보다 많이 고친 기간엔 가장 최근 5개만 본다. 더 필요하면 노트별 연관 조회(노트당 쿼리 1회)를 묶는 쪽으로.
+const REVISIT_BASE_NOTES: i64 = 5;
+
+/// 다시 볼 기록 — 기간(`since`~지금)에 **사람이** 편집한 노트(활동 기록 사람 행, `briefing::resume` 의 "마지막 작업"과 같은 술어)를 기준으로
+/// 강한 신호 연관 노트(`related_with_reasons`)를 모은다. 미완료 체크 항목이 있는 후보가 먼저(reason `open_item`), 나머지는 `related`.
+/// 기준 노트 자신은 남은 일(미완료 체크 항목)이 있을 때만 맨 앞 `open_item` 으로, 연관 후보로는 내지 않는다.
+/// 검색 제외·AI 제외(상속 포함) 폴더 노트·삭제/보관 노트는 뺀다. 최대 3줄, 없으면 빈 목록. 모델 호출 없음.
+/// 발행 시점에 한 번 계산해 보고서에 저장한다 — 열 때마다 달라지지 않는다.
+fn revisit(conn: &Connection, ws: &str, since: &str) -> AppResult<Vec<Value>> {
+    use crate::repo::{activity, checklist, folders};
+    let Some(since_t) = runs::parse_ts(since) else { return Ok(vec![]) };
+    let since = since_t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true); // 활동 기록 시각 형식(밀리초 Z)에 맞춘다
+    let sql = format!(
+        "SELECT a.note_id FROM activity_log a JOIN notes n ON n.id = a.note_id JOIN folders f ON f.id = n.folder_id
+         WHERE a.workspace_id = ?1 AND f.workspace_id = ?1 AND {human} AND a.kind IN ('{create}', '{edit}') AND a.created_at >= ?2
+           AND n.deleted_at IS NULL AND n.archived_at IS NULL AND NOT {empty}
+           AND f.search_excluded = 0 AND {sx} AND f.ai_excluded = 0 AND {ax}
+         GROUP BY a.note_id ORDER BY MAX(a.created_at) DESC, a.note_id ASC LIMIT ?3",
+        human = activity::HUMAN_ONLY_SQL,
+        create = activity::KIND_CREATE,
+        edit = activity::KIND_EDIT,
+        empty = activity::EMPTY_NOTE_SQL,
+        sx = folders::not_excluded_by_parent!("f.", "search_excluded"),
+        ax = folders::not_excluded_by_parent!("f.", "ai_excluded"),
+    );
+    let base: Vec<String> = conn
+        .prepare(&sql)
+        .map_err(dberr)?
+        .query_map(params![ws, since, REVISIT_BASE_NOTES], |r| r.get::<_, String>(0))
+        .map_err(dberr)?
+        .collect::<Result<_, _>>()
+        .map_err(dberr)?;
+    let has_open = |id: &str| -> AppResult<bool> {
+        let bodies: Vec<String> = conn
+            .prepare("SELECT body_md FROM sections WHERE note_id = ?1 AND kind = 'text' AND body_md LIKE '%taskItem%'")
+            .map_err(dberr)?
+            .query_map([id], |r| r.get::<_, String>(0))
+            .map_err(dberr)?
+            .collect::<Result<_, _>>()
+            .map_err(dberr)?;
+        Ok(bodies.iter().any(|b| checklist::scan_checkboxes(b).iter().any(|(done, text)| !done && !text.trim().is_empty())))
+    };
+    let mut seen: std::collections::HashSet<String> = base.iter().cloned().collect();
+    // 기준 노트 자신은 "연관"으로는 안 내고, 미완료 체크 항목(W3 의 남은 일)이 있을 때만 맨 앞에 낸다.
+    let mut own = Vec::new();
+    for b in &base {
+        if has_open(b)? {
+            let title: String = conn.query_row("SELECT title FROM notes WHERE id = ?1", [b], |r| r.get(0)).map_err(dberr)?;
+            own.push(json!({ "note_id": b, "title": title, "reason": "open_item" }));
+        }
+    }
+    let (mut with_open, mut plain) = (Vec::new(), Vec::new());
+    for b in &base {
+        let (cands, _) = crate::repo::notes::related_with_reasons(conn, b, 5)?;
+        for c in cands {
+            // 연관 쿼리는 검색 제외만 거른다 — AI 제외 폴더(상속 포함)는 여기서 뺀다.
+            let ai_ok: bool = conn
+                .query_row(
+                    &format!("SELECT 1 FROM notes n JOIN folders f ON f.id = n.folder_id WHERE n.id = ?1 AND n.archived_at IS NULL AND f.ai_excluded = 0 AND {}", folders::not_excluded_by_parent!("f.", "ai_excluded")),
+                    [&c.id],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(dberr)?
+                .unwrap_or(false);
+            if !ai_ok || !seen.insert(c.id.clone()) {
+                continue;
+            }
+            let open = has_open(&c.id)?;
+            let row = json!({ "note_id": c.id, "title": c.title, "reason": if open { "open_item" } else { "related" } });
+            if open { with_open.push(row) } else { plain.push(row) }
+        }
+    }
+    own.extend(with_open);
+    own.extend(plain);
+    own.truncate(REVISIT_MAX);
+    Ok(own)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write(conn: &mut Connection, ws: &str, automation_id: &str, run_id: &str, result: &Value, since: &str, today: NaiveDate, clock: &dyn Fn() -> String) -> AppResult<(Option<String>, Value, i64)> {
     let w = gather(conn, ws, since)?;
     // 지침 제안(W7) — 반복 교정이 있으면 보고서 한 장에 최대 1개. 제안만 있어도 보고서는 쓴다(효과 시점을 알려야 하므로).
     let suggestion = chat_signals::suggest(conn, ws, &clock())?;
     // 정돈 내용이 없으면 제안만 들고 보고서를 만들지 않는다 — 한 줄짜리 노트가 기록 폴더에 쌓인다. 제안은 다음 보고서가 싣는다.
-    if w.applied == 0 && w.fresh_review == 0 {
+    if w.applied == 0 && w.fresh_review == 0 && w.steps.is_empty() {
         return Ok((None, json!({ "note": "nothing_to_report" }), 0));
     }
     let d = brain::summary(conn, ws, since)?;
     let date = today.format("%Y-%m-%d").to_string();
-    let folder = brain::folder_with_role(conn, ws, "record")?.ok_or_else(|| AppError::Validation("no record folder for this notebook".into()))?;
+    let folder = report_folder(conn, ws, result)?.ok_or_else(|| AppError::Validation("no record folder for this notebook".into()))?;
     // 사용자 행위자 — 자동화 행위자는 기록 폴더에 노트를 만들 수 없다(policy::role_allows: CreateNote 는 위키만). 모델 호출이 없는 코드 쓰기라
     // 프라이버시·정책 관문(자동화 전용)도 해당이 없다. 저널은 실행 id(= execution id) 아래 남는다 — 위 되돌리기 규칙.
     let create = AiPlanAction {
@@ -602,7 +918,11 @@ fn write(conn: &mut Connection, ws: &str, automation_id: &str, run_id: &str, sin
     counts["stalled_summaries"] = json!(w.stalled.len());
     counts["changed_after_verify"] = json!(w.changed_after_verify.len());
     counts["lint"] = w.lint.to_json();
-    let report = json!({ "kind": "report", "note_id": note_id, "date": date, "counts": counts, "tidy_run_ids": w.tidy_run_ids, "suggestion": suggestion, "merge_suggestions": w.merge_suggestions,
+    let revisit = revisit(conn, ws, since).unwrap_or_else(|e| {
+        crate::diag::warn("automation", "report_revisit_failed", e.code().to_string());
+        vec![]
+    });
+    let report = json!({ "kind": "report", "note_id": note_id, "revisit": revisit, "date": date, "counts": counts, "tidy_run_ids": w.tidy_run_ids, "step_run_ids": w.step_run_ids, "suggestion": suggestion, "merge_suggestions": w.merge_suggestions,
         "today": today_lines(&w, suggestion.is_some()).into_iter().map(|(k, t)| json!({ "kind": k, "text": t })).collect::<Vec<_>>(),
         "needs_review": w.needs_review.iter().map(|(id, t)| json!({ "id": id, "title": t })).collect::<Vec<_>>() });
     if let Some(sg) = &suggestion {
@@ -611,8 +931,27 @@ fn write(conn: &mut Connection, ws: &str, automation_id: &str, run_id: &str, sin
             crate::diag::warn("automation", "rule_suggest_log_failed", e.code().to_string());
         }
     }
-    deliver(conn, ws, run_id, &note_id, &date, &counts);
+    // 보고서 줄의 알림 = 챗·보고서(기본) → 챗 배달 줄. 조용히·실패 때만·승인 때만 → 노트만 남긴다(보고서는 승인 거리를 만들지 않는다).
+    if matches!(notify_or_default(conn, automation_id).as_str(), "chat" | "report") {
+        deliver(conn, ws, run_id, &note_id, &date, &counts);
+    }
     Ok((Some(note_id), report, w.applied as i64))
+}
+
+/// 보고서가 놓일 폴더 — 단계의 `result.into`(폴더·역할)가 고른 첫 **놓을 수 있는** 폴더, 칸이 없으면 기록 역할 폴더. 실행은 통과 사본의 `result`, 검사(`record_folder_missing`)는 지금 값을 준다.
+/// 보고서는 사용자 행위자로 쓰므로(권한표를 안 지난다) 받은편지함·위키·지침·보관·AI 제외 폴더를 여기서 뺀다(레드팀 I2).
+pub fn report_folder(conn: &Connection, ws: &str, result: &Value) -> AppResult<Option<String>> {
+    use crate::repo::ai::gate::{folder_role, is_ai_excluded, Role};
+    let picked = match result.get("into") {
+        Some(into) => super::roles::resolve_folders(conn, ws, Some(into))?,
+        None => brain::folder_with_role(conn, ws, "record")?.into_iter().collect(),
+    };
+    for id in picked {
+        if !is_ai_excluded(conn, &id)? && !matches!(folder_role(conn, &id)?, Some(Role::Source | Role::Wiki | Role::Guide | Role::Archive)) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 /// 챗 배달 — 그 노트북 라이브 세션에 어시스턴트 한 줄(meta.report). 실패해도 보고서는 남는다(기록만).
@@ -637,6 +976,13 @@ pub(crate) mod tests {
         let ws = workspaces::create(&mut conn, "보고 노트북").unwrap().id;
         brain::enable(&mut conn, &ws).unwrap();
         (conn, ws)
+    }
+
+    /// 테스트 노트북에 태그 어휘를 심는다 — 자동화는 노트북에 이미 있는 태그만 붙인다(PLAN-2026-11-18-brain-methods M4 ⑤). 어느 역할도 없는 폴더의 노트 하나라 정돈·역할 범위 밖이다.
+    pub(crate) fn seed_tags(conn: &mut Connection, ws: &str, tags: &[&str]) {
+        let f = crate::repo::folders::create(conn, "태그 씨앗", Some(ws.to_string()), None, None, None, None).unwrap().id;
+        let n = crate::repo::notes::create(conn, &f, Some("씨앗".into()), Some(2026)).unwrap().note.id;
+        crate::repo::note_tags::set_tags(conn, &n, tags.iter().map(|t| t.to_string()).collect()).unwrap();
     }
 
     fn now() -> String {
@@ -679,6 +1025,74 @@ pub(crate) mod tests {
 
     const LONG_AGO: &str = "2026-01-01T00:00:00Z";
 
+    fn log_edit(conn: &Connection, ws: &str, note_id: &str, actor: Option<&str>) {
+        conn.execute(
+            "INSERT INTO activity_log(id, workspace_id, note_id, kind, summary, payload, created_at, actor) VALUES (?1, ?2, ?3, 'edit', 's', NULL, ?4, ?5)",
+            params![crate::util::new_id(), ws, note_id, now(), actor],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn revisit_rows_come_from_human_edited_notes_and_skip_self_and_excluded_folders() {
+        let (mut conn, ws) = setup();
+        fake_tidy(&mut conn, &ws);
+        seed_tags(&mut conn, &ws, &["공통"]);
+        let f = crate::repo::folders::create(&mut conn, "작업", Some(ws.clone()), None, None, None, None).unwrap().id;
+        let hidden = crate::repo::folders::create(&mut conn, "숨김", Some(ws.clone()), None, None, None, None).unwrap().id;
+        crate::repo::folders::set_exclusions(&mut conn, &hidden, true, false).unwrap();
+        let mk = |conn: &mut Connection, folder: &str, title: &str| {
+            let id = crate::repo::notes::create(conn, folder, Some(title.into()), Some(2026)).unwrap().note.id;
+            crate::repo::note_tags::set_tags(conn, &id, vec!["공통".into()]).unwrap();
+            id
+        };
+        let a = mk(&mut conn, &f, "A 작업중");
+        let b = mk(&mut conn, &f, "B 관련");
+        let c = mk(&mut conn, &hidden, "C 검색제외");
+        conn.execute(
+            "INSERT INTO sections(id, note_id, name, body_md, position, kind) VALUES ('sb', ?1, 'x', ?2, 0, 'text')",
+            params![b, "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><div><p>남은 일</p></div></li></ul>"],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM activity_log", []).unwrap(); // 노트 생성이 남긴 사람 행 — 이 기간의 사람 편집은 A 뿐이다
+        log_edit(&conn, &ws, &a, None);
+        log_edit(&conn, &ws, &c, Some("automation:tidy")); // 자동 행은 기준이 아니다
+        let out = run_report(&mut conn, &ws, LONG_AGO, day(), &now).unwrap();
+        let rows = out.report["revisit"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.len() <= 3, "{rows:?}");
+        let ids: Vec<&str> = rows.iter().map(|r| r["note_id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&b.as_str()), "{rows:?}");
+        assert!(!ids.contains(&a.as_str()) && !ids.contains(&c.as_str()), "남은 일 없는 기준 노트 자신·검색 제외 노트는 뺀다 {rows:?}");
+        assert_eq!(rows.iter().find(|r| r["note_id"] == b.as_str()).unwrap()["reason"], "open_item");
+    }
+
+    #[test]
+    fn a_base_note_with_its_own_open_item_comes_first() {
+        let (mut conn, ws) = setup();
+        fake_tidy(&mut conn, &ws);
+        let f = crate::repo::folders::create(&mut conn, "작업", Some(ws.clone()), None, None, None, None).unwrap().id;
+        let a = crate::repo::notes::create(&mut conn, &f, Some("A 작업중".into()), Some(2026)).unwrap().note.id;
+        conn.execute(
+            "INSERT INTO sections(id, note_id, name, body_md, position, kind) VALUES ('sa', ?1, 'x', ?2, 0, 'text')",
+            params![a, "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><div><p>내 남은 일</p></div></li></ul>"],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM activity_log", []).unwrap();
+        log_edit(&conn, &ws, &a, None);
+        let out = run_report(&mut conn, &ws, LONG_AGO, day(), &now).unwrap();
+        let rows = out.report["revisit"].as_array().unwrap();
+        assert_eq!((rows[0]["note_id"].as_str(), rows[0]["reason"].as_str()), (Some(a.as_str()), Some("open_item")), "{rows:?}");
+    }
+
+    #[test]
+    fn a_period_without_human_edits_stores_an_empty_revisit_list() {
+        let (mut conn, ws) = setup();
+        fake_tidy(&mut conn, &ws);
+        conn.execute("DELETE FROM activity_log", []).unwrap();
+        let out = run_report(&mut conn, &ws, LONG_AGO, day(), &now).unwrap();
+        assert_eq!(out.report["revisit"], json!([]), "{:?}", out.report);
+    }
+
     #[test]
     fn a_window_with_work_writes_a_record_note_with_tag_date_sections_and_a_chat_card() {
         let (mut conn, ws) = setup();
@@ -718,6 +1132,24 @@ pub(crate) mod tests {
         assert!(title_of(&conn, &note).is_some(), "정돈 되돌리기는 보고서를 지우지 않는다");
         crate::repo::automation::journal::undo(&mut conn, &out.run_id, None, &now()).unwrap();
         assert!(title_of(&conn, &note).is_none(), "보고서 실행 되돌리기는 보고서 노트를 지운다");
+    }
+
+    /// 2차 W5 — 알림 유무가 엔진에 닿는다: 보고서 줄 silent = 노트는 남고 챗 배달 줄이 없다 · 정돈 줄 silent = 보고서에 싣지 않는다(보고할 것 없음).
+    #[test]
+    fn silent_notify_on_the_report_row_skips_the_chat_line_and_on_the_tidy_row_skips_the_report() {
+        let (mut conn, ws) = setup();
+        fake_tidy(&mut conn, &ws);
+        let (tidy, rep) = (runs::state_of(&conn, &ws, "tidy").unwrap().unwrap().id, runs::state_of(&conn, &ws, "report").unwrap().unwrap().id);
+        let chat_rows = |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM pet_messages WHERE workspace_id=?1", [&ws], |r| r.get(0)).unwrap() };
+        crate::repo::automation::def::set_notify(&conn, &tidy, "silent").unwrap();
+        let out = run_report(&mut conn, &ws, LONG_AGO, day(), &now).unwrap();
+        assert!(out.note_id.is_none() && out.report["note"] == "nothing_to_report", "정돈 silent: {:?}", out.report);
+        crate::repo::automation::def::set_notify(&conn, &tidy, "report").unwrap();
+        crate::repo::automation::def::set_notify(&conn, &rep, "silent").unwrap();
+        fake_tidy(&mut conn, &ws); // 앞 보고서 실행(보고할 것 없음)이 창을 닫았으므로 그 뒤의 새 정돈
+        let out = run_report(&mut conn, &ws, LONG_AGO, day(), &now).unwrap();
+        assert!(out.note_id.is_some(), "노트는 남는다");
+        assert_eq!(chat_rows(&conn), 0, "보고서 silent: 챗 배달 줄 없음");
     }
 
     #[test]
@@ -800,20 +1232,17 @@ pub(crate) mod tests {
         assert_eq!(runs::get_run(&conn, &out.run_id).unwrap().error_code.as_deref(), Some("no_record_folder"));
     }
 
-    /// 함정 3 — 새 주기 값이 allowlist 를 지나 저장·읽기 왕복된다. 모르는 값은 거부.
+    /// 7차 Z3 — 보고서 주기·시각 설정은 은퇴했다(그룹 트리거가 소유): 기본값에 없고, 쓰기는 모르는 키로 거부된다.
     #[test]
-    fn report_period_setting_round_trips_twice_daily_and_rejects_unknown() {
+    fn retired_report_schedule_settings_are_gone() {
         let (mut conn, _) = setup();
-        assert_eq!(crate::repo::settings::get_all(&conn).unwrap()["brain_report_period"], json!("daily"), "기본값 매일");
-        for v in ["twice_daily", "daily", "weekly", "monthly"] {
+        let all = crate::repo::settings::get_all(&conn).unwrap();
+        for k in ["brain_report_period", "brain_report_day", "brain_tidy_period", "brain_tidy_at"] {
+            assert!(!all.contains_key(k), "{k}");
             let mut e = std::collections::BTreeMap::new();
-            e.insert("brain_report_period".to_string(), json!(v));
-            crate::repo::settings::set(&mut conn, &e).unwrap();
-            assert_eq!(crate::repo::settings::get_all(&conn).unwrap()["brain_report_period"], json!(v));
+            e.insert(k.to_string(), json!("daily"));
+            assert!(crate::repo::settings::set(&mut conn, &e).is_err(), "{k}");
         }
-        let mut e = std::collections::BTreeMap::new();
-        e.insert("brain_report_period".to_string(), json!("hourly"));
-        assert!(crate::repo::settings::set(&mut conn, &e).is_err());
     }
 
     // ── L2 사람 편집(PLAN-2026-11-02-brain-longevity) ────────────────────────────────────────────────
@@ -968,6 +1397,33 @@ pub(crate) mod tests {
     }
 
     /// L10 ③ — 확인 필요는 창 밖이어도 남고, [확인](review_done)·사람 이동(override_move)·180일로 빠진다. ⓪ 오늘 할 일이 맨 위.
+    /// 승인 대기 모아 보기(M4) — 켠 직후는 소급하지 않고(워터마크만), 다음 슬롯이 지나면 대기가 있는 노트북마다 알림 하나, 같은 슬롯엔 한 번만. 끄면("") 아무것도 안 한다.
+    #[test]
+    fn review_digest_notifies_once_per_slot_only_when_something_waits() {
+        let _serial = crate::diag::tests::NOTICE_TEST_LOCK.lock();
+        let (mut conn, ws) = setup();
+        let tidy = runs::state_of(&conn, &ws, "tidy").unwrap().unwrap().id;
+        let material = brain::folder_with_role(&conn, &ws, "material").unwrap().unwrap();
+        let id = crate::repo::notes::create(&mut conn, &material, Some("애매한 것".into()), None).unwrap().note.id;
+        runs::log_event(&conn, &tidy, None, "unsure", Some("classify"), None, Some(&id), None, &crate::util::now_iso());
+        let at = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").unwrap();
+        let digests = || crate::diag::take_notices().into_iter().filter(|n| n.code == "review_digest").count();
+        let wss = vec![ws.clone()];
+        let _ = digests();
+        crate::automation::review_digest_tick(&mut conn, &wss, at("2026-11-18T10:00"));
+        assert_eq!(digests(), 0, "켠 직후는 소급하지 않는다");
+        crate::automation::review_digest_tick(&mut conn, &wss, at("2026-11-18T23:00"));
+        assert_eq!(digests(), 0, "같은 슬롯");
+        crate::automation::review_digest_tick(&mut conn, &wss, at("2026-11-19T09:01"));
+        assert_eq!(digests(), 1);
+        crate::automation::review_digest_tick(&mut conn, &wss, at("2026-11-19T12:00"));
+        assert_eq!(digests(), 0, "같은 슬롯엔 한 번");
+        let off = std::collections::BTreeMap::from([("brain_review_digest_at".to_string(), serde_json::json!(""))]);
+        crate::repo::settings::set(&mut conn, &off).unwrap();
+        crate::automation::review_digest_tick(&mut conn, &wss, at("2026-11-21T09:01"));
+        assert_eq!(digests(), 0, "끔");
+    }
+
     #[test]
     fn needs_review_persists_until_reviewed_moved_or_expired_and_today_leads_the_report() {
         let (mut conn, ws) = setup();
@@ -1084,7 +1540,7 @@ pub(crate) mod tests {
     #[test]
     fn proposals_is_empty_and_disabled_when_the_brain_is_off() {
         let (conn, ws) = setup();
-        conn.execute("UPDATE automation_state SET enabled=0", []).unwrap();
+        brain::disable(&conn, &ws).unwrap(); // 스위치(brain_on)가 꺼진 것이 "브레인 꺼짐"이다 — 줄 켜짐과 별개(Q11)
         let p = proposals(&conn, &ws, &now()).unwrap();
         assert!(!p.enabled && p.items.is_empty());
         let unknown = proposals(&conn, "no-such-notebook", &now()).unwrap();

@@ -2,6 +2,9 @@
    색은 카드가 인라인으로 정하는 --habit-color(습관 hue → folderColorCss) 한 가지 + 토큰뿐. 폼은 설정 창에서도 열려 이 파일을 따로 싣는다. */
 /* 습관 색 위의 글자색 — 다크는 어두운 on-accent, 라이트(습관 색이 짙다)는 흰 글자(--on-solid). 완료 칩·스테퍼·기록 달력 채움이 같이 쓴다. */
 .brf-habit-card, .brf-hcal { --habit-on: light-dark(var(--on-solid), var(--on-accent)); }
+/* 글자가 올라가는 완료 칠 — 습관 색을 본문색 쪽으로 한 단(라이트 = 짙게, 다크 = 밝게). 습관 색 그대로면 초록·노랑(라이트)·파랑(다크)이
+   글자 대비 3.5~3.8 이었다 — 75% 면 8색 두 테마 모두 4.7 이상(목업 §49 실측, PLAN-2026-12-02-body-first-for-mobile B2). 글자 없는 잔디 칸은 습관 색 그대로. */
+.brf-habit-card, .brf-hcal { --habit-fill: color-mix(in srgb, var(--habit-color) 75%, var(--text)); }
 .brf-habit-card { container: brf-habit / inline-size; position: relative; user-select: none; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--card-pad-inner); border: 1px solid var(--line); border-radius: var(--radius-inner); background: transparent; transition: background var(--dur-fast) ease-out, scale var(--dur-med) ease-out; }
 .brf-habit-card.is-done { background: color-mix(in srgb, var(--habit-color) 8%, transparent); }
 .brf-habit-top { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
@@ -24,7 +27,9 @@
 .brf-habit-check { flex: none; box-sizing: border-box; width: var(--habit-action-w); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-3); border: 1.5px solid var(--habit-color); border-radius: var(--radius-sm); background: transparent; color: var(--habit-color); font: inherit; font-size: var(--text-sm); font-weight: 600; cursor: pointer; transition: background var(--dur-fast) ease-out, color var(--dur-fast) ease-out; }
 /* 표식 칸은 늘 자리를 잡는다 — 미완료 = 빈 원, 완료 = 원 안의 체크(글자가 좌우로 흔들리지 않게). */
 .brf-habit-check-mark { flex: none; display: inline-grid; place-items: center; box-sizing: border-box; width: 14px; height: 14px; border: 1.5px solid currentColor; border-radius: var(--radius-pill); }
-.brf-habit-check.is-done { background: var(--habit-color); color: var(--habit-on); }
+.brf-habit-check.is-done { background: var(--habit-fill); color: var(--habit-on); }
+/* 오늘 건너뜀(B3) — 칠 없음·점선, 누르면 풀린다(쉬는 날의 막힌 칸과 달리 눌린다). */
+.brf-habit-check.is-skipped { border-style: dashed; color: var(--text-muted); }
 .brf-habit-check:disabled { border-color: var(--divider); color: var(--text-muted); cursor: default; opacity: 0.6; }
 span.brf-habit-check { cursor: default; }
 /* 기간 잔디 — 하루 한 칸, 폭을 가득 채운다. 완료 = 습관 색 · 놓침 = 옅은 색 · 오늘 = 고리 · 쉬는 날·생성 전·남은 날 = 중립 회색 면(점선·테두리 없음) */
@@ -44,24 +49,18 @@ span.brf-habit-check { cursor: default; }
 .brf-habit-cell.is-weighted { background: color-mix(in srgb, var(--habit-color) calc(var(--fill, 60) * 1%), transparent); }
 .brf-habit-cell.is-weighted_over { background: color-mix(in srgb, var(--danger) calc(var(--fill, 60) * 1%), transparent); }
 .brf-habit-cell.is-today, .brf-habit-cell.is-open { outline: 2px solid var(--habit-color); outline-offset: 1px; }
-/* 길게 누르기 진행감 — 누르는 동안(data-pressing) 잠깐(--dur-fast) 뒤 살짝 눌리고(scale .995) 습관 색 물결이 왼→오로 --press-ms(=LONG_PRESS_MS) 동안 번진다.
-   떼면 물결은 부드럽게 사라진 뒤 제자리로(transform 은 페이드가 끝난 뒤 되감는다). 발동(data-fired)하면 1.008→1 펄스. 자식들은 물결 위에 오도록 positioned. */
+/* 길게 누르기 진행감 — 방사 효과는 공용 styles/pressFx.css(색 = --press-color: 습관 색). 여기선 눌릴 때 살짝 가라앉는 scale(.995)만(다 찬 순간의 빛도 공용).
+   자식들은 방사 위에 오도록 positioned. */
 .brf-habit-card > * { position: relative; }
-.brf-habit-card::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: color-mix(in srgb, var(--habit-color) 7%, transparent); transform: scaleX(0); transform-origin: left center; opacity: 0; pointer-events: none; transition: opacity var(--dur-med) ease-out, transform 0s linear var(--dur-med); }
 .brf-habit-card[data-pressing] { scale: 0.995; transition: background var(--dur-fast) ease-out, scale var(--dur-med) ease-out var(--dur-fast); }
-.brf-habit-card[data-pressing]::before { transform: scaleX(1); opacity: 1; transition: transform var(--press-ms) linear, opacity var(--dur-fast) ease-out; }
-.brf-habit-card[data-fired] { animation: brf-habit-pulse var(--dur-med) ease-out; }
-@keyframes brf-habit-pulse { from { scale: 1.008; } to { scale: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .brf-habit-card[data-pressing] { scale: none; }
-  .brf-habit-card::before, .brf-habit-card[data-pressing]::before { transform: none; transition: opacity var(--dur-slow) ease-out; }
-  .brf-habit-card[data-fired] { animation: none; }
 }
 /* 횟수형 스테퍼 [−] 5/8잔 [+] — 체크 칩과 같은 자리·높이, 습관 색 테두리(이하를 넘기면 위험색) */
 /* 횟수형 스테퍼 [− │ 5/8잔 │ +] — 체크 칸과 **같은 칸**을 세 칸으로 나눈다(가는 구분선). 목표를 달성하면 체크의 완료처럼 칸 전체가 습관 색으로 찬다(is-done).
    이하를 넘기면 위험색, 쉬는 날은 회색. */
 .brf-habit-stepper { flex: none; box-sizing: border-box; width: var(--habit-action-w); height: 32px; display: inline-flex; align-items: stretch; gap: 0; padding: 0; border: 1.5px solid currentColor; border-radius: var(--radius-sm); overflow: hidden; color: var(--habit-color); font-size: var(--text-sm); font-weight: 600; font-variant-numeric: tabular-nums; transition: background var(--dur-fast) ease-out, color var(--dur-fast) ease-out; }
-.brf-habit-stepper.is-done { background: var(--habit-color); color: var(--habit-on); }
+.brf-habit-stepper.is-done { background: var(--habit-fill); color: var(--habit-on); }
 .brf-habit-stepper.is-over { color: var(--danger); }
 .brf-habit-stepper-btn { flex: none; display: inline-grid; place-items: center; box-sizing: border-box; width: 28px; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; line-height: 1; cursor: pointer; transition: background var(--dur-fast) ease-out; }
 button.brf-habit-stepper-btn:hover:not(:disabled) { background: color-mix(in srgb, currentColor 16%, transparent); }
@@ -127,7 +126,7 @@ button.brf-habit-stepper-btn:focus-visible { outline: 2px solid var(--accent-ink
 .brf-hcal-cell.is-blocked { color: var(--text-muted); }
 .brf-hcal-cell:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
 .brf-hcal-cell.is-done { color: var(--habit-on); }
-.brf-hcal-cell.is-done::before { background: var(--habit-color); }
+.brf-hcal-cell.is-done::before { background: var(--habit-fill); }
 .brf-hcal-cell.is-over { color: var(--on-accent); }
 .brf-hcal-cell.is-over::before { background: var(--danger); }
 /* 채움 하나로 통일 — 기간 밖(시작 전·종료 후)·쉬는 요일은 채움 없이 흐리게(is-dim). 밴드·끝 마커는 없다. */

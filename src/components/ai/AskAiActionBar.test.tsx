@@ -54,7 +54,7 @@ describe("AskAiActionBar", () => {
   it("where=note shows the folder select and onFolder fires", () => {
     const p = setup({ where: "note" });
     const folder = screen.getByTestId("askai-folder");
-    expect(folder.textContent).toBe("Inbox");
+    expect(folder.textContent).toBe("Unsorted");
     fireEvent.click(folder);
     fireEvent.click(screen.getByText("Work"));
     expect(p.onFolder).toHaveBeenCalledWith("f-2");

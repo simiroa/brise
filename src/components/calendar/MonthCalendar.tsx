@@ -15,6 +15,7 @@ import { weatherCodeToVisual, type DailyForecast } from "../../lib/weather";
 import type { EventDate, EventEnd } from "../titlebar/eventDate";
 import { type PickResult, type RangePhase, cellHighlight, dragRange, isSameDate, pickDay } from "../titlebar/dateRangePicker";
 import "./monthCalendar.css";
+import { pad2 } from "../../lib/dateUtils";
 
 export type { MonthCell };
 
@@ -143,7 +144,7 @@ export function MonthCalendar({
           <IconCaret dir="left" size={14} />
         </button>
         <span className="mc-label" data-testid={testIds.label}>
-          {label ?? `${String(year).padStart(4, "0")}.${String(month).padStart(2, "0")}`}
+          {label ?? `${String(year).padStart(4, "0")}.${pad2(month)}`}
         </span>
         <button type="button" className="icon-btn icon-btn--sm" data-testid={testIds.next} title={t("search.calendar_next_month")} aria-label={t("search.calendar_next_month")} disabled={nextDisabled} onClick={() => onNavMonth(1)}>
           <IconCaret dir="right" size={14} />
@@ -173,7 +174,7 @@ export function MonthCalendar({
             const decor = decorate?.(c, { today: isToday, highlight: hl });
             const wx = hl !== "start" && hl !== "end" && iso != null ? forecastByDay?.get(iso) : undefined;
             const visual = wx ? weatherCodeToVisual(wx.code, wx.max) : null;
-            const defaultLabel = `${c.year}.${String(c.month).padStart(2, "0")}.${String(c.day).padStart(2, "0")}`;
+            const defaultLabel = `${c.year}.${pad2(c.month)}.${pad2(c.day)}`;
             const style = { ...(toneC ? { "--mc-tone": toneColor(toneC) } : null), ...decor?.style } as CSSProperties;
             return (
               <button

@@ -44,8 +44,8 @@ export const MobileAttachSheet = forwardRef<AttachSheetHandle, MobileAttachSheet
   useImperativeHandle(handleRef, () => ({ pickGallery: () => galleryRef.current?.click() }), []);
 
   const choose = (ref: typeof cameraRef) => {
-    onClose();
     ref.current?.click();
+    onClose();
   };
 
   const handleChange = (kind: AttachKind) => (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -62,8 +62,7 @@ export const MobileAttachSheet = forwardRef<AttachSheetHandle, MobileAttachSheet
         type="file"
         accept="image/*"
         capture="environment"
-        multiple
-        hidden
+        className="mobile-file-input-hidden"
         onChange={handleChange("photo")}
         data-testid="attach-input-camera"
       />
@@ -72,7 +71,7 @@ export const MobileAttachSheet = forwardRef<AttachSheetHandle, MobileAttachSheet
         type="file"
         accept="image/*"
         multiple
-        hidden
+        className="mobile-file-input-hidden"
         onChange={handleChange("photo")}
         data-testid="attach-input-gallery"
       />
@@ -81,8 +80,7 @@ export const MobileAttachSheet = forwardRef<AttachSheetHandle, MobileAttachSheet
         type="file"
         accept="audio/*"
         capture
-        multiple
-        hidden
+        className="mobile-file-input-hidden"
         onChange={handleChange("audio")}
         data-testid="attach-input-audio"
       />
@@ -90,7 +88,7 @@ export const MobileAttachSheet = forwardRef<AttachSheetHandle, MobileAttachSheet
         ref={fileRef}
         type="file"
         multiple
-        hidden
+        className="mobile-file-input-hidden"
         onChange={handleChange("file")}
         data-testid="attach-input-file"
       />
@@ -98,6 +96,7 @@ export const MobileAttachSheet = forwardRef<AttachSheetHandle, MobileAttachSheet
       {open && (
         <MobileModal
           title={t("mobile.attach_sheet_title")}
+          placement="bottom"
           onClose={onClose}
           footer={
             <button type="button" className="mobile-text-btn" onClick={onClose}>

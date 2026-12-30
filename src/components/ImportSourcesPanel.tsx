@@ -266,6 +266,7 @@ export function ImportSourcesPanel({
               <div
                 ref={menuRef}
                 className="overlay fh-host"
+                data-float-layer=""
                 {...hover.handlers}
                 style={{
                   position: "fixed",

@@ -1,27 +1,108 @@
-/* 폴더 행 길게 누르기 = 폴더 설정 모달(우클릭 메뉴와 같은 자리로 가는 두 번째 문).
-   누르는 동안 왼쪽에서 차오르는 틴트가 "계속 누르면 열린다"를 말한다 — 손을 떼면 클래스가
-   빠지면서 즉시 사라지므로 취소가 취소로 보인다. 채우는 시간은 TreeListRow.tsx 의
-   FOLDER_LONG_PRESS_MS 와 같아야 한다(막대가 끝까지 차는 순간 모달이 뜬다).
-   --dur-* 사다리(.12~.22s)는 길게 누르기에 쓰기엔 너무 짧아 여기선 리터럴을 쓴다.
-   tokens.css 가 아니라 이 파일에 두는 이유: 이 규칙은 트리 폴더 행 하나만의 것이고,
-   tokens.css 는 여러 작업자가 동시에 만지는 공유 파일이다. */
-.folder-longpress::after {
+/* ── 트리 정렬 기준 한 벌 (PLAN-2026-12-19-qa2 B1) ──────────────────────────────────────────
+   값은 여섯 개뿐이다: 바깥 여백 · 아이콘 크기 · 아이콘↔이름 간격 · 한 단 들여쓰기 · (행 높이는 rows.ts ROW_TREE) · 모서리.
+   나머지(하위 시작 위치·깊이별 시작·가지 선 x)는 전부 아래에서 계산한다 — 행마다 24/40/56 같은 숫자를 쓰지 않는다.
+   좁은 사이드바(180px)가 기준이다: 한 단 14px, 하위 항목 아이콘은 부모 폴더 이름보다 왼쪽에서 시작한다.
+   `--tr-icon` 은 rows.ts 의 TREE_ICON_PX 와 같아야 한다(rows.geometry.test.ts). */
+.tr-row {
+  --tr-pad: 8px;
+  --tr-icon: 16px;
+  --tr-gap: 7px;
+  --tr-step: 14px;
+  --tr-radius: var(--radius-sm);
+  /* 파생값 — 직접 고치지 않는다. 한 단 아래의 시작 = 부모 아이콘 오른쪽 + 4px(부모 이름보다 왼쪽). */
+  --tr-kid: calc(var(--tr-pad) + var(--tr-icon) + 4px);
+  --tr-start: var(--tr-pad);
+  --tr-line: 1.5px;
+  /* 가지 선 x: k단의 선은 (k-1)단 아이콘의 가운데에서 내려온다. 꺾임 끝은 시작 위치 3px 앞. */
+  --tr-x1: calc(var(--tr-pad) + var(--tr-icon) / 2 - 0.75px);
+  --tr-x2: calc(var(--tr-kid) + var(--tr-icon) / 2 - 0.75px);
+  --tr-x3: calc(var(--tr-x2) + var(--tr-step));
+  --tr-lx: var(--tr-x1);
+  position: relative;
+  border-radius: var(--tr-radius);
+}
+.tr-row[data-depth="1"] { --tr-start: var(--tr-kid); }
+.tr-row[data-depth="2"] { --tr-start: calc(var(--tr-kid) + var(--tr-step)); --tr-lx: var(--tr-x2); }
+.tr-row[data-depth="3"] { --tr-start: calc(var(--tr-kid) + 2 * var(--tr-step)); --tr-lx: var(--tr-x3); }
+
+/* 가지 선 — 행마다 자기 몫만 그린다(가상 목록). 행 높이가 꽉 차 있어 위아래 행의 선이 끊김 없이 이어진다.
+   --divider 는 반투명(var(--theme) 26%)이라 ::before 와 ::after 가 겹치는 상반부가 더 진해지는(≈45%) 얼룩이 생긴다.
+   안쪽 선은 불투명 var(--theme) 로 그리고, .tr-guide 전체에 opacity: 0.26 을 한 번만 걸어 모든 구간을 균일하게 맞춘다.
+   마지막 형제는 선이 둥글게 꺾여 끝나고(::after), 아니면 ::before 가 아래로 계속된다. */
+.tr-guide { position: absolute; top: -1px; bottom: -1px; left: 0; right: 0; pointer-events: none; opacity: 0.26; }
+.tr-guide::before {
   content: "";
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: var(--sel);
-  transform-origin: left;
-  animation: folder-longpress-fill 300ms linear forwards;
+  left: var(--tr-lx);
+  top: 0;
+  bottom: 0;
+  border-left: var(--tr-line) solid var(--theme);
 }
-@keyframes folder-longpress-fill {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
+.tr-guide[data-last]::before { display: none; }
+.tr-guide::after {
+  content: "";
+  position: absolute;
+  left: var(--tr-lx);
+  top: 0;
+  height: 50%;
+  width: calc(var(--tr-start) - 3px - var(--tr-lx));
+  box-sizing: border-box;
+  border-left: var(--tr-line) solid var(--theme);
+  border-bottom: var(--tr-line) solid var(--theme);
+  border-bottom-left-radius: var(--tr-radius);
 }
-@media (prefers-reduced-motion: reduce) {
-  .folder-longpress::after { animation: none; transform: scaleX(1); opacity: var(--dim-faint); }
+.tr-guide > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: var(--tr-line) solid var(--theme);
 }
+.tr-guide > i[data-lv="1"] { left: var(--tr-x1); }
+.tr-guide > i[data-lv="2"] { left: var(--tr-x2); }
+
+/* 열린 폴더 행은 옅은 바탕. 다른 상태와 겹쳐도 구분되도록 호버(--hover)·끌어 놓기 강조가 이기도록 :where 로 특이도를 낮추고 그 상태들은 제외한다. 노트 행의 활성 막대·다중선택 틴트와는 대상이 다르다(폴더 행만). */
+.tr-row.menu-row[data-open="true"]:where(:not(:hover, [data-selected="true"], .drag-over, .note-drop-over)) {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+/* 앞 아이콘 칸 — 줄어들지 않는 고정 상자라 좁은 폭에서도 아이콘 가운데가 한 세로선에 선다(180px 에서 폴더 아이콘이 ~1.5px 밀리던 것). */
+.tr-ico {
+  width: var(--tr-icon);
+  height: var(--tr-icon);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* 오른쪽 숫자 칸 — 자릿수가 달라도 가운데가 한 세로선에 서도록 최소 폭을 둔다(폴더 행 .folder-count · 헤더 행 개수 칩). */
+/* 개수 표시 한 모양 — 시스템 행(정리 전·즐겨찾기·휴지통)과 폴더 행이 같이 쓴다(오너 2026-12-25). */
+.tr-count {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  background: var(--surface-raised);
+  border-radius: var(--radius-pill);
+  padding: 0 var(--space-2);
+}
+.tr-row .tr-count {
+  min-width: calc(var(--tr-icon) + 2px);
+  box-sizing: border-box;
+  text-align: center;
+}
+/* 접기 화살표 — 오른쪽 끝(숫자 뒤)의 같은 폭 칸. 화살표 없는 행(휴지통·아카이브)도 빈 칸을 둬 숫자가 한 세로선에 선다. */
+.tr-caret {
+  width: var(--tr-icon);
+  height: var(--tr-icon);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+}
+
+/* 폴더 행 길게 누르기 진행 효과는 공용 styles/pressFx.css(.press-fx) — 시간은 TreeListRow.tsx 의 FOLDER_LONG_PRESS_MS. 낮은 행이라 안쪽 빛 번짐만 좁힌다. */
+.treerow.press-fx { --press-glow: 9px; }
 
 /* 노트 행 우측 배지(TreeRowBadges) — 상태 점은 항상 보이고, 내보내기/즐겨찾기는 좁은
    사이드바에서 제목을 갉아먹지 않도록 행 hover 시에만 드러난다.

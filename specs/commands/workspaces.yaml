@@ -47,6 +47,15 @@ commands:
     output: "Workspace"
     errors: [NOT_FOUND, VALIDATION, DB]
 
+  workspace_reorder:
+    http: false   # 스위처의 길게 눌러 옮기기 — 데스크톱 표시 순서(V134, 기기 로컬)
+    input: { ids: "uuid[]" }   # 새 순서. 모르는 id 는 무시.
+    output: { ok: boolean }
+    errors: [DB]
+    notes: |
+      ids 의 인덱스가 곧 position. 목록에 없는 노트북은 현재 순서대로 뒤로(habit_reorder 와 같은 계약).
+      한 번도 안 옮긴 노트북(position NULL)은 만든 순으로 맨 뒤 — 새 노트북은 저절로 마지막(repo/workspaces::ORDER).
+
   workspace_delete:
     http: false   # 노트북 통째 삭제는 폰(원격)에서 불가 — 데스크톱 전용. 삭제 직전 pre-delete-*.zip 강제 백업(실패 시 중단)
     input: { id: uuid }
@@ -178,6 +187,11 @@ commands:
     input:  { workspace_id: "uuid|omit=active" }
     output: NotebookContext
     errors: [NOT_FOUND]
+    agent:
+      kind: read
+      description: "노트북의 사용자 맥락(나·기준·진행 중)과 현재 결정 노트·지침 폴더·위키 목차 노트 요약을 조회한다."
+      args:
+        workspace_id: "대상 노트북 id (생략 시 활성 노트북)"
     notes: |
       "AI 가 기억하는 것" 한 화면의 재료 — 입력 섹션 셋(me·standards·ongoing, 행이 없으면 빈 본문) + 읽기 전용 모아 보기
       (현재 결정 노트 · 지침이 있는 폴더 · 위키 목차 노트). 챗·펫은 항상, 세컨드 브레인은 켜져 있을 때 이 섹션들을 프롬프트에 싣는다.

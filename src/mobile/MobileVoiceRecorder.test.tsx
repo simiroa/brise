@@ -48,6 +48,8 @@ const retryBtn = () => screen.getByText(t("mobileVoice.retry"));
 /** Opening the sheet starts recording; wait until it actually is (the pause control only exists while live). */
 async function startRecording() {
   await screen.findByText(t("mobileVoice.pause"));
+  // Esc/back handlers are re-subscribed in a passive effect — flush it, or a key press can hit the "starting" one.
+  await act(async () => {});
 }
 const sessions = () => store.listSessions();
 /** The pre-seeded crash copy only — opening the sheet now also writes the new live recording's own session. */

@@ -2,6 +2,7 @@ import { call, emitNotice, flushAll } from "./invoke";
 import { useNotesStore } from "../stores/notes";
 import { t } from "../i18n/t";
 import { chatWritesDone, type ChatWritesApplied } from "./chatWrites";
+import { revealChatTargets } from "./chatReveal";
 import type { AiPlan } from "./aiAgentBridge";
 import type { ChatPlanApplyOutput, ChatPlanUndoOutput, PlannedWrite } from "./commands.gen";
 
@@ -17,17 +18,32 @@ async function refresh(): Promise<void> {
   await notes.reloadActive();
 }
 
-export async function applyChatWrites(key: string, writes: PlannedWrite[]): Promise<ChatWritesApplied | null> {
+/** 섹션 고치기에서 고른 덩어리(W9) — `body` 는 화면에 보인 본문에서 합친 것(전부 골랐으면 넘기지 않는다). base 는 서버가 토큰·해시로 지킨다. */
+export interface ChatWritePick {
+  hunks: boolean[];
+  body: string;
+}
+
+/** `"changed"` = 그 사이 섹션이 바뀌어 거절(아무것도 쓰지 않았다). */
+export async function applyChatWrites(key: string, writes: PlannedWrite[], pick?: ChatWritePick): Promise<ChatWritesApplied | "changed" | null> {
   if (!writes.length || chatWritesDone.has(key)) return null;
   await flushAll();
   try {
-    const res = await call<ChatPlanApplyOutput>("chat_plan_apply", { items: writes.map((w) => ({ tool: w.tool, args: w.args })) });
-    const done = { applied: res.applied, undoToken: res.undo_token };
+    // write_id(C1) — 서버가 그 메시지 meta 에 적용 기록을 남기고, 이미 적용된 제안이면 거부한다(앱을 다시 켜도).
+    const res = await call<ChatPlanApplyOutput>("chat_plan_apply", {
+      items: writes.map((w) => ({ tool: w.tool, args: pick ? { ...w.args, body: pick.body } : w.args })),
+      write_id: key || undefined,
+      ...(pick ? { hunks: pick.hunks } : {}),
+    });
+    const done: ChatWritesApplied = { applied: res.applied, undoToken: res.undo_token, snapshots: res.snapshots, ...(pick ? { hunks: pick.hunks, sectionUpdatedAt: res.section_updated_at } : {}) };
     chatWritesDone.set(key, done);
     await refresh();
+    // 바뀐 곳 보이기(chat-answer-ui W3) — 첫 대상 노트를 열고 바뀐 섹션 탭을 잠깐 빛낸다.
+    await revealChatTargets(res.targets ?? []);
     return done;
-  } catch {
-    return null; // call() 이 알렸다 — Rust 가 적용분을 이미 되돌렸다.
+  } catch (e) {
+    // call() 이 알렸다(errorText 가 같은 문구로) — Rust 가 적용분을 이미 되돌렸다.
+    return String((e as { message?: string })?.message ?? "").includes("chat_section_changed") ? "changed" : null;
   }
 }
 
@@ -38,7 +54,7 @@ export async function undoChatWrites(key: string, undoToken: string): Promise<bo
   chatWritesDone.delete(key);
   await flushAll();
   try {
-    const report = await call<ChatPlanUndoOutput>("chat_plan_undo", { undo_token: undoToken });
+    const report = await call<ChatPlanUndoOutput>("chat_plan_undo", { undo_token: undoToken, write_id: key || undefined });
     await refresh();
     emitNotice(report.conflicts > 0 ? t("search.chat_writes_undo_conflict", { n: report.conflicts }) : t("search.chat_writes_undone"));
     return true;

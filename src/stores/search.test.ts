@@ -32,6 +32,8 @@ vi.mock("../lib/diag", () => ({
 import {
   useSearchStore,
   isSearchFiltered,
+  countActiveFilterAxes,
+  canonicalPresetAxes,
   normalizeFilterMode,
   promoteRecentSearch,
   removeRecentSearchItem,
@@ -78,6 +80,23 @@ describe("search store — keyword search", () => {
       year_from: 900,
       year_to: 1960,
     });
+  });
+
+  it("검색 범위(filter-axes W7) — 전체면 scope 를 싣지 않고, 바꾸면 다시 찾으며, 늦게 온 이전 범위 응답은 버린다", async () => {
+    let resolveFirst: (v: unknown) => void = () => {};
+    callMock.mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)));
+    callMock.mockResolvedValue({ results: [], total: 0 });
+    useSearchStore.setState({ searchScope: "all" });
+    useSearchStore.getState().setQuery("silla");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(callMock).toHaveBeenLastCalledWith("search_notes", { query: "silla", year_from: 900, year_to: 1960 });
+    useSearchStore.getState().setSearchScope("title");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(callMock).toHaveBeenLastCalledWith("search_notes", { query: "silla", year_from: 900, year_to: 1960, scope: "title" });
+    resolveFirst({ results: [{ id: "stale" }], total: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useSearchStore.getState().searchResults).toEqual([]);
+    useSearchStore.setState({ searchScope: "all" });
   });
 
   it("searching: 예약 시 true, 비-stale 응답이 오면 false (L-4)", async () => {
@@ -380,6 +399,46 @@ describe("search store — resetAllFilters", () => {
   });
 });
 
+describe("search store — 제외 축(filter-axes W2)", () => {
+  beforeEach(() => {
+    useSearchStore.setState({ selectedTags: [], excludedTags: [], statusFilter: [], excludedStatuses: [] });
+  });
+
+  it("한 값은 포함과 제외 중 한쪽에만 있다 — 서버는 겹치면 VALIDATION", () => {
+    const st = () => useSearchStore.getState();
+    st().selectTag("a", false);
+    st().toggleExcludedTag("a");
+    expect(st().selectedTags).toEqual([]);
+    expect(st().excludedTags).toEqual(["a"]);
+    st().selectTag("a", true);
+    expect(st().selectedTags).toEqual(["a"]);
+    expect(st().excludedTags).toEqual([]);
+
+    st().toggleStatusFilter("done");
+    st().toggleExcludedStatus("done");
+    expect(st().statusFilter).toEqual([]);
+    expect(st().excludedStatuses).toEqual(["done"]);
+    st().toggleStatusFilter("done");
+    expect(st().excludedStatuses).toEqual([]);
+  });
+
+  it("제외만 걸려도 필터로 치고, 축 개수는 종류당 1", () => {
+    useSearchStore.setState({ selectedTags: ["a"], excludedTags: ["b"], excludedStatuses: ["done"] });
+    const s = useSearchStore.getState();
+    expect(isSearchFiltered({ ...s, selectedTags: [], statusFilter: [], excludedStatuses: [] })).toBe(true);
+    expect(countActiveFilterAxes(s) - countActiveFilterAxes({ ...s, selectedTags: [], excludedTags: [], excludedStatuses: [] })).toBe(2);
+  });
+
+  it("resetAllFilters 가 제외도 비운다", () => {
+    useSearchStore.setState({ excludedTags: ["b"], excludedStatuses: ["done"], regionFilter: { kind: "none", exclude: true } });
+    useSearchStore.getState().resetAllFilters();
+    const s = useSearchStore.getState();
+    expect(s.excludedTags).toEqual([]);
+    expect(s.excludedStatuses).toEqual([]);
+    expect(s.regionFilter).toBeNull();
+  });
+});
+
 describe("search store — dateRange chip (§2.8 record-axis filter)", () => {
   beforeEach(() => {
     useSearchStore.setState({ dateRange: null });
@@ -422,6 +481,38 @@ describe("search store — dateRange chip (§2.8 record-axis filter)", () => {
       yearTo: 1960,
     });
     expect(isSearchFiltered(useSearchStore.getState())).toBe(false);
+  });
+});
+
+describe("search store — 기간 직접 지정(filter-axes W4)", () => {
+  it("양쪽 다 빈 직접 지정은 축을 끈다 — 빈 객체가 걸린 필터로 세어지지 않게", () => {
+    useSearchStore.getState().setDateRangeFilter({ from: "2026-11-01" });
+    expect(useSearchStore.getState().dateRange).toEqual({ from: "2026-11-01" });
+    useSearchStore.getState().setDateRangeFilter({ from: undefined, to: undefined });
+    expect(useSearchStore.getState().dateRange).toBeNull();
+  });
+});
+
+describe("search store — applyFilterAxes(filter-axes W5)", () => {
+  it("빠진 필드는 기본값, 겹친 포함·제외는 포함만 남기고, 검색어·연도는 두며, resetAllFilters 가 같은 관문을 쓴다", () => {
+    useSearchStore.setState({ query: "q", dateRange: "last7", folderFilter: "f9", tagMode: "or" });
+    useSearchStore.getState().applyFilterAxes({ selectedTags: ["a"], excludedTags: ["a", "b"], folderFilter: "f1" });
+    const s = useSearchStore.getState();
+    expect(s.selectedTags).toEqual(["a"]);
+    expect(s.excludedTags).toEqual(["b"]);
+    expect(s.tagMode).toBe("and");
+    expect(s.dateRange).toBeNull();
+    expect(s.folderFilter).toBe("f1");
+    expect(s.query).toBe("q");
+    useSearchStore.getState().resetAllFilters();
+    expect(isSearchFiltered(useSearchStore.getState())).toBe(false);
+  });
+});
+
+describe("search store — 폴더 제외와 프리셋 비교(filter-axes W6)", () => {
+  it("폴더가 없으면 제외 플래그는 묶음에서 false — 남은 플래그로 같은 조건이 갈리지 않는다", () => {
+    expect(canonicalPresetAxes({ folderFilterExclude: true }).folderFilterExclude).toBe(false);
+    expect(canonicalPresetAxes({ folderFilter: "f", folderFilterExclude: true }).folderFilterExclude).toBe(true);
   });
 });
 

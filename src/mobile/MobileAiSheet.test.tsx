@@ -248,6 +248,15 @@ describe("MobileAiSheet — 관계도 수정하기 (AI edit of the OPEN diagram,
     await waitFor(() => expect(runAiActionMock).toHaveBeenCalledTimes(1));
   });
 
+  it("Enter with empty/whitespace instruction does not run AI action", () => {
+    render(<MobileAiSheet {...diagramProps()} />);
+    fireEvent.click(screen.getByText("Edit this diagram"));
+    const input = screen.getByPlaceholderText(/What should change/);
+    fireEvent.change(input, { target: { value: "   " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(runAiActionMock).not.toHaveBeenCalled();
+  });
+
   it("other presets still run with no diagram ctx even while a diagram is open", async () => {
     runAiActionMock.mockResolvedValue(true);
     render(<MobileAiSheet {...diagramProps()} />);

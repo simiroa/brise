@@ -1,0 +1,9 @@
+.ckl { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-sm); }
+.ckl li { display: flex; align-items: baseline; gap: var(--space-3); }
+.ckl__n { flex: none; min-width: 2ch; text-align: end; color: var(--faint); font-size: var(--text-xs); }
+.ckl__n--bad { color: var(--danger); }
+.ckl__dot { flex: none; color: var(--danger); }
+.ckl__dot--note { color: var(--muted); }
+.ckl__tx { flex: 1; min-width: 0; }
+.ckl__fix { flex: none; background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--text-xs); font-weight: 600; cursor: pointer; }
+.ckl__fold, .ckl__ok { font-size: var(--text-sm); color: var(--muted); display: flex; align-items: center; gap: var(--space-3); }

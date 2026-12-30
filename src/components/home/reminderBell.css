@@ -19,14 +19,39 @@
   color:var(--on-solid);
 }
 
-/* 벨 행의 여는 단추 — 예전엔 컴포넌트 안 인라인 <style> 이었다. */
+/* 벨 행의 여는 단추 — 예전엔 컴포넌트 안 인라인 <style> 이었다. 호버 바탕은 바깥 행(.reminder-today-row)이 맡는다. */
 .reminder-row-btn { background: transparent; transition: background var(--dur-fast); }
-.reminder-row-btn:hover { background: var(--hover); }
+.reminder-row-btn:hover { background: transparent; }
 
-/* 앱 알림 한 줄 — 아이콘 · 문구 · 행동 · 무시. 무시(×)는 호버·포커스한 행에서만(터치 기기는 항상). */
-.reminder-notice{display:flex;align-items:flex-start;gap:var(--space-2);padding:var(--space-2);border-radius:var(--radius-sm);transition:background var(--dur-fast)}
-.reminder-notice:hover{background:var(--hover)}
-@media (hover: hover){
-  .reminder-notice .reminder-notice-dismiss{opacity:0;transition:opacity var(--dur-fast)}
-  .reminder-notice:hover .reminder-notice-dismiss,.reminder-notice:focus-within .reminder-notice-dismiss{opacity:1}
+/* 섹션 머리 — "확인할 것 N" · "오늘의 알림" 같은 크기. */
+.reminder-notices{display:flex;flex-direction:column;gap:var(--space-1)}
+.reminder-section-head{font-size:var(--text-xs);font-weight:600;color:var(--muted)}
+/* 앱 알림 줄(QA2 F1) — 접힌 때는 아이콘 + 제목 한 줄, 줄 전체가 버튼 하나. 누르면 그 줄만 아래로 펼쳐진다. 벨 팝오버와 브리프 카드가 같은 줄을 쓴다. */
+.reminder-notice{--notice-icon-w:16px;border-radius:var(--radius-sm);transition:background var(--dur-fast)}
+.reminder-notice:hover,.reminder-notice[data-open="true"]{background:var(--hover)}
+.reminder-notice-head{display:flex;align-items:center;gap:var(--space-2);width:100%;min-width:0;padding:var(--space-2);border:0;border-radius:var(--radius-sm);background:transparent;color:inherit;font:inherit;text-align:left}
+button.reminder-notice-head{cursor:pointer}
+.reminder-notice-icon{flex:none;display:flex;align-items:center;justify-content:center;width:var(--notice-icon-w)}
+.reminder-notice-title{flex:1 1 auto;min-width:0;font-size:var(--text-sm);font-weight:400;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reminder-notice-title[data-open="true"]{font-weight:600;white-space:normal;overflow-wrap:anywhere}
+.reminder-notice-chev{flex:none;color:var(--muted);transition:transform var(--dur-fast)}
+.reminder-notice[data-open="true"] .reminder-notice-chev{transform:rotate(180deg)}
+.reminder-notice-status{flex:none;font-size:var(--text-xs);color:var(--muted)}
+.reminder-notice-more{padding:0 var(--space-2) var(--space-3) calc(var(--space-2) * 2 + var(--notice-icon-w))}
+.reminder-notice-more.is-flush{padding:0 0 var(--space-1)}
+.reminder-notice-group{display:flex;flex-direction:column;gap:var(--space-1)}
+.reminder-notice-held{align-self:flex-start;margin:var(--space-1) var(--space-2) 0;font-size:var(--text-xs)}
+.reminder-notice[data-nested="true"]{margin-left:var(--space-3)}
+.reminder-notice-detail{margin:0;font-size:var(--text-xs);color:var(--muted);overflow-wrap:anywhere}
+.reminder-notice-detail + .reminder-notice-detail{margin-top:var(--space-1)}
+.reminder-notice-acts{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-2)}
+.reminder-notice-detail + .reminder-notice-acts{margin-top:var(--space-2)}
+.reminder-notice-primary{border-color:var(--accent-ink);color:var(--accent-text);font-weight:600}
+.reminder-notice-title-link{padding:0;border:0;background:transparent;color:var(--accent-text);font:inherit;font-size:var(--text-xs);text-align:left;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+@media (prefers-reduced-motion: reduce){
+  .reminder-notice,.reminder-notice-chev{transition:none}
 }
+/* 일정 알림(지난 것 · 오늘) 행 — 앱 알림과 같은 좌우 여백·오른쪽 48px 도구 열을 맞춘다. */
+.reminder-today-row{display:grid;grid-template-columns:minmax(0,1fr) 48px;align-items:center;column-gap:var(--space-2);padding:var(--space-2) 0;border-radius:var(--radius-sm);transition:background var(--dur-fast)}
+.reminder-today-row:hover{background:var(--hover)}
+.reminder-today-tools{display:flex;align-items:center;justify-content:flex-end}

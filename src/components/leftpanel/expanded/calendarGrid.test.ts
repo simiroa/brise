@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildCalendarGrid, dayFetchMonth, monthRange, shiftMonth } from "./calendarGrid";
+import { buildCalendarGrid, monthRange, shiftMonth } from "./calendarGrid";
 
 describe("calendarGrid", () => {
 
@@ -29,9 +29,4 @@ describe("calendarGrid", () => {
   });
 
   // W2 D6 — 보는 달 안이면 null(호출 1회), 밖이면 그 달(경계 fetch). month 는 0-11.
-  it("dayFetchMonth: same month → null, other month → that month", () => {
-    expect(dayFetchMonth("2026-08-15", 2026, 7)).toBeNull();
-    expect(dayFetchMonth("2026-08-15", 2026, 8)).toEqual({ year: 2026, month: 7 });
-    expect(dayFetchMonth("2026-01-01", 2025, 11)).toEqual({ year: 2026, month: 0 });
-  });
 });

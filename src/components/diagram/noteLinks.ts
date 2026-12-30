@@ -1,8 +1,7 @@
 // 노드 ↔ 노트 링크 동사 — 모델 변경은 순수 함수, 노트 만들기만 IPC.
 // 노드는 라벨 상자 + (선택) 노트 링크다(R2). 노트를 끌어다 놓으면 링크 노드, "노트로 승격"은 라벨=제목인 새 노트를 만들어 링크한다.
-import { call } from "../../lib/invoke";
+import { createNoteIn } from "../../lib/createNote";
 import { useNotesStore } from "../../stores/notes";
-import type { NoteDetail } from "../../lib/commands.gen";
 import { addChild, patchNode, setPos, type DiagramV2 } from "./model";
 
 /**
@@ -50,17 +49,10 @@ export const unlinkNode = (d: DiagramV2, id: string): DiagramV2 => patchNode(d, 
  */
 export async function createNoteForLabel(label: string): Promise<string | null> {
   const src = useNotesStore.getState().activeNote?.note;
-  let folderId = src?.folder_id ?? null;
-  if (!folderId) {
-    const s = useNotesStore.getState();
-    folderId = s.inboxId ?? (await s.ensureInboxId());
-  }
-  if (!folderId) return null;
-  const detail = await call<NoteDetail>("note_create", {
-    folder_id: folderId,
-    title: label.trim() || undefined,
-    ...(src ? { year: src.year, month: src.month, day: src.day } : {}),
+  const created = await createNoteIn({
+    folderId: src?.folder_id,
+    title: label,
+    date: src ? { year: src.year, month: src.month, day: src.day } : undefined,
   });
-  await useNotesStore.getState().loadTree();
-  return detail.note.id;
+  return created.id;
 }

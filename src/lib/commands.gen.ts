@@ -46,7 +46,7 @@ export interface Section {
   name: string;
   body_md: string;
   position: number;
-  kind: 'text' | 'diagram' | 'sheet';
+  kind: 'text' | 'diagram' | 'sheet' | 'slide' | 'page';
   ai_origin?: string | null;
   updated_at?: string | null;
 }
@@ -63,7 +63,7 @@ export interface Source {
 export interface Attachment {
   id: string;
   name: string;
-  kind: 'image' | 'doc' | 'link' | 'audio' | 'note' | 'internal' | 'chart';
+  kind: 'image' | 'doc' | 'link' | 'audio' | 'note' | 'internal' | 'chart' | 'bookmark';
   rel_path: string | null;
   url: string | null;
   ext_path?: string | null;
@@ -186,6 +186,24 @@ export interface CallLogEntry {
   tokens_in?: number;
   tokens_out?: number;
   tokens_estimated?: boolean;
+  profile_id?: string;
+}
+
+export interface AiUsageStat {
+  calls: number;
+  ok: number;
+  err: number;
+  tokens_in: number;
+  tokens_out: number;
+  estimated_calls: number;
+  ms_p50?: number;
+}
+
+export interface AiProfileUsage {
+  today: AiUsageStat;
+  window: AiUsageStat;
+  top_features: { feature: string, calls: number }[];
+  cap: number;
 }
 
 export interface UsageDailyRow {
@@ -241,6 +259,162 @@ export interface AttachmentQueryItem {
   thumb_rel_path: string | null;
 }
 
+export interface BrainRefineChange {
+  kind: 'split' | 'merge' | 'drop' | 'move' | 'rewrite' | 'assume';
+  why: string;
+}
+
+export interface BrainResortLive {
+  run_id: string;
+  done: number;
+  total: number;
+}
+
+export interface BrainResortDone {
+  run_id: string;
+  status: string;
+  moved: number;
+  left: number;
+  stopped: boolean;
+  cap_reached: boolean;
+}
+
+export interface BrainRefineOption {
+  label: string;
+  line: string;
+  text: string | null;
+  loop_warning?: boolean;
+}
+
+export interface BrainRefineQuestion {
+  kind: string;
+  line: string;
+  ask: string;
+  candidates: string[];
+  default?: number;
+  options: BrainRefineOption[];
+  blocking?: boolean;
+}
+
+export interface BrainNlSystemProblem {
+  level: string;
+  code: string;
+  line: string;
+  message: string;
+  params?: any;
+}
+
+export interface BrainCardRefine {
+  when: string;
+  steps: string[];
+  notify: string;
+  changes: BrainRefineChange[];
+  questions: BrainRefineQuestion[];
+  note: string;
+  skipped_ai: boolean;
+  ai_rejected?: boolean;
+  ai_unavailable?: string;
+  system_problems: BrainNlSystemProblem[];
+}
+
+export interface BrainLineSegment {
+  kind: 'txt' | 'folder' | 'note' | 'verb' | 'prev' | 'hole' | 'instr' | 'when' | 'free' | 'assumed' | 'cond';
+  text: string;
+  from: number;
+  to: number;
+  hint?: string;
+}
+
+export interface BrainCond {
+  field: string;
+  op: string;
+  value?: string;
+  n?: number;
+  unit?: string;
+  from?: string;
+}
+
+export interface BrainStepSubject {
+  kind: 'folder' | 'note' | 'prev' | 'hole';
+  name: string | null;
+}
+
+export interface BrainStepDest {
+  kind: 'folder' | 'same_place' | 'hole';
+  name: string | null;
+}
+
+export interface BrainVerbMatch {
+  id: string;
+  kind: string;
+  wiki_mode: 'add' | 'update' | 'rewrite' | null;
+  canonical: string;
+  word: string;
+  ending: 'terminal' | 'connective';
+  is_synonym: boolean;
+  ambiguous_synonym: boolean;
+  notice: string | null;
+}
+
+export interface BrainStepParse {
+  subject: BrainStepSubject | null;
+  scope_mode: 'new' | 'changed' | 'all' | null;
+  conds: BrainCond[];
+  guide: string | null;
+  guide_is_folder: boolean;
+  instruction: string | null;
+  verb: BrainVerbMatch | null;
+  extra_verbs: BrainVerbMatch[];
+  has_connective: boolean;
+  ambiguous_verb: string | null;
+  dest: BrainStepDest | null;
+  holes: string[];
+  unknown: string[];
+  vague_words: string[];
+  mixed_when: string | null;
+  mixed_notify: string | null;
+}
+
+export interface BrainAssumedValue {
+  word: string;
+  value: string;
+}
+
+export interface BrainWhenParse {
+  trigger_kind: 'repeat' | 'arrive' | 'after' | 'manual' | null;
+  freq: 'daily' | 'weekday' | 'weekend' | 'weekly' | 'monthly' | null;
+  days: string[];
+  month_day: number | null;
+  month_end: boolean;
+  time: string | null;
+  delay_min: number | null;
+  after_action: string | null;
+  assumed: BrainAssumedValue[];
+  unknown: string[];
+  times?: string[];
+  interval_hours?: number | null;
+  quiet?: boolean | null;
+  event?: 'new' | 'edit' | 'tag' | 'status' | 'moved' | null;
+  count?: number | null;
+  folder?: string | null;
+  after_on?: 'done' | 'ok' | 'fail' | null;
+}
+
+export interface BrainNotifyParse {
+  channel: 'chat' | 'report' | 'toast' | 'silent' | null;
+  hint: string | null;
+  unknown: string[];
+}
+
+export interface BrainLineParse {
+  role: 'when' | 'step' | 'notify';
+  raw: string;
+  segments: BrainLineSegment[];
+  step: BrainStepParse | null;
+  when: BrainWhenParse | null;
+  notify: BrainNotifyParse | null;
+}
+
 export interface BrainStatus {
   enabled: boolean;
   wiki_folder_id: string | null;
@@ -250,7 +424,7 @@ export interface BrainStatus {
   topics: number;
   calls_today: number;
   call_cap: number;
-  wiki_per_note: number | null;
+  calls_per_note: number | null;
   roles: number;
 }
 
@@ -260,8 +434,38 @@ export interface BrainEnableResult {
   created_folder_ids: string[];
 }
 
+export interface BrainMethodInfo {
+  method: string;
+  undo: string | null;
+  update: number | null;
+  presets: BrainPresetInfo[];
+}
+
+export interface BrainMethodMapRow {
+  folder_id: string;
+  name: string;
+  key: string;
+  suggested: string;
+  fixed: boolean;
+}
+
+export interface BrainPresetInfo {
+  id: string;
+  name: string;
+  base: string;
+  use: string;
+}
+
+export interface BrainMethodPreview {
+  rows: BrainMethodMapRow[];
+  cards_new: string[];
+  cards_stop: string[];
+  cards_keep: string[];
+}
+
 export interface BrainRun {
   id: string;
+  automation_id: string;
   automation_kind: string;
   trigger: 'schedule' | 'manual' | 'arrive' | 'after';
   dry_run: boolean;
@@ -278,6 +482,42 @@ export interface BrainRun {
   report: any;
   plan: any;
   pending_undo: number;
+}
+
+export interface TidyPreviewItem {
+  note_id: string;
+  title: string;
+  folder_before: string;
+  folder_after: string | null;
+  tags_before: string[];
+  tags_after: string[];
+  date_before: string | null;
+  date_after: string | null;
+  region_before: string | null;
+  region_after: string | null;
+  role: string | null;
+  topic_hint: string | null;
+  stale: boolean;
+  hold: string | null;
+}
+
+export interface TidyPreview {
+  run_id: string;
+  status: string;
+  error_code: string | null;
+  ai_calls: number;
+  expires_at: string | null;
+  expired: boolean;
+  applied_run_id: string | null;
+  items: TidyPreviewItem[];
+  excluded: { note_id: string, title: string, reason: string }[];
+}
+
+export interface TidyApplyResult {
+  run_id: string;
+  applied: number;
+  skipped: { note_id: string, reason: string }[];
+  failed: number;
 }
 
 export interface UndoReport {
@@ -348,6 +588,33 @@ export interface TrialItem {
   fields: string[];
 }
 
+export interface ProposedRole {
+  builtin?: string;
+  id?: string;
+  kind: string;
+  name: string;
+  instruction: string;
+  condition: string;
+  trigger_kind: string;
+  trigger: any;
+  scope: any;
+  result: any;
+  config: any;
+  grade_overrides: any;
+}
+
+export interface ProposalRow {
+  def: ProposedRole;
+  ok: boolean;
+  reason?: string;
+  status: 'new' | 'changed' | 'same';
+}
+
+export interface FolderRef {
+  id: string;
+  name: string;
+}
+
 export interface RoleRow {
   id: string;
   kind: 'move' | 'meta' | 'answer';
@@ -364,12 +631,127 @@ export interface RoleRow {
   rank: number;
   enabled: boolean;
   rides_tidy: boolean;
+  scope_folders: FolderRef[];
+  dest_folders: FolderRef[];
+}
+
+export interface AutomationGroup {
+  id: string;
+  name: string;
+  trigger_kind: 'arrive' | 'repeat' | 'after' | 'manual';
+  trigger: any;
+  rank: number;
+  enabled: boolean;
+  preset_id: string | null;
+  preset_version: number | null;
+  steps: string[];
+  step_rows: AutomationStep[];
+  passed?: boolean;
+  passed_at?: string | null;
+  rules?: AgentRules;
+}
+
+export interface CheckIssue {
+  step_id: string | null;
+  code: string;
+  params: any;
+}
+
+export interface GroupCheckReport {
+  ok: boolean;
+  issues: CheckIssue[];
+  warnings: CheckIssue[];
+  infos?: CheckIssue[];
+  passed_at: string | null;
+}
+
+export interface AgentRules {
+  skip_recent_human_days: number;
+  max_per_run: number;
+  skip_after_failures: number;
+  agent_note: string;
+  reprocess_on_change?: boolean;
+  guide_notes?: string[];
+}
+
+export interface GroupDraft {
+  trigger_kind: 'arrive' | 'repeat' | 'after' | 'manual';
+  trigger: any;
+  steps: DraftStep[];
+  notify: 'chat' | 'report' | 'silent' | 'fail' | 'approve' | null;
+  notes: string[];
+}
+
+export interface DraftStep {
+  id: string | null;
+  kind: string;
+  name: string;
+  instruction: string;
+  condition: string;
+  scope: any;
+  result: any;
+  config: any;
+  input_source: 'prev' | 'folder';
+}
+
+export interface AutomationStep {
+  id: string;
+  step_no: number;
+  kind: string;
+  builtin_key: string | null;
+  name: string;
+  instruction: string;
+  condition: string;
+  scope: any;
+  result: any;
+  config: any;
+  notify: 'chat' | 'report' | 'silent' | 'fail' | 'approve' | null;
+  input_source: 'prev' | 'folder';
+  held: boolean;
+  rides_tidy: boolean;
+  trial_left: number;
+  grade_overrides: any;
+  trigger_kind: string;
+  trigger: any;
+  rank: number;
+  scope_folders: FolderRef[];
+  dest_folders: FolderRef[];
+}
+
+export interface BuiltinRow {
+  id: string;
+  key: string;
+  enabled: boolean;
+  kind: string;
+  trigger_kind: string;
+  trigger: any;
+  rank: number;
+  notify: 'chat' | 'report' | 'silent' | 'fail' | 'approve';
+  profile_id: string;
+  scope_folders: FolderRef[];
+  dest_folders: FolderRef[];
+  wiki_folders: FolderRef[];
 }
 
 export interface ScopePreview {
   notes: number;
   calls: number;
   rides_tidy: boolean;
+}
+
+export interface StepEstimate {
+  step_id: string;
+  kind: string;
+  notes: number;
+  calls: number;
+  tokens: number;
+}
+
+export interface GroupEstimate {
+  steps: StepEstimate[];
+  notes: number;
+  calls: number;
+  tokens: number;
 }
 
 export interface MetaOverwriteItem {
@@ -406,6 +788,15 @@ export interface RecentWorkNote {
   title: string;
   folder_name: string | null;
   last_at: string;
+}
+
+export interface ResumeRow {
+  kind: 'last_work' | 'recent_change' | 'decision' | 'open_item';
+  note_id: string;
+  section_id: string | null;
+  title: string;
+  text: string | null;
+  at: string | null;
 }
 
 export interface CalendarMark {
@@ -458,6 +849,13 @@ export interface CaptureStatus {
   running: boolean;
   port: number;
   token: string;
+}
+
+export interface PendingSubtitle {
+  note_id: string;
+  title: string;
+  video_id: string;
+  status: string;
 }
 
 export interface DetectedChatSession {
@@ -562,6 +960,7 @@ export interface BoardColumn {
   status: string | null;
   status_label: string | null;
   notes: BoardNote[];
+  total?: number;
 }
 
 export interface BoardResult {
@@ -776,6 +1175,7 @@ export interface HabitWeekRow {
   lifetime_rate: number | null;
   goal_done: number;
   due_today: boolean;
+  skipped_today: boolean;
   goal_days: HabitDay[];
 }
 
@@ -831,6 +1231,27 @@ export interface HabitHistory {
   streak: number;
 }
 
+export interface LiveViewMissing {
+  kind: 'folder' | 'tag' | 'status' | 'sheet' | 'chart' | 'section' | 'attachment' | 'point';
+  name: string;
+}
+
+export interface LiveViewResult {
+  valid: boolean;
+  title: string;
+  tool: string;
+  data: any;
+  missing: LiveViewMissing[];
+  capped: boolean;
+  provenance?: string | null;
+}
+
+export interface QueuedSection {
+  kind: string;
+  title?: string;
+  body: string;
+}
+
 export interface NoteKnowledge {
   note_id: string;
   kind: string;
@@ -844,6 +1265,51 @@ export interface NoteKnowledge {
   trust: string;
   verified_at: string | null;
   changed_since_verify: boolean;
+}
+
+export interface NoteContextOrigin {
+  author_kind: string;
+  generated_by: string;
+  model: string | null;
+  external: string | null;
+  source_count: number;
+  source_url_count: number;
+}
+
+export interface NoteContextVerification {
+  trust: string;
+  verified_at: string | null;
+  changed_since_verify: boolean;
+  ai_edited_after_verify: boolean;
+}
+
+export interface NoteContextFreshness {
+  generated_at: string | null;
+  verified_at: string | null;
+  stale_after: string | null;
+  basis_at: string | null;
+}
+
+export interface NoteContextTrace {
+  at: string;
+  automation_id: string | null;
+  automation_name: string | null;
+  action: string;
+  reason: string;
+  n: number;
+  run_id: string | null;
+  undoable: boolean;
+}
+
+export interface NoteContext {
+  knowledge: NoteKnowledge;
+  origin: NoteContextOrigin;
+  verification: NoteContextVerification;
+  freshness: NoteContextFreshness;
+  trace: NoteContextTrace[];
+  signals: string[];
+  ai_view: string | null;
+  ai_excluded: boolean;
 }
 
 export interface NoteCitation {
@@ -927,6 +1393,11 @@ export interface ChatPlanItem {
   args: any;
 }
 
+export interface ChatTarget {
+  note_id: string;
+  section_id?: string;
+}
+
 export interface PetAsset {
   mood: string;
   kind: string;
@@ -981,12 +1452,6 @@ export interface PetSessionSummary {
   preview: string;
 }
 
-export interface PetNotification {
-  kind: string;
-  note_id?: string;
-  text: string;
-}
-
 export interface RoutineToggleResult {
   note_id: string;
   occur_on: string;
@@ -1029,6 +1494,11 @@ export interface SectionTrashEntry {
 export interface DocImportDropped {
   kind: string;
   count: number;
+}
+
+export interface DocImportImage {
+  rel_path: string;
+  attachment_id: string;
 }
 
 export interface SnapshotMeta {
@@ -1077,6 +1547,15 @@ export interface Suggestion {
   created_at: string;
 }
 
+export interface ShellInstallInfo {
+  available: boolean;
+  version_code: number | null;
+  version_name: string | null;
+  sha256: string | null;
+  size_bytes: number | null;
+  install_url: string | null;
+}
+
 export interface AgentSkillInstall {
   skill_path: string;
   cli_path: string;
@@ -1119,6 +1598,7 @@ export interface WeatherEntry {
   wind_ms?: number | null;
   pressure_hpa?: number | null;
   uv_index?: number | null;
+  cloud_pct?: number | null;
   precip_mm?: number | null;
   precip_prob_pct?: number | null;
 }
@@ -1245,10 +1725,7 @@ export interface AiCancelCallOutput {
 
 export interface AiCleanupTextInput {
   text: string;
-  provider: 'ollama' | 'openai' | 'claude' | 'gemini' | 'minimax' | 'openrouter';
-  endpoint?: string;
-  api_key?: string;
-  model?: string;
+  profile_id?: string;
   request_id?: string;
 }
 export interface AiCleanupTextOutput {
@@ -1263,13 +1740,10 @@ export type AiEfficiencyReportOutput = AiEfficiencyReport;
 export interface AiGenerateFromPromptInput {
   prompt: string;
   context_text?: string;
-  provider: 'ollama' | 'openai' | 'claude' | 'gemini' | 'minimax' | 'openrouter';
-  endpoint?: string;
-  api_key?: string;
-  model?: string;
+  profile_id?: string;
   request_id?: string;
   preset_id?: string;
-  purpose?: 'transform' | 'generate' | 'json';
+  purpose?: 'transform' | 'generate' | 'json' | 'extract' | 'page';
 }
 export interface AiGenerateFromPromptOutput {
   generated: string;
@@ -1299,10 +1773,7 @@ export interface AiOpenrouterConnectOutput {
 export interface AiOrganizeNoteInput {
   id: string;
   fields?: string[];
-  provider: 'ollama' | 'openai' | 'claude' | 'gemini' | 'minimax' | 'openrouter';
-  endpoint?: string;
-  api_key?: string;
-  model?: string;
+  profile_id?: string;
   custom_prompt?: string;
   request_id?: string;
 }
@@ -1349,6 +1820,12 @@ export interface AiPlanMergeDraftInput {
 }
 export type AiPlanMergeDraftOutput = AiPlanOut | null;
 
+export interface AiProfileUsageInput {
+  profile_id: string;
+  days: number;
+}
+export type AiProfileUsageOutput = AiProfileUsage;
+
 export interface AiTestConnectionInput {
   provider: 'ollama' | 'openai' | 'claude' | 'gemini' | 'minimax' | 'openrouter';
   endpoint?: string;
@@ -1374,15 +1851,20 @@ export interface AiTestConnectionBeforeEnableOutput {
 export interface AiTranslateTextInput {
   text: string;
   target_lang: 'fr' | 'en' | 'ko';
-  provider: 'ollama' | 'openai' | 'claude' | 'gemini' | 'minimax' | 'openrouter';
-  endpoint?: string;
-  api_key?: string;
-  model?: string;
+  profile_id?: string;
   request_id?: string;
 }
 export interface AiTranslateTextOutput {
   translated: string;
 }
+
+export interface AttachmentAddBookmarkInput {
+  note_id: string;
+  section_id: string;
+  anchor: string;
+  name: string;
+}
+export type AttachmentAddBookmarkOutput = Attachment;
 
 export interface AttachmentAddBytesInput {
   note_id: string;
@@ -1517,6 +1999,24 @@ export interface AudioTranscribeOutput {
   text: string;
 }
 
+export interface AutomationCardSaveFrameInput {
+  group_id: string;
+  when?: unknown;
+  steps?: unknown;
+  notify?: string;
+}
+export type AutomationCardSaveFrameOutput = AutomationGroup;
+
+export interface AutomationCardSaveLinesInput {
+  group_id: string;
+  when?: string;
+  steps?: unknown;
+  notify?: string;
+  prune?: boolean;
+  status_keys?: unknown;
+}
+export type AutomationCardSaveLinesOutput = AutomationGroup;
+
 export interface AutomationDeleteInput {
   id: string;
 }
@@ -1524,10 +2024,75 @@ export interface AutomationDeleteOutput {
   ok: boolean;
 }
 
+export interface AutomationGroupCheckInput {
+  group_id: string;
+  dry?: boolean;
+}
+export type AutomationGroupCheckOutput = GroupCheckReport;
+
+export interface AutomationGroupDeleteInput {
+  group_id: string;
+}
+export interface AutomationGroupDeleteOutput { group_id: string, deleted_step_ids: string[] }
+
+export interface AutomationGroupDraftInput {
+  group_id: string;
+  prompt: string;
+}
+export type AutomationGroupDraftOutput = GroupDraft;
+
+export interface AutomationGroupEstimateInput {
+  group_id: string;
+}
+export type AutomationGroupEstimateOutput = GroupEstimate;
+
+export interface AutomationGroupExportInput {
+  group_id: string;
+}
+export interface AutomationGroupExportOutput {
+  json: string;
+}
+
+export interface AutomationGroupImportInput {
+  workspace_id: string;
+  json: string;
+  replace_group_id?: string;
+}
+export interface AutomationGroupImportOutput { group: AutomationGroup, unmatched_folders: string[] }
+
+export interface AutomationGroupReorderInput {
+  workspace_id: string;
+  group_ids: string[];
+}
+export interface AutomationGroupReorderOutput {
+  ok: boolean;
+}
+
+export interface AutomationGroupResetInput {
+  group_id: string;
+}
+export type AutomationGroupResetOutput = AutomationGroup;
+
+export interface AutomationGroupSaveInput {
+  workspace_id: string;
+  group_id?: string;
+  name: string;
+  trigger_kind: string;
+  trigger?: unknown;
+  enabled: boolean;
+  rules?: AgentRules;
+}
+export type AutomationGroupSaveOutput = AutomationGroup;
+
 export interface AutomationListInput {
   workspace_id: string;
 }
-export interface AutomationListOutput { roles: RoleRow[], paused: boolean }
+export interface AutomationListOutput { roles: RoleRow[], paused: boolean, builtins: BuiltinRow[], tidy_profile_id: string, groups: AutomationGroup[] }
+
+export interface AutomationProfileUsageInput {
+  profile_id: string;
+}
+export interface AutomationProfileUsageOutput { count: number, services: string[], presets: number, roles: number }
 
 export interface AutomationReorderInput {
   workspace_id: string;
@@ -1559,6 +2124,9 @@ export interface AutomationSaveInput {
   grade_overrides?: unknown;
   rank?: number;
   model?: string;
+  group_id?: string;
+  step_no?: number;
+  input_source?: string;
 }
 export interface AutomationSaveOutput { id: string }
 
@@ -1575,6 +2143,22 @@ export interface AutomationSetEnabledInput {
 export interface AutomationSetEnabledOutput {
   ok: boolean;
 }
+
+export interface AutomationSetProfileInput {
+  id: string;
+  profile_id?: string;
+  notify?: string;
+}
+export interface AutomationSetProfileOutput {
+  ok: boolean;
+}
+
+export interface AutomationStepMoveInput {
+  automation_id: string;
+  group_id: string;
+  step_no: number;
+}
+export interface AutomationStepMoveOutput { groups: AutomationGroup[], removed_group_id: string | null }
 
 export interface BackupAutoListInput {
   limit: number;
@@ -1614,6 +2198,34 @@ export interface BackupRestoreOutput {
   note_count: number;
 }
 
+export interface BrainApplyRolesInput {
+  workspace_id: string;
+  defs: ProposedRole[];
+  start?: boolean;
+}
+export interface BrainApplyRolesOutput {
+  ok: boolean;
+}
+
+export interface BrainCardRefineInput {
+  workspace_id: string;
+  group_id?: string;
+  name?: string;
+  when: string;
+  steps: string[];
+  notify: string;
+  locale?: string;
+}
+export type BrainCardRefineOutput = BrainCardRefine;
+
+export interface BrainDecisionRecordInput {
+  workspace_id: string;
+  kind: string;
+  before: string;
+  after: string;
+}
+export interface BrainDecisionRecordOutput { recorded: boolean }
+
 export interface BrainDigestInput {
   workspace_id: string;
   since: string;
@@ -1637,6 +2249,44 @@ export interface BrainEnsureSourceInput {
 }
 export interface BrainEnsureSourceOutput { folder_id: string | null }
 
+export interface BrainLineParseInput {
+  role: string;
+  text: string;
+  folders?: string[];
+  notes?: string[];
+  workspace_id?: string;
+  locale?: string;
+}
+export type BrainLineParseOutput = BrainLineParse;
+
+export interface BrainMethodApplyInput {
+  workspace_id: string;
+  method: string;
+  map: Record<string, string>;
+  keep_acts?: boolean;
+}
+export interface BrainMethodApplyOutput {
+  ok: boolean;
+}
+
+export interface BrainMethodInfoInput {
+  workspace_id: string;
+}
+export type BrainMethodInfoOutput = BrainMethodInfo;
+
+export interface BrainMethodPreviewInput {
+  workspace_id: string;
+  method: string;
+}
+export type BrainMethodPreviewOutput = BrainMethodPreview;
+
+export interface BrainMethodUndoInput {
+  workspace_id: string;
+}
+export interface BrainMethodUndoOutput {
+  ok: boolean;
+}
+
 export interface BrainNoteRoleInput {
   note_id: string;
 }
@@ -1645,31 +2295,98 @@ export interface BrainNoteRoleOutput {
   stalled: boolean;
 }
 
+export interface BrainPresetDeleteInput {
+  workspace_id: string;
+  method: string;
+}
+export interface BrainPresetDeleteOutput {
+  ok: boolean;
+}
+
+export interface BrainPresetExportInput {
+  workspace_id: string;
+  method: string;
+  path: string;
+}
+export interface BrainPresetExportOutput {
+  ok: boolean;
+}
+
+export interface BrainPresetImportInput {
+  workspace_id: string;
+  path: string;
+}
+export interface BrainPresetImportOutput {
+  method: string;
+  name: string;
+  unmatched_folders: string[];
+}
+
+export interface BrainPresetSaveInput {
+  workspace_id: string;
+  name?: string;
+  use_line?: string;
+}
+export interface BrainPresetSaveOutput {
+  method: string;
+}
+
 export interface BrainProposalsInput {
   workspace_id: string;
 }
 export type BrainProposalsOutput = BrainProposals;
+
+export interface BrainProposeRolesInput {
+  workspace_id: string;
+  current_defs: ProposedRole[];
+  request: string;
+  start?: boolean;
+}
+export type BrainProposeRolesOutput = ProposalRow[];
+
+export interface BrainResortStartInput {
+  workspace_id: string;
+  resume?: boolean;
+}
+export interface BrainResortStartOutput {
+  run_id: string;
+}
+
+export interface BrainResortStatusInput {
+  workspace_id: string;
+}
+export interface BrainResortStatusOutput {
+  running: BrainResortLive | null;
+  last: BrainResortDone | null;
+}
+
+export interface BrainResortStopInput {
+  workspace_id: string;
+}
+export interface BrainResortStopOutput {
+  ok: boolean;
+}
 
 export interface BrainReviewDoneInput {
   note_id: string;
 }
 export interface BrainReviewDoneOutput { ok: boolean }
 
+export interface BrainRunAllInput {
+  workspace_id: string;
+}
+export interface BrainRunAllOutput { queued: number, skipped_answer: number, skipped_unchecked: number }
+
 export interface BrainRunGetInput {
   run_id: string;
 }
 export type BrainRunGetOutput = BrainRun;
 
-export interface BrainRunNowInput {
-  workspace_id: string;
-  dry_run?: boolean;
+export interface BrainRunGroupInput {
+  group_id: string;
   limit?: number;
-  automation_id?: string;
-  include_existing?: boolean;
 }
-export interface BrainRunNowOutput {
-  run_id: string;
-}
+export interface BrainRunGroupOutput { run_id: string, group_id: string }
 
 export interface BrainRunUndoInput {
   run_id: string;
@@ -1697,6 +2414,23 @@ export interface BrainSummaryResumeInput {
 export interface BrainSummaryResumeOutput {
   resumed: number;
 }
+
+export interface BrainTidyApplyInput {
+  run_id: string;
+  item_ids: string[];
+}
+export type BrainTidyApplyOutput = TidyApplyResult;
+
+export interface BrainTidyPreviewInput {
+  group_id: string;
+  limit: number;
+}
+export interface BrainTidyPreviewOutput { run_id: string, group_id: string }
+
+export interface BrainTidyPreviewGetInput {
+  run_id: string;
+}
+export type BrainTidyPreviewGetOutput = TidyPreview;
 
 export interface BrainTopicMergeInput {
   keep_id: string;
@@ -1743,6 +2477,14 @@ export interface BriefingRecentNotesInput {
 }
 export interface BriefingRecentNotesOutput {
   items: RecentWorkNote[];
+}
+
+export interface BriefingResumeInput {
+  workspace_id?: string;
+  folder_id: string;
+}
+export interface BriefingResumeOutput {
+  rows: ResumeRow[];
 }
 
 export interface CalendarFetchIcsInput {
@@ -1864,14 +2606,20 @@ export type ChatMetricsOutput = ChatMetrics;
 
 export interface ChatPlanApplyInput {
   items: ChatPlanItem[];
+  write_id?: string;
+  hunks?: boolean[];
 }
 export interface ChatPlanApplyOutput {
   applied: number;
   undo_token: string;
+  targets: ChatTarget[];
+  section_updated_at?: string;
+  snapshots: number;
 }
 
 export interface ChatPlanUndoInput {
   undo_token: string;
+  write_id?: string;
 }
 export type ChatPlanUndoOutput = UndoReport;
 
@@ -1930,6 +2678,7 @@ export interface CollectHistoryInput {
 }
 export interface CollectHistoryOutput {
   items: CollectHistoryNote[];
+  subtitle_pending: PendingSubtitle[];
 }
 
 export interface CollectImportLocalInput {
@@ -2009,6 +2758,15 @@ export interface CollectSourceUpdateInput {
   show_in_briefing?: boolean;
 }
 export type CollectSourceUpdateOutput = CollectSource;
+
+export interface CollectSubtitleRetryInput {
+  note_id: string;
+  video_id: string;
+  confirm_add: boolean;
+}
+export interface CollectSubtitleRetryOutput {
+  status: string;
+}
 
 export interface CollectYtdlpInstallInput {}
 export interface CollectYtdlpInstallOutput {
@@ -2154,6 +2912,16 @@ export interface DocImportHtmlOutput {
   image_count: number;
   dropped: DocImportDropped[];
   attachment_ids: string[];
+  images: DocImportImage[];
+}
+
+export interface DocRenderPagesInput {
+  file_path: string;
+}
+export interface DocRenderPagesOutput {
+  pages: string[];
+  page_count: number;
+  truncated: boolean;
 }
 
 export interface ExportAllInput {
@@ -2425,6 +3193,7 @@ export interface GeocodeSearchOutput {
 
 export interface GraphSuggestionAcceptInput {
   id: string;
+  source_note_id?: string;
 }
 export interface GraphSuggestionAcceptOutput {
   ok: boolean;
@@ -2466,15 +3235,15 @@ export interface HabitCreateInput {
   time_of_day?: string;
   target_per_week?: number;
   target_per_month?: number;
-  remind_at?: string;
   ends_on?: string;
+  remind_at?: string;
   kind?: string;
   count_target?: number;
   count_dir?: string;
   count_unit?: string;
   count_period?: string;
-  starts_on?: string;
   remind_days_before?: string;
+  starts_on?: string;
 }
 export type HabitCreateOutput = Habit;
 
@@ -2501,12 +3270,36 @@ export interface HabitListOutput {
   habits: Habit[];
 }
 
+export interface HabitListArchivedInput {
+  workspace_id?: string;
+}
+export interface HabitListArchivedOutput {
+  habits: Habit[];
+}
+
 export interface HabitReorderInput {
   workspace_id?: string;
   ids: string[];
 }
 export interface HabitReorderOutput {
   ok: boolean;
+}
+
+export interface HabitSetArchivedInput {
+  id: string;
+  archived: boolean;
+}
+export type HabitSetArchivedOutput = Habit;
+
+export interface HabitSkipInput {
+  habit_id: string;
+  day: string;
+  skipped: boolean;
+}
+export interface HabitSkipOutput {
+  habit_id: string;
+  day: string;
+  skipped: boolean;
 }
 
 export interface HabitTodayInput {
@@ -2523,12 +3316,12 @@ export interface HabitUpdateInput {
   icon?: string;
   hue?: number;
   weekday_mask?: number;
-  time_of_day?: string;
   archived?: boolean;
+  time_of_day?: string;
   target_per_week?: number;
   target_per_month?: number;
-  remind_at?: string;
   ends_on?: string;
+  remind_at?: string;
   kind?: string;
   count_target?: number;
   count_dir?: string;
@@ -2590,6 +3383,17 @@ export interface KnowledgeLogOutput {
   markdown: string;
 }
 
+export interface LinkCardResolveInput {
+  url: string;
+}
+export interface LinkCardResolveOutput {
+  status: string;
+  title: string | null;
+  site_name: string | null;
+  thumb_path: string | null;
+  reason: string | null;
+}
+
 export interface LinkPreviewInput {
   workspace_id?: string;
   url: string;
@@ -2610,6 +3414,20 @@ export interface LinkSuggestInput {
 export interface LinkSuggestOutput {
   ok: boolean;
 }
+
+export interface LiveViewExpandInput {
+  note_id: string;
+  md: string;
+}
+export interface LiveViewExpandOutput {
+  md: string;
+}
+
+export interface LiveViewReadInput {
+  source: string;
+  note_id?: string;
+}
+export type LiveViewReadOutput = LiveViewResult;
 
 export interface MigrationImportEnexInput {
   folder_id: string;
@@ -2641,6 +3459,16 @@ export interface MigrationImportNotionOutput {
   note_ids: string[];
 }
 
+export interface NoteAiBriefInput {
+  note_id: string;
+}
+export type NoteAiBriefOutput = string | null;
+
+export interface NoteAiPointsInput {
+  note_id: string;
+}
+export type NoteAiPointsOutput = string | null;
+
 export interface NoteArchiveInput {
   id: string;
 }
@@ -2667,6 +3495,11 @@ export interface NoteCitationsListOutput {
   citations: NoteCitation[];
 }
 
+export interface NoteContextGetInput {
+  note_id: string;
+}
+export type NoteContextGetOutput = NoteContext;
+
 export interface NoteCoverImageInput {
   note_id: string;
 }
@@ -2680,6 +3513,23 @@ export interface NoteCreateInput {
   day?: number;
 }
 export type NoteCreateOutput = NoteDetail;
+
+export interface NoteCreateQueuedInput {
+  id: string;
+  workspace_id?: string;
+  folder_id?: string;
+  title?: string;
+  created_at?: string;
+  body_md?: string;
+  sections?: QueuedSection[];
+  year?: number;
+  month?: number;
+  day?: number;
+}
+export interface NoteCreateQueuedOutput {
+  note_id: string;
+  created: boolean;
+}
 
 export interface NoteDateAddInput {
   note_id: string;
@@ -2785,8 +3635,16 @@ export interface NoteMarkCollectedOutput {
   ok: boolean;
 }
 
+export interface NoteMarkOpenedInput {
+  id: string;
+}
+export interface NoteMarkOpenedOutput {
+  ok: boolean;
+}
+
 export interface NotePurgeInput {
   id: string;
+  trash_workspace_id?: string;
 }
 export interface NotePurgeOutput {
   deleted: boolean;
@@ -2806,8 +3664,10 @@ export interface NoteQueryInput {
   include_archived?: boolean;
   tags?: string[];
   tag_mode?: 'or' | 'and';
+  exclude_tags?: string[];
   region?: unknown;
   statuses?: string[];
+  exclude_statuses?: string[];
   coords?: unknown;
   query?: string;
   sort?: 'year_asc' | 'year_desc' | 'updated_desc' | 'created_desc' | 'title_asc';
@@ -2877,6 +3737,7 @@ export interface NoteRelatedInput {
 }
 export interface NoteRelatedOutput {
   notes: NoteSummary[];
+  reasons: { note_id: string, backlinks: number, shared_attachments: number, shared_tags: number }[];
 }
 
 export interface NoteRelatedExcludeInput {
@@ -3142,6 +4003,7 @@ export interface PetChatInput {
   allow_model_knowledge?: boolean;
   allow_web?: boolean;
   request_id?: string;
+  profile_id?: string;
 }
 export interface PetChatOutput {
   reply: string;
@@ -3157,9 +4019,11 @@ export interface PetChatOutput {
   user_created_at?: string;
   capability?: string;
   stale_knowledge?: boolean;
+  next?: string;
   views?: PetChatView[];
   web_sources?: PetWebSource[];
   planned_writes?: PlannedWrite[];
+  from_web?: boolean;
   assistant_created_at?: string;
 }
 
@@ -3203,6 +4067,16 @@ export interface PetChatRewindOutput {
   messages: PetMessage[];
 }
 
+export interface PetChatSectionMarkInput {
+  created_at: string;
+  note_id?: string;
+  section_id?: string;
+  new_note?: boolean;
+}
+export interface PetChatSectionMarkOutput {
+  marked: boolean;
+}
+
 export interface PetCloseInput {}
 export interface PetCloseOutput {
   closed: boolean;
@@ -3225,15 +4099,12 @@ export interface PetMenuPopupOutput {
 export interface PetNoteCreateInput {
   text: string;
   title?: string;
+  folder_id?: string;
+  status?: string;
 }
 export interface PetNoteCreateOutput {
   note_id: string;
   title: string;
-}
-
-export interface PetNotificationsInput {}
-export interface PetNotificationsOutput {
-  items: PetNotification[];
 }
 
 export interface PetOpenMainInput {
@@ -3294,6 +4165,13 @@ export interface PetPositionResetInput {}
 export interface PetPositionResetOutput {
   x: number;
   y: number;
+}
+
+export interface PetRecentQuestionsInput {
+  limit?: number;
+}
+export interface PetRecentQuestionsOutput {
+  questions: string[];
 }
 
 export interface PetScreenshotCaptureInput {}
@@ -3425,6 +4303,7 @@ export interface SearchNotesInput {
   year_to?: number;
   workspace_id?: string;
   limit?: number;
+  scope?: 'all' | 'title' | 'body';
 }
 export interface SearchNotesOutput {
   results: NoteSummary[];
@@ -3441,7 +4320,7 @@ export interface SectionCreateWithBodyInput {
   note_id: string;
   name?: string;
   body_md: string;
-  kind?: 'text' | 'diagram' | 'sheet';
+  kind?: 'text' | 'diagram' | 'sheet' | 'page';
   ai_origin?: string;
 }
 export type SectionCreateWithBodyOutput = Section;
@@ -3451,6 +4330,20 @@ export interface SectionDeleteInput {
 }
 export interface SectionDeleteOutput {
   deleted: boolean;
+}
+
+export interface SectionFetchRemoteImagesInput {
+  section_id: string;
+  expected_updated_at?: string;
+}
+export interface SectionFetchRemoteImagesOutput {
+  body_md: string;
+  updated_at: string;
+  section_updated_at: string;
+  downloaded: number;
+  failed: number;
+  blocked: number;
+  attachment_ids: string[];
 }
 
 export interface SectionImportFileInput {
@@ -3547,6 +4440,7 @@ export interface SettingsGetAllOutput {
 
 export interface SettingsSetInput {
   entries: Record<string, unknown>;
+  expected_workspace_id?: string;
 }
 export interface SettingsSetOutput {
   ok: boolean;
@@ -3560,6 +4454,9 @@ export interface SheetSetCellsOutput {
   updated_at: string;
   section_updated_at: string;
 }
+
+export interface ShellInstallInfoInput {}
+export type ShellInstallInfoOutput = ShellInstallInfo;
 
 export interface SlidePreviewRenderInput {
   attachment_id: string;
@@ -3838,6 +4735,13 @@ export interface WorkspaceRenameInput {
 }
 export type WorkspaceRenameOutput = Workspace;
 
+export interface WorkspaceReorderInput {
+  ids: string[];
+}
+export interface WorkspaceReorderOutput {
+  ok: boolean;
+}
+
 export interface WorkspaceSetBgImageInput {
   id: string;
   file_path: string;
@@ -3896,9 +4800,11 @@ export type CommandName =
   | 'ai_plan_finalize'
   | 'ai_plan_folder'
   | 'ai_plan_merge_draft'
+  | 'ai_profile_usage'
   | 'ai_test_connection'
   | 'ai_test_connection_before_enable'
   | 'ai_translate_text'
+  | 'attachment_add_bookmark'
   | 'attachment_add_bytes'
   | 'attachment_add_chart'
   | 'attachment_add_file'
@@ -3917,36 +4823,71 @@ export type CommandName =
   | 'attachment_transcript_mark_inserted'
   | 'attachments_base_dir'
   | 'audio_transcribe'
+  | 'automation_card_save_frame'
+  | 'automation_card_save_lines'
   | 'automation_delete'
+  | 'automation_group_check'
+  | 'automation_group_delete'
+  | 'automation_group_draft'
+  | 'automation_group_estimate'
+  | 'automation_group_export'
+  | 'automation_group_import'
+  | 'automation_group_reorder'
+  | 'automation_group_reset'
+  | 'automation_group_save'
   | 'automation_list'
+  | 'automation_profile_usage'
   | 'automation_reorder'
   | 'automation_run_changes'
   | 'automation_save'
   | 'automation_scope_preview'
   | 'automation_set_enabled'
+  | 'automation_set_profile'
+  | 'automation_step_move'
   | 'backup_auto_list'
   | 'backup_auto_run'
   | 'backup_auto_status'
   | 'backup_create'
   | 'backup_restore'
+  | 'brain_apply_roles'
+  | 'brain_card_refine'
+  | 'brain_decision_record'
   | 'brain_digest'
   | 'brain_disable'
   | 'brain_enable'
   | 'brain_ensure_source'
+  | 'brain_line_parse'
+  | 'brain_method_apply'
+  | 'brain_method_info'
+  | 'brain_method_preview'
+  | 'brain_method_undo'
   | 'brain_note_role'
+  | 'brain_preset_delete'
+  | 'brain_preset_export'
+  | 'brain_preset_import'
+  | 'brain_preset_save'
   | 'brain_proposals'
+  | 'brain_propose_roles'
+  | 'brain_resort_start'
+  | 'brain_resort_status'
+  | 'brain_resort_stop'
   | 'brain_review_done'
+  | 'brain_run_all'
   | 'brain_run_get'
-  | 'brain_run_now'
+  | 'brain_run_group'
   | 'brain_run_undo'
   | 'brain_runs_list'
   | 'brain_status'
   | 'brain_summary_resume'
+  | 'brain_tidy_apply'
+  | 'brain_tidy_preview'
+  | 'brain_tidy_preview_get'
   | 'brain_topic_merge'
   | 'briefing_block_create'
   | 'briefing_note_quote'
   | 'briefing_recent_collected'
   | 'briefing_recent_notes'
+  | 'briefing_resume'
   | 'calendar_fetch_ics'
   | 'calendar_mark_create'
   | 'calendar_mark_delete'
@@ -3980,6 +4921,7 @@ export type CommandName =
   | 'collect_source_run_now'
   | 'collect_source_set_enabled'
   | 'collect_source_update'
+  | 'collect_subtitle_retry'
   | 'collect_ytdlp_install'
   | 'collect_ytdlp_status'
   | 'collected_recent'
@@ -3999,6 +4941,7 @@ export type CommandName =
   | 'diag_status'
   | 'diag_take_notices'
   | 'doc_import_html'
+  | 'doc_render_pages'
   | 'export_all'
   | 'export_diagram_png'
   | 'export_docx'
@@ -4040,7 +4983,10 @@ export type CommandName =
   | 'habit_delete'
   | 'habit_history'
   | 'habit_list'
+  | 'habit_list_archived'
   | 'habit_reorder'
+  | 'habit_set_archived'
+  | 'habit_skip'
   | 'habit_today'
   | 'habit_update'
   | 'habit_week'
@@ -4049,17 +4995,24 @@ export type CommandName =
   | 'knowledge_get'
   | 'knowledge_index'
   | 'knowledge_log'
+  | 'link_card_resolve'
   | 'link_preview'
   | 'link_suggest'
+  | 'live_view_expand'
+  | 'live_view_read'
   | 'migration_import_enex'
   | 'migration_import_markdown'
   | 'migration_import_notion'
+  | 'note_ai_brief'
+  | 'note_ai_points'
   | 'note_archive'
   | 'note_archived_count'
   | 'note_archived_list'
   | 'note_citations_list'
+  | 'note_context_get'
   | 'note_cover_image'
   | 'note_create'
+  | 'note_create_queued'
   | 'note_date_add'
   | 'note_date_make_primary'
   | 'note_date_remove'
@@ -4072,6 +5025,7 @@ export type CommandName =
   | 'note_knowledge_get'
   | 'note_lifecycle_set'
   | 'note_mark_collected'
+  | 'note_mark_opened'
   | 'note_purge'
   | 'note_query'
   | 'note_record_histogram'
@@ -4124,11 +5078,11 @@ export type CommandName =
   | 'pet_chat_history'
   | 'pet_chat_read_attach'
   | 'pet_chat_rewind'
+  | 'pet_chat_section_mark'
   | 'pet_close'
   | 'pet_conversation_save'
   | 'pet_menu_popup'
   | 'pet_note_create'
-  | 'pet_notifications'
   | 'pet_open_main'
   | 'pet_package_asset'
   | 'pet_package_install'
@@ -4138,6 +5092,7 @@ export type CommandName =
   | 'pet_packages_import_codex'
   | 'pet_packages_list'
   | 'pet_position_reset'
+  | 'pet_recent_questions'
   | 'pet_screenshot_capture'
   | 'pet_session_delete'
   | 'pet_session_list'
@@ -4159,6 +5114,7 @@ export type CommandName =
   | 'section_create'
   | 'section_create_with_body'
   | 'section_delete'
+  | 'section_fetch_remote_images'
   | 'section_import_file'
   | 'section_import_scan'
   | 'section_move'
@@ -4173,6 +5129,7 @@ export type CommandName =
   | 'settings_get_all'
   | 'settings_set'
   | 'sheet_set_cells'
+  | 'shell_install_info'
   | 'slide_preview_render'
   | 'source_add_file'
   | 'source_add_text'
@@ -4212,6 +5169,7 @@ export type CommandName =
   | 'workspace_region_list'
   | 'workspace_region_remove'
   | 'workspace_rename'
+  | 'workspace_reorder'
   | 'workspace_set_bg_image'
   | 'workspace_set_icon'
   | 'workspace_status_add'

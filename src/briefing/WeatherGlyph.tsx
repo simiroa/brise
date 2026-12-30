@@ -2,8 +2,8 @@
  * 히어로 큰 날씨 아이콘의 움직이는 판 — lucide 와 같은 선 스타일(viewBox 24, 둥근 끝)의 손으로 그린 인라인 SVG.
  * 움직임은 전부 CSS(@keyframes, briefing.css 의 `.wxg-*`) — 2~4px 안쪽, 느리게, 반복. 작은 달력·축 아이콘은 정적 lucide 그대로.
  */
-import type { CSSProperties } from "react";
 import type { WeatherKind } from "./weatherIcons";
+import type { Scene } from "./weatherScene";
 
 const CLOUD = "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242";
 const RAYS = ["M12 2v2", "M12 20v2", "m4.93 4.93 1.41 1.41", "m17.66 17.66 1.41 1.41", "M2 12h2", "M20 12h2", "m6.34 17.66-1.41 1.41", "m19.07 4.93-1.41 1.41"];
@@ -15,6 +15,21 @@ const Sun = () => (
     <circle className="wxg-core" cx="12" cy="12" r="4" />
   </>
 );
+/** 달 위상 0~7 — 둥근 테두리 + 밝은 면(채움). 밝은 면 = 반원 + 경계선 타원호(초승·그믐은 밝은 쪽으로, 차오른 쪽은 반대로 볼록). 5~7 은 왼쪽이 밝다.
+ *  transform 속성은 쓰지 않는다 — `.wxg *` 의 CSS transform-box 가 SVG transform 을 제 중심 기준으로 바꿔 모양이 밀린다. */
+function MoonPhase({ phase }: { phase: number }) {
+  const waning = phase > 4;
+  const p = waning ? 8 - phase : phase;
+  const crescent = p === 1;
+  const lit = p === 4 ? "M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16Z" : p === 2 ? (waning ? "M12 4a8 8 0 0 0 0 16Z" : "M12 4a8 8 0 0 1 0 16Z") : p === 0 ? "" : waning ? `M12 4a8 8 0 0 0 0 16A4.2 8 0 0 ${crescent ? 1 : 0} 12 4Z` : `M12 4a8 8 0 0 1 0 16A4.2 8 0 0 ${crescent ? 0 : 1} 12 4Z`;
+  return (
+    <>
+      <circle cx="12" cy="12" r="8" strokeOpacity={p === 0 ? 0.5 : 1} />
+      {lit && <path d={lit} className="wxg-moonlit" fill="currentColor" stroke="none" fillOpacity={0.85} />}
+    </>
+  );
+}
+
 const Stars = () => (
   <>
     <path className="wxg-star" d="M19 3v3M17.5 4.5h3" />
@@ -27,12 +42,12 @@ const Drops = ({ n }: { n: 3 | 4 }) => (
   </g>
 );
 
-function Body({ kind, night }: { kind: WeatherKind; night: boolean }) {
+function Body({ kind, night, moon }: { kind: WeatherKind; night: boolean; moon: number | null }) {
   switch (kind) {
     case "clear":
       return night ? (
         <>
-          <path d={MOON} />
+          {moon === null ? <path d={MOON} /> : <MoonPhase phase={moon} />}
           <Stars />
         </>
       ) : (
@@ -100,7 +115,9 @@ function Body({ kind, night }: { kind: WeatherKind; night: boolean }) {
   }
 }
 
-export function WeatherGlyph({ kind, night, size = 34, className }: { kind: WeatherKind; night: boolean; size?: number; className?: string }) {
+/** Scene 을 읽는다 — 카드 전체 하늘(WeatherSky)과 같은 판정. */
+export function WeatherGlyph({ scene, size = 34, className }: { scene: Scene; size?: number; className?: string }) {
+  const { kind, night } = scene;
   return (
     <svg
       key={`${kind}-${night}`}
@@ -118,29 +135,7 @@ export function WeatherGlyph({ kind, night, size = 34, className }: { kind: Weat
       strokeLinejoin="round"
       aria-hidden
     >
-      <Body kind={kind} night={night} />
+      <Body kind={kind} night={night} moon={scene.moon} />
     </svg>
-  );
-}
-
-/** 곡선 뒤 아주 옅은 분위기 층 — 입자(비·눈·별)는 CSS 변수로 위치·속도만 달리한다. 알 수 없는 날씨는 아무것도 없다. */
-const PARTICLES: Partial<Record<WeatherKind, number>> = { rain: 9, heavy: 16, thunder: 12, snow: 12 };
-
-export function WeatherAmbience({ kind, night }: { kind: WeatherKind; night: boolean }) {
-  if (kind === "unknown") return null;
-  const n = kind === "clear" && night ? 7 : PARTICLES[kind] ?? 0;
-  const blobs = kind === "overcast" || kind === "partly" || kind === "fog" ? 3 : 0;
-  return (
-    <div className="brf-amb" data-kind={kind} data-night={night ? "1" : undefined} data-testid="brf-hero-amb" aria-hidden>
-      {kind === "clear" && !night && <i className="brf-amb-glow" />}
-      {Array.from({ length: blobs }, (_, k) => <i key={`b${k}`} className="brf-amb-blob" style={{ "--k": k } as CSSProperties} />)}
-      {Array.from({ length: n }, (_, k) => (
-        <i
-          key={k}
-          className="brf-amb-p"
-          style={{ "--l": `${(k * 37 + 11) % 97}%`, "--d": `${-((k * 0.53) % 2.4)}s`, "--s": 0.8 + ((k * 7) % 5) / 10, "--y": `${(k * 23) % 80}%` } as CSSProperties}
-        />
-      ))}
-    </div>
   );
 }

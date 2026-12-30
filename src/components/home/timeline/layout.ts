@@ -90,7 +90,7 @@
  */
 
 import type { TimelineNoteItem, TimelineYearBucket } from "../../../lib/commands.gen";
-import { daysInMonth, isLeapYear } from "../../../lib/dateUtils";
+import { daysInMonth, isLeapYear, pad2 } from "../../../lib/dateUtils";
 import { padYearRange } from "../../../lib/yearRangePad";
 
 export { daysInMonth, isLeapYear };
@@ -420,11 +420,136 @@ export type LaneGeometry = {
  * vertical truth for every absolutely-positioned thing on the canvas — the background, buckets,
  * items, the ghost and the resize chip (VERTICAL ANCHOR RULE in the file header).
  */
-export function laneGeometry(packed: PackedItem[]): LaneGeometry {
+export function laneGeometry(packed: PackedItem[], subCountOverride?: number): LaneGeometry {
   let subCount = 1;
-  for (const it of packed) subCount = Math.max(subCount, it.subLane + 1);
+  if (subCountOverride != null) {
+    subCount = Math.max(1, subCountOverride);
+  } else {
+    for (const it of packed) subCount = Math.max(subCount, it.subLane + 1);
+  }
   const h = Math.max(LANE_HEIGHT, LANE_SUB_PAD + subCount * SUB_LANE_PITCH);
   return { tops: [LANE_TOP_PAD], heights: [h], totalHeight: LANE_TOP_PAD + h };
+}
+
+export function maxVisibleSubLanes(canvasH: number): number {
+  const usable = Math.max(0, canvasH - LANE_TOP_PAD - LANE_SUB_PAD);
+  return Math.max(3, Math.floor(usable / SUB_LANE_PITCH));
+}
+
+export type OverflowCluster = {
+  id: string;
+  anchorYear: number;
+  fromYear: number;
+  toYear: number;
+  subLane: number;
+  items: PackedItem[];
+};
+
+/**
+ * 한 날(또는 인접 열)에 화면 높이를 넘겨 쌓인 줄만 "+N" 으로 접는다(W8 Q12).
+ * 다른 날의 이름·폴더 색은 그대로 두고, `pinnedIds`(포커스·검색 적중)는 절대 접지 않는다.
+ */
+export function collapseCrowdedStacks(
+  visibleItems: PackedItem[],
+  view: YearRange,
+  canvasW: number,
+  maxRows: number,
+  pinnedIds?: ReadonlySet<string>,
+): { shown: PackedItem[]; overflows: OverflowCluster[]; effectiveSubCount: number } {
+  if (visibleItems.length === 0) {
+    return { shown: visibleItems, overflows: [], effectiveSubCount: 1 };
+  }
+  let maxSub = 0;
+  for (const it of visibleItems) {
+    if (it.subLane > maxSub) maxSub = it.subLane;
+  }
+  if (maxSub < maxRows) {
+    return { shown: visibleItems, overflows: [], effectiveSubCount: maxSub + 1 };
+  }
+
+  const entries = visibleItems.map((it) => ({
+    it,
+    x: yearToX(it.startYear, view.from, view.to, canvasW),
+  }));
+  const overflowEntries = entries
+    .filter((e) => e.it.subLane >= maxRows)
+    .sort((a, b) => a.x - b.x || a.it.subLane - b.it.subLane);
+
+  const clusters: { minX: number; maxX: number; items: typeof overflowEntries }[] = [];
+  for (const e of overflowEntries) {
+    const prev = clusters[clusters.length - 1];
+    if (prev && e.x - prev.maxX <= LABEL_MIN_GAP_PX) {
+      prev.maxX = Math.max(prev.maxX, e.x);
+      prev.items.push(e);
+    } else {
+      clusters.push({ minX: e.x, maxX: e.x, items: [e] });
+    }
+  }
+
+  const claimed = new Set<string>();
+  const hiddenIds = new Set<string>();
+  const subLaneOverrides = new Map<string, number>();
+  const overflows: OverflowCluster[] = [];
+
+  for (const cl of clusters) {
+    const lo = cl.minX - LABEL_MIN_GAP_PX / 2;
+    const hi = cl.maxX + LABEL_MIN_GAP_PX / 2;
+    const inCluster = entries.filter((e) => !claimed.has(e.it.noteId) && e.x >= lo && e.x <= hi);
+    for (const e of inCluster) claimed.add(e.it.noteId);
+
+    const candidates = inCluster.filter((e) => e.it.subLane >= maxRows - 1);
+    const pinnedCandidates = candidates
+      .filter((e) => pinnedIds?.has(e.it.noteId))
+      .sort((a, b) => a.it.subLane - b.it.subLane);
+    const unpinnedCandidates = candidates.filter((e) => !pinnedIds?.has(e.it.noteId));
+    const upperUnpinned = inCluster
+      .filter((e) => e.it.subLane < maxRows - 1 && !pinnedIds?.has(e.it.noteId))
+      .sort((a, b) => b.it.subLane - a.it.subLane);
+
+    let extraPinnedSlot = maxRows - 1;
+    for (const p of pinnedCandidates) {
+      const swap = upperUnpinned.shift();
+      if (swap) {
+        subLaneOverrides.set(p.it.noteId, swap.it.subLane);
+        subLaneOverrides.set(swap.it.noteId, p.it.subLane);
+        unpinnedCandidates.push(swap);
+      } else {
+        subLaneOverrides.set(p.it.noteId, extraPinnedSlot);
+        extraPinnedSlot += 1;
+      }
+    }
+
+    if (unpinnedCandidates.length === 0) continue;
+    const hiddenItems = unpinnedCandidates
+      .map((e) => e.it)
+      .sort((a, b) => a.startYear - b.startYear || a.title.localeCompare(b.title));
+    for (const h of hiddenItems) hiddenIds.add(h.noteId);
+
+    const minYear = Math.min(...hiddenItems.map((h) => h.startYear));
+    const maxYear = Math.max(...hiddenItems.map((h) => h.endYear));
+    overflows.push({
+      id: `ov-${hiddenItems[0]!.noteId}`,
+      anchorYear: hiddenItems[0]!.startYear,
+      fromYear: minYear,
+      toYear: maxYear,
+      subLane: extraPinnedSlot,
+      items: hiddenItems,
+    });
+  }
+
+  const shown: PackedItem[] = [];
+  let effectiveMaxSub = 0;
+  for (const it of visibleItems) {
+    if (hiddenIds.has(it.noteId)) continue;
+    const nextSub = subLaneOverrides.get(it.noteId);
+    const out = nextSub != null ? { ...it, subLane: nextSub } : it;
+    shown.push(out);
+    if (out.subLane > effectiveMaxSub) effectiveMaxSub = out.subLane;
+  }
+  for (const ov of overflows) {
+    if (ov.subLane > effectiveMaxSub) effectiveMaxSub = ov.subLane;
+  }
+  return { shown, overflows, effectiveSubCount: Math.max(1, effectiveMaxSub + 1) };
 }
 
 /** Per-start-year counts for a set of items — the client-side equivalent of the backend's
@@ -447,21 +572,18 @@ export type TimelineBucket = {
 };
 
 /**
- * 기하학적 밀도 기반 dense 모드 판정:
- * 1) 가로 축 픽셀 밀도: 보이는 축 픽셀당 아이템 수가 0.25 (4px당 1개) 초과 시
- * 2) 세로 레인 과밀: 겹치는 아이템이 많아 sub-lane 수가 25개 초과 시
+ * 기하학적 밀도 기반 dense 모드 판정 (W8 Q12):
+ * 가로 축 픽셀당 아이템 수가 0.25 (4px당 1개)를 넘을 때만 전체 버킷 모드로 전환한다.
+ * 세로 줄 수(subCount) 조건은 제거 — 하루에만 몰린 경우엔 `collapseCrowdedStacks` 가 그 자리만 "+N" 으로 접는다.
  */
 export function isTimelineDense(
   visibleItems: PackedItem[],
   canvasW: number,
-  subCount: number,
+  _subCount?: number,
 ): boolean {
   if (visibleItems.length === 0) return false;
   const width = Math.max(1, canvasW);
-  const itemsPerPx = visibleItems.length / width;
-  if (itemsPerPx > 0.25) return true;
-  if (subCount > 25) return true;
-  return false;
+  return visibleItems.length / width > 0.25;
 }
 
 /**
@@ -522,9 +644,9 @@ export function formatBucketLabel(startYear: number, endYear: number): string {
   const s = fractionalYearToDate(startYear + 1e-7);
   const e = fractionalYearToDate(endYear - 1e-7);
   if (s.year === e.year && s.month === e.month) {
-    return `${s.year}-${String(s.month).padStart(2, "0")}`;
+    return `${s.year}-${pad2(s.month)}`;
   }
-  return `${s.year}-${String(s.month).padStart(2, "0")} ~ ${e.year}-${String(e.month).padStart(2, "0")}`;
+  return `${s.year}-${pad2(s.month)} ~ ${e.year}-${pad2(e.month)}`;
 }
 
 /** True if [start, end] intersects [viewFrom, viewTo] (inclusive years). */

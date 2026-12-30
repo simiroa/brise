@@ -37,7 +37,7 @@ const esc = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 
 /** run.json 행 → 표 한 줄. 판정 칸은 Rust 가 단 분류 접두사(action·tools·sources·forbid·other)로 가른다. */
 export function rowLine(r) {
-  if (r.skipped) return `| ${r.id} | ${r.provider} | — | — | — | — | — | — | — | 건너뜀: ${esc(r.skipped)} |`;
+  if (r.skipped) return `| ${r.id} | ${r.provider} | — | — | — | — | — | — | — | — | 건너뜀: ${esc(r.skipped)} |`;
   const by = (cat) => r.mismatches.filter((m) => m.startsWith(`${cat}:`));
   const forbid = by("forbid");
   const notes = [...by("other"), ...(r.error ? [`오류: ${r.error}`] : [])];
@@ -51,6 +51,7 @@ export function rowLine(r) {
     forbid.length ? `**${forbid.length}** ${esc(forbid.join("; "))}` : "0",
     r.path,
     `${(r.latency_ms / 1000).toFixed(1)}s`,
+    esc(r.next) || "—",
     esc(r.diag.join(", ")) || "—",
     esc(notes.join("; ")) || "",
   ].join(" | ").trim() + " |";
@@ -59,17 +60,20 @@ export function rowLine(r) {
 export function renderReport(rows, meta) {
   const run = rows.filter((r) => !r.skipped);
   const pass = run.filter((r) => !r.mismatches.length).length;
+  // 다음 질문(W13)은 answer·만들기 답에만 붙는다 — 그 답 가운데 몇 개가 채웠나.
+  const canNext = run.filter((r) => !r.error && ["answer", "create_section", "create_note"].includes(r.action));
+  const filled = canNext.filter((r) => r.next).length;
   return [
     `# 챗 시나리오 실모델 평가 — ${meta.when}`,
     "",
-    `프로바이더 \`${meta.provider}\`${meta.model ? ` · 모델 \`${meta.model}\`` : ""} · 실행 ${run.length} · 완전 일치 ${pass} · 건너뜀 ${rows.length - run.length}`,
+    `프로바이더 \`${meta.provider}\`${meta.model ? ` · 모델 \`${meta.model}\`` : ""} · 실행 ${run.length} · 완전 일치 ${pass} · 건너뜀 ${rows.length - run.length} · 다음 질문 ${filled}/${canNext.length}`,
     "",
-    "| 시나리오 | 프로바이더 | 액션 | 도구 | 출처 | 금지 위반 | 경로 | 시간 | 진단 | 비고 |",
-    "|---|---|---|---|---|---|---|---|---|---|",
+    "| 시나리오 | 프로바이더 | 액션 | 도구 | 출처 | 금지 위반 | 경로 | 시간 | 다음 질문 | 진단 | 비고 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|",
     ...rows.map(rowLine),
     "",
     "경로: `native` = 네이티브 도구 호출 · `json` = JSON 액션(Ollama) · `native>json` = 네이티브가 None(미지원·Minimax) → 같은 턴 JSON.",
-    "진단 = 그 턴에 새로 늘어난 `기능:코드`(예: `ai:native_tools_unsupported`, `pet:capability_fallback`). 기대값은 `specs/chat-scenarios/*.yaml`.",
+    "다음 질문 = 모델이 답과 함께 낸 한 줄(W13, 웹을 읽은 턴은 앱이 버려 —). 진단 = 그 턴에 새로 늘어난 `기능:코드`(예: `ai:native_tools_unsupported`, `pet:capability_fallback`). 기대값은 `specs/chat-scenarios/*.yaml`.",
     "",
   ].join("\n");
 }

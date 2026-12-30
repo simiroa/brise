@@ -18,6 +18,25 @@
         assert!(out.get("settings").is_some(), "expected a `settings` field in the output: {out:?}");
     }
 
+    /// 폰 대기열 올리기(W2) — http:true 이고, 같은 id 로 두 번 불러도(응답을 놓친 재시도) 노트는 하나, 두 번째는 created=false.
+    #[tokio::test]
+    async fn note_create_queued_is_reachable_and_idempotent_over_dispatch() {
+        let (_data_dir, app) = mock_app_with_state();
+        let args = serde_json::json!({ "id": "7b1f0c2e-3a4d-4e5f-8a6b-9c0d1e2f3a4b", "title": "폰", "body_md": "글" });
+        let first = super::dispatch::dispatch(app.handle(), "note_create_queued", args.clone()).await.unwrap();
+        assert_eq!(first["created"], true);
+        assert_eq!(first["note_id"], "7b1f0c2e-3a4d-4e5f-8a6b-9c0d1e2f3a4b");
+        let second = super::dispatch::dispatch(app.handle(), "note_create_queued", args).await.unwrap();
+        assert_eq!(second["created"], false);
+        let n: i64 = app
+            .state::<crate::commands::AppState>()
+            .db
+            .lock()
+            .query_row("SELECT COUNT(*) FROM notes WHERE id='7b1f0c2e-3a4d-4e5f-8a6b-9c0d1e2f3a4b'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
     #[tokio::test]
     async fn unknown_command_is_unknown() {
         let (_data_dir, app) = mock_app_with_state();
@@ -41,6 +60,38 @@
         .await
         .unwrap_err();
         assert!(matches!(err, super::dispatch::DispatchError::UnknownCommand));
+    }
+
+    /// 레드팀(AUDIT-2026-11-30 X1·X2·§3.4) — 세컨드 브레인을 바꾸는 커맨드와 AI 경로를 넓히는 폴더 커맨드는 원격에 arm 이 없다.
+    /// 상당수는 yaml 의 `http: false` 한 겹뿐이라(본문에 원격 거부가 없다) yaml 을 실수로 열면 여기가 빨개진다.
+    #[tokio::test]
+    async fn brain_writes_and_ai_scope_folder_commands_have_no_remote_arm() {
+        let (_data_dir, app) = mock_app_with_state();
+        for closed in [
+            "folder_set_rules", "folder_set_exclusions", "folder_set_auto_role",
+            "brain_enable", "brain_disable", "brain_topic_merge", "brain_run_undo", "note_mark_collected",
+            "chat_decision_save", "chat_decision_undo", "chat_rule_add", "chat_rule_remove",
+            "brain_run_group", "brain_run_all", "brain_method_apply", "brain_method_undo", "brain_preset_import",
+            "automation_save", "automation_card_save_frame", "automation_card_save_lines", "automation_group_import", "automation_group_check",
+        ] {
+            let err = super::dispatch::dispatch(app.handle(), closed, serde_json::json!({})).await.unwrap_err();
+            assert!(matches!(err, super::dispatch::DispatchError::UnknownCommand), "{closed} must stay http:false");
+        }
+    }
+
+    /// PLAN-2026-12-02-body-first-for-mobile B1 — 폰에 연 쓰기(습관 만들기·고치기, 하루 축 블록, 챗 단건 적용·되돌리기)는 arm 이 있고,
+    /// 습관 삭제·순서·기록 초기화는 PC 만(오너 2026-12-01·12-02). 빈 인자라 BadArgs/Command 로 실패해도 arm 이 있다는 뜻이다.
+    #[tokio::test]
+    async fn phone_opened_writes_have_remote_arms_and_habit_admin_stays_closed() {
+        let (_data_dir, app) = mock_app_with_state();
+        for open in ["habit_create", "habit_update", "briefing_block_create", "chat_plan_apply", "chat_plan_undo"] {
+            let res = super::dispatch::dispatch(app.handle(), open, serde_json::json!({})).await;
+            assert!(!matches!(res, Err(super::dispatch::DispatchError::UnknownCommand)), "{open} must be http:true");
+        }
+        for closed in ["habit_delete", "habit_reorder", "habit_checks_clear"] {
+            let err = super::dispatch::dispatch(app.handle(), closed, serde_json::json!({})).await.unwrap_err();
+            assert!(matches!(err, super::dispatch::DispatchError::UnknownCommand), "{closed} must stay http:false");
+        }
     }
 
     /// 2026-10-06 채팅 코어 원격 개방: pet_chat_history 는 도달 가능, 서버 로컬 경로를 읽는
@@ -171,10 +222,41 @@
     }
 
     #[tokio::test]
+    async fn phase3_late_slider_write_cannot_modify_the_new_notebook() {
+        let (_data_dir, app) = mock_app_with_state();
+        let err = super::dispatch::dispatch(app.handle(), "settings_set",
+            serde_json::json!({"entries":{"content_tint":-24},"expected_workspace_id":"previous"})).await;
+        assert!(matches!(err, Err(super::dispatch::DispatchError::Command(crate::error::AppError::Conflict(_)))));
+        let state = app.state::<crate::commands::AppState>();
+        assert_ne!(crate::repo::settings::get_all(&state.db.lock()).unwrap()["content_tint"], -24);
+    }
+
+    #[tokio::test]
+    async fn trash_batch_cannot_purge_restored_or_other_workspace_notes() {
+        let (_data_dir, app) = mock_app_with_state();
+        let state = app.state::<crate::commands::AppState>();
+        let (ws, id) = {
+            let mut conn = state.db.lock();
+            let ws = crate::repo::folders::active_workspace_id(&conn).unwrap();
+            let folder: String = conn.query_row("SELECT id FROM folders WHERE workspace_id=?1 LIMIT 1", [&ws], |r| r.get(0)).unwrap();
+            let id = crate::repo::notes::create(&mut conn, &folder, Some("A".into()), Some(2000)).unwrap().note.id;
+            (ws, id)
+        };
+        let invoke = |cmd, args| super::dispatch::dispatch(app.handle(), cmd, args);
+        let purge = |workspace: &str| invoke("note_purge", serde_json::json!({"id":id, "trash_workspace_id":workspace}));
+        invoke("note_delete", serde_json::json!({"id":id})).await.unwrap();
+        assert!(purge("other").await.is_err());
+        invoke("note_restore", serde_json::json!({"id":id})).await.unwrap();
+        assert!(purge(&ws).await.is_err());
+        invoke("note_delete", serde_json::json!({"id":id})).await.unwrap();
+        assert_eq!(purge(&ws).await.unwrap()["deleted"], true);
+    }
+
+    #[tokio::test]
     async fn graph_suggestion_accept_round_trips_through_dispatch() {
         let (_data_dir, app) = mock_app_with_state();
         let state = app.state::<crate::commands::AppState>();
-        let suggestion_id = {
+        let suggestion = {
             let mut conn = state.db.lock();
             let ws = crate::repo::folders::active_workspace_id(&conn).unwrap();
             let folder: String = conn
@@ -183,9 +265,19 @@
             let a = crate::repo::notes::create(&mut conn, &folder, Some("A".into()), Some(2000)).unwrap().note.id;
             let b = crate::repo::notes::create(&mut conn, &folder, Some("B".into()), Some(2000)).unwrap().note.id;
             crate::repo::suggestions::upsert_overlap(&conn, &ws, &a, &b, 0.9, "{}").unwrap();
-            crate::repo::suggestions::list(&conn, &ws, "pending").unwrap()[0].id.clone()
+            crate::repo::suggestions::list(&conn, &ws, "pending").unwrap().remove(0)
         };
 
+        let suggestion_id = &suggestion.id;
+        let reverse = |source: &str| serde_json::json!({ "id": suggestion_id, "source_note_id": source });
+        let accept = |args| super::dispatch::dispatch(app.handle(), "graph_suggestion_accept", args);
+        assert!(accept(reverse("outside")).await.is_err());
+        state.db.lock().execute_batch("CREATE TEMP TRIGGER reject_status BEFORE UPDATE ON suggestions
+            BEGIN SELECT RAISE(ABORT, 'blocked'); END;").unwrap();
+        assert!(accept(reverse(&suggestion.related_note_id)).await.is_err());
+        assert_eq!(state.db.lock().query_row("SELECT count(*) FROM attachments", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        state.db.lock().execute_batch("DROP TRIGGER reject_status").unwrap();
+        accept(reverse(&suggestion.related_note_id)).await.unwrap();
         let out = super::dispatch::dispatch(
             app.handle(),
             "graph_suggestion_accept",
@@ -194,6 +286,10 @@
         .await
         .expect("graph_suggestion_accept should be exposed");
         assert_eq!(out.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let (from, to, name, count): (String, String, String, i64) = state.db.lock().query_row(
+            "SELECT note_id, url, name, count(*) FROM attachments WHERE kind='internal'", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!((from, to, name, count), (suggestion.related_note_id, suggestion.note_id, suggestion.note_title, 1));
     }
 
     #[tokio::test]

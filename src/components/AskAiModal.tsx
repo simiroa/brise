@@ -20,7 +20,7 @@ import { useSettingsStore } from "../stores/settings";
 import { AskAiWelcomeCard } from "./ai/AskAiWelcomeCard";
 
 // Sub-modules
-import { type AskAiTarget, type ExtendedTranslateLang, type AttachedFileItem, type AiDataDest, TRANSLATE_LANGUAGES } from "./ai/askAiTypes";
+import { type AskAiTarget, targetFormat, type ExtendedTranslateLang, type AttachedFileItem, type AiDataDest, TRANSLATE_LANGUAGES } from "./ai/askAiTypes";
 import { PROVIDERS } from "./settings/shared";
 import { isLoopbackEndpoint } from "../lib/aiLoopback";
 import { noteBodyForAi, findPreset, runMetadataProposal, runTagsProposal, runNoteSummary } from "./ai/askAiHelpers";
@@ -142,8 +142,9 @@ export function AskAiModal({
   const translateLang = useAiStore((s) => s.translateTargetLang);
 
   const isNew = target.kind === "new";
-  const isDiagram = (target.kind === "section" && target.isDiagram) || target.kind === "diagram";
-  const isSheet = target.kind === "section" && !!target.isSheet;
+  const format = targetFormat(target);
+  const isDiagram = format === "diagram";
+  const isSheet = format === "sheet";
   // 내용잠금: "note" 대상은 지금 열려 있지 않은 노트(트리/탭 행의 Ask-AI)일 수 있어 activeNote만
   // 보면 안 된다 — id-keyed 헬퍼를 쓴다. "new"는 아직 노트가 없으니 잠글 대상이 없다. 나머지
   // (section/selection/diagram)는 열린 노트를 전제하므로 activeNote로 충분하다. 대화(요청문 작성)
@@ -156,6 +157,7 @@ export function AskAiModal({
       : target.kind === "diagram" || isDiagram ? "diagram"
         : isSheet ? "sheet"
           : target.kind;
+  const isHtmlTarget = target.kind === "section" && target.sectionKind === "page";
   // 이 대상의 "본문" 참조 — 선택 영역은 선택, 섹션 대상은 그 섹션, 나머지는 노트 본문.
   const targetRef: CtxRef = useMemo(
     () => (target.kind === "selection" ? { k: "selection" } : target.kind === "section" ? { k: "section", id: target.sectionId } : { k: "body" }),
@@ -173,8 +175,8 @@ export function AskAiModal({
   // 어시스트가 넘긴 프리셋 — 타일 모양(DEFS 의 대상·아이콘·문장을 채운 것)으로 찾는다. 저장 목록의 항목은 문장이 비어
   // 있을 수 있다("기본 문장을 쓴다") — 그대로 찍으면 빈 요청이 된다.
   const lookupPreset = (id: string): AiActionPreset | null =>
-    tilesForTarget(kind, presetList, false).find((p) => p.id === id) ??
-    tilesForTarget(kind, presetList, true).find((p) => p.id === id) ??
+    tilesForTarget(kind, presetList, false, isHtmlTarget).find((p) => p.id === id) ??
+    tilesForTarget(kind, presetList, true, isHtmlTarget).find((p) => p.id === id) ??
     presetList.find((p) => p.id === id) ??
     findPreset(id);
   const initialPreset = useMemo(
@@ -417,7 +419,7 @@ export function AskAiModal({
     target.kind === "note" && activeNote?.note.id === target.noteId && activeNote.sections.every((s) => !(s.body_md ?? "").trim());
   const emptySheet = isSheet && target.kind === "section" && !(target.sectionBody ?? "").trim();
   const blankTarget = isNew || emptyNote || emptySheet;
-  const tiles = useMemo(() => tilesForTarget(kind, presetList, blankTarget), [blankTarget, kind, presetList]);
+  const tiles = useMemo(() => tilesForTarget(kind, presetList, blankTarget, isHtmlTarget), [blankTarget, kind, presetList, isHtmlTarget]);
   const recentId = useMemo(() => askAiHistory.readRecentPreset(kind), [kind]);
   const activePreset: AiActionPreset | null = presetId ? tiles.find((p) => p.id === presetId) ?? findPreset(presetId) : null;
 
@@ -692,7 +694,7 @@ export function AskAiModal({
   // 위치 대신 「검토 후 적용」(둘 다 결과 게이트를 거친다).
   const toolActive = activePreset?.kind === "tool" && !custom;
   const fixedLabel = activePreset?.where === "proposal" || toolActive ? activePreset?.name : undefined;
-  const placeholder = isNew ? t("presets.ai_topic_placeholder") : isDiagram ? t("mobile.diagram_edit_placeholder") : isSheet ? t("ai.sheet_prompt_placeholder") : t("ai.prompt_placeholder");
+  const placeholder = isNew ? t("presets.ai_topic_placeholder") : isDiagram ? t("ai.diagram_edit_placeholder") : isSheet ? t("ai.sheet_prompt_placeholder") : t("ai.prompt_placeholder");
   const describeWhere = (w: AskAiWhere) =>
     w === "section" ? t("ai.where_section") : w === "note" ? t("ai.where_note") : w === "replace" ? t("ai.where_replace") : t("ai.review_before_apply");
 
@@ -788,8 +790,7 @@ export function AskAiModal({
     autoSendFiredRef.current = true;
     if (targetLocked) return;
     if (target.kind === "section") {
-      if (target.isDiagram && !target.diagramMounted) return;
-      if (target.isSheet && !target.sheetMounted) return;
+      if (target.sectionKind !== "text" && !target.mounted) return;
     }
     const empty = doc.find((p) => p.t === "slot" && p.kind === "text" && !p.v.trim());
     if (empty && empty.t === "slot") {

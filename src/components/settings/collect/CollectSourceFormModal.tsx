@@ -1,6 +1,7 @@
 import type React from "react";
 import { t } from "../../../i18n/t";
-import { useNotesStore } from "../../../stores/notes";
+import { folderOptions, useFolderMeta } from "../../../lib/folderOptions";
+import { folderDisplayName } from "../../../lib/folderScope";
 import { IconSearch } from "../../icons";
 import { ModalShell } from "../../ModalShell";
 import { Select } from "../../Select";
@@ -47,13 +48,9 @@ export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
     detectedSessionsDone,
     detectChatSessions,
   } = form;
-  const folders = useNotesStore((s) => s.folders);
+  const folders = useFolderMeta(); // 설정 창은 노트 스토어가 비어 있다 — 직접 읽는다
   const intervalOptions = collectIntervalOptions();
-
-  const folderOptions = [
-    { value: "", label: t("settings.collect_target_folder_inbox") },
-    ...folders.map((f) => ({ value: f.id, label: f.name })),
-  ];
+  const targetOptions = folderOptions(folders, { inbox: t("settings.collect_target_folder_inbox") });
 
   const isChat = formState.kind === "claude_prompts" || formState.kind === "codex_prompts";
   const isBrowserKind = formState.kind === "browser_history";
@@ -460,7 +457,7 @@ export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
               </div>
               {!formState.advancedOpen && (
                 <div style={{ fontSize: "var(--text-2xs)", color: "var(--muted)", display: "flex", gap: 6 }}>
-                  <span>{formState.targetFolderId ? folders.find((f) => f.id === formState.targetFolderId)?.name || formState.targetFolderId : t("settings.collect_target_folder_inbox")}</span>
+                  <span>{formState.targetFolderId ? folderDisplayName(folders?.find((f) => f.id === formState.targetFolderId)) || formState.targetFolderId : t("settings.collect_target_folder_inbox")}</span>
                   <span>·</span>
                   <span>{formState.kind !== "youtube" ? sourceIntervalLabel(Number(formState.intervalMinutes) || 60, intervalOptions) : t("settings.collect_once")}</span>
                   {formState.postProcess === "summary" && (
@@ -559,7 +556,7 @@ export function CollectSourceFormModal({ form }: CollectSourceFormModalProps) {
                         onChange={(v) => setFormState((prev) => ({ ...prev, targetFolderId: v }))}
                         ariaLabel={t("settings.collect_target_folder")}
                         style={{ width: "100%", minWidth: 0 }}
-                        options={folderOptions}
+                        options={targetOptions}
                       />
                     </FormField>
                     {/* 브리핑 "최근 수집 노트"에 이 소스를 보일지(E3) */}
